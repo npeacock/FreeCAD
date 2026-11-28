@@ -390,6 +390,15 @@ public:
     Data::MappedElement findElementByHistory(const Data::MappedName& storedName,
                                               TopAbs_ShapeEnum type) const;
 
+    /// As findElementByHistory, but returns every element whose chain
+    /// matches with the best score instead of requiring a unique match
+    /// (TNP-03: several faces can share the same history -- same fuse op,
+    /// same hashes -- and only the attachment placement tells them apart.
+    /// Callers that can disambiguate geometrically use this; callers that
+    /// cannot must keep using findElementByHistory and fail loud).
+    std::vector<Data::MappedElement> findElementsByHistory(const Data::MappedName& storedName,
+                                                           TopAbs_ShapeEnum type) const;
+
     /// Search to see if a SubShape matches
     static Data::MappedElement chooseMatchingSubShapeByPlaneOrLine(
         const TopoShape& shapeToFind,

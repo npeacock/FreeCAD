@@ -1132,6 +1132,7 @@ Base::Placement AttachEngine::calculateAttachedPlacement(
 )
 {
     std::map<int, std::pair<std::string, std::string>> subChanges;
+    std::map<int, std::vector<std::pair<std::string, std::string>>> multiChanges;
     int i = -1;
     auto objs = getRefObjects();
     for (auto obj : objs) {
@@ -1156,6 +1157,22 @@ Base::Placement AttachEngine::calculateAttachedPlacement(
             related.front().index.appendToStringBuffer(res.second);
         }
         else {
+            // TNP-03: the unique history search failed, but several faces
+            // may still tie on history -- record them all; the placement
+            // trial below picks the one that keeps the attachment
+            // placement unchanged, if any.
+            auto candidates = Part::Feature::getRelatedElementsList(
+                obj,
+                shadow.c_str()
+            );
+            for (auto& cand : candidates) {
+                auto& entry = multiChanges[i];
+                entry.emplace_back();
+                entry.back().first = Data::ComplexGeoData::elementMapPrefix();
+                cand.name.appendToBuffer(entry.back().first);
+                entry.back().second.clear();
+                cand.index.appendToStringBuffer(entry.back().second);
+            }
             std::string name = Data::oldElementName(shadow.c_str());
             if (!name.empty()) {
                 auto& res = subChanges[i];
@@ -1164,6 +1181,71 @@ Base::Placement AttachEngine::calculateAttachedPlacement(
             }
             else {
                 subnames[i] = shadow;
+            }
+        }
+    }
+    if (!multiChanges.empty()) {
+        // TNP-03: try each combination of history-tied candidates and
+        // accept the first whose recomputed placement equals the original
+        // placement (the same check as below for the unique case). A
+        // candidate that throws is not viable; if none preserves the
+        // placement, fall through -- the reference stays missing instead
+        // of guessing a face.
+        std::vector<int> keys;
+        size_t total = 1;
+        for (auto& kv : multiChanges) {
+            keys.push_back(kv.first);
+            total *= kv.second.size();
+            if (total > 64) {
+                break;
+            }
+        }
+        if (total <= 64) {
+            std::vector<size_t> pick(keys.size(), 0);
+            for (size_t tried = 0; tried < total; ++tried) {
+                auto subs = subnames;
+                for (auto& change : subChanges) {
+                    subs[change.first] = change.second.second;
+                }
+                std::map<int, std::string> multiShadows;
+                for (size_t k = 0; k < keys.size(); ++k) {
+                    auto& cand = multiChanges[keys[k]][pick[k]];
+                    subs[keys[k]] = cand.second;
+                    multiShadows[keys[k]] = cand.first;
+                }
+                Base::Placement pla;
+                bool ok = false;
+                try {
+                    pla = _calculateAttachedPlacement(objs, subs, origPlacement);
+                    ok = pla.getPosition().IsEqual(origPlacement.getPosition(),
+                                                   Precision::Confusion())
+                        && pla.getRotation().isSame(origPlacement.getRotation(),
+                                                    Precision::Angular());
+                }
+                catch (...) {
+                    ok = false;
+                }
+                if (ok) {
+                    if (subChanged) {
+                        *subChanged = true;
+                        subnames = std::move(subs);
+                        for (auto& v : subChanges) {
+                            shadowSubs[v.first] = v.second.first;
+                        }
+                        for (auto& sh : multiShadows) {
+                            shadowSubs[sh.first] = sh.second;
+                        }
+                    }
+                    return pla;
+                }
+                size_t k = 0;
+                while (k < keys.size()) {
+                    if (++pick[k] < multiChanges[keys[k]].size()) {
+                        break;
+                    }
+                    pick[k] = 0;
+                    ++k;
+                }
             }
         }
     }

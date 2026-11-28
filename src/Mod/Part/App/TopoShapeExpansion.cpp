@@ -6100,45 +6100,74 @@ bool TopoShape::getRelatedElementsCached(
     return true;
 }
 
-// TNP-02 (TNP-03/TNP-04): history-chain matching for a stored mapped
+// TNP-02/03 (TNP-03/TNP-04): history-chain matching for a stored mapped
 // name whose element is no longer in the shape.
 //
 // A stored mapped name carries its full history (de-hashable from the
 // document hasher even when the element itself is gone): the element's
 // own op+hash, then one segment per modelling step back to the source
 // sketch element. A candidate element in the new shape is the same
-// element iff its chain matches the stored chain segment by segment
-// from the top (the element itself) down: a segment matches when its
-// element tag (before the first ';') is equal, or its history hash
-// (from the last ";:H") is equal. Tags go stale across migrations
-// (TNP-04: sketch tag g229 -> g5/g6) and op codes change when the
-// feature type changes (TNP-03: PSM -> XTR), so neither alone
-// identifies the element -- but the two together do: the correct face
-// is the unique candidate matching every segment except possibly the
-// deepest (source) one. Anything less is a guess: fail loud ('?')
-// instead of re-attaching to the wrong face.
+// element iff its chain matches the stored chain level by level from the
+// top (the element itself) down: a level matches when its element tag
+// (before the first ';') is equal, or its history identity (the tag
+// after the last ";:H" plus the element type) is equal.
+//
+// Two normalisations, both measured on TNP-03 (2026-11-28):
+// (1) The history tag carries a ":<pos>" suffix which is a BYTE OFFSET
+// into the encoded name string (ElementMap::encodeElementName writes
+// ss << ':' << pos), not element identity. A raw (pre-migration) name
+// and its migrated form describe the same history with different
+// positions (":H-1358,F" vs ":H-1358:7,F"), so the position is stripped
+// before comparing -- comparing the full tail rejects the correct face.
+// (2) The stored chain can be FINER than the candidate chain: the raw
+// name keeps a sketch-vertex level (":H133c,V") that the migrated
+// candidate chains collapse (edge -> sketch element directly). Levels
+// are therefore aligned by walking both chains from the top and
+// skipping stored levels that are finer detail of the last paired level
+// (same history tag), never by raw position.
+//
+// Even with both normalisations, several faces can tie: they share the
+// same fuse op and the same history hashes and differ only in tags that
+// the migration reassigned (TNP-03: Face11-14). findElementByHistory
+// keeps the unique-max-or-empty contract for those -- the tie is broken
+// geometrically by the caller (Part::Feature::getRelatedElementsList
+// plus AttachEngine::calculateAttachedPlacement, which accepts a
+// candidate only when the attachment placement is unchanged), never by
+// guessing here.
 static std::string historySegmentTag(const std::string& seg)
 {
     auto pos = seg.find(';');
     return pos == std::string::npos ? seg : seg.substr(0, pos);
 }
 
-static std::string historySegmentHash(const std::string& seg)
+// History identity of one chain level: the tag after the last ";:H"
+// plus the element type letter, with the ":<pos>" byte offset stripped
+// (see (1) above). Returns false when the level carries no history
+// (e.g. the source sketch element at the bottom of a chain).
+static bool historyLevelIdentity(const std::string& seg, std::string& hashTag, char& hashType)
 {
+    hashTag.clear();
+    hashType = 0;
     auto pos = seg.rfind(";:H");
-    return pos == std::string::npos ? std::string() : seg.substr(pos + 2);
-}
-
-static bool historySegmentsMatch(const std::string& a, const std::string& b)
-{
-    std::string tagA = historySegmentTag(a);
-    std::string tagB = historySegmentTag(b);
-    if (!tagA.empty() && tagA == tagB) {
-        return true;
+    if (pos == std::string::npos) {
+        return false;
     }
-    std::string hashA = historySegmentHash(a);
-    std::string hashB = historySegmentHash(b);
-    return !hashA.empty() && hashA == hashB;
+    std::string tail = seg.substr(pos + 3);
+    auto comma = tail.find(',');
+    if (comma == std::string::npos || comma + 1 >= tail.size()) {
+        return false;
+    }
+    std::string tagPart = tail.substr(0, comma);
+    auto colon = tagPart.find(':');
+    if (colon != std::string::npos) {
+        tagPart = tagPart.substr(0, colon);
+    }
+    if (tagPart.empty()) {
+        return false;
+    }
+    hashTag = tagPart;
+    hashType = tail[comma + 1];
+    return true;
 }
 
 static std::string mappedNameString(const Data::MappedName& name)
@@ -6168,10 +6197,95 @@ static std::vector<Data::MappedName> historyChain(const TopoShape& shape,
     return chain;
 }
 
-Data::MappedElement TopoShape::findElementByHistory(const Data::MappedName& storedName,
-                                                    TopAbs_ShapeEnum type) const
+// Score one stored chain against one candidate chain, both as strings
+// (index 0 = the element itself, last = the source element).
+// Returns {score, full}: score counts candidate levels matched to a
+// stored level (tag-equal or history-equal); full is false when a
+// non-deepest candidate level cannot be paired with any stored level.
+// Levels are aligned by walking both chains from the top: a candidate
+// level pairs with the next stored level that matches it, skipping
+// stored levels that are finer detail of the last paired level (same
+// history tag -- see (2) above). The candidate's last level (the source
+// element) pairs by tag only, and a mismatch there is tolerated, as
+// before -- the source tag goes stale across migrations.
+static std::pair<int, bool> scoreHistoryChains(const std::vector<std::string>& storedStr,
+                                               const std::vector<std::string>& candStr)
 {
-    Data::MappedElement result;
+    int score = 0;
+    bool full = true;
+    std::string lastPairedHash;
+    size_t si = 0;
+    for (size_t ci = 0; ci < candStr.size(); ++ci) {
+        bool isBottom = (ci + 1 == candStr.size());
+        std::string candTag = historySegmentTag(candStr[ci]);
+        std::string candHash;
+        char candType = 0;
+        bool candHasHist = historyLevelIdentity(candStr[ci], candHash, candType);
+        bool paired = false;
+        while (si < storedStr.size()) {
+            const std::string& s = storedStr[si];
+            std::string sTag = historySegmentTag(s);
+            std::string sHash;
+            char sType = 0;
+            bool sHasHist = historyLevelIdentity(s, sHash, sType);
+            bool tagMatch = !sTag.empty() && sTag == candTag;
+            bool histMatch = candHasHist && sHasHist && sHash == candHash && sType == candType;
+            if (tagMatch || histMatch) {
+                ++score;
+                if (sHasHist) {
+                    lastPairedHash = sHash;
+                }
+                ++si;
+                paired = true;
+                break;
+            }
+            if (isBottom) {
+                // Bottom (source) level: skip finer-detail stored levels,
+                // then pair by position with the next stored level; a tag
+                // mismatch is tolerated (deepest level, as before) and
+                // adds no score.
+                while (si < storedStr.size()) {
+                    std::string skipHash;
+                    char skipType = 0;
+                    if (historyLevelIdentity(storedStr[si], skipHash, skipType)
+                        && skipHash == lastPairedHash) {
+                        ++si;
+                        continue;
+                    }
+                    break;
+                }
+                if (si < storedStr.size()) {
+                    ++si;
+                }
+                paired = true;
+                break;
+            }
+            // Skip this stored level only if it is finer detail of the
+            // last paired level (same history tag).
+            if (sHasHist && sHash == lastPairedHash) {
+                ++si;
+                continue;
+            }
+            break;
+        }
+        if (!paired) {
+            if (isBottom) {
+                // No stored level left to pair the source with: tolerated,
+                // as before (deepest level).
+                continue;
+            }
+            full = false;
+            break;
+        }
+    }
+    return {score, full};
+}
+
+std::vector<Data::MappedElement> TopoShape::findElementsByHistory(
+    const Data::MappedName& storedName,
+    TopAbs_ShapeEnum type) const
+{
+    std::vector<Data::MappedElement> result;
     auto stored = historyChain(*this, storedName);
     if (stored.size() < 2) {
         return result;
@@ -6182,7 +6296,6 @@ Data::MappedElement TopoShape::findElementByHistory(const Data::MappedName& stor
         storedStr.push_back(mappedNameString(s));
     }
     int bestScore = -1;
-    size_t bestCount = 0;
     unsigned long count = countSubShapes(type);
     for (unsigned long i = 1; i <= count; ++i) {
         auto idx = Data::IndexedName::fromConst(shapeName(type).c_str(), (int)i);
@@ -6194,34 +6307,43 @@ Data::MappedElement TopoShape::findElementByHistory(const Data::MappedName& stor
         if (cand.size() < stored.size() - 1) {
             continue;
         }
-        int score = 0;
-        bool full = true;
-        size_t n = std::min(stored.size(), cand.size());
-        for (size_t p = 0; p < n; ++p) {
-            if (historySegmentsMatch(storedStr[p], mappedNameString(cand[p]))) {
-                ++score;
-            }
-            else if (p < stored.size() - 1) {
-                full = false;
-            }
+        std::vector<std::string> candStr;
+        candStr.reserve(cand.size());
+        for (const auto& c : cand) {
+            candStr.push_back(mappedNameString(c));
         }
+        auto [score, full] = scoreHistoryChains(storedStr, candStr);
         if (!full || score < 2) {
             continue;
         }
         if (score > bestScore) {
             bestScore = score;
-            bestCount = 1;
-            result.name = candName;
-            result.index = idx;
+            result.clear();
+            Data::MappedElement found;
+            found.name = candName;
+            found.index = idx;
+            result.push_back(found);
         }
         else if (score == bestScore) {
-            ++bestCount;
+            Data::MappedElement found;
+            found.name = candName;
+            found.index = idx;
+            result.push_back(found);
         }
     }
-    if (bestCount != 1) {
-        return {};
-    }
     return result;
+}
+
+Data::MappedElement TopoShape::findElementByHistory(const Data::MappedName& storedName,
+                                                    TopAbs_ShapeEnum type) const
+{
+    // Unique match or nothing -- callers that cannot disambiguate a tie
+    // must fail loud ('?') instead of guessing a face.
+    auto found = findElementsByHistory(storedName, type);
+    if (found.size() == 1) {
+        return found.front();
+    }
+    return {};
 }
 
 Data::MappedElement TopoShape::chooseMatchingSubShapeByPlaneOrLine(

@@ -954,6 +954,41 @@ QVector<Data::MappedElement> Feature::getRelatedElements(
     return ret;
 }
 
+// TNP-03: return every history-tied candidate for a stored element name
+// instead of requiring a unique match. The caller must disambiguate the
+// candidates geometrically -- see AttachEngine::calculateAttachedPlacement,
+// which accepts a candidate only when the attachment placement is
+// unchanged. Returning the tie set here does not by itself resolve
+// anything, and getRelatedElements (unique or empty) is unchanged, so
+// its other callers are unaffected. Deliberately no source lookup, no
+// partial-match loop and no caching here: this is only a fallback for
+// when getRelatedElements already returned empty, i.e. those already
+// failed.
+QVector<Data::MappedElement> Feature::getRelatedElementsList(App::DocumentObject* obj,
+                                                             const char* name)
+{
+    QVector<Data::MappedElement> ret;
+    App::DocumentObject* owner = obj;
+    auto shape
+        = getTopoShape(obj, ShapeOption::ResolveLink | ShapeOption::Transform, nullptr, nullptr, &owner);
+    Data::MappedElement mapped = shape.getElementName(name);
+    if (!mapped.name) {
+        return ret;
+    }
+    char element_type = shape.elementType(mapped.name);
+    TopAbs_ShapeEnum type = TopoShape::shapeType(element_type, true);
+    if (type == TopAbs_SHAPE) {
+        return ret;
+    }
+    if (!shape.Hasher && owner) {
+        shape.Hasher = owner->getDocument()->getStringHasher();
+    }
+    for (auto& found : shape.findElementsByHistory(mapped.name, type)) {
+        ret.push_back(found);
+    }
+    return ret;
+}
+
 TopoDS_Shape Feature::getShape(
     const App::DocumentObject* obj,
     ShapeOptions options,
