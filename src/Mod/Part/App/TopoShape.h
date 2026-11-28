@@ -399,6 +399,17 @@ public:
     std::vector<Data::MappedElement> findElementsByHistory(const Data::MappedName& storedName,
                                                            TopAbs_ShapeEnum type) const;
 
+    /// As findElementByHistory, but for elements whose mapped names are
+    /// unhashed compounds ("Edge1;WIR;...;XTR;:H,E") that carry no
+    /// history tags at all, so getElementHistory cannot see them
+    /// (TNP-06 item 2: Bend002 Edge41, the successor of stored Edge40).
+    /// Matches the candidate's op-code sequence against the stored
+    /// chain's op sequence (in-order subsequence, all candidate ops
+    /// matched, last production step equal, at least 4 ops, unique max).
+    /// Returns an empty MappedElement when there is no unique match.
+    Data::MappedElement findElementByOpSequence(const Data::MappedName& storedName,
+                                                TopAbs_ShapeEnum type) const;
+
     /// Search to see if a SubShape matches
     static Data::MappedElement chooseMatchingSubShapeByPlaneOrLine(
         const TopoShape& shapeToFind,

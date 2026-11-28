@@ -431,6 +431,15 @@ App::ElementNamePair Feature::getExportElementName(TopoShape shape, const char* 
                         mapped = found;
                     }
                 }
+                // TNP-06 item 2: as above, but for elements whose names
+                // are unhashed compounds with no history tags -- resolve
+                // by op-code sequence instead of by history chain.
+                if (ancestors.empty() && !mapped.index) {
+                    auto found = shape.findElementByOpSequence(mapped.name, occindex.first);
+                    if (found.index) {
+                        mapped = found;
+                    }
+                }
             }
         }
     }
@@ -898,6 +907,19 @@ QVector<Data::MappedElement> Feature::getRelatedElements(
     }
     {
         auto found = shape.findElementByHistory(mapped.name, type);
+        if (found.index) {
+            ret.push_back(found);
+            shape.cacheRelatedElements(mapped.name, sameType, ret);
+            return ret;
+        }
+    }
+
+    // TNP-06 item 2: the element's mapped name can be an unhashed
+    // compound ("Edge1;WIR;...;XTR;:H,E") that carries no history tags,
+    // so the history search above cannot see it at all. Resolve by
+    // op-code sequence instead (same unique-or-empty contract).
+    {
+        auto found = shape.findElementByOpSequence(mapped.name, type);
         if (found.index) {
             ret.push_back(found);
             shape.cacheRelatedElements(mapped.name, sameType, ret);
