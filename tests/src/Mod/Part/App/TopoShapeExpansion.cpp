@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include "src/App/InitApplication.h"
 #include <Mod/Part/App/TopoShape.h>
+#include <App/ElementMap.h>
 #include "Mod/Part/App/TopoShapeMapper.h"
 #include <Mod/Part/App/TopoShapeOpCode.h>
 
@@ -592,17 +593,20 @@ TEST_F(TopoShapeExpansionTest, makeElementWiresCombinesWires)
         {
             "Edge1;WIR;:H1:4,E;WIR;:H1:4,E",
             "Edge1;WIR;:H2:4,E;WIR;:H2:4,E",
-            "Edge1;WIR;:H4:4,E;D1;:H4:3,E;WIR;:H4:4,E",
+            "Edge1;WIR;:H4:4,E;D6906e0a7;:H4:a,E;WIR;:H4:4,E",
             "Edge1;WIR;:H4:4,E;WIR;:H4:4,E",
             "Vertex1;WIR;:H1:4,V;WIR;:H1:4,V",
             "Vertex1;WIR;:H4:4,V;WIR;:H4:4,V",
             "Vertex2;WIR;:H1:4,V;WIR;:H1:4,V",
             "Vertex2;WIR;:H2:4,V;WIR;:H2:4,V",
-            "Vertex2;WIR;:H4:4,V;D1;:H4:3,V;WIR;:H4:4,V",
+            "Vertex2;WIR;:H4:4,V;D56408471;:H4:a,V;WIR;:H4:4,V",
             "Vertex2;WIR;:H4:4,V;WIR;:H4:4,V",
         }
     ));  // Changed with PR#12471. Probably will change again after
          // importing other TopoNaming logics
+         // TNP item 3: ;D1 -> deterministic FNV-1a qualifiers
+         // (Edge ;D6906e0a7, Vertex ;D56408471); the history-tag byte
+         // offset moves :3 -> :a because the qualifier grew 3 -> 10 chars.
 }
 
 TEST_F(TopoShapeExpansionTest, makeElementFaceNull)
@@ -2964,6 +2968,94 @@ TEST_F(TopoShapeExpansionTest, makeElementBSplineFace)
             "Vertex2;D1",
         }
     ));
+}
+
+// TNP item 3: duplicate element qualifiers must be a deterministic function
+// of the colliding element's provenance, not the retry-attempt counter
+// (debug) or a random draw (release). Same build twice -> identical mapped
+// names; distinct colliding elements -> distinct qualifiers; successive
+// retry attempts for one element -> distinct qualifiers.
+// (The BSpline-face map has no duplicates at all - its old "Edge1;D1"
+// expectations only ever matched because elementsMatch strips ;D sections.
+// This probe uses makeElementWires with two edges sharing tag 4, which
+// genuinely collides on the mapped name and goes through
+// renameDuplicateElement.)
+TEST_F(TopoShapeExpansionTest, duplicateElementNamesAreDeterministic)
+{
+    // Build the makeElementWiresCombinesWires shape twice from scratch and
+    // compare the raw mapped names (not elementsMatch: it strips ;D values).
+    auto buildNames = []() {
+        auto edge1 = BRepBuilderAPI_MakeEdge(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(1.0, 0.0, 0.0)).Edge();
+        auto edge2 = BRepBuilderAPI_MakeEdge(gp_Pnt(1.0, 0.0, 0.0), gp_Pnt(2.0, 0.0, 0.0)).Edge();
+        auto edge3 = BRepBuilderAPI_MakeEdge(gp_Pnt(3.0, 0.0, 0.0), gp_Pnt(2.0, 1.0, 0.0)).Edge();
+        auto edge4 = BRepBuilderAPI_MakeEdge(gp_Pnt(2.0, 1.0, 0.0), gp_Pnt(2.0, 2.0, 0.0)).Edge();
+        std::vector<TopoShape> shapes {TopoShape(edge1, 1L), TopoShape(edge2, 2L)};
+        std::vector<TopoShape> shapes2 {TopoShape(edge3, 4L), TopoShape(edge4, 4L)};
+        TopoShape wire1;
+        wire1.makeElementWires(shapes);
+        TopoShape wire2;
+        wire2.makeElementWires(shapes2);
+        TopoShape topoShape;
+        topoShape.makeElementWires({wire1, wire2});
+        std::vector<std::string> names;
+        for (const auto& element : topoShape.getElementMap()) {
+            names.push_back(element.name.toString());
+        }
+        std::sort(names.begin(), names.end());
+        return names;
+    };
+    std::vector<std::string> names1 = buildNames();
+    std::vector<std::string> names2 = buildNames();
+    // Same inputs twice -> identical qualifiers.
+    EXPECT_EQ(names1, names2);
+    // Every duplicate-qualified name carries a distinct qualifier value.
+    std::set<std::string> qualifiers;
+    int duplicateCount = 0;
+    for (const auto& name : names1) {
+        std::size_t pos = name.find(";D");
+        if (pos == std::string::npos) {
+            continue;
+        }
+        ++duplicateCount;
+        std::size_t end = name.find(';', pos + 2);
+        qualifiers.insert(name.substr(pos + 2, end - pos - 2));
+    }
+    EXPECT_GT(duplicateCount, 0);
+    // All duplicate qualifiers in one map are pairwise distinct.
+    EXPECT_EQ(qualifiers.size(), static_cast<std::size_t>(duplicateCount));
+}
+
+// TNP item 3 (direct unit probe): renameDuplicateElement through
+// ElementMap::setElementName. A triple collision forces the same element
+// through retry attempts 1 and 2, so the two qualifiers must differ -
+// which is what keeps the 100-attempt retry loop from spinning on a
+// repeated qualifier.
+TEST_F(TopoShapeExpansionTest, duplicateElementRenameIsDeterministic)
+{
+    auto buildSequence = []() {
+        // Scratch map: learn the qualifier attempt 1 assigns to Edge3.
+        Data::ElementMap scratch;
+        scratch.setElementName(IndexedName("Edge", 1), MappedName("Edge1"), 100L);
+        Data::MappedName firstTry = scratch.setElementName(
+            IndexedName("Edge", 3), MappedName("Edge1"), 100L);
+        EXPECT_NE(firstTry.toString(), std::string("Edge1"));
+        EXPECT_NE(firstTry.toString().find(";D"), std::string::npos);
+        // Real map: Edge1 is taken, and firstTry's qualifier is taken too,
+        // so Edge3 must retry to attempt 2 with a different qualifier.
+        Data::ElementMap map;
+        map.setElementName(IndexedName("Edge", 1), MappedName("Edge1"), 100L);
+        map.setElementName(IndexedName("Edge", 2), firstTry, 100L);
+        Data::MappedName secondTry = map.setElementName(
+            IndexedName("Edge", 3), MappedName("Edge1"), 100L);
+        return std::make_pair(firstTry.toString(), secondTry.toString());
+    };
+    auto names1 = buildSequence();
+    auto names2 = buildSequence();
+    // Same inputs twice -> identical qualifiers.
+    EXPECT_EQ(names1, names2);
+    // Attempt 2 for the same element differs from attempt 1.
+    EXPECT_NE(names1.first, names1.second);
+    EXPECT_NE(names1.second.find(";D"), std::string::npos);
 }
 
 TEST_F(TopoShapeExpansionTest, replaceElementShape)

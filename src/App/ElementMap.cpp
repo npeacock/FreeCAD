@@ -1,7 +1,5 @@
 #include <unordered_map>
-#ifndef FC_DEBUG
-#include <random>
-#endif
+#include <iomanip>
 
 #include "ElementMap.h"
 #include "ElementNamingUtils.h"
@@ -757,18 +755,30 @@ MappedName ElementMap::renameDuplicateElement(int index,
                                               ElementIDRefs& sids,
                                               long masterTag) const
 {
-    int idx {0};
-#ifdef FC_DEBUG
-    idx = index;
-#else
-    static std::random_device _RD;
-    static std::mt19937 _RGEN(_RD());
-    static std::uniform_int_distribution<> _RDIST(1, 10000);
-    (void)index;
-    idx = _RDIST(_RGEN);
-#endif
+    // Deterministic duplicate qualifier (TNP item 3): the old code used the
+    // retry-attempt counter in debug builds and a random draw in release
+    // builds, so the same element got a different mapped name on different
+    // recomputes. Hash stable provenance instead - the owning tag, the
+    // colliding element's type/index, the base mapped name, and the retry
+    // attempt counter, which must stay in the inputs or a retry would
+    // reproduce the same qualifier and loop to the 100-attempt failure.
+    // FNV-1a is used so the qualifier is identical across compilers,
+    // platforms and build types by construction, not by std::hash luck.
+    std::ostringstream key;
+    key << masterTag << '|' << element.getType() << element.getIndex() << '|' << name << '|'
+        << index;
+    const std::string keyStr = key.str();
+    unsigned long long hash = 14695981039346656037ULL;  // FNV-1a 64-bit offset basis
+    for (unsigned char c : keyStr) {
+        hash ^= c;
+        hash *= 1099511628211ULL;  // FNV-1a 64-bit prime
+    }
+    // Fold to 32 bits so the qualifier stays a short fixed-width hex token.
+    const auto qualifier =
+        static_cast<unsigned int>((hash >> 32U) ^ (hash & 0xffffffffULL));
     std::ostringstream ss;
-    ss << ELEMENT_MAP_PREFIX << 'D' << std::hex << idx;
+    ss << ELEMENT_MAP_PREFIX << 'D' << std::hex << std::setw(8) << std::setfill('0')
+       << qualifier;
     MappedName renamed(name);
     encodeElementName(element.getType()[0], renamed, ss, &sids, masterTag);
     if (FC_LOG_INSTANCE.isEnabled(FC_LOGLEVEL_LOG)) {
