@@ -6100,12 +6100,138 @@ bool TopoShape::getRelatedElementsCached(
     return true;
 }
 
+// TNP-02 (TNP-03/TNP-04): history-chain matching for a stored mapped
+// name whose element is no longer in the shape.
+//
+// A stored mapped name carries its full history (de-hashable from the
+// document hasher even when the element itself is gone): the element's
+// own op+hash, then one segment per modelling step back to the source
+// sketch element. A candidate element in the new shape is the same
+// element iff its chain matches the stored chain segment by segment
+// from the top (the element itself) down: a segment matches when its
+// element tag (before the first ';') is equal, or its history hash
+// (from the last ";:H") is equal. Tags go stale across migrations
+// (TNP-04: sketch tag g229 -> g5/g6) and op codes change when the
+// feature type changes (TNP-03: PSM -> XTR), so neither alone
+// identifies the element -- but the two together do: the correct face
+// is the unique candidate matching every segment except possibly the
+// deepest (source) one. Anything less is a guess: fail loud ('?')
+// instead of re-attaching to the wrong face.
+static std::string historySegmentTag(const std::string& seg)
+{
+    auto pos = seg.find(';');
+    return pos == std::string::npos ? seg : seg.substr(0, pos);
+}
+
+static std::string historySegmentHash(const std::string& seg)
+{
+    auto pos = seg.rfind(";:H");
+    return pos == std::string::npos ? std::string() : seg.substr(pos + 2);
+}
+
+static bool historySegmentsMatch(const std::string& a, const std::string& b)
+{
+    std::string tagA = historySegmentTag(a);
+    std::string tagB = historySegmentTag(b);
+    if (!tagA.empty() && tagA == tagB) {
+        return true;
+    }
+    std::string hashA = historySegmentHash(a);
+    std::string hashB = historySegmentHash(b);
+    return !hashA.empty() && hashA == hashB;
+}
+
+static std::string mappedNameString(const Data::MappedName& name)
+{
+    std::string res;
+    name.appendToBuffer(res);
+    return res;
+}
+
+static std::vector<Data::MappedName> historyChain(const TopoShape& shape,
+                                                  const Data::MappedName& name)
+{
+    std::vector<Data::MappedName> chain;
+    if (!name) {
+        return chain;
+    }
+    Data::MappedName original;
+    std::vector<Data::MappedName> intermediates;
+    shape.getElementHistory(name, &original, &intermediates);
+    chain.push_back(name);
+    for (const auto& h : intermediates) {
+        chain.push_back(h);
+    }
+    if (original && original != name) {
+        chain.push_back(original);
+    }
+    return chain;
+}
+
+Data::MappedElement TopoShape::findElementByHistory(const Data::MappedName& storedName,
+                                                    TopAbs_ShapeEnum type) const
+{
+    Data::MappedElement result;
+    auto stored = historyChain(*this, storedName);
+    if (stored.size() < 2) {
+        return result;
+    }
+    std::vector<std::string> storedStr;
+    storedStr.reserve(stored.size());
+    for (const auto& s : stored) {
+        storedStr.push_back(mappedNameString(s));
+    }
+    int bestScore = -1;
+    size_t bestCount = 0;
+    unsigned long count = countSubShapes(type);
+    for (unsigned long i = 1; i <= count; ++i) {
+        auto idx = Data::IndexedName::fromConst(shapeName(type).c_str(), (int)i);
+        auto candName = getMappedName(idx);
+        if (!candName) {
+            continue;
+        }
+        auto cand = historyChain(*this, candName);
+        if (cand.size() < stored.size() - 1) {
+            continue;
+        }
+        int score = 0;
+        bool full = true;
+        size_t n = std::min(stored.size(), cand.size());
+        for (size_t p = 0; p < n; ++p) {
+            if (historySegmentsMatch(storedStr[p], mappedNameString(cand[p]))) {
+                ++score;
+            }
+            else if (p < stored.size() - 1) {
+                full = false;
+            }
+        }
+        if (!full || score < 2) {
+            continue;
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            bestCount = 1;
+            result.name = candName;
+            result.index = idx;
+        }
+        else if (score == bestScore) {
+            ++bestCount;
+        }
+    }
+    if (bestCount != 1) {
+        return {};
+    }
+    return result;
+}
+
 Data::MappedElement TopoShape::chooseMatchingSubShapeByPlaneOrLine(
     const TopoShape& shapeToFind,
-    const TopoShape& shapeToLookIn
+    const TopoShape& shapeToLookIn,
+    const Data::MappedName& soughtName
 )
 {
     Data::MappedElement result;
+    TopAbs_ShapeEnum matchedType = TopAbs_SHAPE;
     // See if we have a Face.  If so, try to match using a plane.
     auto targetShape = shapeToFind.getSubTopoShape("Face", true);
     if (!targetShape.isNull()) {
@@ -6118,6 +6244,7 @@ Data::MappedElement TopoShape::chooseMatchingSubShapeByPlaneOrLine(
                                 // matches to the UI?
                 }
                 result = shapeToLookIn.getElementName(("Face" + std::to_string(index)).c_str());
+                matchedType = TopAbs_FACE;
             }
         }
     }
@@ -6134,7 +6261,18 @@ Data::MappedElement TopoShape::chooseMatchingSubShapeByPlaneOrLine(
                     return {};  // Found more than one
                 }
                 result = shapeToLookIn.getElementName(("Edge" + std::to_string(index)).c_str());
+                matchedType = TopAbs_EDGE;
             }
+        }
+    }
+    if (!result.name.empty() && soughtName && matchedType != TopAbs_SHAPE) {
+        // TNP-02(b): a plane/line match is only a geometric coincidence
+        // (coplanar faces are common -- a pad top and a pocket top share
+        // a plane). Accept it only when the stored element's history
+        // identifies the same element; otherwise fail loud.
+        auto hist = shapeToLookIn.findElementByHistory(soughtName, matchedType);
+        if (!hist.index || hist.name != result.name) {
+            return {};
         }
     }
     return result;

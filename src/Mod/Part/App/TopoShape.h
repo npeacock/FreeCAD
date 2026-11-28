@@ -381,10 +381,20 @@ public:
 
     /** @name Subelement management */
     //@{
+    /// Find the element in this shape whose stored history chain matches
+    /// the given stored mapped name (TNP-02: TNP-03/TNP-04). The stored
+    /// name's full history is de-hashable from the document hasher even
+    /// when the element itself is gone from the shape. Returns an empty
+    /// MappedElement when there is no unique match -- callers must fail
+    /// loud ('?') in that case, never guess a face.
+    Data::MappedElement findElementByHistory(const Data::MappedName& storedName,
+                                              TopAbs_ShapeEnum type) const;
+
     /// Search to see if a SubShape matches
     static Data::MappedElement chooseMatchingSubShapeByPlaneOrLine(
         const TopoShape& shapeToFind,
-        const TopoShape& shapeToLookIn
+        const TopoShape& shapeToLookIn,
+        const Data::MappedName& soughtName = Data::MappedName()
     );
     /// Unlike \ref getTypeAndIndex() this function only handles the supported
     /// element types. It works only if Name is just an element name (with or without TNP hash).

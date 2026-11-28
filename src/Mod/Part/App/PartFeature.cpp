@@ -351,7 +351,22 @@ App::ElementNamePair Feature::getExportElementName(TopoShape shape, const char* 
                         searchShape = shapes.front();  // After the break, so we stopped at
                                                        // innermost container
                     }
-                    auto newMapped = TopoShape::chooseMatchingSubShapeByPlaneOrLine(shape, searchShape);
+                    // TNP-02(b): the element itself is gone, so the only
+                    // available stand-in for "the shape to find" is the
+                    // element that now occupies the stored indexed slot.
+                    // That is the wrong face whenever the model was
+                    // renumbered -- the plane/line match it finds is
+                    // accepted only if the history gate inside
+                    // chooseMatchingSubShapeByPlaneOrLine confirms it is
+                    // the stored element (see there). Without the gate
+                    // this fallback would silently re-attach to a
+                    // coplanar but unrelated face.
+                    auto targetShape = shape.getSubTopoShape(occindex.first, occindex.second, true);
+                    auto newMapped = TopoShape::chooseMatchingSubShapeByPlaneOrLine(
+                        targetShape,
+                        searchShape,
+                        mapped.name
+                    );
                     if (!newMapped.name.empty()) {
                         mapped = newMapped;
                     }
@@ -396,6 +411,25 @@ App::ElementNamePair Feature::getExportElementName(TopoShape shape, const char* 
                 if (ancestors.size() == 1) {
                     idxName.setIndex(ancestors.front());
                     mapped.index = idxName;
+                }
+                // TNP-02 (TNP-03/TNP-04): no ancestor resolved the stored
+                // name. Reconstruct the stored element's history chain
+                // (de-hashable from the document hasher even though the
+                // element itself is gone) and find the unique element in
+                // this shape whose chain matches it segment by segment
+                // from the top. If there is no unique match, leave the
+                // reference unresolved ('?') instead of guessing a face.
+                if (ancestors.empty() && !mapped.index) {
+                    if (!shape.Hasher) {
+                        auto doc = getDocument();
+                        if (doc) {
+                            shape.Hasher = doc->getStringHasher();
+                        }
+                    }
+                    auto found = shape.findElementByHistory(mapped.name, occindex.first);
+                    if (found.index) {
+                        mapped = found;
+                    }
                 }
             }
         }
@@ -851,6 +885,26 @@ QVector<Data::MappedElement> Feature::getRelatedElements(
         }
     }
 
+    // TNP-02 (TNP-03/TNP-04): the stored name is not in the shape, so the
+    // source lookup above could not work -- and the partial-match loop
+    // below cannot work either, because getElementSource truncates the
+    // chain at the first non-face intermediate (the sketch edge), so it
+    // never sees the shared source sketch. Resolve by history instead:
+    // the stored name's full history chain is de-hashable even when the
+    // element itself is gone, and the correct element is the unique
+    // candidate whose chain matches it segment by segment from the top.
+    if (!shape.Hasher && owner) {
+        shape.Hasher = owner->getDocument()->getStringHasher();
+    }
+    {
+        auto found = shape.findElementByHistory(mapped.name, type);
+        if (found.index) {
+            ret.push_back(found);
+            shape.cacheRelatedElements(mapped.name, sameType, ret);
+            return ret;
+        }
+    }
+
     std::map<int, QVector<Data::MappedElement>> retMap;
 
     const char* shapetype = TopoShape::shapeName(type).c_str();
@@ -883,7 +937,18 @@ QVector<Data::MappedElement> Feature::getRelatedElements(
         }
     }
     if (retMap.size()) {
-        ret = retMap.begin()->second;
+        // TNP-02(a): only a COMPLETE history-chain match identifies the
+        // element. A partial trailing match (only the source sketch
+        // agrees) is a guess: the element itself was renamed, and the
+        // related element it points at may be a different face from the
+        // same sketch. Return empty and fail loud instead. (The
+        // history-scoring search above is the explicit route for
+        // renamed elements; this loop must not silently re-introduce
+        // the guess it replaces.)
+        auto it = retMap.find(-1);
+        if (it != retMap.end()) {
+            ret = it->second;
+        }
     }
     shape.cacheRelatedElements(mapped.name, sameType, ret);
     return ret;
