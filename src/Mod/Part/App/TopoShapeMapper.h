@@ -186,6 +186,14 @@ struct PartExport ShapeMapper: TopoShape::Mapper
             expand(d.getShape(), dstShapes);
         }
         insert(status, src.getShape(), dstShapes);
+        // Mirror the TopTools_ListOfShape overload below: register the
+        // source shape so makeShapeWithElementMap() sees it. Without this
+        // the Python mapShapes() path silently builds an empty map: the
+        // mapper holds the generated/modified entries, but shapes is empty
+        // and makeShapeWithElementMap() early-returns (TNP item 4).
+        if (shapeSet.insert(src.getShape()).second) {
+            shapes.push_back(src);
+        }
     }
 
     /** Expand a shape into faces, edges and vertices
