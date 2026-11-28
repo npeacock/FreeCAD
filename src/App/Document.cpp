@@ -70,6 +70,7 @@
 #include "BackupPolicy.h"
 #include "ExpressionParser.h"
 #include "GeoFeature.h"
+#include "GroupExtension.h"
 #include "License.h"
 #include "Link.h"
 #include "MergeDocuments.h"
@@ -3314,6 +3315,45 @@ void Document::_removeObject(DocumentObject* pcObject, RemoveObjectOptions optio
     }
     signalDeletedObject(*pcObject);
     signalTransactionRemove(*pcObject, d->rollback ? nullptr : d->activeUndoTransaction);
+    // Let the containing group re-route references to the object being
+    // deleted before the links are broken (TNP-01, #14643): e.g.
+    // PartDesign::Body re-points the next solid feature's BaseFeature when a
+    // mid-chain feature is deleted. Document::removeObject() on its own
+    // never notifies the group, so without this the re-routing in
+    // Body::removeObject() only runs from the GUI delete path, and a
+    // scripted/headless delete nulls the next feature's links outright.
+    // Skipped during rollback/undo: there the transaction owns membership.
+    // A failure here must not fail the deletion itself, so it is logged and
+    // breakDependency below still runs (previous behaviour).
+    if (!d->rollback && !d->undoing) {
+        try {
+            // NB: GroupExtension::getGroupOfObject() cannot be used here: it
+            // looks the extension up by exact type, and a PartDesign Body
+            // registers OriginGroupExtension (a GroupExtension subclass), so
+            // the lookup misses the Body. Scan the in-list with a derived
+            // match instead (as DocumentObject::getFirstParent does).
+            for (auto* candidate : pcObject->getInList()) {
+                auto* ext = candidate->getExtension(
+                    App::GroupExtension::getExtensionClassTypeId(), true, true);
+                if (!ext) {
+                    continue;
+                }
+                auto* group = static_cast<App::GroupExtension*>(ext);
+                const auto& members = group->Group.getValues();
+                if (std::find(members.begin(), members.end(), pcObject) == members.end()) {
+                    continue;
+                }
+                candidate->getExtensionByType<App::GroupExtension>()->removeObject(pcObject);
+            }
+        }
+        catch (const Base::Exception& e) {
+            e.reportException();
+            FC_ERR("Failed to remove " << pcObject->getFullName() << " from its group");
+        }
+        catch (const std::exception& e) {
+            FC_ERR("Failed to remove " << pcObject->getFullName() << " from its group: " << e.what());
+        }
+    }
     breakDependency(pcObject, true);
 
     // TODO Check me if it's needed (2015-09-01, Fat-Zer)

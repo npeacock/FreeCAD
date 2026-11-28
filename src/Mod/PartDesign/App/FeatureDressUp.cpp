@@ -22,12 +22,20 @@
 
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepTools.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <GeomAdaptor_Surface.hxx>
+#include <Precision.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopExp_Explorer.hxx>
+
+#include <Mod/Part/App/PartFeature.h>
 
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -271,16 +279,325 @@ std::vector<TopoShape> DressUp::getFaces(const TopoShape& shape)
     return ret;
 }
 
+namespace
+{
+
+// Tolerance for the geometric fallback: restored shapes carry the exact
+// saved coordinates, so 1e-6 mm is far above float noise and far below any
+// real feature size.
+constexpr double TNP_GEOM_TOL = 1e-6;
+
+// Re-resolve one stored DressUp subname from the old base feature's shape
+// to the new base feature's shape through the mapped-name history
+// (TNP-01, #14643). Returns the new indexed subname (e.g. "Edge10"), or an
+// empty string when the history yields no element of the same type in the
+// new base shape.
+std::string translateSubByHistory(App::DocumentObject* oldBase,
+                                  const std::string& sub,
+                                  App::DocumentObject* newBase)
+{
+    try {
+        auto [oldType, oldIdx] = Part::TopoShape::shapeTypeAndIndex(sub.c_str());
+        if (oldIdx <= 0) {
+            return {};
+        }
+        auto history = Part::Feature::getElementHistory(oldBase, sub.c_str(), true, false);
+        for (const auto& item : history) {
+            if (item.obj != newBase || !item.index) {
+                continue;
+            }
+            // Same element type only: an edge must stay an edge, never
+            // silently become a face/vertex through a type-changing step.
+            auto [newType, newIdx] = Part::TopoShape::shapeTypeAndIndex(item.index.toString().c_str());
+            if (newType != oldType || newIdx <= 0) {
+                continue;
+            }
+            FC_LOG("TNP-01: history re-route " << sub << " -> " << item.index.toString());
+            return item.index.toString();
+        }
+    }
+    catch (...) {
+    }
+    return {};
+}
+
+bool pointsOnShape(const std::vector<gp_Pnt>& points, const TopoDS_Shape& shape)
+{
+    for (const auto& p : points) {
+        BRepExtrema_DistShapeShape dist(BRepBuilderAPI_MakeVertex(p).Vertex(), shape);
+        if (!dist.IsDone() || dist.Value() > TNP_GEOM_TOL) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Same underlying curve (line: parallel + collinear; circle: same centre,
+// radius and axis). Any other curve type: no match, fail loud.
+bool sameCurve(const TopoDS_Edge& e1, const TopoDS_Edge& e2)
+{
+    double f1, l1, f2, l2;
+    Handle(Geom_Curve) c1 = BRep_Tool::Curve(e1, f1, l1);
+    Handle(Geom_Curve) c2 = BRep_Tool::Curve(e2, f2, l2);
+    if (c1.IsNull() || c2.IsNull()) {
+        return false;
+    }
+    GeomAdaptor_Curve a1(c1);
+    GeomAdaptor_Curve a2(c2);
+    if (a1.GetType() != a2.GetType()) {
+        return false;
+    }
+    if (a1.GetType() == GeomAbs_Line) {
+        gp_Dir d1 = a1.Line().Direction();
+        gp_Dir d2 = a2.Line().Direction();
+        if (std::abs(d1.Dot(d2)) < 1.0 - 1e-9) {
+            return false;
+        }
+        return a2.Line().Distance(a1.Line().Location()) <= TNP_GEOM_TOL;
+    }
+    if (a1.GetType() == GeomAbs_Circle) {
+        gp_Circ circ1 = a1.Circle();
+        gp_Circ circ2 = a2.Circle();
+        if (std::abs(circ1.Radius() - circ2.Radius()) > TNP_GEOM_TOL) {
+            return false;
+        }
+        if (circ1.Location().Distance(circ2.Location()) > TNP_GEOM_TOL) {
+            return false;
+        }
+        gp_Dir ax1 = circ1.Axis().Direction();
+        gp_Dir ax2 = circ2.Axis().Direction();
+        return std::abs(ax1.Dot(ax2)) >= 1.0 - 1e-9;
+    }
+    return false;
+}
+
+// Same underlying surface (plane: parallel + coplanar; cylinder: same
+// radius, collinear axes). Any other surface type: no match, fail loud.
+bool sameSurface(const TopoDS_Face& f1, const TopoDS_Face& f2)
+{
+    Handle(Geom_Surface) s1 = BRep_Tool::Surface(f1);
+    Handle(Geom_Surface) s2 = BRep_Tool::Surface(f2);
+    if (s1.IsNull() || s2.IsNull()) {
+        return false;
+    }
+    GeomAdaptor_Surface a1(s1);
+    GeomAdaptor_Surface a2(s2);
+    if (a1.GetType() != a2.GetType()) {
+        return false;
+    }
+    if (a1.GetType() == GeomAbs_Plane) {
+        gp_Dir n1 = a1.Plane().Axis().Direction();
+        gp_Dir n2 = a2.Plane().Axis().Direction();
+        if (std::abs(n1.Dot(n2)) < 1.0 - 1e-9) {
+            return false;
+        }
+        return std::abs(a1.Plane().Distance(a2.Plane().Location())) <= TNP_GEOM_TOL;
+    }
+    if (a1.GetType() == GeomAbs_Cylinder) {
+        gp_Cylinder c1 = a1.Cylinder();
+        gp_Cylinder c2 = a2.Cylinder();
+        if (std::abs(c1.Radius() - c2.Radius()) > TNP_GEOM_TOL) {
+            return false;
+        }
+        gp_Dir ax1 = c1.Axis().Direction();
+        gp_Dir ax2 = c2.Axis().Direction();
+        if (std::abs(ax1.Dot(ax2)) < 1.0 - 1e-9) {
+            return false;
+        }
+        gp_Lin axis2(c2.Axis());
+        return axis2.Distance(c1.Location()) <= TNP_GEOM_TOL;
+    }
+    return false;
+}
+
+std::vector<gp_Pnt> samplePoints(const Part::TopoShape& sub, TopAbs_ShapeEnum type)
+{
+    std::vector<gp_Pnt> points;
+    TopoDS_Shape shape = sub.getShape();
+    if (type == TopAbs_EDGE) {
+        TopoDS_Edge edge = TopoDS::Edge(shape);
+        double first, last;
+        Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+        // Edge vertices (explorer order is irrelevant here: they are only
+        // sample points that must lie on the candidate edge).
+        TopExp_Explorer xp(edge, TopAbs_VERTEX);
+        for (; xp.More(); xp.Next()) {
+            gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(xp.Current()));
+            bool dup = false;
+            for (const auto& q : points) {
+                if (p.Distance(q) <= TNP_GEOM_TOL) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                points.push_back(p);
+            }
+        }
+        if (!curve.IsNull()) {
+            // Parameter samples always lie on the edge, unlike a centre of
+            // mass (which leaves the curve for circular edges).
+            points.push_back(curve->Value((first + last) * 0.5));
+            points.push_back(curve->Value(first + (last - first) * 0.25));
+            points.push_back(curve->Value(first + (last - first) * 0.75));
+        }
+    }
+    else if (type == TopAbs_FACE) {
+        TopExp_Explorer xp(shape, TopAbs_VERTEX);
+        for (; xp.More(); xp.Next()) {
+            points.push_back(BRep_Tool::Pnt(TopoDS::Vertex(xp.Current())));
+        }
+        TopoDS_Face face = TopoDS::Face(shape);
+        double umin, umax, vmin, vmax;
+        BRepTools::UVBounds(face, umin, umax, vmin, vmax);
+        Handle(Geom_Surface) surf = BRep_Tool::Surface(face);
+        if (!surf.IsNull()) {
+            points.push_back(surf->Value((umin + umax) * 0.5, (vmin + vmax) * 0.5));
+        }
+    }
+    else if (type == TopAbs_VERTEX) {
+        points.push_back(BRep_Tool::Pnt(TopoDS::Vertex(shape)));
+    }
+    return points;
+}
+
+bool matchesGeometrically(const Part::TopoShape& oldSub, const Part::TopoShape& cand,
+                          TopAbs_ShapeEnum type)
+{
+    TopoDS_Shape oldShape = oldSub.getShape();
+    TopoDS_Shape candShape = cand.getShape();
+    if (type == TopAbs_EDGE) {
+        if (!sameCurve(TopoDS::Edge(oldShape), TopoDS::Edge(candShape))) {
+            return false;
+        }
+    }
+    else if (type == TopAbs_FACE) {
+        if (!sameSurface(TopoDS::Face(oldShape), TopoDS::Face(candShape))) {
+            return false;
+        }
+    }
+    else if (type == TopAbs_VERTEX) {
+        gp_Pnt p1 = BRep_Tool::Pnt(TopoDS::Vertex(oldShape));
+        gp_Pnt p2 = BRep_Tool::Pnt(TopoDS::Vertex(candShape));
+        return p1.Distance(p2) <= TNP_GEOM_TOL;
+    }
+    else {
+        return false;
+    }
+    // The old element's sample points must all lie on the candidate: for
+    // the TNP-01 case the old edge is a sub-segment of the new edge (the
+    // first chamfer shortened it), so containment in either direction is
+    // not required -- only that the old element is covered by the candidate.
+    return pointsOnShape(samplePoints(oldSub, type), candShape);
+}
+
+// Geometric fallback for translateSubByHistory: when the old base shape has
+// no decodable element map (e.g. a file saved under a pre-1.0 naming scheme,
+// as in TNP-01), history tracing yields nothing. Match by geometry instead:
+// the old element must be covered by exactly one candidate element of the
+// same type in the new base shape. Unique match or nothing -- never guess.
+std::string translateSubByGeometry(App::DocumentObject* oldBase,
+                                   const std::string& sub,
+                                   App::DocumentObject* newBase)
+{
+    try {
+        auto [type, idx] = Part::TopoShape::shapeTypeAndIndex(sub.c_str());
+        if (idx <= 0) {
+            return {};
+        }
+        Part::TopoShape oldShape = Part::Feature::getTopoShape(
+            oldBase, Part::ShapeOption::ResolveLink | Part::ShapeOption::Transform);
+        Part::TopoShape newShape = Part::Feature::getTopoShape(
+            newBase, Part::ShapeOption::ResolveLink | Part::ShapeOption::Transform);
+        if (oldShape.isNull() || newShape.isNull()) {
+            return {};
+        }
+        Part::TopoShape oldSub = oldShape.getSubTopoShape(type, idx, true);
+        if (oldSub.isNull()) {
+            return {};
+        }
+        std::string found;
+        auto count = newShape.countSubShapes(type);
+        for (unsigned long i = 1; i <= count; ++i) {
+            Part::TopoShape cand = newShape.getSubTopoShape(type, static_cast<int>(i), true);
+            if (cand.isNull() || !matchesGeometrically(oldSub, cand, type)) {
+                continue;
+            }
+            if (!found.empty()) {
+                return {};  // ambiguous: fail loud, never guess
+            }
+            found = Part::TopoShape::shapeName(type) + std::to_string(i);
+        }
+        if (!found.empty()) {
+            FC_LOG("TNP-01: geometric re-route " << sub << " -> " << found);
+        }
+        return found;
+    }
+    catch (...) {
+        return {};
+    }
+}
+
+// Resolve one stored DressUp Base subname from oldBase to newBase (TNP-01).
+// History first; if the old base shape has no decodable element map, fall
+// back to a strict unique geometric match. Returns the new indexed subname,
+// or "?<old>" (explicit failure) when neither route finds exactly one
+// element -- a loud failure beats a silently wrong face/edge.
+std::string resolveBaseSub(App::DocumentObject* oldBase, const std::string& sub,
+                           App::DocumentObject* newBase)
+{
+    std::string plain = sub;
+    if (!plain.empty() && plain[0] == '?') {
+        plain.erase(0, 1);  // already marked missing: retry from the bare name
+    }
+    if (!oldBase || !newBase || plain.empty()) {
+        return "?" + plain;
+    }
+    std::string translated = translateSubByHistory(oldBase, plain, newBase);
+    if (translated.empty()) {
+        translated = translateSubByGeometry(oldBase, plain, newBase);
+    }
+    if (translated.empty()) {
+        FC_WARN("TNP-01: cannot re-route Base subname '" << plain << "' from "
+                                                          << oldBase->getFullName() << " to "
+                                                          << newBase->getFullName());
+        return "?" + plain;
+    }
+    return translated;
+}
+
+}  // namespace
+
 void DressUp::onChanged(const App::Property* prop)
 {
     // the BaseFeature property should track the Base and vice-versa as long as
     // the feature is inside a body (aka BaseFeature is nonzero)
     if (prop == &BaseFeature) {
         if (BaseFeature.getValue() && Base.getValue() && Base.getValue() != BaseFeature.getValue()) {
-
+            // TNP-01 (#14643): the stored Base subnames name elements of the
+            // OLD base feature. Copying them verbatim onto the new base
+            // leaves dangling '?Edge' links, so re-resolve each subname
+            // against the new base shape (history first, strict unique
+            // geometric fallback). Unresolvable subnames keep an explicit
+            // '?' marker: fail loud, never guess.
+            auto oldBase = Base.getValue();
+            auto newBase = BaseFeature.getValue();
             auto subs = Base.getSubValues(false);
-            auto shadows = Base.getShadowSubs();
-            Base.setValue(BaseFeature.getValue(), std::move(subs), std::move(shadows));
+            if (!getDocument()->testStatus(App::Document::Restoring)) {
+                std::vector<std::string> newSubs;
+                newSubs.reserve(subs.size());
+                for (const auto& sub : subs) {
+                    newSubs.push_back(resolveBaseSub(oldBase, sub, newBase));
+                }
+                // No shadows: PropertyLinkSub regenerates them from the new
+                // base's live element map. Passing the old shadows would
+                // re-poison the link with history the new base never had.
+                Base.setValue(newBase, std::move(newSubs));
+            }
+            else {
+                auto shadows = Base.getShadowSubs();
+                Base.setValue(newBase, std::move(subs), std::move(shadows));
+            }
         }
     }
     else if (prop == &Base) {
