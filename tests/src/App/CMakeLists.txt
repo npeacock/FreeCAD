@@ -10,6 +10,7 @@ add_executable(App_tests_run
         DocumentObject.cpp
         DocumentObserver.cpp
         Expression.cpp
+        GeometryCache.cpp
         ExpressionParser.cpp
         ElementMap.cpp
         ElementNamingUtils.cpp

@@ -157,6 +157,8 @@ public:
     PropertyBool ShowHidden;
     /// Whether to use hasher on topological naming
     PropertyBool UseHasher;
+    PropertyBool CacheOutShapes;
+    PropertyString CacheDir;
     //@}
 
     /** @name Signals of the document */

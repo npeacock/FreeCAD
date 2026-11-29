@@ -912,6 +912,16 @@ Document::Document(const char* documentName)
                       0,
                       PropertyType(Prop_Hidden),
                       "Whether to use hasher on topological naming");
+    ADD_PROPERTY_TYPE(CacheOutShapes,
+                      (false),
+                      0,
+                      PropertyType(Prop_Hidden),
+                      "Whether to cache shape BReps outside the file (git-friendly format)");
+    ADD_PROPERTY_TYPE(CacheDir,
+                      (""),
+                      0,
+                      PropertyType(Prop_Hidden),
+                      "Override for the geometry cache directory (empty = per-user cache)");
 
     // this creates and sets 'TransientDir' in onChanged()
     ADD_PROPERTY_TYPE(TransientDir,
