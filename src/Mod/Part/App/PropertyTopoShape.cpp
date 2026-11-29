@@ -24,6 +24,7 @@
 
 
 #include <sstream>
+#include <cstring>
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -37,6 +38,7 @@
 #include <App/Application.h>
 #include <App/Document.h>
 #include <App/DocumentObject.h>
+#include <App/GeometryCache.h>
 #include <App/ObjectIdentifier.h>
 #include <Base/Console.h>
 #include <Base/Exception.h>
@@ -387,7 +389,17 @@ void PropertyPartShape::Save(Base::Writer& writer) const
 
     bool binary = writer.getMode("BinaryBrep");
     bool toXML = writer.isForceXML();
-    if (!toXML) {
+    // Phase 4 cache-out (git-friendly format): when the document opts in
+    // and this shape is eligible, store the BRep + element map in the
+    // content-addressed cache and reference it by fingerprint instead
+    // of embedding the sidecar in the file. Any failure falls back to
+    // the in-file save below; a cache failure must never fail a save.
+    std::string cacheFP;
+    bool cacheOut = !toXML && tryCacheOut(owner, version, binary, cacheFP);
+    if (cacheOut) {
+        writer.Stream() << " cache=\"" << cacheFP << "\"/>\n";
+    }
+    else if (!toXML) {
         writer.Stream() << " file=\""
                         << writer.addFile(getFileName(binary ? ".bin" : ".brp").c_str(), this)
                         << "\"/>\n";
@@ -413,14 +425,98 @@ void PropertyPartShape::Save(Base::Writer& writer) const
         _Shape.Hasher->Save(writer);
     }
     if (version.size()) {
-        if (!toXML) {
-            _Shape.setPersistenceFileName(getFileName(".Map").c_str());
+        if (cacheOut) {
+            // The element map lives in the cache entry; write an empty
+            // marker so Restore can consume the <ElementMap> element.
+            writer.Stream() << writer.ind() << "<ElementMap/>\n";
         }
         else {
-            _Shape.setPersistenceFileName(0);
+            if (!toXML) {
+                _Shape.setPersistenceFileName(getFileName(".Map").c_str());
+            }
+            else {
+                _Shape.setPersistenceFileName(0);
+            }
+            _Shape.Save(writer);
         }
-        _Shape.Save(writer);
     }
+}
+
+// Phase 4 cache-out: decide whether this shape may leave the file, and
+// if so write its (.brp/.bin + .Map.txt) pair into the content-addressed
+// cache under its fingerprint. Returns false for every no/failure, in
+// which case the caller saves the BRep in-file exactly as before.
+bool PropertyPartShape::tryCacheOut(
+    App::DocumentObject* owner,
+    const std::string& version,
+    bool binary,
+    std::string& fingerprintOut) const
+{
+    fingerprintOut.clear();
+    if (!owner) {
+        return false;
+    }
+    App::Document* doc = owner->getDocument();
+    if (!doc || !doc->CacheOutShapes.getValue()) {
+        return false;  // per-document opt-in, default off
+    }
+    if (_Shape.getShape().IsNull()) {
+        return false;  // empty shapes already store 0 bytes
+    }
+    if (version.empty() || version == "?") {
+        // Legacy/stale shape: the "?" version is the recompute-on-load
+        // signal. Caching the stale shape under the inputs' fingerprint
+        // would be a false hit, so keep the in-file save.
+        return false;
+    }
+    if (!App::GeometryCache::isEligible(owner)) {
+        return false;
+    }
+    // PartDesign features carry two shape properties; the tag keeps
+    // their entries from ever being confusable.
+    const char* tag = (std::strcmp(getName(), "AddSubShape") == 0) ? "AddSubShape" : "Shape";
+    std::string fp = App::GeometryCache::computeFingerprint(owner, tag);
+    if (fp.empty()) {
+        return false;
+    }
+    // The byte capture below matches SaveDocFile's direct path only;
+    // with DirectAccess off, SaveDocFile writes via a temp file.
+    bool direct = App::GetApplication()
+                      .GetParameterGroupByPath("User parameter:BaseApp/Preferences/Mod/Part/General")
+                      ->GetBool("DirectAccess", true);
+    if (!direct) {
+        return false;
+    }
+    TopoShape shape;
+    shape.setShape(_Shape.getShape());
+    std::ostringstream brpStream;
+    if (binary) {
+        shape.exportBinary(brpStream);
+    }
+    else {
+        shape.exportBrep(brpStream);
+    }
+    std::string brpBytes = brpStream.str();
+    if (brpBytes.empty()) {
+        return false;
+    }
+    Base::StringWriter mapWriter;
+    _Shape.SaveDocFile(mapWriter);
+    std::string mapBytes = mapWriter.getString();
+    std::string root = App::GeometryCache::cacheRoot(doc);
+    if (root.empty()) {
+        return false;
+    }
+    if (!App::GeometryCache::storeEntry(root, fp, binary, brpBytes, mapBytes)) {
+        Base::Console().warning("Geometry cache store failed for %s, saving BRep in-file\n",
+                                getFullName());
+        return false;
+    }
+    // The fingerprint is the cache key; log it so the §7 fuzz gate can
+    // observe fingerprint changes without a new API.
+    Base::Console().log("GeometryCache: %s fingerprint %s\n", getFullName(), fp.c_str());
+    fingerprintOut = fp;
+    return true;
 }
 
 std::string PropertyPartShape::getElementMapVersion(bool restored) const

@@ -114,6 +114,8 @@ public:
     friend class Feature;
 
 private:
+    bool tryCacheOut(App::DocumentObject* owner, const std::string& version, bool binary,
+                     std::string& fingerprintOut) const;
     void saveToFile(Base::Writer& writer) const;
     void loadFromFile(Base::Reader& reader);
     void loadFromStream(Base::Reader& reader);
@@ -123,6 +125,12 @@ private:
     std::string _Ver;
     mutable int _HasherIndex = 0;
     mutable bool _SaveHasher = false;
+    // Phase 4 cache-out restore state: set in Restore, consumed in
+    // afterRestore. Not persisted; a fresh load starts empty.
+    std::string _CacheFP;
+    bool _CacheBinary = false;
+    bool _CachePending = false;
+    int _CacheFileVersion = 0;
 };
 
 struct PartExport ShapeHistory
