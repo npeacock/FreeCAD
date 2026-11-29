@@ -812,6 +812,9 @@ void Document::onChangedProperty(const DocumentObject* Who, const Property* What
     signalChangedObject(*Who, *What);
     if (!testStatus(Document::Restoring)) {
         d->modifiedSinceSave = true;
+        // A post-load change is a genuine touch: the object leaves the
+        // restore-migration set, so its Touch state serializes again.
+        d->restoreTouchedObjs.erase(Who);
     }
 }
 
@@ -934,9 +937,10 @@ Document::Document(const char* documentName)
     // are ignored; afterRestore() clears the flag once loading is done.
     // The slot lives in the document's own signal, so it cannot outlive
     // the document.
-    signalTouchedObject.connect([this](const DocumentObject&) {
+    signalTouchedObject.connect([this](const DocumentObject& obj) {
         if (!testStatus(Document::Restoring)) {
             d->modifiedSinceSave = true;
+            d->restoreTouchedObjs.erase(&obj);
         }
     });
 }
@@ -1279,6 +1283,11 @@ constexpr auto fcElementObjectDep {"Dep"};
 void Document::writeObjects(const std::vector<DocumentObject*>& obj,
                             Base::Writer& writer) const
 {
+    const bool deterministicSave =
+        GetApplication()
+            .GetParameterGroupByPath("User parameter:BaseApp/Preferences/Document")
+            ->GetBool("DeterministicSave", false);
+
     // writing the features types
     writer.incInd();  // indentation for 'Objects count'
     writer.Stream() << writer.ind() << "<Objects Count=\"" << obj.size();
@@ -1332,7 +1341,15 @@ void Document::writeObjects(const std::vector<DocumentObject*>& obj,
         }
 
         // See DocumentObjectPy::getState
-        if ((*it)->testStatus(ObjectStatus::Touch)) {
+        // In deterministic-save mode a touch that came only from
+        // restore-time element-map migration is not serialized: the
+        // recompute demand lives on in memory (and in the
+        // RecomputeOnRestore prompt), but the file must not claim the
+        // user changed the object. A post-load touch removes the object
+        // from the migration set, so a genuine mid-edit touch still
+        // round-trips.
+        if ((*it)->testStatus(ObjectStatus::Touch)
+            && !(deterministicSave && d->restoreTouchedObjs.contains(*it))) {
             writer.Stream() << "Touched=\"1\" ";
         }
         if ((*it)->testStatus(ObjectStatus::Error)) {
@@ -1605,6 +1622,15 @@ void Document::addRecomputeObject(DocumentObject* obj) // NOLINT
 {
     if (testStatus(Status::Restoring) && obj) {
         setStatus(Status::RecomputeOnRestore, true);
+        // Objects the file already marks touched keep their full
+        // round-trip (their touch is user data, not migration noise).
+        // Only a pure migration touch goes in the restore set: the
+        // stored-touch flag was read in readObjects() before any
+        // property restore, so contains() here is exactly "the file
+        // said touched".
+        if (!d->touchedObjs.contains(obj)) {
+            d->restoreTouchedObjs.insert(obj);
+        }
         d->touchedObjs.insert(obj);
         obj->touch();
     }
@@ -2187,6 +2213,14 @@ bool Document::afterRestore(const std::vector<DocumentObject*>& objArray, bool c
         }
         if (!d->touchedObjs.contains(obj)) {
             obj->purgeTouched();
+        }
+        else if (d->restoreTouchedObjs.contains(obj)) {
+            // Restore-migration touch (stale element map): the object
+            // must still recompute, so its Touch/Enforce bits stay —
+            // but the per-property touch bits are restore noise (every
+            // restored property carries one) and would serialize as
+            // ~100 status="1" attributes for properties nobody edited.
+            obj->setPropertyStatus(Property::Touched, false);
         }
 
         signalFinishRestoreObject(*obj);
@@ -3319,6 +3353,9 @@ void Document::_removeObject(DocumentObject* pcObject, RemoveObjectOptions optio
     if (!testStatus(Document::Restoring)) {
         d->modifiedSinceSave = true;
     }
+    // The object is going away: never leave a dangling pointer in the
+    // migration set (this runs even while restoring).
+    d->restoreTouchedObjs.erase(pcObject);
 
     _checkTransaction(pcObject, nullptr, __LINE__);
 
