@@ -176,9 +176,22 @@ std::string GeometryCache::cacheRoot(App::Document* doc)
     return root + "freecad-geom";
 }
 
+bool GeometryCache::isValidFingerprint(const std::string& fingerprint)
+{
+    if (fingerprint.size() != 64) {
+        return false;
+    }
+    for (char c : fingerprint) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::string GeometryCache::entryDir(const std::string& root, const std::string& fingerprint)
 {
-    if (root.empty() || fingerprint.size() < 2) {
+    if (root.empty() || !isValidFingerprint(fingerprint)) {
         return {};
     }
     return root + "/" + fingerprint.substr(0, 2) + "/" + fingerprint;

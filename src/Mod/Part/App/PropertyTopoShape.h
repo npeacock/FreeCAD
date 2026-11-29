@@ -116,6 +116,7 @@ public:
 private:
     bool tryCacheOut(App::DocumentObject* owner, const std::string& version, bool binary,
                      std::string& fingerprintOut) const;
+    bool importCacheEntry();
     void saveToFile(Base::Writer& writer) const;
     void loadFromFile(Base::Reader& reader);
     void loadFromStream(Base::Reader& reader);
@@ -130,7 +131,6 @@ private:
     std::string _CacheFP;
     bool _CacheBinary = false;
     bool _CachePending = false;
-    int _CacheFileVersion = 0;
 };
 
 struct PartExport ShapeHistory

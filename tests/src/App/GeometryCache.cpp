@@ -172,6 +172,31 @@ TEST_F(GeometryCacheTest, storeLoadRoundTrip)
     EXPECT_THAT(mapOut, Eq(map));
 }
 
+TEST_F(GeometryCacheTest, fingerprintValidation)
+{
+    const std::string good = App::GeometryCache::sha256Hex("ok");
+    EXPECT_TRUE(App::GeometryCache::isValidFingerprint(good));
+    EXPECT_FALSE(App::GeometryCache::isValidFingerprint(""));
+    EXPECT_FALSE(App::GeometryCache::isValidFingerprint("abc"));
+    EXPECT_FALSE(App::GeometryCache::isValidFingerprint(std::string(64, 'g')));
+    EXPECT_FALSE(App::GeometryCache::isValidFingerprint(std::string(64, 'A')));
+    EXPECT_FALSE(App::GeometryCache::isValidFingerprint("../../etc/passwd"));
+    EXPECT_FALSE(App::GeometryCache::isValidFingerprint(good + "0"));
+    // entryDir refuses anything that is not a real fingerprint.
+    EXPECT_TRUE(App::GeometryCache::entryDir(_root.string(), good).empty() == false);
+    EXPECT_TRUE(App::GeometryCache::entryDir(_root.string(), "../../x").empty());
+    EXPECT_TRUE(App::GeometryCache::entryDir(_root.string(), "").empty());
+    // ... and a bad fingerprint can never store or load.
+    EXPECT_FALSE(
+        App::GeometryCache::storeEntry(_root.string(), "../../x", false, "b", "m")
+    );
+    std::string brpOut;
+    std::string mapOut;
+    EXPECT_FALSE(
+        App::GeometryCache::loadEntry(_root.string(), "../../x", false, brpOut, mapOut)
+    );
+}
+
 TEST_F(GeometryCacheTest, missingEntryIsMiss)
 {
     const std::string fp = App::GeometryCache::sha256Hex("no-such-entry");

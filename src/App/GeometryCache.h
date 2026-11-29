@@ -41,6 +41,12 @@ public:
     /// Returns an empty string when no usable root exists.
     static std::string cacheRoot(App::Document* doc);
 
+    /// True when the fingerprint is a 64-char lowercase hex string,
+    /// i.e. a real SHA-256 digest. Anything else is rejected so a
+    /// hostile or corrupt cache= value can never escape the cache root
+    /// through entryDir() ("../" traversal) or collide by accident.
+    static bool isValidFingerprint(const std::string& fingerprint);
+
     /// Directory holding one entry: <root>/<fp[0:2]>/<fp>
     static std::string entryDir(const std::string& root, const std::string& fingerprint);
 
