@@ -86,6 +86,10 @@ struct DocumentP
     int iTransactionMode {0};
     bool rollback {false};
     bool undoing {false};  ///< document in the middle of undo or redo
+    /// Content changed since the last save (drives LastModifiedDate in
+    /// deterministic-save mode). Set on property/object changes and
+    /// recomputes, cleared by save() and afterRestore().
+    bool modifiedSinceSave {false};
     bool committing {false};
     bool opentransaction {false};
     std::bitset<32> StatusBits;

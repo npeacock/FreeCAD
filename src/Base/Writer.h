@@ -223,6 +223,12 @@ public:
     {
         ZipStream.setLevel(level);
     }
+    /** When on, every ZIP entry is stamped with a fixed date/time
+        (1980-01-01, the DOS epoch) instead of the wall clock, so
+        re-saving an unchanged document is byte-identical. Off by
+        default; enabled by Document::saveToFile() in deterministic
+        save mode. */
+    void setDeterministicSave(bool on);
     void putNextEntry(const char* filename, const char* objName = nullptr) override;
 
     ZipWriter(const ZipWriter&) = delete;

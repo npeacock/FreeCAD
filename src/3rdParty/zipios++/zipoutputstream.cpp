@@ -74,6 +74,11 @@ void ZipOutputStream::setLevel( int level ) {
 }
 
 
+void ZipOutputStream::setFixedTime( int dosTime ) {
+  ozf->setFixedTime( dosTime ) ;
+}
+
+
 void ZipOutputStream::setMethod( StorageMethod method ) {
   ozf->setMethod( method ) ;
 }
