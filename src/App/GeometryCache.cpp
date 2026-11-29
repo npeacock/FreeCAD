@@ -533,7 +533,14 @@ bool GeometryCache::isEligible(App::DocumentObject* owner)
     static const char* whitelist[] = {
         "Part::Feature",
         "PartDesign::Feature",
-        "Sketcher::SketchObject",
+        // Sketches are deliberately NOT on the whitelist (design deviation
+        // D-1): a sketch that loads with a null shape triggers
+        // SketchObject::onSketchRestore() to solve-and-set the shape, and
+        // the sketch's Placement is reset to the origin during restore.
+        // Downstream features then silently compute wrong geometry that no
+        // recompute repairs (bracket Pocket, gate 8/D5 evidence). Sketch
+        // shapes are wires and small; the solids carry the file-size win.
+        // Sketches remain fingerprint dependencies through the closure.
     };
     bool whitelisted = false;
     for (const char* typeName : whitelist) {
@@ -545,6 +552,19 @@ bool GeometryCache::isEligible(App::DocumentObject* owner)
     }
     if (!whitelisted) {
         return false;
+    }
+    // Exclusion (design deviation D-1): Sketcher::SketchObject
+    // derives from Part::Feature, so it passes the whitelist
+    // above -- explicitly reject it. A sketch that loads with a
+    // null shape triggers SketchObject::onSketchRestore() to
+    // solve-and-set the shape, and the sketch Placement is reset
+    // to the origin during restore; downstream features then
+    // silently compute wrong geometry that no recompute repairs.
+    {
+        Base::Type skTy = Base::Type::fromName("Sketcher::SketchObject");
+        if (!skTy.isBad() && owner->isDerivedFrom(skTy)) {
+            return false;
+        }
     }
     // Recompute closure: no XLink, no link to another document, no
     // file-backed property (an imported STEP file's BRep IS the data —

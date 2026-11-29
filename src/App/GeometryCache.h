@@ -98,9 +98,10 @@ public:
     static long long defaultMaxBytes();
 
     /// Structural eligibility (design §5): the owner type is on the
-    /// v1 whitelist (Part::Feature, PartDesign::Feature,
-    /// Sketcher::SketchObject) and the recompute closure contains no
-    /// XLink, no link to another document, and no file-backed property.
+    /// v1 whitelist (Part::Feature, PartDesign::Feature) and the
+    /// recompute closure contains no XLink, no link to another
+    /// document, and no file-backed property. Sketches are excluded
+    /// by design deviation D-1 (see GeometryCache.cpp).
     /// Does NOT check the shape itself (empty shapes) or the document
     /// opt-in — the caller checks those.
     static bool isEligible(App::DocumentObject* owner);
