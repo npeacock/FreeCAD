@@ -60,6 +60,22 @@ MAPPING (lathe kernel -> Makera mill), all dimensions in mm:
   max).  A is absolute and increases monotonically; the workpiece
   rotates one way for the whole program.
 
+* Threading (Piece 7): the thread is a helix at the thread pitch,
+  cut with a V-bit (point tip), NOT a flat endmill and NOT a lathe
+  threading cycle (G33/G76 do not exist on Makera).  A threading
+  leg (axial helical pass, or a slanted helical ramp) is segmented
+  by AXIAL travel only -- one G1 per pitch of X, dA = 360 deg per
+  segment -- so the pitch is exact by construction (dX/dA = pitch),
+  whatever the tip descent.  The V-bit tip is a point: unlike the
+  flat endmill there is no Rt offset and no tangency guard on a
+  threading leg (the groove is centred on the helix).  Threading
+  legs are recognised by the "(Turning: threading, ...)" section
+  comment; the pitch and the V-bit angle come from the op
+  (ThreadPitch + ThreadingToolController), not from --feed-per-rev.
+  A program mixing turning and threading sections is refused
+  loudly: it would need a mid-program tool change (insert -> V-bit)
+  and this post does one tool per program.
+
 * Spindle: M3 S fixed RPM only (from the ToolController's
   SpindleSpeed, default 10000, clamped by --spindle-max, default
   13000 = the Carvera Air ceiling, safe on both machines).  The
@@ -237,6 +253,37 @@ def segment_move(x0, tip0, x1, tip1, a0, feed_per_rev, a_speed):
     return out
 
 
+def segment_thread(x0, tip0, x1, tip1, a0, pitch, a_speed):
+    """Segment a threading move into one-turn steps at the thread pitch.
+
+    Returns a list of (x, tip, a, f) endpoints, starting AFTER
+    (x0, tip0, a0): each step advances X by at most ``pitch`` and
+    rotates A by 360 deg per ``pitch`` of X travel, so the X:A ratio
+    -- the thread pitch -- is exact by construction, whatever the
+    firmware's feed interpretation and whatever the tip descent
+    (the helical ramps descend while X advances).  The tip is
+    interpolated linearly.  A increases monotonically (A always
+    rotates the same way, even if X runs chuck-ward); f is the A
+    rate.  Segmenting by dominant-axis travel (segment_move) would
+    be wrong here: on a ramp the tip descent can exceed the X travel,
+    and the A ratio would then follow the descent instead of the
+    pitch.
+    """
+    dx = x1 - x0
+    dt = tip1 - tip0
+    if abs(dx) < 1e-12:
+        return []
+    n = max(1, int(math.ceil(abs(dx) / float(pitch))))
+    step = dx / n
+    da = 360.0 * abs(step) / float(pitch)
+    out = []
+    for i in range(1, n + 1):
+        t = float(i) / n
+        out.append((x0 + dx * t, tip0 + dt * t, a0 + da * i,
+                    float(a_speed)))
+    return out
+
+
 class Translator:
     """Translate one Turning op's lathe commands to Makera mill moves.
 
@@ -255,7 +302,8 @@ class Translator:
                  feed_per_rev=DEF_FEED_PER_REV,
                  a_speed=DEF_A_SPEED,
                  z_centre=DEF_Z_CENTRE, x_origin=DEF_X_ORIGIN,
-                 clearance=DEF_CLEARANCE):
+                 clearance=DEF_CLEARANCE,
+                 thread_angle=None, thread_pitch=None):
         self.rn = float(rn)
         self.stock_radius = float(stock_radius)
         self.stock_end = float(stock_end)
@@ -265,13 +313,38 @@ class Translator:
         self.z_centre = float(z_centre)
         self.x_origin = float(x_origin)
         self.clearance = float(clearance)
+        # Threading (Piece 7): None = turning mode (flat endmill,
+        # nose-radius legs).  A threading op passes the V-bit angle
+        # and the thread pitch; threading legs then use the
+        # point-tip mapping and the pitch-driven segmentation, and
+        # the turning feed-per-rev overlap rule does not apply
+        # (there are no turning legs in a threading program).
+        self.thread_angle = (
+            None if thread_angle is None else float(thread_angle)
+        )
+        self.thread_pitch = (
+            None if thread_pitch is None else float(thread_pitch)
+        )
+        if self.thread_angle is not None and not (
+            0.0 < self.thread_angle < 180.0
+        ):
+            raise ValueError(
+                "Makera post: V-bit angle %.3f deg is outside 0-180"
+                % self.thread_angle
+            )
+        if self.thread_pitch is not None and self.thread_pitch <= 0:
+            raise ValueError(
+                "Makera post: thread pitch must be > 0 (got %.3f mm)"
+                % self.thread_pitch
+            )
         if self.rn < 0:
             raise ValueError("Makera post: nose radius must be >= 0")
         if self.rt <= 0:
             raise ValueError("Makera post: cutter diameter must be > 0")
         if self.feed_per_rev <= 0:
             raise ValueError("Makera post: feed-per-rev must be > 0")
-        if self.feed_per_rev > 2.0 * self.rt:
+        if self.thread_pitch is None and \
+                self.feed_per_rev > 2.0 * self.rt:
             raise ValueError(
                 "Makera post: feed-per-rev %.3f mm exceeds the cutter "
                 "diameter %.3f mm -- successive revolutions would not "
@@ -355,8 +428,14 @@ class Translator:
             self._f(x), self._f(self.z_centre + tip))
 
     # -- cutting moves ---------------------------------------------------
-    def _emit_cut(self, x1, tip1):
-        """Segmented G1 (with A) from the current position to (x1, tip1)."""
+    def _emit_cut(self, x1, tip1, thread_pitch=None):
+        """Segmented G1 (with A) from the current position to (x1, tip1).
+
+        A threading move (thread_pitch given) is segmented by axial
+        travel at the thread pitch (segment_thread) -- the X:A ratio
+        is the pitch.  A turning move is segmented by dominant-axis
+        travel at feed-per-rev (segment_move).
+        """
         if self.x is None or self.tip is None:
             raise ValueError(
                 "Makera post: cutting move with no current position -- "
@@ -367,8 +446,17 @@ class Translator:
             raise ValueError(
                 "Makera post: tip height %.3f mm below the rotary axis"
                 % tip1)
-        segs = segment_move(self.x, self.tip, x1, tip1, self.a,
-                            self.feed_per_rev, self.a_speed)
+        if thread_pitch is not None:
+            if tip1 <= 0:
+                raise ValueError(
+                    "Makera post: threading tip radius %.3f mm must be "
+                    "> 0 -- the V-bit tip never reaches the axis"
+                    % tip1)
+            segs = segment_thread(self.x, self.tip, x1, tip1, self.a,
+                                  thread_pitch, self.a_speed)
+        else:
+            segs = segment_move(self.x, self.tip, x1, tip1, self.a,
+                                self.feed_per_rev, self.a_speed)
         for (x, tip, a, f) in segs:
             self.lines.append(
                 "G1 X%s Z%s A%s F%.0f"
@@ -410,6 +498,14 @@ class Translator:
         if kind == "axial":
             x_start, tip, _x_end = leg
             return (self.x_plunge, tip)
+        if kind == "thread":
+            # Threading: the leg starts at its own X with the tip at
+            # the leg's start radius -- above the bar surface for a
+            # ramp-in (r_start = stock radius + clearance), so the
+            # G0 entry is in air.  NOT x_plunge: that point is past
+            # the stock end and the thread starts inside the bar.
+            z0, rc0, _z1, _rc1 = leg
+            return (z0, rc0)
         # Radial: the leg starts at its own X with the tip at the
         # leg's start radius (above the stock for facing).
         x, tip_from, _tip_to = leg
@@ -421,14 +517,17 @@ class Translator:
         ``items``: list of (name, params) with name "G0"/"G1" and
         params {"X": diameter, "Z": z} (F ignored -- the Makera feed
         is the A rate), or ("comment", text).  Section comments
-        ("(Turning: facing/roughing/finishing/grooving/part-off, ...)")
-        set the section; radial legs are only legal in
-        facing/finishing.  Grooving/part-off legs are refused loudly
-        (Piece 6): the grooving insert's rectangular footprint needs
-        a groove-aware translation the post does not have yet — the
-        radial-leg translation would face-mill a slot at the wrong
-        place, so the post refuses instead of mistranslating.
-        Returns (lines, stats).
+        ("(Turning: facing/roughing/finishing/grooving/part-off/
+        threading, ...)") set the section; radial legs are only
+        legal in facing/finishing.  Grooving/part-off legs are
+        refused loudly (Piece 6): the grooving insert's rectangular
+        footprint needs a groove-aware translation the post does not
+        have yet — the radial-leg translation would face-mill a slot
+        at the wrong place, so the post refuses instead of
+        mistranslating.  Threading legs (axial helical pass or
+        slanted helical ramp, Piece 7) are segmented at the thread
+        pitch with the V-bit point-tip mapping -- no Rt offset, no
+        tangency guard.  Returns (lines, stats).
         """
         # Pass 1: walk the lathe positions, building legs.  A G1's
         # start is the previous G0/G1 endpoint (the op always opens
@@ -444,7 +543,7 @@ class Translator:
             if name == "comment":
                 text = params
                 for key in ("facing", "roughing", "finishing",
-                            "grooving", "part-off"):
+                            "grooving", "part-off", "threading"):
                     if "(Turning: %s," % key in text:
                         section = key
                 actions.append(("comment", text))
@@ -491,7 +590,24 @@ class Translator:
                     self._emit_g0(entry[0], entry[1])
                 continue
             kind, leg = legs[action[1]]
-            if kind == "axial":
+            if kind == "thread":
+                z0, rc0, z1, rc1 = leg
+                if self.thread_pitch is None:
+                    raise ValueError(
+                        "Makera post: threading leg (z %.3f -> %.3f mm, "
+                        "tip %.3f -> %.3f mm) with no thread pitch -- "
+                        "post a threading op with its V-bit tool"
+                        % (z0, z1, rc0, rc1))
+                if self.x is None:
+                    self._emit_g0(z0, rc0)
+                elif (abs(self.x - z0 - self.x_origin) > self.EPS
+                        or abs(self.tip - rc0) > self.EPS):
+                    # Transition (a helical move at the thread pitch
+                    # to the leg start -- the previous leg ended
+                    # elsewhere).
+                    self._emit_cut(z0, rc0, self.thread_pitch)
+                self._emit_cut(z1, rc1, self.thread_pitch)
+            elif kind == "axial":
                 x_start, tip, x_end = leg
                 if self.x is None:
                     self._emit_g0(self.x_plunge, tip)
@@ -523,9 +639,12 @@ class Translator:
     def _classify_leg(self, start, end, section):
         """A lathe G1 from start=(rc0, z0) to end=(rc1, z1) ->
         ("axial", (x_start, tip, x_end)) or
-        ("radial", (x, tip_from, tip_to)).  Slanted legs are refused
+        ("radial", (x, tip_from, tip_to)) or
+        ("thread", (z0, rc0, z1, rc1)).  Slanted legs are refused
         loudly: the offset math for tapers is recorded in the Piece 5
-        results as the follow-on, but no taper gate exists yet.
+        results as the follow-on, but no taper gate exists yet --
+        EXCEPT in the threading section, where a slanted leg is a
+        helical ramp (Piece 7) and is legal.
         """
         (rc0, z0), (rc1, z1) = start, end
         if section in ("grooving", "part-off"):
@@ -539,6 +658,31 @@ class Translator:
                 "z %.3f -> %.3f mm) -- grooving and part-off are not "
                 "posted yet, see Piece 6 results"
                 % (section, rc0, rc1, z0, z1))
+        if section == "threading":
+            # Piece 7: an axial leg is the helical pass at the stage
+            # tip, a slanted leg is a helical ramp (tip descends
+            # while X advances at the thread pitch).  A pure radial
+            # leg would be a V-bit plunge -- it cuts a dent, not a
+            # groove -- so it is refused, not mistranslated.  The
+            # point-tip mapping is applied at emission: the leg is
+            # carried as (z0, rc0, z1, rc1), lathe coordinates, with
+            # no Rt offset and no tangency guard (the groove is
+            # centred on the helix).
+            if self.thread_pitch is None:
+                raise ValueError(
+                    "Makera post: threading leg (nose radius %.3f -> "
+                    "%.3f mm, z %.3f -> %.3f mm) with no thread pitch "
+                    "-- post a threading op with its V-bit tool"
+                    % (rc0, rc1, z0, z1))
+            drc = rc1 - rc0
+            dz = z1 - z0
+            if abs(dz) < self.EPS:
+                raise ValueError(
+                    "Makera post: radial leg in the threading section "
+                    "(tip %.3f -> %.3f mm at z %.3f mm) -- threading "
+                    "uses helical ramps, not radial plunges"
+                    % (rc0, rc1, z0))
+            return ("thread", (z0, rc0, z1, rc1))
         drc = rc1 - rc0
         dz = z1 - z0
         if abs(drc) > self.EPS and abs(dz) > self.EPS:
@@ -584,6 +728,132 @@ def _iter_turning_ops(objectslist):
     return ops
 
 
+def _read_spindle(tc, label):
+    """Spindle + tool-number + feed note for one ToolController.
+
+    ``label`` is the controller name used in failure messages
+    ("ToolController" / "ThreadingToolController").  Fails loudly
+    on a CSS spindle mode, a reverse spindle direction, or a tool
+    number outside the ATC slots -- none of those can be posted to
+    a Makera.  Returns (tool_number, spindle_rpm, feed_note).
+    """
+    mode = str(getattr(tc, "SpindleMode", "Fixed RPM"))
+    if mode != "Fixed RPM":
+        raise ValueError(
+            "Makera post: %s spindle mode is %r -- Makera "
+            "has no constant surface speed (G96/G97 do not exist on "
+            "stock firmware); set Fixed RPM" % (label, mode))
+    direction = str(getattr(tc, "SpindleDir", "Forward"))
+    if direction != "Forward":
+        raise ValueError(
+            "Makera post: spindle direction %r -- Makera has no "
+            "spindle reverse (M4 does not exist)" % direction)
+    tool_number = int(getattr(tc, "ToolNumber", 0))
+    if tool_number < 1 or tool_number > ATC_SLOTS:
+        raise ValueError(
+            "Makera post: tool number T%d is outside the Carvera ATC "
+            "slots T1-T%d" % (tool_number, ATC_SLOTS))
+    rpm = 0.0
+    try:
+        rpm = float(getattr(tc, "SpindleSpeed", 0.0) or 0.0)
+    except Exception:
+        rpm = 0.0
+    feed_note = ""
+    try:
+        hfeed = tc.HorizFeed.getValueAs("mm/min")
+    except Exception:
+        hfeed = 0.0
+    if hfeed and hfeed > 0:
+        feed_note = ("%s feed %.0f mm/min is not used -- "
+                     "axial feed is feed-per-rev x A-speed"
+                     % (label, hfeed))
+    return tool_number, rpm, feed_note
+
+
+def _read_threading(op):
+    """Read the threading V-bit + pitch from the op, or None.
+
+    Returns None when the op is not a threading op (DoThreading off
+    or absent).  Fails loudly when DoThreading is on but the
+    ThreadingToolController is missing, the tool is not a V-bit (no
+    CuttingEdgeAngle), the tip is too blunt (TipDiameter > 0.2 mm --
+    the tip flat is the groove's root flat), or the pitch is not
+    positive.  Returns (angle_deg, pitch, tool_number, spindle_rpm,
+    feed_note).
+    """
+    if not bool(getattr(op, "DoThreading", False)):
+        return None
+    tc = getattr(op, "ThreadingToolController", None)
+    if tc is None or getattr(tc, "ToolNumber", 0) == 0:
+        raise ValueError(
+            "Makera post: Threading op %r has no "
+            "ThreadingToolController -- nothing to post"
+            % (getattr(op, "Name", "?"),))
+    try:
+        tool_doc = tc.Proxy.getTool(tc)
+    except Exception as exc:
+        raise ValueError(
+            "Makera post: cannot resolve the threading tool from "
+            "ThreadingToolController %r (%r)"
+            % (getattr(tc, "Name", "?"), exc))
+    if tool_doc is None:
+        raise ValueError(
+            "Makera post: ThreadingToolController %r has no tool "
+            "attached" % (getattr(tc, "Name", "?"),))
+    angle = None
+    proxy = getattr(tool_doc, "Proxy", None)
+    if proxy is not None and hasattr(proxy, "get_cutting_edge_angle"):
+        angle = proxy.get_cutting_edge_angle()
+    elif hasattr(tool_doc, "CuttingEdgeAngle"):
+        angle = tool_doc.CuttingEdgeAngle
+    if angle is None:
+        raise ValueError(
+            "Makera post: threading tool %r has no cutting-edge "
+            "angle -- threading needs a V-bit (CuttingEdgeAngle)"
+            % (getattr(tool_doc, "Name", "?"),))
+    ang = float(angle.Value) if hasattr(angle, "Value") else float(angle)
+    if not 0.0 < ang < 180.0:
+        raise ValueError(
+            "Makera post: threading tool %r has a cutting-edge angle "
+            "of %.3f degrees" % (getattr(tool_doc, "Name", "?"), ang))
+    tip_d = 0.0
+    if hasattr(tool_doc, "TipDiameter"):
+        tip_raw = tool_doc.TipDiameter
+        tip_d = (
+            float(tip_raw.Value)
+            if hasattr(tip_raw, "Value") else float(tip_raw)
+        )
+    if tip_d > 0.2:
+        raise ValueError(
+            "Makera post: threading tool %r has a tip diameter of "
+            "%.3f mm -- the V-bit tip must be near-sharp (<= 0.2 mm)"
+            % (getattr(tool_doc, "Name", "?"), tip_d))
+    try:
+        pitch = float(op.ThreadPitch.Value)
+    except Exception:
+        raise ValueError(
+            "Makera post: Threading op %r has no ThreadPitch -- set "
+            "the thread pitch" % (getattr(op, "Name", "?"),))
+    if pitch <= 0:
+        raise ValueError(
+            "Makera post: thread pitch must be > 0 (got %.3f mm)"
+            % pitch)
+    tnum, rpm, feed_note = _read_spindle(tc, "ThreadingToolController")
+    return ang, pitch, tnum, rpm, feed_note
+
+
+def _op_sections(items):
+    """Section keys present in the op's command comments."""
+    sections = set()
+    for name, params in items:
+        if name == "comment":
+            for key in ("facing", "roughing", "finishing",
+                        "grooving", "part-off", "threading"):
+                if "(Turning: %s," % key in params:
+                    sections.add(key)
+    return sections
+
+
 def _read_tool_and_spindle(op):
     """Read rn + spindle settings from the op's ToolController.
 
@@ -623,36 +893,8 @@ def _read_tool_and_spindle(op):
         raise ValueError(
             "Makera post: tool %r has a negative nose radius %.3f mm"
             % (getattr(tool_doc, "Name", "?"), rn))
-    mode = str(getattr(tc, "SpindleMode", "Fixed RPM"))
-    if mode != "Fixed RPM":
-        raise ValueError(
-            "Makera post: ToolController spindle mode is %r -- Makera "
-            "has no constant surface speed (G96/G97 do not exist on "
-            "stock firmware); set Fixed RPM" % mode)
-    direction = str(getattr(tc, "SpindleDir", "Forward"))
-    if direction != "Forward":
-        raise ValueError(
-            "Makera post: spindle direction %r -- Makera has no "
-            "spindle reverse (M4 does not exist)" % direction)
-    tool_number = int(getattr(tc, "ToolNumber", 0))
-    if tool_number < 1 or tool_number > ATC_SLOTS:
-        raise ValueError(
-            "Makera post: tool number T%d is outside the Carvera ATC "
-            "slots T1-T%d" % (tool_number, ATC_SLOTS))
-    rpm = 0.0
-    try:
-        rpm = float(getattr(tc, "SpindleSpeed", 0.0) or 0.0)
-    except Exception:
-        rpm = 0.0
-    feed_note = ""
-    try:
-        hfeed = tc.HorizFeed.getValueAs("mm/min")
-    except Exception:
-        hfeed = 0.0
-    if hfeed and hfeed > 0:
-        feed_note = ("ToolController feed %.0f mm/min is not used -- "
-                     "axial feed is feed-per-rev x A-speed" % hfeed)
-    return rn, tool_number, rpm, feed_note
+    tnum, rpm, feed_note = _read_spindle(tc, "ToolController")
+    return rn, tnum, rpm, feed_note
 
 
 def _read_stock(op, commands):
@@ -779,7 +1021,30 @@ def export(objectslist, filename, argstring):
     feed_notes = []
     per_op = []
     for op in ops:
-        rn, tnum, rpm, feed_note = _read_tool_and_spindle(op)
+        items = _op_commands(op)
+        sections = _op_sections(items)
+        thread = _read_threading(op)
+        if "threading" in sections and thread is None:
+            raise ValueError(
+                "Makera post: op %r has threading moves but no "
+                "threading tool -- attach the V-bit "
+                "ThreadingToolController"
+                % (getattr(op, "Name", "?"),))
+        if thread is not None:
+            # Threading-only program: the V-bit is the tool.  A
+            # program mixing turning and threading sections would
+            # need a mid-program tool change (insert -> V-bit) --
+            # refused here; post threading-only, or turning-only.
+            if sections & {"facing", "roughing", "finishing"}:
+                raise ValueError(
+                    "Makera post: op %r mixes turning and threading "
+                    "-- one tool per program; post threading-only"
+                    % (getattr(op, "Name", "?"),))
+            ang, pitch, tnum, rpm, feed_note = thread
+            rn = 0.0  # no turning legs: the nose radius is unused
+        else:
+            rn, tnum, rpm, feed_note = _read_tool_and_spindle(op)
+            ang, pitch = None, None
         if tool_number is None:
             tool_number = tnum
         elif tnum != tool_number:
@@ -803,18 +1068,26 @@ def export(objectslist, filename, argstring):
                 % (spindle_rpm, rpm))
         if feed_note:
             feed_notes.append(feed_note)
-        items = _op_commands(op)
         stock_radius, stock_end = _read_stock(op, items)
-        per_op.append((op, rn, stock_radius, stock_end, items))
+        per_op.append((op, rn, stock_radius, stock_end, items, ang,
+                       pitch))
 
     gcode = ""
     if OUTPUT_HEADER:
         gcode += "(Exported by FreeCAD)\n"
         gcode += "(Post Processor: makera_post -- Makera rotary turning)\n"
         gcode += "(Output Time: %s)\n" % datetime.datetime.now()
-        gcode += "(Cutter: flat endmill D%.3f mm, feed-per-rev %.3f mm, " \
-                 "A speed %.0f deg/min)\n" % (
-                     cutter_diameter, feed_per_rev, a_speed)
+        if any(ang is not None for (_o, _rn, _sr, _se, _i, ang, _p)
+               in per_op):
+            for (_o, _rn, _sr, _se, _i, ang, pitch) in per_op:
+                if ang is not None:
+                    gcode += ("(Threading: V-bit %.1f deg, pitch %.3f mm, "
+                              "A speed %.0f deg/min)\n"
+                              % (ang, pitch, a_speed))
+        else:
+            gcode += "(Cutter: flat endmill D%.3f mm, feed-per-rev %.3f mm, " \
+                     "A speed %.0f deg/min)\n" % (
+                         cutter_diameter, feed_per_rev, a_speed)
         for note in feed_notes:
             gcode += "(%s)\n" % _sanitize_comment(note)
     if OUTPUT_COMMENTS:
@@ -826,7 +1099,7 @@ def export(objectslist, filename, argstring):
 
     total_minutes = 0.0
     total_segments = 0
-    for (op, rn, stock_radius, stock_end, items) in per_op:
+    for (op, rn, stock_radius, stock_end, items, ang, pitch) in per_op:
         if OUTPUT_COMMENTS:
             gcode += "(Begin operation: %s)\n" % _sanitize_comment(
                 getattr(op, "Label", getattr(op, "Name", "?")))
@@ -834,7 +1107,8 @@ def export(objectslist, filename, argstring):
                         cutter_diameter=cutter_diameter,
                         feed_per_rev=feed_per_rev,
                         a_speed=a_speed, z_centre=z_centre,
-                        x_origin=x_origin, clearance=clearance)
+                        x_origin=x_origin, clearance=clearance,
+                        thread_angle=ang, thread_pitch=pitch)
         lines, stats = tr.translate(items)
         for line in lines:
             if line.startswith("(") and not OUTPUT_COMMENTS:
