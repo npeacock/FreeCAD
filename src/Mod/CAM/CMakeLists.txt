@@ -568,6 +568,7 @@ SET(Tests_SRCS
     CAMTests/TestPathToolMachine.py
     CAMTests/TestPathToolController.py
     CAMTests/TestPathTurning.py
+    CAMTests/TestPathTiltedWorkplane.py
     CAMTests/TestPathUtil.py
     CAMTests/TestPathVcarve.py
     CAMTests/TestPathVoronoi.py
