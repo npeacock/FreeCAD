@@ -373,40 +373,40 @@ namespace
 
 // Fail loud: console error + exception, so the object goes Invalid
 // and a stale resolution is never silently kept. Throws.
-[[noreturn]] void anchorFail(const DrawViewAnchor* self, const std::string& message)
+[[noreturn]] void anchorFailCtx(const std::string& context, const std::string& message)
 {
-    Base::Console().error("DrawViewAnchor '%s': %s\n", self->getNameInDocument(),
+    Base::Console().error("DrawViewAnchor '%s': %s\n", context.c_str(),
                           message.c_str());
     throw Base::RuntimeError(message);
 }
 
+[[noreturn]] void anchorFail(const DrawViewAnchor* self, const std::string& message)
+{
+    anchorFailCtx(self->getNameInDocument(), message);
+}
+
 }  // namespace
 
-App::DocumentObjectExecReturn* DrawViewAnchor::execute()
+// Shared anchor resolution (piece 5): (feature, key) -> current indexed
+// element, with the fingerprint guard. DrawViewAnchor::execute() and the
+// piece-5 ordinate dimension both resolve through here, so the fail-loud
+// discipline is identical in both places: a gone key, an ambiguous
+// history tie-set, or a fingerprint mismatch throws (the caller goes
+// Invalid) and never silently re-points. An empty storedFingerprint
+// adopts the fresh fingerprint (returned; the caller writes it back).
+DrawViewAnchor::ResolvedAnchor DrawViewAnchor::resolveAnchor(
+    App::DocumentObject* feature,
+    const std::string& key,
+    const std::string& storedFingerprint,
+    bool planeMode,
+    const std::string& context)
 {
-    // Clear stale outputs first: a failed recompute must never leave
-    // a previous successful resolution standing as if it were current.
-    ResolvedElement.setValue("");
-    ResolvedSlot.setValue(-1);
-    ResolvedFingerprint.setValue("");
-    ResolvedCentre.setValue(Base::Vector3d(0, 0, 0));
-    ProjectedPoint.setValue(Base::Vector3d(0, 0, 0));
-
-    App::DocumentObject* feature = AnchorFeature.getValue();
-    if (!feature) {
-        anchorFail(this,
-                   "AnchorFeature is empty - the anchored feature was deleted or never set");
-    }
-    std::string key = AnchorElementKey.getValue();
-    if (key.empty()) {
-        anchorFail(this, "AnchorElementKey is empty - no element-map key to resolve");
-    }
-
     Part::TopoShape shape = Part::Feature::getTopoShape(
         feature, Part::ShapeOption::ResolveLink | Part::ShapeOption::Transform);
     if (shape.isNull()) {
-        anchorFail(this, "AnchorFeature '" + std::string(feature->getNameInDocument())
-                             + "' has no shape - cannot resolve element-map key '" + key + "'");
+        anchorFailCtx(context,
+                      "AnchorFeature '" + std::string(feature->getNameInDocument())
+                          + "' has no shape - cannot resolve element-map key '" + key + "'");
     }
 
     // --- resolve the key to a current indexed element -------------------
@@ -439,8 +439,7 @@ App::DocumentObjectExecReturn* DrawViewAnchor::execute()
                 // Fingerprint-disambiguate the tie set. Exactly one
                 // fingerprint match wins; zero or several fail loud.
                 Fingerprint stored;
-                std::string anchorFp = AnchorFingerprint.getValue();
-                if (!anchorFp.empty() && parseFingerprint(anchorFp, stored)) {
+                if (!storedFingerprint.empty() && parseFingerprint(storedFingerprint, stored)) {
                     int matches = 0;
                     Data::MappedElement match;
                     for (auto& cand : tied) {
@@ -450,10 +449,7 @@ App::DocumentObjectExecReturn* DrawViewAnchor::execute()
                             shape.getSubTopoShape(ctype, cidx, true);
                         Fingerprint candFp;
                         if (!sub.isNull() && computeFingerprint(sub, candFp)
-                            && fingerprintMatches(stored, candFp,
-                                                  std::string(AnchorFingerprintMode
-                                                                  .getValueAsString())
-                                                      == "Plane")) {
+                            && fingerprintMatches(stored, candFp, planeMode)) {
                             matches++;
                             match = cand;
                         }
@@ -464,10 +460,12 @@ App::DocumentObjectExecReturn* DrawViewAnchor::execute()
                     }
                 }
                 if (!haveResolved) {
-                    anchorFail(this,
-                               "element-map key '" + key + "' has " + std::to_string(tied.size())
-                                   + " history-tied candidates in '" + feature->getNameInDocument()
-                                   + "' and no unique fingerprint match - refusing to guess");
+                    anchorFailCtx(context,
+                                  "element-map key '" + key + "' has "
+                                      + std::to_string(tied.size())
+                                      + " history-tied candidates in '"
+                                      + feature->getNameInDocument()
+                                      + "' and no unique fingerprint match - refusing to guess");
                 }
             }
         }
@@ -476,82 +474,116 @@ App::DocumentObjectExecReturn* DrawViewAnchor::execute()
         // the failure below.
     }
     if (!haveResolved) {
-        anchorFail(this,
-                   "element-map key '" + key + "' cannot be resolved in '"
-                       + std::string(feature->getNameInDocument())
-                       + "' - the anchored element is gone; refusing to re-point");
+        anchorFailCtx(context,
+                      "element-map key '" + key + "' cannot be resolved in '"
+                          + std::string(feature->getNameInDocument())
+                          + "' - the anchored element is gone; refusing to re-point");
     }
 
     std::string indexed = resolved.index.toString();
     auto [elemType, elemIndex] = Part::TopoShape::shapeTypeAndIndex(indexed.c_str());
     if (elemIndex < 1) {
-        anchorFail(this,
-                   "resolved element '" + indexed + "' has no valid index for key '" + key + "'");
+        anchorFailCtx(context,
+                      "resolved element '" + indexed + "' has no valid index for key '" + key
+                          + "'");
     }
     int slot = elemIndex - 1;  // 0-based slot; slot 0 is addressable
 
     Part::TopoShape sub = shape.getSubTopoShape(elemType, elemIndex, true);
     if (sub.isNull()) {
-        anchorFail(this,
-                   "resolved element '" + indexed + "' has no sub-shape in '"
-                       + std::string(feature->getNameInDocument()) + "'");
+        anchorFailCtx(context,
+                      "resolved element '" + indexed + "' has no sub-shape in '"
+                          + std::string(feature->getNameInDocument()) + "'");
     }
     Fingerprint fresh;
     if (!computeFingerprint(sub, fresh)) {
-        anchorFail(this,
-                   "cannot fingerprint resolved element '" + indexed + "' for key '" + key + "'");
+        anchorFailCtx(context,
+                      "cannot fingerprint resolved element '" + indexed + "' for key '" + key
+                          + "'");
     }
 
     // --- fingerprint guard ------------------------------------------------
     // First execute with an empty stored fingerprint adopts it (anchor
     // creation: the GUI command / test computes nothing itself). Every
     // later execute verifies; a mismatch fails loud, never re-points.
-    std::string storedText = AnchorFingerprint.getValue();
-    if (storedText.empty()) {
-        AnchorFingerprint.setValue(formatFingerprint(fresh));
-    }
-    else {
+    if (!storedFingerprint.empty()) {
         Fingerprint stored;
-        if (!parseFingerprint(storedText, stored)) {
-            anchorFail(this, "stored AnchorFingerprint '" + storedText + "' is unparseable");
+        if (!parseFingerprint(storedFingerprint, stored)) {
+            anchorFailCtx(context,
+                          "stored fingerprint '" + storedFingerprint + "' is unparseable");
         }
-        bool planeMode = std::string(AnchorFingerprintMode.getValueAsString()) == "Plane";
         if (planeMode && !stored.hasPlane) {
-            anchorFail(this,
-                       "AnchorFingerprintMode is 'Plane' but the stored fingerprint '"
-                           + storedText
-                           + "' carries no plane data (adopted in Strict mode or for a "
-                             "non-planar element) - re-create the anchor");
+            anchorFailCtx(context,
+                          "fingerprint mode is 'Plane' but the stored fingerprint '"
+                              + storedFingerprint
+                              + "' carries no plane data (adopted in Strict mode or for a "
+                                "non-planar element) - re-create the anchor");
         }
         if (!fingerprintMatches(stored, fresh, planeMode)) {
-            anchorFail(this,
-                       "fingerprint mismatch for key '" + key + "': resolved '" + indexed + "' is "
-                           + formatFingerprint(fresh) + " but the anchor was created for "
-                           + storedText + " - refusing to re-point");
+            anchorFailCtx(context,
+                          "fingerprint mismatch for key '" + key + "': resolved '" + indexed
+                              + "' is " + formatFingerprint(fresh)
+                              + " but the anchor was created for " + storedFingerprint
+                              + " - refusing to re-point");
         }
     }
 
-    // --- resolved: publish outputs ---------------------------------------
+    // --- resolved: publish -----------------------------------------------
     // Sanity: the indexed name from the map must agree with the
     // slot-derived name (boundary conversion check).
     std::string derived = indexedNameFor(elemType, slot);
     if (derived != indexed) {
-        anchorFail(this,
-                   "index boundary mismatch for key '" + key + "': map says '" + indexed
-                       + "' but slot " + std::to_string(slot) + " derives '" + derived + "'");
+        anchorFailCtx(context,
+                      "index boundary mismatch for key '" + key + "': map says '" + indexed
+                          + "' but slot " + std::to_string(slot) + " derives '" + derived + "'");
     }
-    ResolvedElement.setValue(indexed);
-    ResolvedSlot.setValue(slot);
-    ResolvedFingerprint.setValue(formatFingerprint(fresh));
+    ResolvedAnchor result;
+    result.indexed = indexed;
+    result.slot = slot;
+    result.fingerprint = formatFingerprint(fresh);
     Base::Vector3d centre;
     if (sub.getCenterOfGravity(centre)) {
-        ResolvedCentre.setValue(centre);
+        result.centre = centre;
     }
     else {
-        Base::Vector3d ext = fresh.bboxSize;
-        (void)ext;
-        ResolvedCentre.setValue(fresh.point);
+        result.centre = fresh.point;
     }
+    return result;
+}
+
+App::DocumentObjectExecReturn* DrawViewAnchor::execute()
+{
+    // Clear stale outputs first: a failed recompute must never leave
+    // a previous successful resolution standing as if it were current.
+    ResolvedElement.setValue("");
+    ResolvedSlot.setValue(-1);
+    ResolvedFingerprint.setValue("");
+    ResolvedCentre.setValue(Base::Vector3d(0, 0, 0));
+    ProjectedPoint.setValue(Base::Vector3d(0, 0, 0));
+
+    App::DocumentObject* feature = AnchorFeature.getValue();
+    if (!feature) {
+        anchorFail(this,
+                   "AnchorFeature is empty - the anchored feature was deleted or never set");
+    }
+    std::string key = AnchorElementKey.getValue();
+    if (key.empty()) {
+        anchorFail(this, "AnchorElementKey is empty - no element-map key to resolve");
+    }
+
+    // Resolution + fingerprint guard live in resolveAnchor() (piece 5):
+    // the ordinate dimension resolves through the same code.
+    std::string storedText = AnchorFingerprint.getValue();
+    bool planeMode = std::string(AnchorFingerprintMode.getValueAsString()) == "Plane";
+    ResolvedAnchor resolved =
+        resolveAnchor(feature, key, storedText, planeMode, getNameInDocument());
+    if (storedText.empty()) {
+        AnchorFingerprint.setValue(resolved.fingerprint);
+    }
+    ResolvedElement.setValue(resolved.indexed);
+    ResolvedSlot.setValue(resolved.slot);
+    ResolvedFingerprint.setValue(resolved.fingerprint);
+    ResolvedCentre.setValue(resolved.centre);
 
     // 2D projection: display only, never identity. AnchorView plays the
     // role the empty References2D companion entry plays for a 3D

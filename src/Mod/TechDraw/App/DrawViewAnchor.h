@@ -94,6 +94,8 @@
 #define TechDraw_DrawViewAnchor_h_
 
 #include <App/DocumentObject.h>
+
+#include <string>
 #include <App/PropertyLinks.h>
 #include <App/PropertyStandard.h>
 #include <App/PropertyGeo.h>
@@ -126,6 +128,34 @@ public:
     App::PropertyString ResolvedFingerprint; // freshly computed fingerprint
     App::PropertyVector ResolvedCentre;      // centre of mass (diagnosis only, NOT compared)
     App::PropertyVector ProjectedPoint;      // 2D projected point (display only, NOT identity)
+
+    // One resolved anchor element: the current indexed name + 0-based
+    // slot, the fingerprint freshly computed from it, and its centre of
+    // gravity (for a vertex, the point itself). Returned by
+    // resolveAnchor().
+    struct ResolvedAnchor
+    {
+        std::string indexed;  // e.g. "Face7" / "Edge3" / "Vertex1"
+        int slot = -1;        // 0-based vector slot
+        std::string fingerprint;  // freshly computed fingerprint
+        Base::Vector3d centre;    // centre of gravity (diagnosis / projection)
+    };
+
+    // Resolve (feature, key) to the current indexed element, verifying
+    // the stored fingerprint (when storedFingerprint is empty the fresh
+    // fingerprint is adopted: it is returned and the caller writes it
+    // back into its property). Throws Base::RuntimeError (fail loud,
+    // never a silent re-point) when the feature has no shape, the key
+    // is gone, unresolvable or ambiguous, or the fingerprint mismatches.
+    // planeMode selects the Plane fingerprint comparison (piece 2).
+    // context names the caller in the console error.
+    // Shared by DrawViewAnchor::execute() and the piece-5 ordinate
+    // dimension, so both resolve with identical discipline.
+    static ResolvedAnchor resolveAnchor(App::DocumentObject* feature,
+                                        const std::string& key,
+                                        const std::string& storedFingerprint,
+                                        bool planeMode,
+                                        const std::string& context);
 
     App::DocumentObjectExecReturn* execute() override;
 
