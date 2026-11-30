@@ -559,7 +559,15 @@ App::DocumentObjectExecReturn* DrawViewAnchor::execute()
     // identity never depends on it.
     if (App::DocumentObject* viewObj = AnchorView.getValue()) {
         if (auto* dvp = freecad_cast<TechDraw::DrawViewPart*>(viewObj)) {
-            ProjectedPoint.setValue(dvp->projectPoint(ResolvedCentre.getValue()));
+            // projectPoint() projects raw model coords (origin = model
+            // origin, unscaled), but the view's HLR geometry is centred
+            // on the shape centroid and scaled (DrawViewPart::execute,
+            // addPoints). Centre + scale first so the point lands in
+            // the same view-local space the scene geometry lives in.
+            Base::Vector3d local =
+                (ResolvedCentre.getValue() - dvp->getOriginalCentroid())
+                * dvp->getScale();
+            ProjectedPoint.setValue(dvp->projectPoint(local));
         }
     }
 

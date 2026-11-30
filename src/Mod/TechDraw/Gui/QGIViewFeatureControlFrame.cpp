@@ -352,17 +352,17 @@ void QGIViewFeatureControlFrame::draw()
     // --- leader: frame left-edge midpoint -> projected anchor point ---
     // The anchor point is the App-computed ProjectedPoint of the
     // resolved 3D element in the anchor view (display only; identity
-    // stays in the App anchor). ProjectedPoint is in view-local mm,
-    // y already inverted to scene orientation; scale it by the anchor
-    // view's scale, then convert to scene units. Item-local coords
-    // are parent coords minus this item's position.
+    // stays in the App anchor). ProjectedPoint is already in
+    // view-local mm (centred on the shape centroid, scaled, y
+    // inverted to scene orientation), so it converts straight to
+    // scene units. Item-local coords are parent coords minus this
+    // item's position.
     QPointF attachLocal(0.0, totalHeight / 2.0);
     bool anchored = (frame->ResolvedSlot.getValue() >= 0);
     auto* anchorView = dynamic_cast<TechDraw::DrawView*>(frame->AnchorView.getValue());
     if (anchored && anchorView) {
         Base::Vector3d pp = frame->ProjectedPoint.getValue();
-        double scale = anchorView->getScale();
-        QPointF anchorGui(Rez::guiX(pp.x * scale), Rez::guiX(pp.y * scale));
+        QPointF anchorGui(Rez::guiX(pp.x), Rez::guiX(pp.y));
         QPointF anchorLocal = anchorGui - pos();
         QPainterPath leaderPath;
         leaderPath.moveTo(attachLocal);

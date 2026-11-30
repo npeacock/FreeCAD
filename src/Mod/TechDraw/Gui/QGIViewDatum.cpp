@@ -121,15 +121,14 @@ void QGIViewDatum::draw()
     m_letterText->show();
 
     // --- leader: triangle tip -> projected anchor point (display only;
-    // identity stays in the App anchor). ProjectedPoint is in
-    // view-local mm, y already inverted to scene orientation; scale it
-    // by the anchor view's scale, then convert to scene units. ---
+    // identity stays in the App anchor). ProjectedPoint is already in
+    // view-local mm (centred, scaled, y inverted to scene orientation),
+    // so it converts straight to scene units. ---
     bool anchored = (datum->ResolvedSlot.getValue() >= 0);
     auto* anchorView = dynamic_cast<TechDraw::DrawView*>(datum->AnchorView.getValue());
     if (anchored && anchorView) {
         Base::Vector3d pp = datum->ProjectedPoint.getValue();
-        double scale = anchorView->getScale();
-        QPointF anchorGui(Rez::guiX(pp.x * scale), Rez::guiX(pp.y * scale));
+        QPointF anchorGui(Rez::guiX(pp.x), Rez::guiX(pp.y));
         QPointF anchorLocal = anchorGui - pos();
         QPainterPath leaderPath;
         leaderPath.moveTo(QPointF(0.0, 0.0));
