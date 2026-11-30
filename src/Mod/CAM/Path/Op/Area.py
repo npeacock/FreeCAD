@@ -24,6 +24,7 @@
 from PySide.QtCore import QT_TRANSLATE_NOOP
 import FreeCAD
 import Path
+import Path.Base.Generator.rotation as RotationGenerator
 import Path.Op.Base as PathOp
 import PathScripts.PathUtils as PathUtils
 
@@ -384,6 +385,72 @@ class ObjectOp(PathOp.ObjectOp):
 
         return paths, simobj
 
+    def tiltSetup(self, obj):
+        """tiltSetup(obj) ... resolve the op's tilted workplane, if any.
+
+        Returns None when the op has no TiltFace property or it is empty
+        (plain Z-up operation — no behaviour change). Otherwise returns a
+        dict with:
+            "normal"   ... the reference face's normal (op-local coords)
+            "A", "C"   ... the solved rotary-axis angles, degrees
+            "rotation" ... FreeCAD.Rotation mapping the normal onto +Z
+            "commands" ... the G0 rotation commands from
+                           Path.Base.Generator.rotation.generate()
+            "faceZ"    ... the tilted-frame Z of the reference face plane,
+                           i.e. (rotation * p).z for any point p on the face
+
+        This is the caller that makes the rotation generator live code:
+        every tilted op goes through generate() here. The normal is read
+        in the op's local frame (base.Shape coordinates), matching the
+        rest of the op pipeline, which also works on base.Shape directly.
+
+        Raises ValueError if the reference is not a face, or if no
+        rotation solution fits the axis limits — a tilted op with an
+        unsolvable workplane fails loudly instead of cutting Z-up.
+        """
+        if not hasattr(obj, "TiltFace"):
+            return None
+        tilt = obj.TiltFace
+        if not tilt or len(tilt) < 2 or not tilt[1]:
+            return None
+        base, subs = tilt[0], tilt[1]
+        if base is None or not subs:
+            return None
+        face = base.Shape.getElement(subs[0])
+        if not isinstance(face, Part.Face):
+            raise ValueError(
+                "Tilted workplane: TiltFace must reference a face, got %s" % subs[0]
+            )
+        normal = face.normalAt(0, 0)
+        if normal.Length < 1e-9:
+            raise ValueError("Tilted workplane: reference face has no normal")
+        normal.normalize()
+
+        commands = RotationGenerator.generate(normal, compound=True)
+        # The rotation is built from the emitted angles, so the transform
+        # applied to the geometry can never drift from the pose the
+        # machine is sent to. Rotation == Rx(A) * Rz(C): C first, then A.
+        params = commands[0].Parameters
+        rotation = FreeCAD.Rotation(FreeCAD.Vector(1, 0, 0), params["A"]).multiply(
+            FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), params["C"])
+        )
+        return {
+            "normal": normal,
+            "A": params["A"],
+            "C": params["C"],
+            "rotation": rotation,
+            "commands": commands,
+            "faceZ": rotation.multVec(face.CenterOfMass).z,
+        }
+
+    def tiltedShape(self, shape):
+        """tiltedShape(shape) ... return the shape rotated into the tilted
+        workplane frame (a no-op copy when no tilt is active)."""
+        rotation = getattr(self, "tiltRotation", None)
+        if rotation is None:
+            return shape
+        return shape.transformShape(rotation.toMatrix(), True)
+
     def opExecute(self, obj, getsim=False):
         """opExecute(obj, getsim=False) ... implementation of Path.Area ops.
         determines the parameters for _buildPathArea().
@@ -394,6 +461,26 @@ class ObjectOp(PathOp.ObjectOp):
             areaOpUseProjection(obj)      ... return true if operation can use projection
         instead."""
         Path.Log.track()
+
+        # 3+2 tilted workplane (Piece 8): resolve it once, emit the rotary
+        # positioning moves before any cutting move, and keep the rotation
+        # for areaOpShapes implementations (Profile) to transform their
+        # input faces into the tilted frame. Ops without TiltFace are
+        # unaffected (tiltSetup returns None).
+        self.tiltRotation = None
+        self.tiltFaceZ = None
+        tilt = self.tiltSetup(obj)
+        if tilt is not None:
+            self.tiltRotation = tilt["rotation"]
+            self.tiltFaceZ = tilt["faceZ"]
+            if self.commandlist is None:
+                self.commandlist = []
+            self.commandlist.append(
+                Path.Command(
+                    "(3+2 tilted workplane: A %.3f C %.3f)" % (tilt["A"], tilt["C"])
+                )
+            )
+            self.commandlist.extend(tilt["commands"])
 
         # Instantiate class variables for operation reference
         self.endVector = None

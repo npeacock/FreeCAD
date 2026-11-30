@@ -126,29 +126,20 @@ def __getARotation(normalVector, aMin=-360, aMax=360):
         return None
 
 
-def generate(normalVector, aMin=-360, aMax=360, cMin=-360, cMax=360, compound=False):
+def solve_tilt(normalVector, aMin=-360, aMax=360, cMin=-360, cMax=360):
     """
-    Generates Gcode rotation to align a vector (alignVector) with the positive Z axis.
+    Solve the 3+2 (CA) tilt that aligns normalVector with the positive Z axis.
 
-    It first rotates around the Z axis (C rotation)
-    to align the vector the positive Y axis. Then around the X axis
-    (A rotation).
+    Returns a dict {"A": a, "C": c, "rotation": FreeCAD.Rotation} for the
+    shortest valid solution. "rotation" is the single rotation that maps
+    normalVector onto +Z: it is Rx(A) applied after Rz(C), i.e.
+    rotation == Rotation(X, A).multiply(Rotation(Z, C)) — so rotating a
+    shape by it puts a face with this normal into a Z-up plane, and the
+    tilted-frame Z of any point p is (rotation * p).z == normalVector . p.
 
-    The min and max arguments dictate the range of motion allowed rotation in
-    the respective axis.
-    Default assumes continuous rotation.
-
-    Returns a list of path commands for the shortest valid solution
-
-    If compound is False, axis moves will be broken out to individual commands
-
-    The normalVector input from a typical face (f) can be obtained like this:
-
-        u, v = f.ParameterRange[:2]
-        n = f.normalAt(u,v)
-        plm = obj.getGlobalPlacement()
-        rot = plm.Rotation
-        normalVector = rot.multVec(n
+    Raises ValueError if no solution fits inside the axis limits.
+    This is the math behind generate(); generate() formats the same
+    solution as Path commands.
     """
 
     Path.Log.track(
@@ -190,13 +181,52 @@ def generate(normalVector, aMin=-360, aMax=360, cMin=-360, cMax=360, compound=Fa
 
     Path.Log.debug("best result: {}".format(best))
 
+    # C is applied first, then A: rotation == Rx(A) * Rz(C).
+    rotation = FreeCAD.Rotation(FreeCAD.Vector(1, 0, 0), best["A"]).multiply(
+        FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), best["C"])
+    )
+
+    return {"A": best["A"], "C": best["C"], "rotation": rotation}
+
+
+def generate(normalVector, aMin=-360, aMax=360, cMin=-360, cMax=360, compound=False):
+    """
+    Generates Gcode rotation to align a vector (alignVector) with the positive Z axis.
+
+    It first rotates around the Z axis (C rotation)
+    to align the vector the positive Y axis. Then around the X axis
+    (A rotation).
+
+    The min and max arguments dictate the range of motion allowed rotation in
+    the respective axis.
+    Default assumes continuous rotation.
+
+    Returns a list of path commands for the shortest valid solution
+
+    If compound is False, axis moves will be broken out to individual commands,
+    C first and then A — the same order the solution is computed in. (The
+    previous code emitted A first, which composes to a different net rotation
+    than the solved C-then-A pose and does NOT align the vector with +Z.)
+
+    The normalVector input from a typical face (f) can be obtained like this:
+
+        u, v = f.ParameterRange[:2]
+        n = f.normalAt(u,v)
+        plm = obj.getGlobalPlacement()
+        rot = plm.Rotation
+        normalVector = rot.multVec(n
+    """
+
+    best = solve_tilt(normalVector, aMin, aMax, cMin, cMax)
+
     # format and return rotation commands
     commands = []
     if compound:
-        commands.append(Path.Command("G0", best))
+        commands.append(Path.Command("G0", {"A": best["A"], "C": best["C"]}))
     else:
-        for key, val in best.items():
-            print(key, val)
-            commands.append(Path.Command("G0", {key: val}))
+        # C first, then A: the solved order. Emitting A first would apply
+        # Rx(A) before Rz(C) and land on a different pose.
+        commands.append(Path.Command("G0", {"C": best["C"]}))
+        commands.append(Path.Command("G0", {"A": best["A"]}))
 
     return commands

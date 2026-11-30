@@ -191,6 +191,15 @@ class ObjectProfile(PathAreaOp.ObjectOp):
                     "If doing multiple passes, the extra offset of each additional pass",
                 ),
             ),
+            (
+                "App::PropertyLinkSub",
+                "TiltFace",
+                "Profile",
+                QT_TRANSLATE_NOOP(
+                    "App::Property",
+                    "Reference face whose normal defines the tilted workplane for 3+2 indexed machining. Empty means Z-up (no tilt). When set, the rotation generator aligns the face normal with +Z, a rotary positioning move is emitted, and the Base faces are cut in the tilted frame — so Start/Final Depth, Safe Height and Clearance Height are all read in the tilted frame. Faces only; edges and whole-model profiling are rejected under a tilt.",
+                ),
+            ),
         ]
 
     @classmethod
@@ -488,6 +497,13 @@ class ObjectProfile(PathAreaOp.ObjectOp):
                     shape = getattr(base.Shape, sub)
                     # only process faces here
                     if isinstance(shape, Part.Face):
+                        if getattr(self, "tiltRotation", None) is not None:
+                            # 3+2 tilted workplane: rotate the face into
+                            # the tilted frame so the existing Z-up logic
+                            # (envelope, sections, offsets) runs unchanged
+                            # and the emitted coordinates are machine
+                            # coordinates after the rotary move.
+                            shape = self.tiltedShape(shape)
                         faces.append(shape)
                         if numpy.isclose(abs(shape.normalAt(0, 0).z), 1):  # horizontal face
                             Path.Log.debug(abs(shape.normalAt(0, 0).z))
@@ -560,6 +576,11 @@ class ObjectProfile(PathAreaOp.ObjectOp):
 
         else:  # Try to build targets from the job models
             # No base geometry selected, so treating operation like a exterior contour operation
+            if getattr(self, "tiltRotation", None) is not None:
+                raise ValueError(
+                    "Tilted workplane (TiltFace) requires Base faces to cut; "
+                    "whole-model profiling under a tilt is not supported"
+                )
             Path.Log.track()
             self.opUpdateDepths(obj)
 
@@ -606,6 +627,14 @@ class ObjectProfile(PathAreaOp.ObjectOp):
     # Edges pre-processing
     def _processEdges(self, obj, remainingObjBaseFeatures):
         Path.Log.track("remainingObjBaseFeatures: {}".format(remainingObjBaseFeatures))
+        if getattr(self, "tiltRotation", None) is not None:
+            for _base, _subsList in obj.Base:
+                for _sub in _subsList:
+                    if _sub.startswith("Edge"):
+                        raise ValueError(
+                            "Tilted workplane (TiltFace) supports faces only, "
+                            "not edges: %s" % _sub
+                        )
         shapes = []
         basewires = []
         ezMin = None
