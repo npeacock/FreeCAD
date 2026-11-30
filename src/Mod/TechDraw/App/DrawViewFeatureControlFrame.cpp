@@ -335,9 +335,19 @@ bool parseExtraRow(const std::string& entry, RowData& out, std::string& err)
 
 std::string formatTolerance(double value)
 {
+    // Diagnostic text only (piece 3 renders the real value): 4 decimals,
+    // trailing zeros stripped but at least two kept, so 0.10 stays "0.10"
+    // (not "0.1") and 0.005 stays "0.005".
     char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.4g", value);
-    return {buf};
+    std::snprintf(buf, sizeof(buf), "%.4f", value);
+    std::string text(buf);
+    auto dot = text.find('.');
+    if (dot != std::string::npos) {
+        while (text.size() - dot - 1 > 2 && text.back() == '0') {
+            text.pop_back();
+        }
+    }
+    return text;
 }
 
 std::string formatRow(const RowData& row)
