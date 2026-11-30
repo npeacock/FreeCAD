@@ -1597,6 +1597,224 @@ def threading_commands(stages, stock, feed_mm_min,
     return commands
 
 
+def preview_plan_summary(profile, stock, tools, params):
+    """Preview the planned passes for the CURRENT profile — cheap.
+
+    Pure function: no document, no recompute, no property writes. The
+    Piece 10 task panel calls it from the panel's current widget values
+    so the pass plan can be shown before Apply; the op's own recompute
+    (opExecute) remains the only path that emits Path.Commands. Preview
+    runs the same plan_* functions opExecute runs, on the same cached
+    profile — but it plans only (no command emission, no OCCT work
+    beyond the groove bridge), so it is recompute-cheap by
+    construction: a full recompute per mouse move (the Design456
+    failure mode from item 3) is never needed, and the panel never
+    calls this on valueChanged — only on the explicit Preview button.
+
+    profile: [(radius, z), ...] in lathe coordinates, z increasing
+      (the op's cached ProfileData, parsed — never re-extracted here).
+    stock: the _resolve_stock dict (bar {"radius", "z_from", "z_to"}
+      or cast {"profile", "z_from", "z_to"}).
+    tools: {"turning": {"nose_radius": rn} | None,
+            "grooving": {"width": w, "nose_radius": rn} | None,
+            "threading": {"angle_deg": a} | None}
+      — the resolved tool parameters, or None when that controller is
+      not attached.  A missing tool is reported, never defaulted.
+    params: plain values mirroring the op properties — depth_of_cut,
+      finish_allowance, do_facing / do_roughing / do_finishing /
+      do_grooving / do_partoff / do_threading, part_off_z (0 = part
+      end face), thread_pitch / thread_major_diameter /
+      thread_minor_diameter / thread_z_from / thread_z_to /
+      thread_depth_of_cut / thread_ramp_turns.
+    Returns a list of one line per section, in program order
+    (facing, roughing, finishing, grooving, part-off, threading).
+    A section that cannot be planned reports its error as text
+    instead of raising, so one bad mode does not hide the others.
+    """
+    lines = []
+    if not profile or len(profile) < 2:
+        return ["No profile extracted yet - apply once to extract, then preview."]
+    turning = (tools or {}).get("turning")
+    grooving_tool = (tools or {}).get("grooving")
+    threading_tool = (tools or {}).get("threading")
+    p = params or {}
+    doc = float(p.get("depth_of_cut", 2.0))
+    allowance = float(p.get("finish_allowance", 0.0))
+    z_max = max(z for _r, z in profile)
+
+    def _fail(section, exc):
+        lines.append("%s: cannot plan - %s" % (section, exc))
+
+    # Facing.
+    if not p.get("do_facing", True):
+        lines.append("Facing: off")
+    elif turning is None:
+        lines.append("Facing: needs a turning tool - select a tool controller")
+    else:
+        try:
+            stations, note = plan_facing_passes(
+                stock, z_max, turning["nose_radius"]
+            )
+            if stations:
+                lines.append(
+                    "Facing: %d passes, face Z=%.3f mm, stations Z %.3f-%.3f mm"
+                    % (len(stations), z_max, stations[0], stations[-1])
+                )
+            else:
+                lines.append("Facing: skipped - %s" % note)
+        except ValueError as exc:
+            _fail("Facing", exc)
+
+    # Roughing.
+    if not p.get("do_roughing", True):
+        lines.append("Roughing: off")
+    elif turning is None:
+        lines.append("Roughing: needs a turning tool - select a tool controller")
+    elif doc <= 0:
+        lines.append(
+            "Roughing: cannot plan - DepthOfCut must be > 0 (got %.3f mm)" % doc
+        )
+    else:
+        try:
+            passes, blocked = plan_roughing_passes(
+                profile, stock, doc, turning["nose_radius"],
+                finish_allowance=allowance,
+            )
+            deepest = min(q["cut_radius"] for q in passes) if passes else 0.0
+            lines.append(
+                "Roughing: %d passes, depth of cut %.3f mm, deepest X %.3f mm%s"
+                % (
+                    len(passes),
+                    doc,
+                    2.0 * deepest,
+                    (", %d blocked" % len(blocked)) if blocked else "",
+                )
+            )
+        except ValueError as exc:
+            _fail("Roughing", exc)
+
+    # Finishing.
+    if not p.get("do_finishing", True):
+        lines.append("Finishing: off")
+    elif turning is None:
+        lines.append("Finishing: needs a turning tool - select a tool controller")
+    else:
+        try:
+            centre_path, skipped = plan_finish_pass(
+                profile, turning["nose_radius"]
+            )
+            lines.append(
+                "Finishing: %d moves%s"
+                % (
+                    len(centre_path),
+                    (
+                        ", %d %s bridged"
+                        % (len(skipped), "groove" if len(skipped) == 1 else "grooves")
+                    )
+                    if skipped
+                    else "",
+                )
+            )
+        except ValueError as exc:
+            _fail("Finishing", exc)
+
+    # Grooving.
+    _bridged, grooves = _bridge_grooves(_outer_chain(profile))
+    if not grooves:
+        lines.append("Grooving: no grooves in profile")
+    elif not p.get("do_grooving", True):
+        lines.append(
+            "Grooving: off - %d %s left uncut"
+            % (len(grooves), "groove" if len(grooves) == 1 else "grooves")
+        )
+    elif grooving_tool is None:
+        lines.append(
+            "Grooving: %d %s need a grooving insert - select a grooving "
+            "tool controller" % (len(grooves), "groove" if len(grooves) == 1 else "grooves")
+        )
+    else:
+        try:
+            plunges, walls = plan_grooving_passes(
+                grooves, grooving_tool["width"], grooving_tool["nose_radius"]
+            )
+            lines.append(
+                "Grooving: %d %s, %d plunges + %d wall passes, insert "
+                "width %.3f mm"
+                % (
+                    len(grooves),
+                    "groove" if len(grooves) == 1 else "grooves",
+                    len(plunges),
+                    len(walls),
+                    grooving_tool["width"],
+                )
+            )
+        except ValueError as exc:
+            _fail("Grooving", exc)
+
+    # Part-off.
+    if not p.get("do_partoff", False):
+        lines.append("Part-off: off")
+    elif grooving_tool is None:
+        lines.append("Part-off: needs a grooving insert - select a grooving tool controller")
+    else:
+        z_off = float(p.get("part_off_z", 0.0))
+        if z_off <= 0:
+            z_off = z_max
+        try:
+            partoff, _note = plan_partoff_passes(
+                stock, z_off, z_max,
+                grooving_tool["width"], grooving_tool["nose_radius"],
+            )
+            lines.append(
+                "Part-off: plunge to X 0.0 at Z %.3f mm, kerf %.3f-%.3f mm"
+                % (z_off, partoff["z_kerf_from"], partoff["z_kerf_to"])
+            )
+        except ValueError as exc:
+            _fail("Part-off", exc)
+
+    # Threading.
+    if not p.get("do_threading", False):
+        lines.append("Threading: off")
+    elif threading_tool is None:
+        lines.append("Threading: needs a V-bit - select a threading tool controller")
+    else:
+        try:
+            pitch = float(p.get("thread_pitch", 2.5))
+            major_r = float(p.get("thread_major_diameter", 20.0)) / 2.0
+            minor_r = float(p.get("thread_minor_diameter", 16.93)) / 2.0
+            z_from = float(p.get("thread_z_from", 10.0))
+            z_to = float(p.get("thread_z_to", 50.0))
+            thread_doc = float(p.get("thread_depth_of_cut", 0.4))
+            ramp_turns = int(p.get("thread_ramp_turns", 2))
+            if "profile" in stock:
+                stock_r = _stock_radius_max(stock, z_from, z_to)
+            else:
+                stock_r = float(stock["radius"])
+            if z_from < float(stock["z_from"]) - 1e-9 or z_to > float(
+                stock["z_to"]
+            ) + 1e-9:
+                raise ValueError(
+                    "thread span z %.3f-%.3f mm lies outside the bar "
+                    "(z %.3f-%.3f mm)"
+                    % (z_from, z_to, float(stock["z_from"]), float(stock["z_to"]))
+                )
+            stages, _note = plan_threading_passes(
+                pitch, major_r, minor_r, z_from, z_to, thread_doc,
+                threading_tool["angle_deg"], ramp_turns, stock_r,
+            )
+            turns = (z_to - z_from) / pitch
+            lines.append(
+                "Threading: %d stages, pitch %.3f mm, %.0f turns per stage, "
+                "V-bit %.1f deg, minor radius %.3f mm"
+                % (len(stages), pitch, turns, threading_tool["angle_deg"], minor_r)
+            )
+        except ValueError as exc:
+            _fail("Threading", exc)
+
+    return lines
+
+
+
 class ObjectTurning(PathOp.ObjectOp):
     """Proxy object for Turning operations (Piece 2: shell + profile)."""
 

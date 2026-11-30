@@ -992,3 +992,133 @@ class TestPathTurning(PathTestBase):
             part_shape="box", do_roughing=True)
         self.assertEqual(op.ProfileStatus, "EXTRACTION_FAILED")
         self.assertIn("Invalid", op.State)
+
+    # -- Piece 10: preview plan summary (pure, recompute-cheap) -----------
+
+    def _preview_tools(self, grooving=False, threading=False):
+        tools = {"turning": {"nose_radius": 0.8},
+                 "grooving": None, "threading": None}
+        if grooving:
+            tools["grooving"] = {"width": 3.0, "nose_radius": 0.2}
+        if threading:
+            tools["threading"] = {"angle_deg": 60.0}
+        return tools
+
+    def _preview_params(self, **over):
+        params = {"depth_of_cut": 2.0, "finish_allowance": 0.0,
+                  "do_facing": True, "do_roughing": True,
+                  "do_finishing": True, "do_grooving": True,
+                  "do_partoff": False, "do_threading": False,
+                  "part_off_z": 0.0, "thread_pitch": 2.5,
+                  "thread_major_diameter": 20.0,
+                  "thread_minor_diameter": 16.93,
+                  "thread_z_from": 10.0, "thread_z_to": 50.0,
+                  "thread_depth_of_cut": 0.4, "thread_ramp_turns": 2}
+        params.update(over)
+        return params
+
+    def testPreviewShaftADefaults(self):
+        # Shaft-A, bar stock, DCMT nose 0.8: the same numbers the op
+        # emits (Piece 4: roughing 6 passes, finishing 6 moves, no
+        # overhang so facing is a no-op, no grooves).
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        lines = PathTurning.preview_plan_summary(
+            SHAFT_A, stock, self._preview_tools(), self._preview_params()
+        )
+        self.assertEqual(len(lines), 6)
+        self.assertTrue(lines[0].startswith("Facing: skipped - "))
+        self.assertIn("no overhang", lines[0])
+        self.assertEqual(
+            lines[1],
+            "Roughing: 6 passes, depth of cut 2.000 mm, deepest X 31.600 mm",
+        )
+        self.assertEqual(lines[2], "Finishing: 6 moves")
+        self.assertEqual(lines[3], "Grooving: no grooves in profile")
+        self.assertEqual(lines[4], "Part-off: off")
+        self.assertEqual(lines[5], "Threading: off")
+
+    def testPreviewNoTool(self):
+        # No tool attached: the turning sections say so, the others
+        # still report — and nothing raises.
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        tools = {"turning": None, "grooving": None, "threading": None}
+        lines = PathTurning.preview_plan_summary(
+            SHAFT_A, stock, tools, self._preview_params()
+        )
+        self.assertEqual(len(lines), 6)
+        for line in lines[:3]:
+            self.assertIn("needs a turning tool", line)
+        self.assertEqual(lines[3], "Grooving: no grooves in profile")
+
+    def testPreviewShaftBGrooving(self):
+        # Shaft-B: 1 groove, 2 plunges + 1 wall pass with the 3 mm
+        # insert (Piece 6 numbers); without the insert it says so.
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        lines = PathTurning.preview_plan_summary(
+            SHAFT_B, stock, self._preview_tools(grooving=True),
+            self._preview_params(),
+        )
+        self.assertEqual(
+            lines[3],
+            "Grooving: 1 groove, 2 plunges + 1 wall passes, "
+            "insert width 3.000 mm",
+        )
+        lines = PathTurning.preview_plan_summary(
+            SHAFT_B, stock, self._preview_tools(),
+            self._preview_params(),
+        )
+        self.assertIn("need a grooving insert", lines[3])
+
+    def testPreviewBadModeDoesNotHideOthers(self):
+        # Depth of cut 0: roughing reports its error, finishing still
+        # plans — one bad mode must not hide the other sections.
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        lines = PathTurning.preview_plan_summary(
+            SHAFT_A, stock, self._preview_tools(),
+            self._preview_params(depth_of_cut=0.0),
+        )
+        self.assertIn("cannot plan", lines[1])
+        self.assertIn("DepthOfCut", lines[1])
+        self.assertEqual(lines[2], "Finishing: 6 moves")
+
+    def testPreviewThreading(self):
+        # Threading-only on the Rod-C core profile: 4 stages, 16
+        # turns per stage, pitch exact (Piece 7 numbers).
+        profile = [(8.465, 0.0), (8.465, 60.0)]
+        stock = {"radius": 10.0, "z_from": 0.0, "z_to": 60.0}
+        tools = {"turning": None, "grooving": None,
+                 "threading": {"angle_deg": 60.0}}
+        params = self._preview_params(
+            do_facing=False, do_roughing=False, do_finishing=False,
+            do_grooving=False, do_threading=True,
+        )
+        lines = PathTurning.preview_plan_summary(
+            profile, stock, tools, params
+        )
+        self.assertEqual(
+            lines[5],
+            "Threading: 4 stages, pitch 2.500 mm, 16 turns per stage, "
+            "V-bit 60.0 deg, minor radius 8.465 mm",
+        )
+
+    def testPreviewPartOff(self):
+        # Shaft-A on a 110 mm bar, part-off at Z=100: kerf 100-103
+        # (Piece 6 numbers).
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 110.0}
+        lines = PathTurning.preview_plan_summary(
+            SHAFT_A, stock, self._preview_tools(grooving=True),
+            self._preview_params(do_facing=False, do_partoff=True,
+                                 part_off_z=100.0),
+        )
+        self.assertEqual(
+            lines[4],
+            "Part-off: plunge to X 0.0 at Z 100.000 mm, kerf 100.000-103.000 mm",
+        )
+
+    def testPreviewEmptyProfile(self):
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        lines = PathTurning.preview_plan_summary(
+            [], stock, self._preview_tools(), self._preview_params()
+        )
+        self.assertEqual(len(lines), 1)
+        self.assertIn("No profile extracted yet", lines[0])
