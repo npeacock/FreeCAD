@@ -94,6 +94,8 @@ SET(Draw_SRCS
     DrawViewFeatureControlFrame.h
     DrawViewDatum.cpp
     DrawViewDatum.h
+    DrawViewOrdinateDimension.cpp
+    DrawViewOrdinateDimension.h
     DrawViewSection.cpp
     DrawViewSection.h
     DrawHatch.cpp
