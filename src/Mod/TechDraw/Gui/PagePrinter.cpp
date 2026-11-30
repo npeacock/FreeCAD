@@ -376,6 +376,10 @@ void PagePrinter::printPdf(ViewProviderPage* vpPage, const std::string& file)
     QPainter painter(&pdfWriter);
 
     auto ourScene = vpPage->getQGSPage();
+    // Piece 4 (GD&T): make sure the scene is complete before rendering
+    // (see saveSVG: restored views can be unparented until the MDI
+    // page tab is shown; an export must not depend on that).
+    ourScene->fixOrphans();
     ourScene->setExportingPdf(true);
     auto ourDoc = Gui::Application::Instance->getDocument(dPage->getDocument());
     auto docModifiedState = ourDoc->isModified();
@@ -406,6 +410,12 @@ void PagePrinter::saveSVG(ViewProviderPage* vpPage, const std::string& file)
     QString filename = QString::fromStdString(filespec);
 
     auto ourScene = vpPage->getQGSPage();
+    // Piece 4 (GD&T): make sure the scene is complete before rendering.
+    // Views restored from a file can be attached while their owner link
+    // is still unresolved, leaving their graphics unparented (frames
+    // render off-page); nothing repairs that until the MDI page tab is
+    // shown, and an export must not depend on the tab having been opened.
+    ourScene->fixOrphans();
     ourScene->setExportingSvg(true);
     auto ourDoc = vpPage->getDocument();
     auto docModifiedState = ourDoc->isModified();
