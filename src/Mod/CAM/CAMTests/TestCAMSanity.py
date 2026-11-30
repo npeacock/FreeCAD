@@ -334,3 +334,29 @@ class TestCAMSanity(PathTestBase):
     #         data_uri = f"data:text/html;charset=utf-8,{encoded_html}"
     #         import webbrowser
     #         webbrowser.open(data_uri)
+
+    def testJobTypeLabels(self):
+        """Piece 10: Sanity job-type labels map the JobType enum."""
+        from Path.Main.Sanity.Sanity import job_type_label
+
+        self.assertEqual(job_type_label("Lathe"), "Lathe")
+        self.assertEqual(job_type_label("2.5D"), "2.5D Milling")
+        self.assertEqual(job_type_label("2D"), "2D")
+        self.assertEqual(job_type_label("Multiaxis"), "Multiaxis")
+        self.assertEqual(job_type_label("Bogus"), "2.5D Milling")
+
+    def testJobDataReportsLatheJobType(self):
+        """Piece 10: _designData reports the job's own JobType, not a hardcoded 2.5D."""
+        with patch(
+            "Path.Main.Sanity.ImageBuilder.ImageBuilderFactory.get_image_builder"
+        ) as mock_factory:
+            mock_factory.return_value = DummyImageBuilder(self.temp_file.name)
+            self.job.JobType = "Lathe"
+            try:
+                S = Sanity.CAMSanity(self.job, output_file=self.temp_file.name)
+                self.assertEqual(S.data["designData"]["JobType"], "Lathe")
+                self.job.JobType = "2.5D"
+                S = Sanity.CAMSanity(self.job, output_file=self.temp_file.name)
+                self.assertEqual(S.data["designData"]["JobType"], "2.5D Milling")
+            finally:
+                self.job.JobType = "2.5D"
