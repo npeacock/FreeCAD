@@ -1,0 +1,154 @@
+/***************************************************************************
+ *   Copyright (c) 2026 Neal Peacock                                       *
+ *                                                                         *
+ *   This file is part of the FreeCAD CAx development system.              *
+ *                                                                         *
+ *   This library is free software; you can redistribute it and/or         *
+ *   modify it under the terms of the GNU Library General Public           *
+ *   License as published by the Free Software Foundation; either          *
+ *   version 2 of the License, or (at your option) any later version.      *
+ *                                                                         *
+ *   This library  is distributed in the hope that it will be useful,     *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU Library General Public License for more details.                  *
+ *                                                                         *
+ *   You should have received a copy of the GNU Library General Public     *
+ *   License along with the FreeCAD source code.                           *
+ *                                                                         *
+ ***************************************************************************/
+
+#include <QGraphicsScene>
+
+#include <Base/Console.h>
+#include <Mod/TechDraw/App/DrawViewDatum.h>
+#include <Mod/TechDraw/App/LineGroup.h>
+#include <Mod/TechDraw/App/Preferences.h>
+
+#include "QGIPrimPath.h"
+#include "QGCustomText.h"
+#include "QGIViewDatum.h"
+#include "Rez.h"
+#include "ViewProviderDatum.h"
+
+
+using namespace TechDraw;
+using namespace TechDrawGui;
+
+QGIViewDatum::QGIViewDatum()
+{
+    setCacheMode(QGraphicsItem::NoCache);
+    setFlag(ItemIsSelectable, true);
+    setAcceptHoverEvents(true);
+
+    m_trianglePath = new QGIPrimPath();
+    m_trianglePath->setParentItem(this);
+    m_boxPath = new QGIPrimPath();
+    m_boxPath->setParentItem(this);
+    m_leaderPath = new QGIPrimPath();
+    m_leaderPath->setParentItem(this);
+    m_letterText = new QGCustomText(this);
+    m_letterText->setTightBounding(true);
+}
+
+TechDraw::DrawViewDatum* QGIViewDatum::getFeature()
+{
+    return dynamic_cast<TechDraw::DrawViewDatum*>(getViewObject());
+}
+
+void QGIViewDatum::updateView(bool update)
+{
+    Q_UNUSED(update);
+    draw();
+}
+
+void QGIViewDatum::draw()
+{
+    prepareGeometryChange();
+
+    auto* datum = getFeature();
+    if (!datum || datum->isRestoring()) {
+        hide();
+        return;
+    }
+
+    auto* vp = dynamic_cast<ViewProviderDatum*>(getViewProvider(getViewObject()));
+
+    std::string fontName = vp ? vp->Font.getValue() : Preferences::labelFont();
+    double fontSizeMm = vp ? vp->Fontsize.getValue() : Preferences::dimFontSizeMM();
+    double lineWidthMm = vp ? vp->LineWidth.getValue()
+                            : TechDraw::LineGroup::getDefaultWidth("Thin");
+    QColor color = prefNormalColor();
+    if (vp) {
+        Base::Color fcColor = Preferences::getAccessibleColor(vp->Color.getValue());
+        color = fcColor.asValue<QColor>();
+        setNormalColor(color);
+    }
+
+    m_font.setFamily(QString::fromUtf8(fontName.c_str()));
+    m_font.setPixelSize(exactFontSize(fontName, fontSizeMm));
+    // Triangle height == letter-box side; both scale with the font.
+    m_cellSize = Rez::guiX(fontSizeMm * 2.0);
+    m_lineWidth = Rez::guiX(lineWidthMm);
+    double s = m_cellSize;
+
+    // --- filled triangle: tip at the local origin (the DrawView X/Y),
+    // base above it. Per ISO 5459 the triangle itself is the pointer,
+    // so there is no arrowhead on the leader. ---
+    QPainterPath triangle;
+    triangle.moveTo(0.0, 0.0);
+    triangle.lineTo(-s / 2.0, -s);
+    triangle.lineTo(s / 2.0, -s);
+    triangle.closeSubpath();
+    m_trianglePath->setPath(triangle);
+    m_trianglePath->setNormalColor(color);
+    m_trianglePath->setWidth(m_lineWidth);
+    m_trianglePath->setFill(color, Qt::SolidPattern);
+    m_trianglePath->show();
+
+    // --- letter box on the triangle base ---
+    QPainterPath box;
+    box.addRect(-s / 2.0, -2.0 * s, s, s);
+    m_boxPath->setPath(box);
+    m_boxPath->setNormalColor(color);
+    m_boxPath->setWidth(m_lineWidth);
+    m_boxPath->show();
+
+    m_letterText->setFont(m_font);
+    m_letterText->setPlainText(QString::fromStdString(datum->DatumLetter.getValue()));
+    m_letterText->setColor(color);
+    m_letterText->centerAt(QPointF(0.0, -1.5 * s));
+    m_letterText->show();
+
+    // --- leader: triangle tip -> projected anchor point (display only;
+    // identity stays in the App anchor). ProjectedPoint is in
+    // view-local mm, y already inverted to scene orientation; scale it
+    // by the anchor view's scale, then convert to scene units. ---
+    bool anchored = (datum->ResolvedSlot.getValue() >= 0);
+    auto* anchorView = dynamic_cast<TechDraw::DrawView*>(datum->AnchorView.getValue());
+    if (anchored && anchorView) {
+        Base::Vector3d pp = datum->ProjectedPoint.getValue();
+        double scale = anchorView->getScale();
+        QPointF anchorGui(Rez::guiX(pp.x * scale), Rez::guiX(pp.y * scale));
+        QPointF anchorLocal = anchorGui - pos();
+        QPainterPath leaderPath;
+        leaderPath.moveTo(QPointF(0.0, 0.0));
+        leaderPath.lineTo(anchorLocal);
+        m_leaderPath->setPath(leaderPath);
+        m_leaderPath->setNormalColor(color);
+        m_leaderPath->setWidth(m_lineWidth);
+        m_leaderPath->show();
+    }
+    else {
+        // Anchor unresolved (App object is Invalid / fail-loud): draw
+        // the symbol with no leader rather than pointing at nothing.
+        m_leaderPath->setPath(QPainterPath());
+        m_leaderPath->hide();
+    }
+
+    show();
+    update();
+    if (parentItem()) {
+        parentItem()->update();
+    }
+}

@@ -56,6 +56,8 @@ class DrawLeaderLine;
 class DrawViewBalloon;
 class DrawRichAnno;
 class DrawWeldSymbol;
+class DrawViewDatum;
+class DrawViewFeatureControlFrame;
 }// namespace TechDraw
 
 namespace TechDrawGui
@@ -94,6 +96,8 @@ public:
     QGIView* addViewLeader(TechDraw::DrawLeaderLine* leaderFeat);
     QGIView* addRichAnno(TechDraw::DrawRichAnno* richFeat);
     QGIView* addWeldSymbol(TechDraw::DrawWeldSymbol* weldFeat);
+    QGIView* addViewFeatureControlFrame(TechDraw::DrawViewFeatureControlFrame* frameFeat);
+    QGIView* addViewDatum(TechDraw::DrawViewDatum* datumFeat);
 
     void addChildrenToPage();
     void fixOrphans(bool force = false);

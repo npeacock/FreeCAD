@@ -270,6 +270,10 @@ SET(TechDrawGuiView_SRCS
     QGIViewCollection.h
     QGIViewDimension.cpp
     QGIViewDimension.h
+    QGIViewDatum.cpp
+    QGIViewDatum.h
+    QGIViewFeatureControlFrame.cpp
+    QGIViewFeatureControlFrame.h
     QGIViewBalloon.cpp
     QGIViewBalloon.h
     QGIProjGroup.cpp
@@ -372,6 +376,10 @@ SET(TechDrawGuiViewProvider_SRCS
     ViewProviderTemplateExtension.h
     ViewProviderDimension.cpp
     ViewProviderDimension.h
+    ViewProviderDatum.cpp
+    ViewProviderDatum.h
+    ViewProviderFeatureControlFrame.cpp
+    ViewProviderFeatureControlFrame.h
     ViewProviderBalloon.cpp
     ViewProviderBalloon.h
     ViewProviderViewPart.cpp

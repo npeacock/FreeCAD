@@ -51,7 +51,9 @@
 #include <Mod/TechDraw/App/DrawViewBalloon.h>
 #include <Mod/TechDraw/App/DrawViewClip.h>
 #include <Mod/TechDraw/App/DrawViewCollection.h>
+#include <Mod/TechDraw/App/DrawViewDatum.h>
 #include <Mod/TechDraw/App/DrawViewDimension.h>
+#include <Mod/TechDraw/App/DrawViewFeatureControlFrame.h>
 #include <Mod/TechDraw/App/DrawViewImage.h>
 #include <Mod/TechDraw/App/DrawViewPart.h>
 #include <Mod/TechDraw/App/DrawViewSection.h>
@@ -71,7 +73,9 @@
 #include "QGIViewBalloon.h"
 #include "QGIViewClip.h"
 #include "QGIViewCollection.h"
+#include "QGIViewDatum.h"
 #include "QGIViewDimension.h"
+#include "QGIViewFeatureControlFrame.h"
 #include "QGIViewImage.h"
 #include "QGIViewPart.h"
 #include "QGIViewSection.h"
@@ -434,6 +438,12 @@ bool QGSPage::attachView(App::DocumentObject* obj)
     else if (auto o = freecad_cast<TechDraw::DrawWeldSymbol*>(obj)) {
         qview = addWeldSymbol(o);
     }
+    else if (auto o = freecad_cast<TechDraw::DrawViewFeatureControlFrame*>(obj)) {
+        qview = addViewFeatureControlFrame(o);
+    }
+    else if (auto o = freecad_cast<TechDraw::DrawViewDatum*>(obj)) {
+        qview = addViewDatum(o);
+    }
     else if (freecad_cast<TechDraw::DrawHatch*>(obj)) {
         //Hatch is not attached like other Views (since it isn't really a View)
         return true;
@@ -735,6 +745,24 @@ QGIView* QGSPage::addWeldSymbol(TechDraw::DrawWeldSymbol* weldFeat)
     addItemToScene(weldQGItem);
 
     return weldQGItem;
+}
+
+QGIView* QGSPage::addViewFeatureControlFrame(TechDraw::DrawViewFeatureControlFrame* frameFeat)
+{
+    auto* frameQGItem = new QGIViewFeatureControlFrame;
+    frameQGItem->setViewFeature(frameFeat);
+    addItemToScene(frameQGItem);
+
+    return frameQGItem;
+}
+
+QGIView* QGSPage::addViewDatum(TechDraw::DrawViewDatum* datumFeat)
+{
+    auto* datumQGItem = new QGIViewDatum;
+    datumQGItem->setViewFeature(datumFeat);
+    addItemToScene(datumQGItem);
+
+    return datumQGItem;
 }
 
 
