@@ -129,6 +129,12 @@ public:
 
     App::DocumentObjectExecReturn* execute() override;
 
+    // Piece 3 (rendering): the anchor view owns this view in the scene
+    // graph (same pattern as DrawViewBalloon::SourceView), so
+    // DrawView::claimParent() returns it and QGSPage parents the frame /
+    // datum QGI under the anchor view's QGI.
+    App::PropertyLink* getOwnerProperty() override { return &AnchorView; }
+
     static const char* FingerprintModeEnums[];
 
     // No dedicated ViewProvider yet (prototype): inherit DrawView's.
