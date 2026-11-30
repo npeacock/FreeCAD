@@ -30,6 +30,7 @@
 #include "QGIViewDatum.h"
 #include "Rez.h"
 #include "ViewProviderDatum.h"
+#include "ZVALUE.h"
 
 
 using namespace TechDraw;
@@ -40,15 +41,23 @@ QGIViewDatum::QGIViewDatum()
     setCacheMode(QGraphicsItem::NoCache);
     setFlag(ItemIsSelectable, true);
     setAcceptHoverEvents(true);
+    // Paint above the anchor view's faces (ZVALUE::FACE), like a
+    // dimension does; at the default Z 0 the symbol was hidden under
+    // the bracket face wherever the two overlapped.
+    setZValue(ZVALUE::DIMENSION);
 
     m_trianglePath = new QGIPrimPath();
     m_trianglePath->setParentItem(this);
+    m_trianglePath->setZValue(ZVALUE::DIMENSION);
     m_boxPath = new QGIPrimPath();
     m_boxPath->setParentItem(this);
+    m_boxPath->setZValue(ZVALUE::DIMENSION);
     m_leaderPath = new QGIPrimPath();
     m_leaderPath->setParentItem(this);
+    m_leaderPath->setZValue(ZVALUE::DIMENSION);
     m_letterText = new QGCustomText(this);
     m_letterText->setTightBounding(true);
+    m_letterText->setZValue(ZVALUE::DIMENSION);
 }
 
 TechDraw::DrawViewDatum* QGIViewDatum::getFeature()

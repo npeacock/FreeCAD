@@ -39,6 +39,7 @@
 #include "QGIViewFeatureControlFrame.h"
 #include "Rez.h"
 #include "ViewProviderFeatureControlFrame.h"
+#include "ZVALUE.h"
 
 
 using namespace TechDraw;
@@ -49,13 +50,20 @@ QGIViewFeatureControlFrame::QGIViewFeatureControlFrame()
     setCacheMode(QGraphicsItem::NoCache);
     setFlag(ItemIsSelectable, true);
     setAcceptHoverEvents(true);
+    // Paint above the anchor view's faces (ZVALUE::FACE), like a
+    // dimension does; at the default Z 0 the frame was hidden under
+    // the bracket face wherever the two overlapped.
+    setZValue(ZVALUE::DIMENSION);
 
     m_framePath = new QGIPrimPath();
     m_framePath->setParentItem(this);
+    m_framePath->setZValue(ZVALUE::DIMENSION);
     m_leaderPath = new QGIPrimPath();
     m_leaderPath->setParentItem(this);
+    m_leaderPath->setZValue(ZVALUE::DIMENSION);
     m_arrow = new QGIArrow();
     m_arrow->setParentItem(this);
+    m_arrow->setZValue(ZVALUE::DIMENSION);
 }
 
 TechDraw::DrawViewFeatureControlFrame* QGIViewFeatureControlFrame::getFeature()
@@ -210,6 +218,7 @@ QGCustomText* QGIViewFeatureControlFrame::makeText(const QString& text,
     item->setPlainText(text);
     item->setTightBounding(true);
     item->setColor(color);
+    item->setZValue(ZVALUE::DIMENSION);
     m_texts.push_back(item);
     return item;
 }
