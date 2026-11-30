@@ -75,6 +75,66 @@ std::string elementKeyFor(App::DocumentObject* feature, const std::string& subNa
     return {};
 }
 
+// A selection subname can arrive in mapped form, e.g.
+// "Pad.;#d:1;FAC;:H3a:4,F.Face5": the first component names the
+// feature that generated the element, a '#' component IS the
+// element-map key, and the last component is the indexed name.
+// (The raw stored form, ResolveMode::NoResolve, looks like this;
+// the resolved form is a plain "Face5".) Parse it when present so
+// the anchor can use the key the selection already carries instead
+// of re-deriving it.
+bool parseMappedSubName(const std::string& sub, std::string& featureName,
+                        std::string& key, std::string& indexed)
+{
+    std::vector<std::string> parts;
+    std::string cur;
+    for (char c : sub) {
+        if (c == '.') {
+            parts.push_back(cur);
+            cur.clear();
+        }
+        else {
+            cur.push_back(c);
+        }
+    }
+    parts.push_back(cur);
+    if (parts.size() < 3) {
+        return false;
+    }
+    std::string foundKey;
+    for (const auto& part : parts) {
+        if (!part.empty() && part.front() == '#') {
+            foundKey = part;
+            break;
+        }
+    }
+    if (foundKey.empty() || parts.front().empty() || parts.front().front() == '#') {
+        return false;
+    }
+    featureName = parts.front();
+    key = foundKey;
+    indexed = parts.back();
+    return !indexed.empty();
+}
+
+// Verify a parsed (feature, key, indexed) triple against the
+// feature's element map, exactly the way the anchor's direct
+// resolution does it.
+bool verifyMappedKey(App::DocumentObject* feature, const std::string& key,
+                     const std::string& indexed)
+{
+    if (!feature) {
+        return false;
+    }
+    Part::TopoShape shape = Part::Feature::getTopoShape(
+        feature, Part::ShapeOption::ResolveLink | Part::ShapeOption::Transform);
+    if (shape.isNull()) {
+        return false;
+    }
+    Data::MappedElement direct = shape.getElementName(key.c_str());
+    return direct.name && direct.index && direct.index.toString() == indexed;
+}
+
 }  // namespace
 
 bool TechDrawGui::resolveGdtAnchorFromSelection(GdtAnchorSelection& out,
@@ -82,8 +142,13 @@ bool TechDrawGui::resolveGdtAnchorFromSelection(GdtAnchorSelection& out,
                                                 std::string& error)
 {
     out = GdtAnchorSelection{};
+    // OldStyleElement: the selection comes back with the indexed
+    // subname ("Face5") on the object it was picked from, the form
+    // the anchor lookup expects. (NoResolve returns the raw stored
+    // mapped path "Pad.;#key.Face5" on the Tip — parseMappedSubName
+    // below handles that form too, so a raw pick still resolves.)
     auto selection = Gui::Selection().getSelectionEx(
-        nullptr, App::DocumentObject::getClassTypeId(), Gui::ResolveMode::NoResolve);
+        nullptr, App::DocumentObject::getClassTypeId(), Gui::ResolveMode::OldStyleElement);
     if (selection.empty()) {
         error = datumOnly
             ? "Select a face of the model feature to attach the datum to, "
@@ -95,6 +160,8 @@ bool TechDrawGui::resolveGdtAnchorFromSelection(GdtAnchorSelection& out,
 
     App::DocumentObject* anchorObj = nullptr;
     std::string anchorSub;
+    std::string anchorFeatureName;
+    std::string anchorKeyFromSelection;
     TechDraw::DrawViewPart* view = nullptr;
     bool sawProjectedSub = false;
     for (auto& sel : selection) {
@@ -116,11 +183,20 @@ bool TechDrawGui::resolveGdtAnchorFromSelection(GdtAnchorSelection& out,
         }
         // A model object: take the first Face/Edge(/Vertex) subname.
         for (const auto& sub : sel.getSubNames()) {
-            std::string geomType = TechDraw::DrawUtil::getGeomTypeFromName(sub);
+            // A mapped subname carries its own key + indexed name;
+            // the geometry type comes from the indexed tail.
+            std::string featName, subKey, indexed;
+            std::string geomSub = sub;
+            if (parseMappedSubName(sub, featName, subKey, indexed)) {
+                geomSub = indexed;
+            }
+            std::string geomType = TechDraw::DrawUtil::getGeomTypeFromName(geomSub);
             if (geomType == "Face" || geomType == "Edge" || geomType == "Vertex") {
                 if (!anchorObj) {
                     anchorObj = obj;
-                    anchorSub = sub;
+                    anchorSub = geomSub;
+                    anchorFeatureName = featName;
+                    anchorKeyFromSelection = subKey;
                 }
                 break;
             }
@@ -154,12 +230,27 @@ bool TechDrawGui::resolveGdtAnchorFromSelection(GdtAnchorSelection& out,
     }
 
     App::DocumentObject* feature = owningFeature(anchorObj);
-    if (!freecad_cast<Part::Feature*>(feature)) {
-        error = "Cannot anchor to '" + std::string(feature->getNameInDocument())
-            + "' — it is not a Part feature with a shape.";
-        return false;
+    std::string key;
+    // 1. The selection may already carry the key (mapped subname):
+    //    trust it only after verifying it against that feature's map.
+    if (!anchorKeyFromSelection.empty() && !anchorFeatureName.empty()
+        && anchorObj->getDocument()) {
+        App::DocumentObject* named =
+            anchorObj->getDocument()->getObject(anchorFeatureName.c_str());
+        if (named && verifyMappedKey(named, anchorKeyFromSelection, anchorSub)) {
+            feature = owningFeature(named);
+            key = anchorKeyFromSelection;
+        }
     }
-    std::string key = elementKeyFor(feature, anchorSub);
+    // 2. Otherwise reverse-lookup the key in the selected feature's map.
+    if (key.empty()) {
+        if (!freecad_cast<Part::Feature*>(feature)) {
+            error = "Cannot anchor to '" + std::string(feature->getNameInDocument())
+                + "' — it is not a Part feature with a shape.";
+            return false;
+        }
+        key = elementKeyFor(feature, anchorSub);
+    }
     if (key.empty()) {
         error = "Cannot anchor to '" + anchorSub + "' on '"
             + std::string(feature->getNameInDocument())

@@ -104,7 +104,7 @@ CmdTechDrawFeatureControlFrame::CmdTechDrawFeatureControlFrame()
     sToolTipText = QT_TR_NOOP("Attaches a feature control frame to the selected feature");
     sWhatsThis = "TechDraw_FeatureControlFrame";
     sStatusTip = sToolTipText;
-    sPixmap = "actions/TechDraw_Balloon";
+    sPixmap = "TechDraw_Balloon";
 }
 
 void CmdTechDrawFeatureControlFrame::activated(int iMsg)
@@ -181,7 +181,7 @@ CmdTechDrawDatumFeature::CmdTechDrawDatumFeature() : Command("TechDraw_DatumFeat
     sToolTipText = QT_TR_NOOP("Attaches a datum feature symbol to the selected face");
     sWhatsThis = "TechDraw_DatumFeature";
     sStatusTip = sToolTipText;
-    sPixmap = "actions/TechDraw_Balloon";
+    sPixmap = "TechDraw_Balloon";
 }
 
 void CmdTechDrawDatumFeature::activated(int iMsg)
