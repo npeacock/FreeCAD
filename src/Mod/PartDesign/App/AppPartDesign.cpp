@@ -33,6 +33,7 @@
 #include "Measure.h"
 #include "FeatureBase.h"
 #include "FeatureBoolean.h"
+#include "FeatureDeleteFace.h"
 #include "FeatureChamfer.h"
 #include "FeatureDraft.h"
 #include "FeatureDressUp.h"
@@ -46,6 +47,7 @@
 #include "FeatureMultiTransform.h"
 #include "FeaturePad.h"
 #include "FeaturePipe.h"
+#include "FeaturePushFace.h"
 #include "FeaturePocket.h"
 #include "FeaturePolarPattern.h"
 #include "FeaturePrimitive.h"
@@ -108,6 +110,8 @@ PyMOD_INIT_FUNC(_PartDesign)
     PartDesign::Pad                         ::init();
     PartDesign::Pocket                      ::init();
     PartDesign::Fillet                      ::init();
+    PartDesign::PushFace                    ::init();
+    PartDesign::DeleteFace                  ::init();
     PartDesign::Revolution                  ::init();
     PartDesign::Groove                      ::init();
     PartDesign::Chamfer                     ::init();

@@ -67,6 +67,12 @@ SET(FeaturesDressUp_SRCS
     FeatureDraft.h
     FeatureThickness.cpp
     FeatureThickness.h
+    DirectEdit.cpp
+    DirectEdit.h
+    FeaturePushFace.cpp
+    FeaturePushFace.h
+    FeatureDeleteFace.cpp
+    FeatureDeleteFace.h
 )
 SOURCE_GROUP("DressUpFeatures" FILES ${FeaturesDressUp_SRCS})
 
