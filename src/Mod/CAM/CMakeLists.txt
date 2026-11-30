@@ -444,6 +444,9 @@ SET(Tools_Bit_SRCS
     Tools/Bit/6mm_Ball_End.fctb
     Tools/Bit/6mm_Bullnose.fctb
     Tools/Bit/90degree_Vbit.fctb
+    Tools/Bit/DCMT070204_Finishing.fctb
+    Tools/Bit/DCMT070208_Roughing.fctb
+    Tools/Bit/Grooving_3mm.fctb
     Tools/Bit/probe.fctb
     Tools/Bit/slittingsaw.fctb
 )

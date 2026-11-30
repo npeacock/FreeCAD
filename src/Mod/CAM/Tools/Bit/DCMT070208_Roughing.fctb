@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "DCMT070208 Roughing",
+  "shape": "turninginsert.fcstd",
+  "shape-type": "TurningInsert",
+  "parameter": {
+    "ClearanceAngle": "7.0000 °",
+    "EdgeLength": "7.7500 mm",
+    "Hand": "Right",
+    "InsertAngle": "55.0000 °",
+    "Length": "100.0000 mm",
+    "NoseRadius": "0.8000 mm",
+    "Orientation": 3,
+    "ShankWidth": "12.0000 mm",
+    "Thickness": "2.3800 mm"
+  },
+  "attribute": {}
+}
