@@ -327,6 +327,7 @@ SET(PathPythonPostScripts_SRCS
     Path/Post/scripts/KineticNCBeamicon2_post.py
     Path/Post/scripts/linuxcnc_post.py
     Path/Post/scripts/mach3_mach4_post.py
+    Path/Post/scripts/makera_post.py
     Path/Post/scripts/marlin_post.py
     Path/Post/scripts/nccad_post.py
     Path/Post/scripts/opensbp_post.py

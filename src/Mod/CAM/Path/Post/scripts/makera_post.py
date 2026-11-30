@@ -1,0 +1,843 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# Makera rotary-turning post-processor for FreeCAD CAM.
+#
+# Turns a Turning op's XZ lathe toolpath into GRBL-flavoured mill
+# G-code for a Makera Carvera / Carvera Air with the 4th Axis Module
+# (harmonic-drive rotary axis + 4-jaw chuck).  There is no lathe on a
+# Makera: the work spins on the A axis while the milling spindle cuts
+# it with a flat endmill.  This post is the mapping — see the module
+# docstring below and CAM-Turning-Piece5-Results.md for the evidence.
+#
+# This file is part of the FreeCAD CAx development system (Neal's
+# private FreeCAD work, branch tnp-v1-patches, local only).
+
+"""Makera rotary-turning post-processor.
+
+MAPPING (lathe kernel -> Makera mill), all dimensions in mm:
+
+* Lathe axis Z (axial, chuck end z=0, free end z=stock end) maps to
+  machine X, 1:1 plus --x-origin (work zero at the chuck face).
+* Finished radius r maps to the cutter TIP height Z = --z-centre + r.
+  Makera's own 4th-axis guidance sets work Z zero at the centre of
+  the stock, so --z-centre defaults to 0.  Y is always 0 (the cutter
+  stays centred over the rotary axis).
+* The cutter is a FLAT endmill (--cutter-diameter, default 3.175 mm,
+  the 1/8 in Makera standard bit), radius Rt.  Its rectangular
+  footprint in the (axial, radial) plane replaces the lathe insert's
+  round nose disk (radius rn).  The translation is per LEG, from the
+  leg's swept region -- never per point, because a leg's two ends
+  need different shifts (see Piece 5 results, section 2):
+
+  - Axial G1 (constant nose-centre radius rc, z from z0 to z1):
+    intended cut interval [min(z)-rn, max(z)+rn]; the cutter-centre
+    X runs from (max(z)+rn-Rt) to (min(z)-rn+Rt); tip height is
+    rc-rn.  Requires the interval to be at least 2*Rt long; a
+    shorter leg (the finish approach feed) is centred on its
+    interval instead, and the parse-back verifier checks the
+    overhang for gouge.  Both ends carry a 0.001 mm tangency guard
+    (TANGENCY_GUARD): the posted X rounds to 0.001 mm, and a tangent
+    value such as 21.5875 rounds DOWN to 21.587 -- 0.0005 mm into
+    the part at the shoulder plane -- so the disc is pulled 0.001 mm
+    off each plane; the cost is a <= 0.001 mm sliver left at each
+    shoulder corner.
+  - Radial G1 (constant nose-centre z, radii rc0->rc1, facing or a
+    shoulder): face plane z_f = zc-rn (stock on the +Z side, the
+    Piece 0 verifier's facing convention); cutter X is z_f+Rt (the
+    disc sits on the stock side of the face), plus the same 0.001 mm
+    tangency guard; the tip sweeps the nose-centre radii [rc0, rc1].
+  - G0 rapids move only in air: Z at clearance (tip above the stock
+    radius) or X beyond the stock end + Rt.  Every G0 descent is
+    asserted in air; the parse-back verifier re-checks every rapid
+    for gouge.
+
+* A axis: every cutting move is segmented into steps of
+  --feed-per-rev (default 1.0 mm) of dominant-axis travel, each step
+  with dA = 360 deg * step/feed-per-rev, so the X:A ratio -- and
+  hence the helical pitch -- is fixed by the segment geometry,
+  whatever the firmware's feed interpretation.  F on a cutting line
+  is the A rate in deg/min (--a-speed, default 2400 = the module
+  max).  A is absolute and increases monotonically; the workpiece
+  rotates one way for the whole program.
+
+* Spindle: M3 S fixed RPM only (from the ToolController's
+  SpindleSpeed, default 10000, clamped by --spindle-max, default
+  13000 = the Carvera Air ceiling, safe on both machines).  The
+  ToolController's SpindleMode must be Fixed RPM and SpindleDir
+  Forward: CSS (G96/G97) and reverse (M4) do not exist on Makera
+  and fail loudly here.  Tool change M6 T1..T6 (Carvera ATC slots);
+  anything else fails loudly.  Airflow M7 on / M9 off (M7/M9 are
+  airflow on Makera, NOT coolant -- there is no M8).  Program end
+  M30 (a no-op on the Carvera) after M5 + G28 clearance.
+
+WORDS EMITTED (and only these): G0, G1, G17, G21, G28, G90, M3, M5,
+M6, M7, M9, M30, plus X/Y/Z/A/F/S/T words and (...) comments.  Every
+word is on Makera's Supported Codes page (wiki.makera.com/en/
+supported-codes, verified 2026-11-30) except the A axis word itself,
+which that page does not tabulate but which is proven by Makera's
+own VCarve Wrap X2A post, the Fusion Carvera.cps A moves, and the
+4th-axis console commands (enable_4th / check_4th).  Deliberately
+NOT emitted: G94 (the community FreeCAD post emits it, but it is
+absent from Makera's stock list), G96/G97, G71/G70, G33/G76, G95,
+M4, M8, M0/M1/M2, G98/G99.
+
+The VCarve Wrap X2A concept informs this post only by contrast:
+Wrap X2A wraps a flat X design ONTO the A axis (X becomes rotation,
+for engraving a cylinder).  This post does the opposite: the turning
+profile's axial coordinate STAYS on X, and rotation is ADDED (A
+turns while X feeds) -- that is what makes a turned cylinder rather
+than a wrapped engraving.
+
+LIMITS (loud failures, not silent wrong code): slanted legs (tapers
+and discretised curves -- the offset math for them is recorded in
+the Piece 5 results as the follow-on, but no taper gate exists yet,
+so the post refuses them); axial legs whose interval the cutter
+cannot cover are centred (see above); cast stock is supported only
+through the rapid-inferred stock envelope; one tool per program.
+"""
+
+import argparse
+import datetime
+import math
+
+import FreeCAD
+
+TOOLTIP = """
+Generate rotary-turning G-code for a Makera Carvera / Carvera Air
+with the 4th Axis Module from a Turning operation.
+import makera_post
+makera_post.export(object, "/path/to/file.nc")
+"""
+
+# ---------------------------------------------------------------------------
+# Globals set customization preferences (grbl_post shape)
+# ---------------------------------------------------------------------------
+
+OUTPUT_COMMENTS = True
+OUTPUT_HEADER = True
+SHOW_EDITOR = False
+
+PRECISION = 3            # decimals for X/Z (mm)
+PRECISION_A = 2          # decimals for A (deg, the module resolves 0.01)
+UNITS = "G21"
+UNIT_FORMAT = "mm"
+UNIT_SPEED_FORMAT = "mm/min"
+
+# Makera machine limits (research doc, verified 2026-11-30):
+#   A axis max 2400 deg/min, 0.01 deg resolution, harmonic drive.
+#   Spindle: Carvera 15000 RPM, Carvera Air 13000 RPM (200 W).
+#   4th Axis work envelope: dia 92 x 240 mm (Carvera) / 200 mm (Air).
+A_MAX_DEG_MIN = 2400.0
+SPINDLE_MAX_CARVERA = 15000.0
+SPINDLE_MAX_AIR = 13000.0
+ATC_SLOTS = 6
+
+# Defaults for the post arguments.
+DEF_CUTTER_DIAMETER = 3.175   # 1/8 in flat endmill, Makera standard bit
+DEF_FEED_PER_REV = 1.0        # mm of dominant-axis travel per A revolution
+DEF_A_SPEED = 2400.0          # deg/min (module max)
+DEF_SPINDLE = 10000.0         # RPM when the ToolController asks for none
+DEF_SPINDLE_MAX = 13000.0     # Air ceiling: safe on both machines
+DEF_Z_CENTRE = 0.0            # work Z zero at the rotary-axis centreline
+DEF_X_ORIGIN = 0.0            # lathe z=0 (chuck face) maps to machine X=0
+DEF_CLEARANCE = 2.0           # mm above the stock radius for air moves
+
+# Kernel constants this post relies on when inferring the stock from
+# the rapids (Turning.py: _ROUGH_CLEARANCE = 2.0, _ROUGH_PARK_Z =
+# 10.0 -- the kernel rapids at stock radius + 2 and parks at stock
+# end + 10).  The post prefers the op's StockDiameter/StockLength
+# and cross-checks the inference against them.
+KERNEL_CLEARANCE = 2.0
+KERNEL_PARK_Z = 10.0
+
+# Tangency guard (mm) on every leg end that places the cutter disc
+# exactly tangent to a profile plane (axial leg ends, radial leg
+# face).  The posted X is rounded to 0.001 mm, and a tangent value
+# such as 21.5875 mm rounds DOWN to 21.587 -- 0.0005 mm INTO the
+# part -- which the parse-back verifier (rightly) reads as a gouge
+# at the shoulder plane.  The guard pulls the disc 0.001 mm off the
+# plane, so after rounding it still clears by >= 0.0005 mm; the cost
+# is a <= 0.001 mm sliver left at each shoulder corner (conservative:
+# it leaves material, it never removes part material).
+TANGENCY_GUARD = 0.001
+
+PREAMBLE = "G21 G90 G17\n"
+POSTAMBLE = "M9\nM5\nG28\nM30\n"
+
+# Parser arguments list & definition (grbl_post shape).
+parser = argparse.ArgumentParser(prog="makera", add_help=False)
+parser.add_argument("--header", action="store_true",
+                    help="output headers (default)")
+parser.add_argument("--no-header", action="store_true",
+                    help="suppress header output")
+parser.add_argument("--comments", action="store_true",
+                    help="output comment (default)")
+parser.add_argument("--no-comments", action="store_true",
+                    help="suppress comment output")
+parser.add_argument("--no-show-editor", action="store_true",
+                    help="don't pop up editor (default headless)")
+parser.add_argument("--cutter-diameter", default=str(DEF_CUTTER_DIAMETER),
+                    help="flat endmill diameter in mm (default 3.175)")
+parser.add_argument("--feed-per-rev", default=str(DEF_FEED_PER_REV),
+                    help="mm of travel per A revolution (default 1.0)")
+parser.add_argument("--a-speed", default=str(DEF_A_SPEED),
+                    help="A-axis rate in deg/min, max 2400 (default 2400)")
+parser.add_argument("--spindle", default=None,
+                    help="spindle RPM, overrides the ToolController")
+parser.add_argument("--spindle-max", default=str(DEF_SPINDLE_MAX),
+                    help="spindle RPM ceiling (default 13000, Air)")
+parser.add_argument("--z-centre", default=str(DEF_Z_CENTRE),
+                    help="work Z of the rotary-axis centreline (default 0)")
+parser.add_argument("--x-origin", default=str(DEF_X_ORIGIN),
+                    help="machine X of lathe z=0 (default 0)")
+parser.add_argument("--clearance", default=str(DEF_CLEARANCE),
+                    help="air clearance above the stock radius (default 2)")
+TOOLTIP_ARGS = parser.format_help()
+
+
+def _sanitize_comment(text):
+    """G-code comments must be printable ASCII with no nested parens."""
+    out = []
+    for ch in str(text):
+        if ch == "(" or ch == ")":
+            out.append(" ")
+        elif 32 <= ord(ch) < 127:
+            out.append(ch)
+        else:
+            out.append("-")
+    return "".join(out).strip()
+
+
+# ---------------------------------------------------------------------------
+# Pure translation core (no FreeCAD calls -- unit-testable under FreeCADCmd)
+# ---------------------------------------------------------------------------
+
+def segment_move(x0, tip0, x1, tip1, a0, feed_per_rev, a_speed):
+    """Segment a cutting move into feed-per-rev steps with A rotation.
+
+    Returns a list of (x, tip, a, f) endpoints, starting AFTER
+    (x0, tip0, a0): each step advances the dominant axis by at most
+    feed_per_rev and rotates A by 360 deg per feed_per_rev of travel,
+    so the helical pitch is feed_per_rev whatever the firmware's
+    feed interpretation.  A increases monotonically; f is the A rate.
+    """
+    dx = x1 - x0
+    dt = tip1 - tip0
+    length = max(abs(dx), abs(dt))
+    if length < 1e-12:
+        return []
+    n = max(1, int(math.ceil(length / float(feed_per_rev))))
+    step_len = length / n
+    da = 360.0 * step_len / float(feed_per_rev)
+    out = []
+    for i in range(1, n + 1):
+        t = float(i) / n
+        out.append((x0 + dx * t, tip0 + dt * t, a0 + da * i,
+                    float(a_speed)))
+    return out
+
+
+class Translator:
+    """Translate one Turning op's lathe commands to Makera mill moves.
+
+    Inputs are plain values (rn, stock radius/end, cutter diameter,
+    ...).  ``translate()`` takes the op's Path.Command list as
+    (name, params) tuples and returns (lines, stats).  Lines are
+    G-code text without header/postamble; stats carries the totals
+    the gate asserts on (segments, total A rotation, estimated
+    minutes, max tip, min tip).
+    """
+
+    EPS = 1e-9
+
+    def __init__(self, rn, stock_radius, stock_end,
+                 cutter_diameter=DEF_CUTTER_DIAMETER,
+                 feed_per_rev=DEF_FEED_PER_REV,
+                 a_speed=DEF_A_SPEED,
+                 z_centre=DEF_Z_CENTRE, x_origin=DEF_X_ORIGIN,
+                 clearance=DEF_CLEARANCE):
+        self.rn = float(rn)
+        self.stock_radius = float(stock_radius)
+        self.stock_end = float(stock_end)
+        self.rt = float(cutter_diameter) / 2.0
+        self.feed_per_rev = float(feed_per_rev)
+        self.a_speed = float(a_speed)
+        self.z_centre = float(z_centre)
+        self.x_origin = float(x_origin)
+        self.clearance = float(clearance)
+        if self.rn < 0:
+            raise ValueError("Makera post: nose radius must be >= 0")
+        if self.rt <= 0:
+            raise ValueError("Makera post: cutter diameter must be > 0")
+        if self.feed_per_rev <= 0:
+            raise ValueError("Makera post: feed-per-rev must be > 0")
+        if self.feed_per_rev > 2.0 * self.rt:
+            raise ValueError(
+                "Makera post: feed-per-rev %.3f mm exceeds the cutter "
+                "diameter %.3f mm -- successive revolutions would not "
+                "overlap and the turned surface would be a helical "
+                "groove" % (self.feed_per_rev, 2.0 * self.rt))
+        if self.a_speed <= 0 or self.a_speed > A_MAX_DEG_MIN:
+            raise ValueError(
+                "Makera post: A speed %.1f deg/min is outside 0-%.0f"
+                % (self.a_speed, A_MAX_DEG_MIN))
+        # State: current cutter-tip position (machine X, tip height
+        # above the centreline) and absolute A.  None = not placed.
+        self.x = None
+        self.tip = None
+        self.a = 0.0
+        self.lines = []
+        self.cut_segments = 0
+        self.total_a = 0.0
+        self.y_emitted = False
+
+    # -- formatting ------------------------------------------------------
+    def _f(self, v):
+        s = format(float(v), ".%df" % PRECISION)
+        return "0" if s in ("-0.000", "-0.00", "-0.0") else s
+
+    def _fa(self, v):
+        s = format(float(v), ".%df" % PRECISION_A)
+        return "0" if s in ("-0.00", "-0.0") else s
+
+    # -- air moves -------------------------------------------------------
+    @property
+    def clearance_tip(self):
+        return self.stock_radius + self.clearance
+
+    @property
+    def x_plunge(self):
+        """X where a Z descent is in air: disc clear of the stock end."""
+        return self.stock_end + self.rt + 0.5
+
+    @property
+    def x_park(self):
+        return self.stock_end + KERNEL_PARK_Z
+
+    def _emit_g0(self, x, tip):
+        """G0 to (x, tip), routed via clearance height if needed.
+
+        The move is emitted as up-to-three G0 lines (rise to
+        clearance, X traverse, descend).  The descent is asserted in
+        air: either the tip stays above the stock radius, or the
+        disc's x-range clears the stock end.  Y=0 is emitted on the
+        first G0 of the program.
+        """
+        x = float(x) + self.x_origin
+        tip = float(tip)
+        if self.x is None:
+            # Program start: the machine is wherever it is; rise first.
+            self.lines.append(self._g0_line(x, self.clearance_tip))
+            self.x, self.tip = x, self.clearance_tip
+        if abs(self.tip - self.clearance_tip) > self.EPS:
+            self.lines.append(self._g0_line(self.x, self.clearance_tip))
+            self.tip = self.clearance_tip
+        if abs(self.x - x) > self.EPS:
+            self.lines.append(self._g0_line(x, self.clearance_tip))
+            self.x = x
+        if abs(self.tip - tip) > self.EPS:
+            if tip < self.stock_radius - self.EPS and \
+                    (x - self.rt) < self.stock_end - self.EPS:
+                raise ValueError(
+                    "Makera post: G0 descent to tip %.3f mm at X %.3f "
+                    "would cut stock (disc overlaps the stock end "
+                    "%.3f) -- the air-move assumption is violated"
+                    % (tip, x, self.stock_end))
+            self.lines.append(self._g0_line(x, tip))
+            self.tip = tip
+
+    def _g0_line(self, x, tip):
+        if not self.y_emitted:
+            self.y_emitted = True
+            return "G0 X%s Y0.000 Z%s" % (
+                self._f(x), self._f(self.z_centre + tip))
+        return "G0 X%s Z%s" % (
+            self._f(x), self._f(self.z_centre + tip))
+
+    # -- cutting moves ---------------------------------------------------
+    def _emit_cut(self, x1, tip1):
+        """Segmented G1 (with A) from the current position to (x1, tip1)."""
+        if self.x is None or self.tip is None:
+            raise ValueError(
+                "Makera post: cutting move with no current position -- "
+                "a G0 entry is missing")
+        x1 = float(x1) + self.x_origin
+        tip1 = float(tip1)
+        if tip1 < -self.EPS:
+            raise ValueError(
+                "Makera post: tip height %.3f mm below the rotary axis"
+                % tip1)
+        segs = segment_move(self.x, self.tip, x1, tip1, self.a,
+                            self.feed_per_rev, self.a_speed)
+        for (x, tip, a, f) in segs:
+            self.lines.append(
+                "G1 X%s Z%s A%s F%.0f"
+                % (self._f(x), self._f(self.z_centre + tip),
+                   self._fa(a), f))
+            self.a = a           # A is absolute and monotonic: the
+            self.total_a = a     # next cut continues from here.
+            self.cut_segments += 1
+        self.x, self.tip = x1, tip1
+
+    # -- leg translation -------------------------------------------------
+    def _axial_leg(self, rc, z0, z1):
+        """Axial G1 -> (x_start, tip, x_end).  See module docstring."""
+        tip = rc - self.rn
+        if tip < -self.EPS:
+            raise ValueError(
+                "Makera post: axial leg at nose radius %.3f mm with "
+                "nose radius %.3f mm puts the tip below the axis"
+                % (rc, self.rn))
+        lo = min(z0, z1) - self.rn
+        hi = max(z0, z1) + self.rn
+        if hi - lo >= 2.0 * self.rt - self.EPS:
+            return (hi - self.rt - TANGENCY_GUARD, tip,
+                    lo + self.rt + TANGENCY_GUARD)
+        # Short leg (the finish approach feed): the disc cannot fit
+        # the interval, so centre it on the interval -- the disc then
+        # covers [lo, hi] with equal overhang each side, and the
+        # parse-back verifier checks the overhang for gouge.
+        mid = 0.5 * (lo + hi)
+        return (mid, tip, mid)
+
+    def _radial_leg(self, zc, rc0, rc1):
+        """Radial G1 -> (x, tip_from, tip_to).  See module docstring."""
+        zf = zc - self.rn
+        return (zf + self.rt + TANGENCY_GUARD, rc0, rc1)
+
+    def _leg_entry(self, kind, leg):
+        """Entry point (x, tip) for a leg reached via air (after a G0)."""
+        if kind == "axial":
+            x_start, tip, _x_end = leg
+            return (self.x_plunge, tip)
+        # Radial: the leg starts at its own X with the tip at the
+        # leg's start radius (above the stock for facing).
+        x, tip_from, _tip_to = leg
+        return (x, tip_from)
+
+    def translate(self, items):
+        """Translate lathe command items to Makera G-code lines.
+
+        ``items``: list of (name, params) with name "G0"/"G1" and
+        params {"X": diameter, "Z": z} (F ignored -- the Makera feed
+        is the A rate), or ("comment", text).  Section comments
+        ("(Turning: facing/roughing/finishing, ...)") set the
+        section; radial legs are only legal in facing/finishing.
+        Returns (lines, stats).
+        """
+        # Pass 1: walk the lathe positions, building legs.  A G1's
+        # start is the previous G0/G1 endpoint (the op always opens
+        # with a park G0, so a start always exists).
+        legs = []          # (kind, leg, section) per G1, in order
+        actions = []       # ("comment", text) | ("air", leg|None) | ("leg", idx)
+        section = None
+        last = None        # (rc, z) lathe position
+        leg_index = 0
+        pending_g0 = 0     # G0s seen since the last emitted action
+        for item in items:
+            name, params = item
+            if name == "comment":
+                text = params
+                for key in ("facing", "roughing", "finishing"):
+                    if "(Turning: %s," % key in text:
+                        section = key
+                actions.append(("comment", text))
+                continue
+            if name not in ("G0", "G1"):
+                raise ValueError(
+                    "Makera post: unsupported lathe command %r -- this "
+                    "post only translates G0/G1 turning paths" % name)
+            rc = float(params["X"]) / 2.0
+            z = float(params["Z"])
+            if name == "G0":
+                pending_g0 += 1
+                last = (rc, z)
+                continue
+            # G1 leg from `last` to (rc, z).
+            if last is None:
+                raise ValueError(
+                    "Makera post: cutting move with no preceding "
+                    "positioning move")
+            leg = self._classify_leg(last, (rc, z), section)
+            legs.append(leg)
+            if pending_g0:
+                actions.append(("air", leg_index))
+                pending_g0 = 0
+            actions.append(("leg", leg_index))
+            leg_index += 1
+            last = (rc, z)
+        if pending_g0:
+            actions.append(("air", None))
+
+        # Pass 2: emit.
+        for action in actions:
+            if action[0] == "comment":
+                self.lines.append(
+                    "(%s)" % _sanitize_comment(action[1]))
+                continue
+            if action[0] == "air":
+                leg_idx = action[1]
+                if leg_idx is None:
+                    self._emit_g0(self.x_park, self.clearance_tip)
+                else:
+                    kind, leg = legs[leg_idx]
+                    entry = self._leg_entry(kind, leg)
+                    self._emit_g0(entry[0], entry[1])
+                continue
+            kind, leg = legs[action[1]]
+            if kind == "axial":
+                x_start, tip, x_end = leg
+                if self.x is None:
+                    self._emit_g0(self.x_plunge, tip)
+                elif (abs(self.x - x_start) > self.EPS
+                        or abs(self.tip - tip) > self.EPS):
+                    # Transition (a cutting move at cutting height):
+                    # the previous leg ended elsewhere -- e.g. the
+                    # radial leg's tip vs the next axial leg's tip.
+                    self._emit_cut(x_start, tip)
+                self._emit_cut(x_end, tip)
+            else:
+                x, tip_from, tip_to = leg
+                if self.x is None:
+                    self._emit_g0(x, tip_from)
+                elif (abs(self.x - x) > self.EPS
+                        or abs(self.tip - tip_from) > self.EPS):
+                    self._emit_cut(x, tip_from)
+                self._emit_cut(x, tip_to)
+        # Park at the end of the op.
+        self._emit_g0(self.x_park, self.clearance_tip)
+        stats = {
+            "cut_segments": self.cut_segments,
+            "total_a_deg": self.total_a,
+            "est_minutes": self.total_a / self.a_speed
+            if self.a_speed > 0 else 0.0,
+        }
+        return self.lines, stats
+
+    def _classify_leg(self, start, end, section):
+        """A lathe G1 from start=(rc0, z0) to end=(rc1, z1) ->
+        ("axial", (x_start, tip, x_end)) or
+        ("radial", (x, tip_from, tip_to)).  Slanted legs are refused
+        loudly: the offset math for tapers is recorded in the Piece 5
+        results as the follow-on, but no taper gate exists yet.
+        """
+        (rc0, z0), (rc1, z1) = start, end
+        drc = rc1 - rc0
+        dz = z1 - z0
+        if abs(drc) > self.EPS and abs(dz) > self.EPS:
+            raise ValueError(
+                "Makera post: slanted leg (nose radius %.3f -> %.3f "
+                "mm, z %.3f -> %.3f mm) -- tapers and curves are not "
+                "posted yet, see Piece 5 results"
+                % (rc0, rc1, z0, z1))
+        if abs(dz) >= abs(drc):
+            # Axial: constant nose-centre radius.
+            if abs(drc) > self.EPS:
+                raise ValueError(
+                    "Makera post: near-axial leg changes radius by "
+                    "%.4f mm -- refusing an ambiguous leg" % drc)
+            return ("axial", self._axial_leg(rc0, z0, z1))
+        # Radial: constant nose-centre z.
+        if section not in ("facing", "finishing"):
+            raise ValueError(
+                "Makera post: radial leg in the %s section -- radial "
+                "moves are only expected in facing/finishing"
+                % (section,))
+        return ("radial", self._radial_leg(z0, rc0, rc1))
+
+
+# ---------------------------------------------------------------------------
+# Op reading (FreeCAD document objects -- mirrors Turning._resolve_tool)
+# ---------------------------------------------------------------------------
+
+def _is_turning_op(obj):
+    return (hasattr(obj, "Path")
+            and hasattr(obj, "ProfileData")
+            and hasattr(obj, "StockDiameter"))
+
+
+def _iter_turning_ops(objectslist):
+    ops = []
+    for obj in objectslist:
+        if _is_turning_op(obj):
+            ops.append(obj)
+        elif hasattr(obj, "Group"):
+            for child in obj.Group:
+                ops.extend(_iter_turning_ops([child]))
+    return ops
+
+
+def _read_tool_and_spindle(op):
+    """Read rn + spindle settings from the op's ToolController.
+
+    Returns (rn, tool_number, spindle_rpm, tc_feed_note).  Fails
+    loudly on a missing controller, a tool without a nose radius, a
+    CSS spindle mode, or a reverse spindle direction -- none of
+    those can be posted to a Makera.
+    """
+    tc = getattr(op, "ToolController", None)
+    if tc is None or getattr(tc, "ToolNumber", 0) == 0:
+        raise ValueError(
+            "Makera post: Turning op %r has no ToolController -- "
+            "nothing to post" % (getattr(op, "Name", "?"),))
+    try:
+        tool_doc = tc.Proxy.getTool(tc)
+    except Exception as exc:
+        raise ValueError(
+            "Makera post: cannot resolve the tool from ToolController "
+            "%r (%r)" % (getattr(tc, "Name", "?"), exc))
+    if tool_doc is None:
+        raise ValueError(
+            "Makera post: ToolController %r has no tool attached"
+            % (getattr(tc, "Name", "?"),))
+    nose = None
+    proxy = getattr(tool_doc, "Proxy", None)
+    if proxy is not None and hasattr(proxy, "get_nose_radius"):
+        nose = proxy.get_nose_radius()
+    elif hasattr(tool_doc, "NoseRadius"):
+        nose = tool_doc.NoseRadius
+    if nose is None:
+        raise ValueError(
+            "Makera post: tool %r has no nose radius -- a turning op "
+            "needs a lathe insert (TurningToolMixin.get_nose_radius)"
+            % (getattr(tool_doc, "Name", "?"),))
+    rn = float(nose.Value) if hasattr(nose, "Value") else float(nose)
+    if rn < 0:
+        raise ValueError(
+            "Makera post: tool %r has a negative nose radius %.3f mm"
+            % (getattr(tool_doc, "Name", "?"), rn))
+    mode = str(getattr(tc, "SpindleMode", "Fixed RPM"))
+    if mode != "Fixed RPM":
+        raise ValueError(
+            "Makera post: ToolController spindle mode is %r -- Makera "
+            "has no constant surface speed (G96/G97 do not exist on "
+            "stock firmware); set Fixed RPM" % mode)
+    direction = str(getattr(tc, "SpindleDir", "Forward"))
+    if direction != "Forward":
+        raise ValueError(
+            "Makera post: spindle direction %r -- Makera has no "
+            "spindle reverse (M4 does not exist)" % direction)
+    tool_number = int(getattr(tc, "ToolNumber", 0))
+    if tool_number < 1 or tool_number > ATC_SLOTS:
+        raise ValueError(
+            "Makera post: tool number T%d is outside the Carvera ATC "
+            "slots T1-T%d" % (tool_number, ATC_SLOTS))
+    rpm = 0.0
+    try:
+        rpm = float(getattr(tc, "SpindleSpeed", 0.0) or 0.0)
+    except Exception:
+        rpm = 0.0
+    feed_note = ""
+    try:
+        hfeed = tc.HorizFeed.getValueAs("mm/min")
+    except Exception:
+        hfeed = 0.0
+    if hfeed and hfeed > 0:
+        feed_note = ("ToolController feed %.0f mm/min is not used -- "
+                     "axial feed is feed-per-rev x A-speed" % hfeed)
+    return rn, tool_number, rpm, feed_note
+
+
+def _read_stock(op, commands):
+    """Stock radius + end for the op.
+
+    Prefers the op's StockDiameter/StockLength (bar stock) and
+    cross-checks them against the rapids the kernel emitted (rapid
+    radius = stock radius + 2, park Z = stock end + 10).  For cast
+    stock (StockProfile linked) the op properties do not describe
+    the stock, so the rapids alone define the envelope.
+    """
+    is_cast = False
+    try:
+        raw = getattr(op, "StockProfile", None)
+        if raw is not None:
+            if isinstance(raw, tuple) and len(raw) == 2:
+                is_cast = raw[0] is not None
+            elif raw:
+                is_cast = True
+    except Exception:
+        is_cast = False
+    # Infer from the rapids (always available: the kernel opens and
+    # closes every section with a park rapid).
+    rapid_r = None
+    park_z = None
+    for name, params in commands:
+        if name == "G0":
+            rc = float(params["X"]) / 2.0
+            z = float(params["Z"])
+            rapid_r = rc if rapid_r is None else max(rapid_r, rc)
+            park_z = z if park_z is None else max(park_z, z)
+    if rapid_r is None or park_z is None:
+        raise ValueError(
+            "Makera post: op %r has no G0 rapids -- cannot infer the "
+            "stock envelope" % (getattr(op, "Name", "?"),))
+    inf_radius = rapid_r - KERNEL_CLEARANCE
+    inf_end = park_z - KERNEL_PARK_Z
+    if is_cast:
+        return inf_radius, inf_end
+    try:
+        prop_radius = float(op.StockDiameter.Value) / 2.0
+        prop_end = float(op.StockLength.Value)
+    except Exception:
+        return inf_radius, inf_end
+    if prop_end <= 0:
+        # StockLength unset: the kernel used the part's own z_max as
+        # the stock end -- the rapids say it exactly.
+        return inf_radius, inf_end
+    if abs(prop_radius - inf_radius) > 0.01 or \
+            abs(prop_end - inf_end) > 0.01:
+        raise ValueError(
+            "Makera post: op stock (diameter %.3f, length %.3f) "
+            "disagrees with the rapids (radius %.3f, end %.3f) -- "
+            "refusing to post an inconsistent job"
+            % (2.0 * prop_radius, prop_end, inf_radius, inf_end))
+    return prop_radius, prop_end
+
+
+def _op_commands(op):
+    """The op's Path as (name, params-or-text) items, in order."""
+    items = []
+    for cmd in op.Path.Commands:
+        if cmd.Name in ("G0", "G1"):
+            items.append((cmd.Name, dict(cmd.Parameters)))
+        elif cmd.Name.startswith("("):
+            items.append(("comment", cmd.toGCode()))
+        else:
+            raise ValueError(
+                "Makera post: unsupported Path command %r in op %r -- "
+                "this post only translates G0/G1 turning paths"
+                % (cmd.Name, getattr(op, "Name", "?")))
+    if not any(name == "G1" for name, _p in items):
+        raise ValueError(
+            "Makera post: op %r has no cutting moves -- nothing to "
+            "post" % (getattr(op, "Name", "?"),))
+    return items
+
+
+def _process_args(argstring):
+    global OUTPUT_COMMENTS
+    global OUTPUT_HEADER
+    global SHOW_EDITOR
+    args = []
+    if argstring:
+        import shlex
+        args = shlex.split(argstring)
+    opts = parser.parse_args(args)
+    if opts.no_header:
+        OUTPUT_HEADER = False
+    if opts.no_comments:
+        OUTPUT_COMMENTS = False
+    if opts.no_show_editor:
+        SHOW_EDITOR = False
+    return opts
+
+
+# ---------------------------------------------------------------------------
+# export() -- the WrapperPost entry point (grbl_post shape)
+# ---------------------------------------------------------------------------
+
+def export(objectslist, filename, argstring):
+    opts = _process_args(argstring)
+    cutter_diameter = float(opts.cutter_diameter)
+    feed_per_rev = float(opts.feed_per_rev)
+    a_speed = float(opts.a_speed)
+    spindle_max = float(opts.spindle_max)
+    z_centre = float(opts.z_centre)
+    x_origin = float(opts.x_origin)
+    clearance = float(opts.clearance)
+    if spindle_max <= 0 or spindle_max > SPINDLE_MAX_CARVERA:
+        raise ValueError(
+            "Makera post: --spindle-max %.0f RPM is outside 0-%.0f "
+            "(Carvera ceiling)" % (spindle_max, SPINDLE_MAX_CARVERA))
+
+    ops = _iter_turning_ops(objectslist)
+    if not ops:
+        raise ValueError(
+            "Makera post: no Turning operation found -- this post "
+            "only posts Turning ops (Path::FeaturePython with "
+            "ProfileData/StockDiameter)")
+    # One tool + one spindle setting per program.
+    tool_number = None
+    spindle_rpm = None
+    feed_notes = []
+    per_op = []
+    for op in ops:
+        rn, tnum, rpm, feed_note = _read_tool_and_spindle(op)
+        if tool_number is None:
+            tool_number = tnum
+        elif tnum != tool_number:
+            raise ValueError(
+                "Makera post: ops use different tools (T%d vs T%d) -- "
+                "one tool per program" % (tool_number, tnum))
+        if opts.spindle is not None:
+            rpm = float(opts.spindle)
+        if rpm <= 0:
+            rpm = DEF_SPINDLE
+        if rpm > spindle_max:
+            raise ValueError(
+                "Makera post: spindle %.0f RPM exceeds the --spindle-max "
+                "ceiling %.0f RPM" % (rpm, spindle_max))
+        if spindle_rpm is None:
+            spindle_rpm = rpm
+        elif abs(rpm - spindle_rpm) > 1e-9:
+            raise ValueError(
+                "Makera post: ops use different spindle speeds (%.0f vs "
+                "%.0f RPM) -- one spindle setting per program"
+                % (spindle_rpm, rpm))
+        if feed_note:
+            feed_notes.append(feed_note)
+        items = _op_commands(op)
+        stock_radius, stock_end = _read_stock(op, items)
+        per_op.append((op, rn, stock_radius, stock_end, items))
+
+    gcode = ""
+    if OUTPUT_HEADER:
+        gcode += "(Exported by FreeCAD)\n"
+        gcode += "(Post Processor: makera_post -- Makera rotary turning)\n"
+        gcode += "(Output Time: %s)\n" % datetime.datetime.now()
+        gcode += "(Cutter: flat endmill D%.3f mm, feed-per-rev %.3f mm, " \
+                 "A speed %.0f deg/min)\n" % (
+                     cutter_diameter, feed_per_rev, a_speed)
+        for note in feed_notes:
+            gcode += "(%s)\n" % _sanitize_comment(note)
+    if OUTPUT_COMMENTS:
+        gcode += "(Begin preamble)\n"
+    gcode += PREAMBLE
+    gcode += "M6 T%d\n" % tool_number
+    gcode += "M3 S%.0f\n" % spindle_rpm
+    gcode += "M7\n"
+
+    total_minutes = 0.0
+    total_segments = 0
+    for (op, rn, stock_radius, stock_end, items) in per_op:
+        if OUTPUT_COMMENTS:
+            gcode += "(Begin operation: %s)\n" % _sanitize_comment(
+                getattr(op, "Label", getattr(op, "Name", "?")))
+        tr = Translator(rn, stock_radius, stock_end,
+                        cutter_diameter=cutter_diameter,
+                        feed_per_rev=feed_per_rev,
+                        a_speed=a_speed, z_centre=z_centre,
+                        x_origin=x_origin, clearance=clearance)
+        lines, stats = tr.translate(items)
+        for line in lines:
+            if line.startswith("(") and not OUTPUT_COMMENTS:
+                continue
+            gcode += line + "\n"
+        total_segments += stats["cut_segments"]
+        total_minutes += stats["est_minutes"]
+        if OUTPUT_COMMENTS:
+            gcode += "(Finish operation: %s)\n" % _sanitize_comment(
+                getattr(op, "Label", getattr(op, "Name", "?")))
+
+    if OUTPUT_COMMENTS:
+        gcode += "(Begin postamble)\n"
+        gcode += "(Cutting segments: %d, total A rotation: %.0f deg, " \
+                 "estimated cutting time: %.1f min at %.0f deg/min)\n" % (
+                     total_segments, total_minutes * a_speed,
+                     total_minutes, a_speed)
+    gcode += POSTAMBLE
+
+    if filename and filename != "-":
+        with open(filename, "w") as f:
+            f.write(gcode)
+    return gcode
