@@ -67,6 +67,14 @@ public:
     App::PropertyString DatumLetter;
 
     App::DocumentObjectExecReturn* execute() override;
+
+    // Piece 4: without this, live-created datums get the generic
+    // DrawView view provider (inherited from DrawView) instead of
+    // ViewProviderDatum. Same one-line pattern as DrawViewBalloon.
+    const char* getViewProviderName() const override
+    {
+        return "TechDrawGui::ViewProviderDatum";
+    }
 };
 
 }  // namespace TechDraw

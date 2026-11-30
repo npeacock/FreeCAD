@@ -154,6 +154,11 @@ void CmdTechDrawFeatureControlFrame::activated(int iMsg)
                 guiDoc->getViewProvider(frame))) {
             vp->startDefaultEditMode();
         }
+        else {
+            Base::Console().error("TechDraw GD&T: no view provider for frame '%s' — "
+                                  "cannot open the task panel\n",
+                                  featName.c_str());
+        }
     }
     updateActive();
     Gui::Selection().clearSelection();

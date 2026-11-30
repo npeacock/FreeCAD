@@ -100,6 +100,15 @@ public:
 
     App::DocumentObjectExecReturn* execute() override;
 
+    // Piece 4: without this, live-created frames get the generic
+    // DrawView view provider (inherited from DrawView) and the Gui
+    // command cannot reach ViewProviderFeatureControlFrame to open
+    // the task panel. Same one-line pattern as DrawViewBalloon.
+    const char* getViewProviderName() const override
+    {
+        return "TechDrawGui::ViewProviderFeatureControlFrame";
+    }
+
     static const char* SymbolEnums[];
     static const char* DiameterSymbolEnums[];
     static const char* MaterialModifierEnums[];
