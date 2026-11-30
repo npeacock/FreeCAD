@@ -21,8 +21,8 @@
 # *                                                                         *
 # ***************************************************************************
 
-"""CAM Turning operation (Piece 4: op shell + profile extraction +
-roughing + finishing with TNRC + facing).
+"""CAM Turning operation (Piece 6: op shell + profile extraction +
+roughing + finishing with TNRC + facing + grooving + part-off).
 
 The profile source is the op's standard ``Base`` geometry (faces /
 edges, or the whole model when Base is empty).  At first recompute the
@@ -71,6 +71,31 @@ station exactly at face Z + nose radius.  The program order is
 facing, roughing, finishing (face first, as on a real lathe).
 ``FinishAllowance`` leaves radial stock for the finish pass
 (0 = rough to the profile); it requires ``DoFinishing``.
+
+Piece 6 adds grooving (``plan_grooving_passes``) and part-off
+(``plan_partoff_passes``) as op MODES on this op (``DoGrooving`` /
+``DoPartOff``), not sub-ops — the decision with evidence is in
+CAM-Turning-Piece6-Results.md §1 (the pass generation reuses the
+op's profile extraction, fingerprint, stock/tool resolution and
+command-emission shape; a sub-op would duplicate ~1000 lines of
+opExecute to reuse ~150 lines of pass logic).  Grooving cuts each
+re-entrant groove the finishing pass bridges (Piece 4's ``skipped``
+list) with a grooving insert: radial plunges across the groove
+width (insert-width handling: ceil(width / W) plunges, evenly
+spaced so the first insert edge lands on the groove's entry wall
+and the last on its exit wall) plus one axial side-wall/floor
+cleanup pass at the groove floor.  The insert's programmed point
+is the centre of its flat front face — NOT the turning insert's
+nose centre — so the plunge stops exactly at the floor radius and
+the wall pass runs exactly at it; the undercut rules (insert wider
+than the groove, plunge below the floor, plunge rectangle outside
+the groove walls) all fail LOUDLY.  Part-off is one radial plunge
+to the axis (X 0) at a Z position, with the kerf in the bar beyond
+the part end face (insert inner edge on the face, centre at
+Z + W/2) — never into the part.  Both use a second ToolController
+link (``GroovingToolController``) resolved the same way as the
+turning tool: insert width via ``get_width()`` on the attached
+tool's Proxy, nose radius via ``TurningToolMixin.get_nose_radius()``.
 """
 
 import json
@@ -92,7 +117,7 @@ translate = FreeCAD.Qt.translate
 __title__ = "CAM Turning Operation"
 __author__ = "Neal Peacock"
 __url__ = "https://www.freecad.org"
-__doc__ = "Turning operation: XZ profile extraction + roughing + finishing (TNRC) + facing."
+__doc__ = "Turning operation: XZ profile extraction + roughing + finishing (TNRC) + facing + grooving + part-off."
 
 if False:
     Path.Log.setLevel(Path.Log.Level.DEBUG, Path.Log.thisModule())
@@ -557,7 +582,15 @@ def plan_roughing_passes(profile, stock, depth_of_cut, nose_radius,
             )
 
     runs = _profile_runs(profile)
-    z_start = z_to + clearance
+    # Feed start (Piece 6): just past the PART end, not the stock end.
+    # With a long bar (a part-off setup) the stock extends past the
+    # part; starting the feeds at the stock end would turn the bar
+    # stub down to the pass radius over its whole overhang, instead
+    # of the 2 mm clearance overtravel past the part face.  For the
+    # stock == part cases in Pieces 3/4 this is the same value
+    # (z_to == z_max), so their gates are unaffected.
+    z_part_max = max(z for _r, z in profile)
+    z_start = z_part_max + clearance
     passes = []
     blocked = []
     for run_index, (r_lo, r_hi, zlo, zhi) in enumerate(runs):
@@ -992,6 +1025,334 @@ def facing_commands(stations, stock, feed_mm_min,
     return commands
 
 
+# ---------------------------------------------------------------------------
+# Grooving kernel (Piece 6) — plunge + side walls with a grooving insert.
+#
+# A groove is a re-entrant dip in the profile (Piece 4's _bridge_grooves
+# "skipped" entry: z_from / z_to / floor_radius / entry_radius).  The
+# grooving insert is a rectangular blade of width W with a flat front
+# face and nose radius rn at its two front corners.  Its programmed
+# point is the CENTRE OF THE FRONT FACE — not the turning insert's
+# nose centre: the flat front is at the programmed radius, so a plunge
+# stops exactly at the floor radius and a wall pass runs exactly at
+# it.  (The Piece 0 verifier models this with its rectangular-insert
+# tool: a radial plunge removes [z_c - W/2, z_c + W/2] x [r_floor,
+# r_entry], an axial wall pass removes [r_floor, R] over the swept
+# z-interval expanded by W/2 at each end.  The nose-radius corner arcs
+# are ignored by that model: the unremoved fillets are ~0.92 mm^3 per
+# floor corner at rn 0.2, ~1.8 mm^3 for a groove — 0.09% of the
+# Shaft-B groove volume, inside the D6 bar.)
+#
+# Plunge stations: n = ceil(groove width / W), evenly spaced so the
+# first insert edge lands exactly on the groove's entry wall (z_from)
+# and the last exactly on its exit wall (z_to).  Each plunge is a
+# radial feed at fixed z_centre from entry radius + clearance down to
+# the floor radius.  The side-wall / floor cleanup is one axial feed
+# at the floor radius from z_to - W/2 to z_from + W/2 (toward the
+# chuck), which dresses both walls and wipes the floor — including
+# the ridges the corner arcs leave between adjacent plunges.  It is
+# skipped when the groove is exactly one insert wide (the plunge
+# already covers it edge to edge).
+#
+# Undercut rules — every one fails LOUDLY (ValueError), never a
+# silently wrong groove:
+#   (1) insert wider than the groove: the insert cannot enter without
+#       cutting the walls;
+#   (2) plunge below the floor radius: the plunge stops exactly at
+#       the floor (asserted, not assumed);
+#   (3) plunge rectangle outside the groove walls: the station
+#       placement keeps every insert edge inside [z_from, z_to]
+#       (asserted per plunge).
+# ---------------------------------------------------------------------------
+
+def plan_grooving_passes(grooves, insert_width, nose_radius,
+                         clearance=_ROUGH_CLEARANCE):
+    """Plan the grooving passes for the profile's grooves.
+
+    ``grooves``: the _bridge_grooves "skipped" list (each with
+    z_from / z_to / floor_radius / entry_radius).  ``insert_width``
+    (W) and ``nose_radius`` (rn) come from the grooving insert.
+    Returns (plunges, walls): plunges is a list of dicts with
+    z_centre (insert centre), r_start (feed start, entry + clearance)
+    and r_end (floor radius); walls is a list of dicts with r_front
+    (floor radius) and z_from / z_to (the wall traverse, chuck-ward).
+    """
+    width = float(insert_width)
+    rn = float(nose_radius)
+    if width <= 0:
+        raise ValueError(
+            "Turning grooving: insert width must be > 0 (got %.3f mm)"
+            % width
+        )
+    if rn < 0:
+        raise ValueError(
+            "Turning grooving: nose radius must be >= 0 (got %.3f mm)"
+            % rn
+        )
+    plunges = []
+    walls = []
+    for groove in grooves:
+        z_from = float(groove["z_from"])
+        z_to = float(groove["z_to"])
+        floor_r = float(groove["floor_radius"])
+        entry_r = float(groove["entry_radius"])
+        gwidth = z_to - z_from
+        if gwidth <= 0:
+            raise ValueError(
+                "Turning grooving: groove at z %.3f-%.3f mm has no width"
+                % (z_from, z_to)
+            )
+        if entry_r <= floor_r:
+            raise ValueError(
+                "Turning grooving: groove at z %.3f-%.3f mm has floor "
+                "radius %.3f mm at or above its entry radius %.3f mm — "
+                "not a groove" % (z_from, z_to, floor_r, entry_r)
+            )
+        if width > gwidth + 1e-9:
+            raise ValueError(
+                "Turning grooving: insert width %.3f mm is wider than "
+                "the groove at z %.3f-%.3f mm (%.3f mm) — the insert "
+                "cannot enter without cutting the groove walls"
+                % (width, z_from, z_to, gwidth)
+            )
+        n = int(math.ceil(gwidth / width - 1e-9))
+        if n == 1:
+            centres = [(z_from + z_to) / 2.0]
+        else:
+            step = (gwidth - width) / (n - 1)
+            centres = [z_from + width / 2.0 + i * step for i in range(n)]
+        for zc in centres:
+            # Undercut rule (3): the insert's edges stay inside the
+            # groove walls.
+            if zc - width / 2.0 < z_from - 1e-9:
+                raise ValueError(
+                    "Turning grooving: plunge at z %.3f mm would cut "
+                    "past the groove wall at z %.3f mm"
+                    % (zc, z_from)
+                )
+            if zc + width / 2.0 > z_to + 1e-9:
+                raise ValueError(
+                    "Turning grooving: plunge at z %.3f mm would cut "
+                    "past the groove wall at z %.3f mm"
+                    % (zc, z_to)
+                )
+            plunges.append(
+                {
+                    "z_centre": zc,
+                    "r_start": entry_r + clearance,
+                    "r_end": floor_r,
+                    "groove_z_from": z_from,
+                    "groove_z_to": z_to,
+                }
+            )
+        # Side-wall / floor cleanup: one axial feed at the floor
+        # radius, from the last plunge centre to the first (toward
+        # the chuck).  Skipped when the groove is exactly one insert
+        # wide — the plunge already covers it edge to edge.
+        if z_to - width / 2.0 > z_from + width / 2.0 + 1e-9:
+            walls.append(
+                {
+                    "r_front": floor_r,
+                    "z_from": z_to - width / 2.0,
+                    "z_to": z_from + width / 2.0,
+                    "groove_z_from": z_from,
+                    "groove_z_to": z_to,
+                }
+            )
+    return plunges, walls
+
+
+def grooving_commands(plunges, walls, stock, feed_mm_min,
+                      clearance=_ROUGH_CLEARANCE):
+    """Render grooving plunges + wall passes as Path.Commands (G0/G1).
+
+    Per plunge: rapid in air at the rapid radius to the plunge z,
+    radial rapid to the feed start, G1 plunge to the floor radius,
+    radial rapid retract.  Each wall pass follows its groove's last
+    plunge (the insert is already at the floor at the wall pass's
+    start z): one G1 axial feed at the floor radius to the other
+    wall, then a radial rapid retract.  Opens/closes with a park
+    move.  The programmed point is the insert's front-face centre
+    throughout (X in diameter mode).  Returns [] when there is
+    nothing to groove.
+    """
+    if not plunges and not walls:
+        return []
+    if "profile" in stock:
+        r_max = max(r for r, _z in stock["profile"])
+    else:
+        r_max = float(stock["radius"])
+    rapid_r = r_max + clearance
+    z_park = float(stock["z_to"]) + _ROUGH_PARK_Z
+    feed = float(feed_mm_min)
+    commands = [Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park})]
+    # Wall passes are keyed by groove: a wall pass runs right after
+    # its groove's plunges, while the insert is at the floor.
+    walls_by_groove = {}
+    for w in walls:
+        key = (w["groove_z_from"], w["groove_z_to"])
+        walls_by_groove.setdefault(key, []).append(w)
+    done_walls = set()
+    for p in plunges:
+        zc = p["z_centre"]
+        commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": zc}))
+        commands.append(
+            Path.Command("G0", {"X": 2.0 * p["r_start"], "Z": zc})
+        )
+        commands.append(
+            Path.Command(
+                "G1", {"X": 2.0 * p["r_end"], "Z": zc, "F": feed}
+            )
+        )
+        commands.append(
+            Path.Command("G0", {"X": 2.0 * rapid_r, "Z": zc})
+        )
+        key = (p["groove_z_from"], p["groove_z_to"])
+        if key in walls_by_groove and key not in done_walls:
+            # Only after the LAST plunge of this groove: the wall
+            # pass starts at the last plunge's centre, which is the
+            # last plunge emitted for the groove.  (Plunges for one
+            # groove are consecutive and ordered chuck-ward last, so
+            # the wall pass belongs after the final one.)
+            last_centre = max(
+                q["z_centre"] for q in plunges
+                if (q["groove_z_from"], q["groove_z_to"]) == key
+            )
+            if abs(zc - last_centre) < 1e-9:
+                for w in walls_by_groove[key]:
+                    # Re-enter to the floor at the wall pass start z.
+                    commands.append(
+                        Path.Command("G0", {"X": 2.0 * rapid_r, "Z": w["z_from"]})
+                    )
+                    commands.append(
+                        Path.Command(
+                            "G0", {"X": 2.0 * w["r_front"], "Z": w["z_from"]}
+                        )
+                    )
+                    commands.append(
+                        Path.Command(
+                            "G1",
+                            {"X": 2.0 * w["r_front"], "Z": w["z_to"], "F": feed},
+                        )
+                    )
+                    commands.append(
+                        Path.Command(
+                            "G0", {"X": 2.0 * rapid_r, "Z": w["z_to"]}
+                        )
+                    )
+                done_walls.add(key)
+    commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park}))
+    return commands
+
+
+# ---------------------------------------------------------------------------
+# Part-off kernel (Piece 6) — one plunge to the centre at a Z position.
+#
+# The part is separated from the bar by a single radial plunge with
+# the grooving/parting insert, from the stock surface to the axis
+# (X 0).  The kerf sits in the BAR, beyond the part end face: the
+# insert's inner edge is on the part-off Z, its centre at Z + W/2,
+# so the part face itself is never cut.  The plunge stops exactly
+# at the centre — short of it leaves the part attached (a fail the
+# gate catches twice: the kerf volume is short, and the OCCT cut of
+# the stock still yields one solid).  Rules (loud failures):
+#   (1) the kerf must start at or beyond the part end face — cutting
+#       inside the part span would slice the part, not separate it;
+#   (2) the kerf must fit inside the bar — if there is no bar beyond
+#       the part-off position there is nothing to part from.
+# ---------------------------------------------------------------------------
+
+def plan_partoff_passes(stock, part_off_z, part_z_max, insert_width,
+                        nose_radius, clearance=_ROUGH_CLEARANCE):
+    """Plan the part-off plunge for one stock + part-off Z.
+
+    Returns (pass_dict, note): pass_dict has z_centre (insert centre),
+    z_kerf_from / z_kerf_to (the kerf in the bar), r_start (feed
+    start, stock surface + clearance) and r_end (0.0 — the axis).
+    """
+    width = float(insert_width)
+    rn = float(nose_radius)
+    if width <= 0:
+        raise ValueError(
+            "Turning part-off: insert width must be > 0 (got %.3f mm)"
+            % width
+        )
+    if rn < 0:
+        raise ValueError(
+            "Turning part-off: nose radius must be >= 0 (got %.3f mm)"
+            % rn
+        )
+    z_off = float(part_off_z)
+    z_to = float(stock["z_to"])
+    z_from = float(stock["z_from"])
+    if z_off < float(part_z_max) - 1e-9:
+        raise ValueError(
+            "Turning part-off: part-off Z %.3f mm is inside the part "
+            "(part ends at z %.3f mm) — the kerf would slice the part, "
+            "not separate it" % (z_off, part_z_max)
+        )
+    if z_off < z_from - 1e-9:
+        raise ValueError(
+            "Turning part-off: part-off Z %.3f mm is before the stock "
+            "start (z %.3f mm)" % (z_off, z_from)
+        )
+    if z_off + width > z_to + 1e-9:
+        raise ValueError(
+            "Turning part-off: the kerf (z %.3f-%.3f mm) runs past the "
+            "bar end (z %.3f mm) — there is no bar beyond the part to "
+            "part from" % (z_off, z_off + width, z_to)
+        )
+    if "profile" in stock:
+        r_stock = _stock_radius_at(stock, z_off + width / 2.0)
+        if r_stock is None:
+            raise ValueError(
+                "Turning part-off: stock does not cover z %.3f mm"
+                % (z_off + width / 2.0)
+            )
+    else:
+        r_stock = float(stock["radius"])
+    return (
+        {
+            "z_centre": z_off + width / 2.0,
+            "z_kerf_from": z_off,
+            "z_kerf_to": z_off + width,
+            "r_start": r_stock + clearance,
+            "r_end": 0.0,
+        },
+        "",
+    )
+
+
+def partoff_commands(pass_dict, stock, feed_mm_min,
+                     clearance=_ROUGH_CLEARANCE):
+    """Render the part-off plunge as Path.Commands (G0/G1, X diameter).
+
+    Rapid in air at the rapid radius to the plunge z, radial rapid
+    to the feed start, G1 plunge to the axis (X 0), radial rapid
+    retract, park.  Returns [] when there is no pass.
+    """
+    if not pass_dict:
+        return []
+    if "profile" in stock:
+        r_max = max(r for r, _z in stock["profile"])
+    else:
+        r_max = float(stock["radius"])
+    rapid_r = r_max + clearance
+    z_park = float(stock["z_to"]) + _ROUGH_PARK_Z
+    zc = pass_dict["z_centre"]
+    feed = float(feed_mm_min)
+    return [
+        Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park}),
+        Path.Command("G0", {"X": 2.0 * rapid_r, "Z": zc}),
+        Path.Command("G0", {"X": 2.0 * pass_dict["r_start"], "Z": zc}),
+        Path.Command(
+            "G1", {"X": 0.0, "Z": zc, "F": feed}
+        ),
+        Path.Command("G0", {"X": 2.0 * rapid_r, "Z": zc}),
+        Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park}),
+    ]
+
+
 class ObjectTurning(PathOp.ObjectOp):
     """Proxy object for Turning operations (Piece 2: shell + profile)."""
 
@@ -1118,6 +1479,43 @@ class ObjectTurning(PathOp.ObjectOp):
         )
         obj.DoFacing = True
         obj.addProperty(
+            "App::PropertyBool",
+            "DoGrooving",
+            "Turning",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Cut the profile's grooves with the grooving insert "
+                "(Piece 6). Needs GroovingToolController when the "
+                "profile has grooves; no grooves means no grooving "
+                "moves.",
+            ),
+        )
+        obj.DoGrooving = True
+        obj.addProperty(
+            "App::PropertyBool",
+            "DoPartOff",
+            "Turning",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Part the finished part off the bar with the "
+                "grooving/parting insert (Piece 6). Needs "
+                "GroovingToolController and bar beyond the part-off "
+                "position; off by default.",
+            ),
+        )
+        obj.DoPartOff = False
+        obj.addProperty(
+            "App::PropertyDistance",
+            "PartOffZ",
+            "Turning",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Part-off face Z (the kerf sits in the bar beyond "
+                "this face). 0 = the part end face (Piece 6).",
+            ),
+        )
+        obj.PartOffZ = 0.0
+        obj.addProperty(
             "App::PropertyLinkSub",
             "StockProfile",
             "Stock",
@@ -1134,6 +1532,18 @@ class ObjectTurning(PathOp.ObjectOp):
             QT_TRANSLATE_NOOP(
                 "App::Property",
                 "Tool controller with the lathe tool (nose radius, spindle mode)",
+            ),
+        )
+        obj.addProperty(
+            "App::PropertyLink",
+            "GroovingToolController",
+            "Path",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Tool controller with the grooving/parting insert "
+                "(insert width, nose radius). Needed when DoGrooving "
+                "is on and the profile has grooves, or when DoPartOff "
+                "is on (Piece 6).",
             ),
         )
         obj.addProperty(
@@ -1489,16 +1899,94 @@ class ObjectTurning(PathOp.ObjectOp):
             feed = hfeed
         return {"nose_radius": rn, "feed_mm_min": feed, "tool": tool_doc}
 
+    def _resolve_grooving_tool(self, obj):
+        """Resolve the grooving/parting insert from GroovingToolController.
+
+        Returns None when no GroovingToolController is attached (the
+        caller decides whether that is an error: grooving with grooves
+        present, or part-off, need it — grooving with no grooves does
+        not).  Raises ValueError when a controller is attached but
+        its tool has no insert width (e.g. a turning insert used as
+        a grooving tool) or no nose radius: cutting a groove with an
+        unknown width would be silently wrong, so this fails loudly
+        instead.  The width is read ONLY through
+        ToolBitGroovingInsert.get_width() on the attached tool's Proxy
+        (falling back to the tool document object's Width property,
+        which the model reads) — never invented, never defaulted.
+        """
+        tc = getattr(obj, "GroovingToolController", None)
+        if tc is None or getattr(tc, "ToolNumber", 0) == 0:
+            return None
+        try:
+            tool_doc = tc.Proxy.getTool(tc)
+        except Exception as exc:
+            raise ValueError(
+                "Turning: cannot resolve the grooving tool from "
+                "GroovingToolController %r (%r)" % (tc.Name, exc)
+            )
+        if tool_doc is None:
+            raise ValueError(
+                "Turning: GroovingToolController %r has no tool attached"
+                % (tc.Name,)
+            )
+        width = None
+        proxy = getattr(tool_doc, "Proxy", None)
+        if proxy is not None and hasattr(proxy, "get_width"):
+            width = proxy.get_width()
+        elif hasattr(tool_doc, "Width"):
+            width = tool_doc.Width
+        if width is None:
+            raise ValueError(
+                "Turning: tool %r has no insert width — a grooving / "
+                "part-off op needs a grooving insert "
+                "(ToolBitGroovingInsert.get_width); a turning insert "
+                "cannot be used here" % (tool_doc.Name,)
+            )
+        w = float(width.Value) if hasattr(width, "Value") else float(width)
+        if w <= 0:
+            raise ValueError(
+                "Turning: tool %r has an insert width of %.3f mm"
+                % (tool_doc.Name, w)
+            )
+        nose = None
+        if proxy is not None and hasattr(proxy, "get_nose_radius"):
+            nose = proxy.get_nose_radius()
+        elif hasattr(tool_doc, "NoseRadius"):
+            nose = tool_doc.NoseRadius
+        if nose is None:
+            raise ValueError(
+                "Turning: grooving tool %r has no nose radius"
+                % (tool_doc.Name,)
+            )
+        rn = float(nose.Value) if hasattr(nose, "Value") else float(nose)
+        if rn < 0:
+            raise ValueError(
+                "Turning: grooving tool %r has a negative nose radius "
+                "%.3f mm" % (tool_doc.Name, rn)
+            )
+        feed = _ROUGH_DEFAULT_FEED
+        try:
+            hfeed = tc.HorizFeed.getValueAs("mm/min")
+        except Exception:
+            hfeed = 0.0
+        if hfeed > 0:
+            feed = hfeed
+        return {"width": w, "nose_radius": rn, "feed_mm_min": feed,
+                "tool": tool_doc}
+
     def opExecute(self, obj):
         """Extract the profile, verify the fingerprint, wire diameters.
 
-        Piece 4: then generate facing + roughing + finishing from the
-        profile + stock + tool (see plan_facing_passes,
-        plan_roughing_passes, plan_finish_pass), in that order.  With
-        no ToolController attached the profile is still extracted and
-        the op recomputes cleanly, but no cutting moves are emitted
-        (same no-tool behaviour as the base class); with a controller
-        whose tool has no nose radius, recompute fails loudly.
+        Piece 6: then generate facing + roughing + finishing +
+        grooving + part-off from the profile + stock + tools (see
+        plan_facing_passes, plan_roughing_passes, plan_finish_pass,
+        plan_grooving_passes, plan_partoff_passes), in that order.
+        With no ToolController attached the profile is still extracted
+        and the op recomputes cleanly, but no cutting moves are
+        emitted (same no-tool behaviour as the base class); with a
+        controller whose tool has no nose radius, recompute fails
+        loudly.  Grooving needs a GroovingToolController when the
+        profile has grooves; part-off needs one whenever it is on.
         """
         try:
             resolved = self._resolve_source(obj)
@@ -1609,6 +2097,24 @@ class ObjectTurning(PathOp.ObjectOp):
             )
         do_finishing = bool(getattr(obj, "DoFinishing", True))
         do_facing = bool(getattr(obj, "DoFacing", True))
+        do_grooving = bool(getattr(obj, "DoGrooving", True))
+        do_partoff = bool(getattr(obj, "DoPartOff", False))
+        if do_partoff and do_facing:
+            # Facing removes the whole bar overhang past the part end
+            # face — the very bar the part-off plunge needs.  The two
+            # cannot run together on a bar that overhangs the part;
+            # with no overhang there is no bar to part from either.
+            # (In a part-off setup the bar end is raw stock for the
+            # next part, never faced — so turn DoFacing off.)
+            z_max = max(z for _r, z in profile)
+            if float(stock["z_to"]) > z_max + 1e-9:
+                raise ValueError(
+                    "Turning: DoFacing and DoPartOff cannot both run "
+                    "when the bar overhangs the part end (bar to z "
+                    "%.3f mm, part to z %.3f mm) — facing would remove "
+                    "the bar the part-off needs; turn DoFacing off"
+                    % (float(stock["z_to"]), z_max)
+                )
         fa_prop = getattr(obj, "FinishAllowance", None)
         finish_allowance = float(fa_prop.Value) if fa_prop is not None else 0.0
         if finish_allowance < 0:
@@ -1717,6 +2223,104 @@ class ObjectTurning(PathOp.ObjectOp):
                 finishing_commands(
                     centre_path, stock, tool["feed_mm_min"]
                 )
+            )
+        # --- Piece 6: grooving + part-off (last, as on a real lathe) ---
+        # The groove list comes from the same bridge the finishing
+        # pass uses, computed here so grooving works with finishing
+        # off too.
+        _bridged, grooves = _bridge_grooves(_outer_chain(profile))
+        if do_grooving:
+            if grooves:
+                try:
+                    gtool = self._resolve_grooving_tool(obj)
+                except ValueError as exc:
+                    Path.Log.error(str(exc))
+                    raise
+                if gtool is None:
+                    raise ValueError(
+                        "Turning: the profile has %d %s but no "
+                        "GroovingToolController is attached — attach "
+                        "the grooving insert or turn DoGrooving off"
+                        % (len(grooves),
+                           "groove" if len(grooves) == 1 else "grooves")
+                    )
+                try:
+                    plunges, walls = plan_grooving_passes(
+                        grooves, gtool["width"], gtool["nose_radius"]
+                    )
+                except ValueError as exc:
+                    Path.Log.error(str(exc))
+                    raise
+                self.commandlist.append(
+                    Path.Command(
+                        "(Turning: grooving, %d %s, %d plunges, insert "
+                        "width %.3f mm, nose radius %.3f mm)"
+                        % (
+                            len(grooves),
+                            "groove" if len(grooves) == 1 else "grooves",
+                            len(plunges),
+                            gtool["width"],
+                            gtool["nose_radius"],
+                        )
+                    )
+                )
+                self.commandlist.extend(
+                    grooving_commands(
+                        plunges, walls, stock, gtool["feed_mm_min"]
+                    )
+                )
+            else:
+                self.commandlist.append(
+                    Path.Command(
+                        "(Turning: grooving skipped — no grooves in profile)"
+                    )
+                )
+        elif grooves:
+            self.commandlist.append(
+                Path.Command(
+                    "(Turning: grooving off — %d %s left uncut)"
+                    % (len(grooves),
+                       "groove" if len(grooves) == 1 else "grooves")
+                )
+            )
+        if do_partoff:
+            try:
+                gtool = self._resolve_grooving_tool(obj)
+            except ValueError as exc:
+                Path.Log.error(str(exc))
+                raise
+            if gtool is None:
+                raise ValueError(
+                    "Turning: DoPartOff is on but no "
+                    "GroovingToolController is attached — attach the "
+                    "parting insert or turn DoPartOff off"
+                )
+            z_off_prop = getattr(obj, "PartOffZ", None)
+            z_off = float(z_off_prop.Value) if z_off_prop is not None else 0.0
+            if z_off <= 0:
+                z_off = max(z for _r, z in profile)
+            try:
+                partoff, _note = plan_partoff_passes(
+                    stock, z_off, max(z for _r, z in profile),
+                    gtool["width"], gtool["nose_radius"],
+                )
+            except ValueError as exc:
+                Path.Log.error(str(exc))
+                raise
+            self.commandlist.append(
+                Path.Command(
+                    "(Turning: part-off, Z=%.3f mm, kerf %.3f-%.3f mm, "
+                    "insert width %.3f mm)"
+                    % (
+                        z_off,
+                        partoff["z_kerf_from"],
+                        partoff["z_kerf_to"],
+                        gtool["width"],
+                    )
+                )
+            )
+            self.commandlist.extend(
+                partoff_commands(partoff, stock, gtool["feed_mm_min"])
             )
 
 

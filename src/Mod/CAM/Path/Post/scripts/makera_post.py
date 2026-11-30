@@ -421,8 +421,13 @@ class Translator:
         ``items``: list of (name, params) with name "G0"/"G1" and
         params {"X": diameter, "Z": z} (F ignored -- the Makera feed
         is the A rate), or ("comment", text).  Section comments
-        ("(Turning: facing/roughing/finishing, ...)") set the
-        section; radial legs are only legal in facing/finishing.
+        ("(Turning: facing/roughing/finishing/grooving/part-off, ...)")
+        set the section; radial legs are only legal in
+        facing/finishing.  Grooving/part-off legs are refused loudly
+        (Piece 6): the grooving insert's rectangular footprint needs
+        a groove-aware translation the post does not have yet — the
+        radial-leg translation would face-mill a slot at the wrong
+        place, so the post refuses instead of mistranslating.
         Returns (lines, stats).
         """
         # Pass 1: walk the lathe positions, building legs.  A G1's
@@ -438,7 +443,8 @@ class Translator:
             name, params = item
             if name == "comment":
                 text = params
-                for key in ("facing", "roughing", "finishing"):
+                for key in ("facing", "roughing", "finishing",
+                            "grooving", "part-off"):
                     if "(Turning: %s," % key in text:
                         section = key
                 actions.append(("comment", text))
@@ -522,6 +528,17 @@ class Translator:
         results as the follow-on, but no taper gate exists yet.
         """
         (rc0, z0), (rc1, z1) = start, end
+        if section in ("grooving", "part-off"):
+            # Piece 6: grooving/part-off legs use the rectangular
+            # grooving insert, not the turning insert's nose disk —
+            # neither the axial nor the radial translation applies.
+            # Refuse loudly; a groove-aware post translation is the
+            # follow-on, not a silent mistranslation.
+            raise ValueError(
+                "Makera post: %s leg (nose radius %.3f -> %.3f mm, "
+                "z %.3f -> %.3f mm) -- grooving and part-off are not "
+                "posted yet, see Piece 6 results"
+                % (section, rc0, rc1, z0, z1))
         drc = rc1 - rc0
         dz = z1 - z0
         if abs(drc) > self.EPS and abs(dz) > self.EPS:
