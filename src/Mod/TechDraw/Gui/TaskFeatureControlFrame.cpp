@@ -146,8 +146,15 @@ TaskFeatureControlFrame::TaskFeatureControlFrame(
     m_tolerance = new Gui::QuantitySpinBox(this);
     m_tolerance->setObjectName(QStringLiteral("GdtTolerance"));
     m_tolerance->setUnit(Base::Unit::Length);
+    // No unit auto-normalisation: without this a sub-mm value displays
+    // in um/nm and unit-less typed input is parsed in that display unit
+    // ("0.10" typed while showing um becomes 0.10 um = 0.0001 mm).
+    m_tolerance->setAutoNormalize(false);
     m_tolerance->setMinimum(0.0);
-    m_tolerance->setValue(frame->ToleranceValue.getValue());
+    // Quantity(double, "mm") stores SI-normalised (metres); read back
+    // with getValueAs(MilliMetre). setValue(double) stores the raw
+    // number, which getValueAs would then misread by 1000x.
+    m_tolerance->setValue(Base::Quantity(frame->ToleranceValue.getValue(), "mm"));
     form->addRow(tr("Tolerance:"), m_tolerance);
 
     m_diameter = new QComboBox(this);
@@ -241,13 +248,15 @@ TaskFeatureControlFrame::TaskFeatureControlFrame(
     m_posX = new Gui::QuantitySpinBox(this);
     m_posX->setObjectName(QStringLiteral("GdtX"));
     m_posX->setUnit(Base::Unit::Length);
-    m_posX->setValue(frame->X.getValue());
+    m_posX->setAutoNormalize(false);
+    m_posX->setValue(Base::Quantity(frame->X.getValue(), "mm"));
     form->addRow(tr("Position X:"), m_posX);
 
     m_posY = new Gui::QuantitySpinBox(this);
     m_posY->setObjectName(QStringLiteral("GdtY"));
     m_posY->setUnit(Base::Unit::Length);
-    m_posY->setValue(frame->Y.getValue());
+    m_posY->setAutoNormalize(false);
+    m_posY->setValue(Base::Quantity(frame->Y.getValue(), "mm"));
     form->addRow(tr("Position Y:"), m_posY);
 
     m_error = new QLabel(this);
@@ -310,7 +319,7 @@ QStringList TaskFeatureControlFrame::currentDatumReferences() const
 
 QString TaskFeatureControlFrame::currentError() const
 {
-    if (m_tolerance->value().getValue() <= 0.0) {
+    if (m_tolerance->value().getValueAs(Base::Quantity::MilliMetre) <= 0.0) {
         return tr("Tolerance must be greater than 0.");
     }
     QStringList refs = currentDatumReferences();
@@ -370,7 +379,8 @@ bool TaskFeatureControlFrame::accept()
         return false;
     }
     frame->Symbol.setValue(m_symbol->currentData().toString().toUtf8().constData());
-    frame->ToleranceValue.setValue(m_tolerance->value().getValue());
+    frame->ToleranceValue.setValue(
+        m_tolerance->value().getValueAs(Base::Quantity::MilliMetre));
     frame->DiameterSymbol.setValue(m_diameter->currentData().toString().toUtf8().constData());
     frame->MaterialModifier.setValue(m_modifier->currentData().toString().toUtf8().constData());
     std::vector<std::string> refs;
@@ -378,8 +388,8 @@ bool TaskFeatureControlFrame::accept()
         refs.push_back(ref.toStdString());
     }
     frame->DatumReferences.setValues(refs);
-    frame->X.setValue(m_posX->value().getValue());
-    frame->Y.setValue(m_posY->value().getValue());
+    frame->X.setValue(m_posX->value().getValueAs(Base::Quantity::MilliMetre));
+    frame->Y.setValue(m_posY->value().getValueAs(Base::Quantity::MilliMetre));
     frame->recomputeFeature();
     if (!frame->isValid()) {
         QString message = tr("The frame was refused by the data model "
