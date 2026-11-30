@@ -21,15 +21,26 @@
 # *                                                                         *
 # ***************************************************************************
 
-"""Unit tests for the CAM Turning operation (Piece 2).
+"""Unit tests for the CAM Turning operation (Pieces 2 + 3).
 
-Covers: profile extraction exact on the Shaft-A / Shaft-B analytic
-profiles (0.01 mm), diameter + stock wiring, fingerprint
+Piece 2 covers: profile extraction exact on the Shaft-A / Shaft-B
+analytic profiles (0.01 mm), diameter + stock wiring, fingerprint
 re-resolution (unchanged OK / edited part fails loudly /
 re-record recovers), and loud failure on a non-revolved part.
 The headless gate (cam-turning-piece2/gate_piece2.py) additionally
 covers the LatheAxis X case, face references, and the sketch-dimension
 edit; those live there because they need corpus files / Sketcher.
+
+Piece 3 covers: roughing-pass planning on the analytic Shaft-A
+profile (stations, nose-centre offset, shoulder end positions,
+redundancy filter: 6 passes, not the reference's 8),
+depth-of-cut 2 -> 1 mm (6 -> 10 passes), bar vs cast stock (a cast
+profile equal to the bar plans identically; a stepped cast plans
+one pass per run), blocked passes on a flanged profile, loud failure
+when the stock is smaller than the part, the op-level toolpath
+(G1 X/Z values, no tool -> no cutting moves, milling tool -> Invalid).
+The D1 verifier gate lives in gate_piece3.py (Piece 0 verifier over
+the op's actual Path.Command output).
 """
 
 import json
@@ -38,7 +49,9 @@ import FreeCAD
 import Part
 import Path.Main.Job as PathJob
 import Path.Op.Turning as PathTurning
+import Path.Tool.Controller as PathToolController
 from CAMTests.PathTestUtils import PathTestBase
+from Path.Tool.camassets import cam_assets
 
 SHAFT_A = [(0, 0), (25, 0), (25, 20), (20, 20), (20, 60),
            (15, 60), (15, 100), (0, 100)]
@@ -91,6 +104,158 @@ class TestPathTurning(PathTestBase):
             op.LatheAxis = axis
         self.doc.recompute()
         return part, job, op
+
+    def _make_op_with_tool(self, profile, axis="Z", depth_of_cut=2.0,
+                            toolbit="toolbit://DCMT070208_Roughing"):
+        part, job, op = self._make_op(profile, axis)
+        tool = cam_assets.get(toolbit).attach_to_doc(doc=self.doc)
+        tc = PathToolController.Create("TC: Test", tool, 14)
+        # Feeds are PropertySpeed (mm/s): 200 mm/min feed, 1000 mm/min rapid.
+        tc.HorizFeed = 200.0 / 60.0
+        tc.VertFeed = 200.0 / 60.0
+        tc.HorizRapid = 1000.0 / 60.0
+        tc.VertRapid = 1000.0 / 60.0
+        op.ToolController = tc
+        if depth_of_cut != 2.0:
+            op.DepthOfCut = depth_of_cut
+        self.doc.recompute()
+        return part, job, op, tc
+
+    def _g1_moves(self, op):
+        """(X diameter, Z) of every G1 move in the op's Path."""
+        out = []
+        for cmd in op.Path.Commands:
+            if cmd.Name == "G1":
+                out.append((cmd.Parameters["X"], cmd.Parameters["Z"]))
+        return out
+
+    # -- Piece 3: roughing kernel (pure-function planning) ---------------
+
+    def testPlanShaftADoc2(self):
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        passes, blocked = PathTurning.plan_roughing_passes(
+            SHAFT_A, stock, 2.0, 0.8
+        )
+        self.assertEqual(blocked, [])
+        # 8 stations minus the 2 the D40 passes already cover (D30's
+        # 23/21): same swept volume, no air passes.
+        self.assertEqual(len(passes), 6)
+        self.assertEqual(
+            [p["cut_radius"] for p in passes],
+            [23.0, 21.0, 20.0, 19.0, 17.0, 15.0],
+        )
+        for p in passes:
+            self.assertRoughly(p["centre_radius"], p["cut_radius"] + 0.8, 1e-9)
+            self.assertRoughly(p["z_start"], 102.0, 1e-9)
+        self.assertEqual(
+            [p["z_end"] for p in passes],
+            [20.8, 20.8, 20.8, 60.8, 60.8, 60.8],
+        )
+
+    def testPlanShaftADoc1(self):
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        passes, blocked = PathTurning.plan_roughing_passes(
+            SHAFT_A, stock, 1.0, 0.8
+        )
+        self.assertEqual(blocked, [])
+        # 15 stations minus the 5 the D40 passes already cover.
+        self.assertEqual(len(passes), 10)
+        self.assertEqual(
+            [p["cut_radius"] for p in passes],
+            [24.0, 23.0, 22.0, 21.0, 20.0,
+             19.0, 18.0, 17.0, 16.0, 15.0],
+        )
+
+    def testPlanCastBarEquivalent(self):
+        # A cast profile that IS the bar must plan identically to bar stock.
+        cast = [(0, 0), (25, 0), (25, 100), (0, 100)]
+        stock_bar = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        stock_cast = {"profile": cast, "z_from": 0.0, "z_to": 100.0}
+        p_bar, b_bar = PathTurning.plan_roughing_passes(
+            SHAFT_A, stock_bar, 2.0, 0.8
+        )
+        p_cast, b_cast = PathTurning.plan_roughing_passes(
+            SHAFT_A, stock_cast, 2.0, 0.8
+        )
+        self.assertEqual(b_cast, [])
+        self.assertEqual(
+            [(p["cut_radius"], p["z_end"]) for p in p_cast],
+            [(p["cut_radius"], p["z_end"]) for p in p_bar],
+        )
+
+    def testPlanCastStepped(self):
+        # Stepped cast stock, close to the part: one pass per run.
+        cast = [(0, 0), (25, 0), (25, 20), (22, 20), (22, 60),
+                (17, 60), (17, 100), (0, 100)]
+        stock = {"profile": cast, "z_from": 0.0, "z_to": 100.0}
+        passes, blocked = PathTurning.plan_roughing_passes(
+            SHAFT_A, stock, 2.0, 0.8
+        )
+        self.assertEqual(blocked, [])
+        self.assertEqual(len(passes), 2)
+        self.assertEqual(
+            [p["cut_radius"] for p in passes], [20.0, 15.0]
+        )
+
+    def testPlanBlockedFlange(self):
+        # A flange at the free end (fatter run above) blocks the passes
+        # below it: they are counted, not cut.
+        flange = [(0, 0), (20, 0), (20, 40), (25, 40), (25, 100), (0, 100)]
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        passes, blocked = PathTurning.plan_roughing_passes(
+            flange, stock, 2.0, 0.8
+        )
+        self.assertEqual(passes, [])
+        self.assertEqual(
+            [b["cut_radius"] for b in blocked], [23.0, 21.0, 20.0]
+        )
+
+    def testPlanStockSmallerThanPartFails(self):
+        stock = {"radius": 19.0, "z_from": 0.0, "z_to": 100.0}
+        self.assertRaises(
+            ValueError,
+            PathTurning.plan_roughing_passes, SHAFT_A, stock, 2.0, 0.8,
+        )
+
+    # -- Piece 3: op-level roughing --------------------------------------
+
+    def testOpRoughingShaftA(self):
+        _part, _job, op, _tc = self._make_op_with_tool(SHAFT_A)
+        self.assertEqual(op.ProfileStatus, "OK")
+        moves = self._g1_moves(op)
+        self.assertEqual(len(moves), 6)
+        for (x, _z), want_x in zip(
+            moves, [47.6, 43.6, 41.6, 39.6, 35.6, 31.6]
+        ):
+            self.assertRoughly(x, want_x, 1e-9)
+        for (_x, z), want_z in zip(
+            moves, [20.8, 20.8, 20.8, 60.8, 60.8, 60.8]
+        ):
+            self.assertRoughly(z, want_z, 1e-9)
+        # The nose radius is read from the tool, not assumed: 0.8 mm.
+        self.assertRoughly(op.DepthOfCut.Value, 2.0, 1e-9)
+        self.assertNotEqual(op.CycleTime, "Tool Error")
+
+    def testOpDepthOfCutChange(self):
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_A, depth_of_cut=1.0
+        )
+        self.assertEqual(len(self._g1_moves(op)), 10)
+
+    def testOpNoToolControllerNoToolpath(self):
+        # Piece 2 behaviour preserved: profile extracts, op stays valid,
+        # no cutting moves are emitted without a tool.
+        _part, _job, op = self._make_op(SHAFT_A)
+        self.assertEqual(op.ProfileStatus, "OK")
+        self.assertEqual(self._g1_moves(op), [])
+
+    def testOpMillingToolFailsLoudly(self):
+        # A milling toolbit has no nose radius: loud failure, not a
+        # silently wrong toolpath.
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_A, toolbit="toolbit://5mm_Endmill"
+        )
+        self.assertIn("Invalid", op.State)
 
     def testExtractShaftA(self):
         _part, _job, op = self._make_op(SHAFT_A)
