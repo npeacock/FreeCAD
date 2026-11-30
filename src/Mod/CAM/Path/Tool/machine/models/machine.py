@@ -29,10 +29,20 @@ from ...assets import Asset, AssetUri, AssetSerializer
 
 
 class Machine(Asset):
-    """Represents a machine with various operational parameters."""
+    """Represents a machine with various operational parameters.
+
+    v2 fields (API_VERSION 2): ``kind`` (mill / lathe / rotary-mill),
+    ``spindle_axis`` (X / Y / Z), ``rotary_axes`` (list of axis dicts),
+    ``kinematics`` (axis-chain description), ``work_envelope`` (mm) and
+    ``post_processor`` (post script name, e.g. "makera"). All are
+    optional; a v1 dict (no new keys) loads with mill defaults.
+    """
 
     asset_type: str = "machine"
-    API_VERSION = 1
+    API_VERSION = 2
+
+    KINDS = ("mill", "lathe", "rotary-mill")
+    SPINDLE_AXES = ("X", "Y", "Z")
 
     UNIT_CONVERSIONS = {
         "hp": 745.7,  # hp to W
@@ -55,6 +65,12 @@ class Machine(Asset):
         min_feed: Union[int, float, FreeCAD.Units.Quantity] = 1,
         max_feed: Union[int, float, FreeCAD.Units.Quantity] = 2000,
         id: Optional[str] = None,
+        kind: str = "mill",
+        spindle_axis: str = "Z",
+        rotary_axes: Optional[List[dict]] = None,
+        kinematics: Optional[dict] = None,
+        work_envelope: Optional[dict] = None,
+        post_processor: str = "",
     ) -> None:
         """
         Initializes a Machine object.
@@ -72,9 +88,33 @@ class Machine(Asset):
             max_feed: The maximum feed rate of the machine
                       (mm/min or Quantity).
             id: The unique identifier of the machine.
+            kind: Machine kind: "mill", "lathe" or "rotary-mill"
+                  (a mill with a rotary axis, e.g. Makera Carvera Air
+                  + 4th Axis Module).
+            spindle_axis: Axis the spindle points along: "X", "Y" or "Z".
+            rotary_axes: Rotary axes, each a dict with at least "name"
+                  (e.g. "A") and optionally "axis_vector" [x, y, z],
+                  "max_speed_deg_min", "precision_deg",
+                  "work_diameter_mm", "work_length_mm".
+            kinematics: Axis-chain description, e.g.
+                  {"type": "cartesian-3-plus-A",
+                   "linear_axes": ["X", "Y", "Z"], "rotary_axis": "A",
+                   "rotary_axis_vector": [1, 0, 0]}.
+            work_envelope: Work envelope in mm, e.g.
+                  {"x_mm": 300, "y_mm": 200, "z_mm": 130,
+                   "rotary_diameter_mm": 92, "rotary_length_mm": 200}.
+            post_processor: Post-processor binding: the post script
+                  name without the "_post" suffix (e.g. "makera").
+                  Empty means no binding.
         """
         self.id = id or str(uuid.uuid1())
         self._label = label
+        self._kind = str(kind)
+        self._spindle_axis = str(spindle_axis)
+        self._rotary_axes = [dict(a) for a in (rotary_axes or [])]
+        self._kinematics = dict(kinematics or {})
+        self._work_envelope = dict(work_envelope or {})
+        self._post_processor = str(post_processor or "")
 
         # Initialize max_power (W)
         if isinstance(max_power, FreeCAD.Units.Quantity):
@@ -162,6 +202,12 @@ class Machine(Asset):
             "peak_torque_rpm": self._peak_torque_rpm,  # 1/s
             "min_feed": self._min_feed,  # mm/min
             "max_feed": self._max_feed,  # mm/min
+            "kind": self._kind,
+            "spindle_axis": self._spindle_axis,
+            "rotary_axes": [dict(a) for a in self._rotary_axes],
+            "kinematics": dict(self._kinematics),
+            "work_envelope": dict(self._work_envelope),
+            "post_processor": self._post_processor,
         }
 
     def to_bytes(self, serializer: AssetSerializer) -> bytes:
@@ -172,17 +218,48 @@ class Machine(Asset):
 
     @classmethod
     def from_dict(cls, data_dict: dict, id: str) -> "Machine":
-        """Creates a Machine instance from a dictionary."""
+        """Creates a Machine instance from a dictionary.
+
+        Accepts v1 dicts (no kind/spindle_axis/rotary_axes/kinematics/
+        work_envelope/post_processor keys) with mill defaults, and v2
+        dicts as written by to_dict().
+
+        NOTE (round-trip fix, Piece 11): to_dict() stores SI values
+        (W, 1/s, Nm, mm/min) but the constructor reads plain floats
+        as kW / RPM / Nm / mm/min, so passing the stored numbers back
+        as floats silently corrupted the machine (2000 W became
+        2,000,000 W, 60000 RPM became 1000 RPM). The stored values
+        are therefore passed back as Quantities, which the
+        constructor interprets in the stored units.
+        """
         machine = cls(
             label=data_dict.get("label", "Machine"),
-            max_power=data_dict.get("max_power", 2000.0),  # W
-            min_rpm=data_dict.get("min_rpm", 3000 * cls.UNIT_CONVERSIONS["rpm"]),  # 1/s
-            max_rpm=data_dict.get("max_rpm", 60000 * cls.UNIT_CONVERSIONS["rpm"]),  # 1/s
-            max_torque=data_dict.get("max_torque", None),  # Nm
-            peak_torque_rpm=data_dict.get("peak_torque_rpm", None),  # 1/s
-            min_feed=data_dict.get("min_feed", 1.0),  # mm/min
-            max_feed=data_dict.get("max_feed", 2000.0),  # mm/min
+            max_power=FreeCAD.Units.Quantity(data_dict.get("max_power", 2000.0), "W"),
+            min_rpm=FreeCAD.Units.Quantity(
+                data_dict.get("min_rpm", 3000 * cls.UNIT_CONVERSIONS["rpm"]), "1/s"
+            ),
+            max_rpm=FreeCAD.Units.Quantity(
+                data_dict.get("max_rpm", 60000 * cls.UNIT_CONVERSIONS["rpm"]), "1/s"
+            ),
+            max_torque=(
+                FreeCAD.Units.Quantity(data_dict["max_torque"], "Nm")
+                if data_dict.get("max_torque") is not None
+                else None
+            ),
+            peak_torque_rpm=(
+                FreeCAD.Units.Quantity(data_dict["peak_torque_rpm"], "1/s")
+                if data_dict.get("peak_torque_rpm") is not None
+                else None
+            ),
+            min_feed=FreeCAD.Units.Quantity(data_dict.get("min_feed", 1.0), "mm/min"),
+            max_feed=FreeCAD.Units.Quantity(data_dict.get("max_feed", 2000.0), "mm/min"),
             id=id,
+            kind=data_dict.get("kind", "mill"),
+            spindle_axis=data_dict.get("spindle_axis", "Z"),
+            rotary_axes=data_dict.get("rotary_axes", []),
+            kinematics=data_dict.get("kinematics", {}),
+            work_envelope=data_dict.get("work_envelope", {}),
+            post_processor=data_dict.get("post_processor", ""),
         )
         return machine
 
@@ -241,6 +318,83 @@ class Machine(Asset):
     def label(self, label: str) -> None:
         self._label = label
 
+    @property
+    def kind(self) -> str:
+        return self._kind
+
+    @property
+    def spindle_axis(self) -> str:
+        return self._spindle_axis
+
+    @property
+    def rotary_axes(self) -> List[dict]:
+        return [dict(a) for a in self._rotary_axes]
+
+    @property
+    def kinematics(self) -> dict:
+        return dict(self._kinematics)
+
+    @property
+    def work_envelope(self) -> dict:
+        return dict(self._work_envelope)
+
+    @property
+    def post_processor(self) -> str:
+        return self._post_processor
+
+    def get_rotary_axis(self, name: str) -> Optional[dict]:
+        """Returns the rotary-axis dict with the given name, or None."""
+        for axis in self._rotary_axes:
+            if axis.get("name") == name:
+                return dict(axis)
+        return None
+
+    def validate_stock(self, diameter_mm: float, length_mm: float):
+        """Checks bar stock (diameter x length, mm) against this
+        machine's work envelope. Returns (ok, messages).
+
+        A rotary envelope (rotary_diameter_mm / rotary_length_mm)
+        governs when present — that is the 4th-axis chuck envelope.
+        Otherwise the stock must fit the linear envelope as a box
+        (length on X, diameter on Y and Z). A machine with no
+        envelope recorded passes with a warning message: nothing
+        was checked, and the caller should say so.
+        """
+        messages = []
+        env = self._work_envelope
+        rotary_d = env.get("rotary_diameter_mm")
+        rotary_l = env.get("rotary_length_mm")
+        if rotary_d is not None and rotary_l is not None:
+            if diameter_mm > rotary_d:
+                messages.append(
+                    "Stock diameter %.3f mm exceeds the rotary envelope "
+                    "diameter %.3f mm" % (diameter_mm, rotary_d)
+                )
+            if length_mm > rotary_l:
+                messages.append(
+                    "Stock length %.3f mm exceeds the rotary envelope "
+                    "length %.3f mm" % (length_mm, rotary_l)
+                )
+        elif env.get("x_mm") is not None:
+            if length_mm > env["x_mm"]:
+                messages.append(
+                    "Stock length %.3f mm exceeds the X envelope %.3f mm"
+                    % (length_mm, env["x_mm"])
+                )
+            for axis in ("y_mm", "z_mm"):
+                if env.get(axis) is not None and diameter_mm > env[axis]:
+                    messages.append(
+                        "Stock diameter %.3f mm exceeds the %s envelope %.3f mm"
+                        % (diameter_mm, axis.upper(), env[axis])
+                    )
+        else:
+            messages.append(
+                "Machine %r has no work envelope recorded; stock was not checked"
+                % self.label
+            )
+            return True, messages
+        return (not messages), messages
+
     def get_min_rpm_value(self) -> float:
         """Helper method to get minimum RPM value for display/testing."""
         return self._min_rpm * 60
@@ -266,6 +420,46 @@ class Machine(Asset):
             raise AttributeError("Max RPM must be larger than min RPM")
         if self._max_feed <= self._min_feed:
             raise AttributeError("Max feed must be larger than min feed")
+        if self._kind not in self.KINDS:
+            raise AttributeError(
+                "Machine kind %r must be one of %s" % (self._kind, ", ".join(self.KINDS))
+            )
+        if self._spindle_axis not in self.SPINDLE_AXES:
+            raise AttributeError(
+                "Spindle axis %r must be one of %s"
+                % (self._spindle_axis, ", ".join(self.SPINDLE_AXES))
+            )
+        for key, value in self._work_envelope.items():
+            if value is not None and value <= 0:
+                raise AttributeError(
+                    "Work envelope %r must be positive, got %r" % (key, value)
+                )
+        names = []
+        for axis in self._rotary_axes:
+            if not isinstance(axis, dict) or not axis.get("name"):
+                raise AttributeError("Each rotary axis needs a name")
+            if axis["name"] in names:
+                raise AttributeError(
+                    "Duplicate rotary axis name %r" % axis["name"]
+                )
+            names.append(axis["name"])
+            if (
+                axis.get("max_speed_deg_min") is not None
+                and axis["max_speed_deg_min"] <= 0
+            ):
+                raise AttributeError(
+                    "Rotary axis %r max speed must be positive" % axis["name"]
+                )
+            if axis.get("precision_deg") is not None and axis["precision_deg"] < 0:
+                raise AttributeError(
+                    "Rotary axis %r precision must not be negative" % axis["name"]
+                )
+        rotary_axis = self._kinematics.get("rotary_axis")
+        if rotary_axis is not None and rotary_axis not in names:
+            raise AttributeError(
+                "Kinematics rotary axis %r has no matching rotary axis"
+                % rotary_axis
+            )
 
     def get_torque_at_rpm(self, rpm: Union[int, float, FreeCAD.Units.Quantity]) -> float:
         """
@@ -429,6 +623,15 @@ class Machine(Asset):
             f"  Peak torque: {self._max_torque:.2f} Nm at " f"{peak_torque_rpm_value:.2f} RPM\n"
         )
         output += f"  Max_torque: {self._max_torque} Nm\n"
+        output += f"  Kind: {self._kind}, spindle axis: {self._spindle_axis}\n"
+        if self._work_envelope:
+            output += f"  Work envelope (mm): {self._work_envelope}\n"
+        for axis in self._rotary_axes:
+            output += f"  Rotary axis {axis.get('name')}: {axis}\n"
+        if self._kinematics:
+            output += f"  Kinematics: {self._kinematics}\n"
+        if self._post_processor:
+            output += f"  Post processor: {self._post_processor}\n"
 
         if do_print:
             print(output)

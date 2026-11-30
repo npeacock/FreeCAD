@@ -253,6 +253,7 @@ SET(PathPythonToolsLibraryUi_SRCS
 
 SET(PathPythonToolsMachine_SRCS
     Path/Tool/machine/__init__.py
+    Path/Tool/machine/definitions.py
 )
 
 SET(PathPythonToolsMachineModels_SRCS
