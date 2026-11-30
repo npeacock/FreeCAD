@@ -18,7 +18,9 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <QFontMetricsF>
 #include <QGraphicsScene>
+#include <QTextDocument>
 
 #include <Base/Console.h>
 #include <Mod/TechDraw/App/DrawViewDatum.h>
@@ -64,6 +66,28 @@ TechDraw::DrawViewDatum* QGIViewDatum::getFeature()
 {
     return dynamic_cast<TechDraw::DrawViewDatum*>(getViewObject());
 }
+
+namespace
+{
+
+// Centre a text item on its ink, not its layout rect -- same note as
+// QGIViewFeatureControlFrame::centreOnInk (duplicated here; the two
+// items share no base).
+void centreOnInk(QGCustomText* item, const QFont& font, const QPointF& centre)
+{
+    QFontMetricsF fm(font);
+    QRectF tight = fm.tightBoundingRect(item->toPlainText());
+    if (tight.isNull()) {
+        item->centerAt(centre);
+        return;
+    }
+    double margin = item->document()->documentMargin();
+    QPointF inkCentre(margin + tight.x() + tight.width() / 2.0,
+                      margin + fm.ascent() + tight.y() + tight.height() / 2.0);
+    item->setPos(centre - inkCentre);
+}
+
+}  // namespace
 
 void QGIViewDatum::updateView(bool update)
 {
@@ -126,7 +150,7 @@ void QGIViewDatum::draw()
     m_letterText->setFont(m_font);
     m_letterText->setPlainText(QString::fromStdString(datum->DatumLetter.getValue()));
     m_letterText->setColor(color);
-    m_letterText->centerAt(QPointF(0.0, -1.5 * s));
+    centreOnInk(m_letterText, m_font, QPointF(0.0, -1.5 * s));
     m_letterText->show();
 
     // --- leader: triangle tip -> projected anchor point (display only;

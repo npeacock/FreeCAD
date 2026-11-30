@@ -24,6 +24,7 @@
 
 #include <QFontMetricsF>
 #include <QGraphicsScene>
+#include <QTextDocument>
 
 #include <App/Application.h>
 #include <Base/Console.h>
@@ -223,6 +224,35 @@ QGCustomText* QGIViewFeatureControlFrame::makeText(const QString& text,
     return item;
 }
 
+namespace
+{
+
+// Centre a text item on its ink, not its layout rect. centerAt()
+// centres QGraphicsTextItem::boundingRect(), the full document rect
+// (line height + a 4-unit document margin each side), so the ink
+// lands ~1 mm low and ~0.5 mm left of the cell centre -- worst for
+// glyphs whose ink sits low in the em (flatness, profile). The ink
+// rect comes from QFontMetricsF; in item coords the text starts at
+// the document margin and the baseline sits ascent() below the item
+// origin (verified by rendering glyphs to an image and measuring
+// the dark-pixel bbox: margin 4, baseline ascent + margin).
+// (Duplicated in QGIViewDatum.cpp; the two items share no base.)
+void centreOnInk(QGCustomText* item, const QFont& font, const QPointF& centre)
+{
+    QFontMetricsF fm(font);
+    QRectF tight = fm.tightBoundingRect(item->toPlainText());
+    if (tight.isNull()) {
+        item->centerAt(centre);
+        return;
+    }
+    double margin = item->document()->documentMargin();
+    QPointF inkCentre(margin + tight.x() + tight.width() / 2.0,
+                      margin + fm.ascent() + tight.y() + tight.height() / 2.0);
+    item->setPos(centre - inkCentre);
+}
+
+}  // namespace
+
 void QGIViewFeatureControlFrame::updateView(bool update)
 {
     Q_UNUSED(update);
@@ -333,7 +363,7 @@ void QGIViewFeatureControlFrame::draw()
         double cy = y0 + m_cellHeight / 2.0;
 
         auto* symText = makeText(symbolGlyph(row.symbol), m_symbolFont, color);
-        symText->centerAt(QPointF(m_cellHeight / 2.0, cy));
+        centreOnInk(symText, m_symbolFont, QPointF(m_cellHeight / 2.0, cy));
 
         QString tolText;
         if (row.diameter == "Diameter") {
@@ -348,12 +378,12 @@ void QGIViewFeatureControlFrame::draw()
             tolText += QStringLiteral(" ") + mod;
         }
         auto* tolItem = makeText(tolText, m_font, color);
-        tolItem->centerAt(QPointF(m_cellHeight + layouts[r].tolWidth / 2.0, cy));
+        centreOnInk(tolItem, m_font, QPointF(m_cellHeight + layouts[r].tolWidth / 2.0, cy));
 
         double x = m_cellHeight + layouts[r].tolWidth;
         for (size_t d = 0; d < row.datums.size(); ++d) {
             auto* datumItem = makeText(QString::fromStdString(row.datums[d]), m_font, color);
-            datumItem->centerAt(QPointF(x + layouts[r].datumWidths[d] / 2.0, cy));
+            centreOnInk(datumItem, m_font, QPointF(x + layouts[r].datumWidths[d] / 2.0, cy));
             x += layouts[r].datumWidths[d];
         }
     }
