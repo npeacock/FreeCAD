@@ -311,3 +311,41 @@ class TestMakeraPost(PathTestUtils.PathTestBase):
         with self.assertRaises(ValueError):
             postprocessor.export(
                 [self.docobj], "-", "--no-header --no-show-editor")
+
+    def test130_grooving_and_partoff_refused(self):
+        """Piece 6: grooving / part-off legs are refused loudly.
+
+        Without the Piece 6 guard the grooving comment would not
+        switch the section away from "finishing", and the radial
+        plunge would be mistranslated as a finishing radial leg
+        (face-milled slot at the wrong place).  The guard refuses
+        any leg in a grooving or part-off section, axial or radial.
+        """
+        tr = postprocessor.Translator(0.8, 25.0, 100.0)
+        # Grooving plunge: radial leg after a grooving comment.
+        with self.assertRaises(ValueError):
+            tr.translate([
+                ("comment", "(Turning: finishing, 8 points, nose radius 0.800 mm)"),
+                ("G0", {"X": 54.0, "Z": 110.0}),
+                ("comment", "(Turning: grooving, 1 groove, 2 plunges, insert width 3.000 mm, nose radius 0.200 mm)"),
+                ("G0", {"X": 54.0, "Z": 46.5}),
+                ("G0", {"X": 44.0, "Z": 46.5}),
+                ("G1", {"X": 34.0, "Z": 46.5, "F": 200.0}),
+            ])
+        # Grooving wall pass: axial leg in the grooving section.
+        with self.assertRaises(ValueError):
+            tr.translate([
+                ("comment", "(Turning: grooving, 1 groove, 2 plunges, insert width 3.000 mm, nose radius 0.200 mm)"),
+                ("G0", {"X": 54.0, "Z": 110.0}),
+                ("G0", {"X": 34.0, "Z": 49.5}),
+                ("G1", {"X": 34.0, "Z": 46.5, "F": 200.0}),
+            ])
+        # Part-off plunge: radial leg in the part-off section.
+        with self.assertRaises(ValueError):
+            tr.translate([
+                ("comment", "(Turning: part-off, Z=100.000 mm, kerf 100.000-103.000 mm, insert width 3.000 mm)"),
+                ("G0", {"X": 54.0, "Z": 120.0}),
+                ("G0", {"X": 54.0, "Z": 101.5}),
+                ("G0", {"X": 54.0, "Z": 101.5}),
+                ("G1", {"X": 0.0, "Z": 101.5, "F": 200.0}),
+            ])

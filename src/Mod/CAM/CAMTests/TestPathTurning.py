@@ -51,6 +51,14 @@ the finish allowance (roughing stops short, finishing takes it off),
 and the op-level toolpath (roughing + finishing + facing sections,
 split by the section comments).  The D1/D2 verifier gates live in
 gate_piece4.py.
+
+Piece 6 covers: the grooving planner (plunge stations from the
+insert width, wall pass, undercut rules) and the part-off planner
+(kerf in the bar beyond the part face, plunge to the axis), plus
+the op-level toolpath (grooving + part-off sections, grooving-tool
+resolution via get_width, loud failures for a missing/wrong
+grooving tool, facing + part-off incompatibility, part-off with no
+bar).  The D6 verifier gates live in gate_piece6.py.
 """
 
 import json
@@ -119,7 +127,9 @@ class TestPathTurning(PathTestBase):
     def _make_op_with_tool(self, profile, axis="Z", depth_of_cut=2.0,
                             toolbit="toolbit://DCMT070208_Roughing",
                             do_finishing=True, do_facing=True,
-                            finish_allowance=0.0):
+                            finish_allowance=0.0, do_grooving=True,
+                            do_partoff=False, grooving_toolbit=None,
+                            part_off_z=0.0, stock_length=None):
         part, job, op = self._make_op(profile, axis)
         tool = cam_assets.get(toolbit).attach_to_doc(doc=self.doc)
         tc = PathToolController.Create("TC: Test", tool, 14)
@@ -135,6 +145,20 @@ class TestPathTurning(PathTestBase):
         op.DoFacing = do_facing
         if finish_allowance != 0.0:
             op.FinishAllowance = finish_allowance
+        op.DoGrooving = do_grooving
+        op.DoPartOff = do_partoff
+        if grooving_toolbit is not None:
+            gtool = cam_assets.get(grooving_toolbit).attach_to_doc(doc=self.doc)
+            gtc = PathToolController.Create("TC: Grooving", gtool, 15)
+            gtc.HorizFeed = 200.0 / 60.0
+            gtc.VertFeed = 200.0 / 60.0
+            gtc.HorizRapid = 1000.0 / 60.0
+            gtc.VertRapid = 1000.0 / 60.0
+            op.GroovingToolController = gtc
+        if part_off_z != 0.0:
+            op.PartOffZ = part_off_z
+        if stock_length is not None:
+            op.StockLength = stock_length
         self.doc.recompute()
         return part, job, op, tc
 
@@ -152,9 +176,11 @@ class TestPathTurning(PathTestBase):
         Sections are delimited by the "(Turning: <section>, ...)"
         comment commands, which the op emits BEFORE each section's
         commands.  Returns {"facing": [...], "roughing": [...],
-        "finishing": [...]} of (X diameter, Z) tuples.
+        "finishing": [...], "grooving": [...], "part-off": [...]} of
+        (X diameter, Z) tuples.
         """
-        sections = {"facing": [], "roughing": [], "finishing": []}
+        sections = {"facing": [], "roughing": [], "finishing": [],
+                    "grooving": [], "part-off": []}
         current = None
         for cmd in op.Path.Commands:
             if cmd.Name in ("G0", "G1"):
@@ -572,5 +598,206 @@ class TestPathTurning(PathTestBase):
         # removes: loud failure, not a silently short part.
         _part, _job, op, _tc = self._make_op_with_tool(
             SHAFT_A, do_finishing=False, finish_allowance=0.5
+        )
+        self.assertIn("Invalid", op.State)
+
+    # -- Piece 6: grooving (pure-function planning) -----------------------
+
+    def _shaft_b_grooves(self):
+        _bridged, grooves = PathTurning._bridge_grooves(
+            PathTurning._outer_chain(SHAFT_B)
+        )
+        return grooves
+
+    def testPlanGroovingShaftB(self):
+        # Shaft-B groove: D34 x 6 wide at Z 45-51, insert width 3.0:
+        # two plunges (centres 46.5 / 49.5, edges exactly on the
+        # groove walls) plus one wall pass at the floor radius.
+        grooves = self._shaft_b_grooves()
+        self.assertEqual(len(grooves), 1)
+        plunges, walls = PathTurning.plan_grooving_passes(grooves, 3.0, 0.2)
+        self.assertEqual(len(plunges), 2)
+        self.assertEqual(
+            [p["z_centre"] for p in plunges], [46.5, 49.5]
+        )
+        for p in plunges:
+            self.assertRoughly(p["r_start"], 22.0, 1e-9)  # entry + 2
+            self.assertRoughly(p["r_end"], 17.0, 1e-9)    # floor, exact
+            # Undercut rule: the insert's edges stay inside the walls.
+            self.assertGreaterEqual(p["z_centre"] - 1.5, 45.0 - 1e-9)
+            self.assertLessEqual(p["z_centre"] + 1.5, 51.0 + 1e-9)
+        self.assertEqual(len(walls), 1)
+        self.assertRoughly(walls[0]["r_front"], 17.0, 1e-9)
+        self.assertRoughly(walls[0]["z_from"], 49.5, 1e-9)
+        self.assertRoughly(walls[0]["z_to"], 46.5, 1e-9)
+
+    def testPlanGroovingOneInsertWide(self):
+        # Groove exactly one insert wide: one centred plunge, and no
+        # wall pass (the plunge already covers it edge to edge).
+        grooves = [{"z_from": 45.0, "z_to": 48.0, "floor_radius": 17.0,
+                    "entry_radius": 20.0}]
+        plunges, walls = PathTurning.plan_grooving_passes(grooves, 3.0, 0.2)
+        self.assertEqual(len(plunges), 1)
+        self.assertRoughly(plunges[0]["z_centre"], 46.5, 1e-9)
+        self.assertEqual(walls, [])
+
+    def testPlanGroovingWidthRemainder(self):
+        # 7 mm groove, 3 mm insert: 3 plunges, evenly spaced so the
+        # first edge lands on z_from and the last on z_to.
+        grooves = [{"z_from": 45.0, "z_to": 52.0, "floor_radius": 17.0,
+                    "entry_radius": 20.0}]
+        plunges, walls = PathTurning.plan_grooving_passes(grooves, 3.0, 0.2)
+        self.assertEqual(len(plunges), 3)
+        self.assertEqual(
+            [p["z_centre"] for p in plunges], [46.5, 48.5, 50.5]
+        )
+        self.assertEqual(len(walls), 1)
+        self.assertRoughly(walls[0]["z_from"], 50.5, 1e-9)
+        self.assertRoughly(walls[0]["z_to"], 46.5, 1e-9)
+
+    def testPlanGroovingNarrowerThanInsertRaises(self):
+        # A 2 mm groove cannot take a 3 mm insert without cutting the
+        # walls: loud failure, not a silently widened groove.
+        grooves = [{"z_from": 45.0, "z_to": 47.0, "floor_radius": 17.0,
+                    "entry_radius": 20.0}]
+        self.assertRaises(
+            ValueError, PathTurning.plan_grooving_passes, grooves, 3.0, 0.2
+        )
+
+    # -- Piece 6: part-off (pure-function planning) -----------------------
+
+    def testPlanPartOff(self):
+        # Bar 110, part to 100, insert width 3: the kerf sits in the
+        # bar at Z 100-103, centre 101.5, plunge from 27 to the axis.
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 110.0}
+        plan, _note = PathTurning.plan_partoff_passes(
+            stock, 100.0, 100.0, 3.0, 0.2
+        )
+        self.assertRoughly(plan["z_centre"], 101.5, 1e-9)
+        self.assertRoughly(plan["z_kerf_from"], 100.0, 1e-9)
+        self.assertRoughly(plan["z_kerf_to"], 103.0, 1e-9)
+        self.assertRoughly(plan["r_start"], 27.0, 1e-9)
+        self.assertRoughly(plan["r_end"], 0.0, 1e-9)
+
+    def testPlanPartOffIntoPartRaises(self):
+        # Part-off Z inside the part span would slice the part.
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 110.0}
+        self.assertRaises(
+            ValueError, PathTurning.plan_partoff_passes,
+            stock, 99.0, 100.0, 3.0, 0.2,
+        )
+
+    def testPlanPartOffNoBarRaises(self):
+        # Bar ends at the part end: the kerf would run past the bar.
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        self.assertRaises(
+            ValueError, PathTurning.plan_partoff_passes,
+            stock, 100.0, 100.0, 3.0, 0.2,
+        )
+
+    # -- Piece 6: op-level grooving + part-off ----------------------------
+
+    def testOpGroovingShaftB(self):
+        # Shaft-B with the grooving insert: roughing 6, finishing 8
+        # (bridged), grooving 3 G1s (2 plunges to X 34.0 + 1 wall
+        # pass at X 34.0), part-off off.  The grooving comment
+        # reports the plunges.
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_B, grooving_toolbit="toolbit://Grooving_3mm"
+        )
+        self.assertEqual(op.ProfileStatus, "OK")
+        sections = self._sections(op)
+        self.assertEqual(len(sections["roughing"]), 6)
+        self.assertEqual(len(sections["finishing"]), 8)
+        self.assertEqual(len(sections["grooving"]), 3)
+        self.assertEqual(
+            [(round(x, 9), round(z, 9)) for x, z in sections["grooving"]],
+            [(34.0, 46.5), (34.0, 49.5), (34.0, 46.5)],
+        )
+        self.assertEqual(sections["part-off"], [])
+        comments = [c.toGCode() for c in op.Path.Commands
+                    if c.Name not in ("G0", "G1")]
+        self.assertTrue(
+            any("(Turning: grooving, 1 groove, 2 plunges" in c
+                for c in comments)
+        )
+
+    def testOpGroovingShaftANoop(self):
+        # Shaft-A has no grooves: grooving is a skip comment, no
+        # cutting moves, and no grooving tool is needed.
+        _part, _job, op, _tc = self._make_op_with_tool(SHAFT_A)
+        self.assertEqual(op.ProfileStatus, "OK")
+        sections = self._sections(op)
+        self.assertEqual(sections["grooving"], [])
+        self.assertEqual(len(sections["roughing"]), 6)
+        self.assertEqual(len(sections["finishing"]), 6)
+
+    def testOpGroovingNoToolFailsLoudly(self):
+        # Shaft-B with grooves but no grooving controller: loud
+        # failure, not a silently uncut groove.
+        _part, _job, op, _tc = self._make_op_with_tool(SHAFT_B)
+        self.assertIn("Invalid", op.State)
+
+    def testOpGroovingOffLeavesGroove(self):
+        # DoGrooving off: no grooving moves; the groove stays uncut
+        # and the op says so.
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_B, do_grooving=False,
+            grooving_toolbit="toolbit://Grooving_3mm",
+        )
+        self.assertEqual(op.ProfileStatus, "OK")
+        self.assertEqual(self._sections(op)["grooving"], [])
+
+    def testOpGroovingTurningInsertFailsLoudly(self):
+        # A turning insert as the grooving tool has no Width: loud
+        # failure, not a groove cut with an invented width.
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_B, grooving_toolbit="toolbit://DCMT070208_Roughing"
+        )
+        self.assertIn("Invalid", op.State)
+
+    def testOpPartOff(self):
+        # Bar 110, facing off (facing would eat the part-off bar),
+        # part-off at the part end: one G1 plunge to X 0 at Z 101.5.
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_A, do_facing=False, do_partoff=True,
+            grooving_toolbit="toolbit://Grooving_3mm",
+            stock_length=110.0,
+        )
+        self.assertEqual(op.ProfileStatus, "OK")
+        sections = self._sections(op)
+        self.assertEqual(len(sections["roughing"]), 6)
+        self.assertEqual(len(sections["finishing"]), 6)
+        self.assertEqual(sections["part-off"], [(0.0, 101.5)])
+        comments = [c.toGCode() for c in op.Path.Commands
+                    if c.Name not in ("G0", "G1")]
+        self.assertTrue(
+            any("(Turning: part-off, Z=100.000 mm, kerf 100.000-103.000 mm"
+                in c for c in comments)
+        )
+
+    def testOpPartOffAndFacingFailsLoudly(self):
+        # Facing + part-off on an overhanging bar: facing would
+        # remove the bar the part-off needs.
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_A, do_facing=True, do_partoff=True,
+            grooving_toolbit="toolbit://Grooving_3mm",
+            stock_length=110.0,
+        )
+        self.assertIn("Invalid", op.State)
+
+    def testOpPartOffNoBarFailsLoudly(self):
+        # Bar ends at the part end: nothing to part from.
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_A, do_facing=False, do_partoff=True,
+            grooving_toolbit="toolbit://Grooving_3mm",
+        )
+        self.assertIn("Invalid", op.State)
+
+    def testOpPartOffNoToolFailsLoudly(self):
+        # Part-off on with no grooving controller: loud failure.
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_A, do_facing=False, do_partoff=True,
+            stock_length=110.0,
         )
         self.assertIn("Invalid", op.State)
