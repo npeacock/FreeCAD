@@ -21,7 +21,8 @@
 # *                                                                         *
 # ***************************************************************************
 
-"""CAM Turning operation (Piece 3: op shell + profile extraction + roughing).
+"""CAM Turning operation (Piece 4: op shell + profile extraction +
+roughing + finishing with TNRC + facing).
 
 The profile source is the op's standard ``Base`` geometry (faces /
 edges, or the whole model when Base is empty).  At first recompute the
@@ -50,6 +51,26 @@ different stock profile input via the StockProfile property).
 Emitted commands are G0/G1 with X in diameter mode and Z axial; the
 programmed point is the tool nose centre (finished surface at centre
 minus nose radius — the Piece 0 verifier convention).
+
+Piece 4 adds finishing (``plan_finish_pass``) and facing
+(``plan_facing_passes``).  Finishing is one pass along the part
+profile with tool-nose-radius compensation: the nose centre follows
+the profile offset outward by the nose radius, on the stock side of
+every segment (the left of the cutting direction, free end ->
+chuck end, which has the material on its right), with consecutive
+offset segments joined at their line intersection.  Re-entrant
+grooves are bridged along the outer envelope and reported — never
+silently cut, never silently skipped (Piece 6 owns groove cutting).
+The centre path is validated before any command is emitted: it must
+run free end -> chuck end (z non-increasing) and every centre point
+must stay >= nose radius from the whole profile, so an undercut
+anywhere is a loud failure, not a shipped toolpath.  Facing is radial
+step-downs at fixed Z (a special case of the Piece 3 kernel): stations
+step down by one nose diameter from the stock end to the final
+station exactly at face Z + nose radius.  The program order is
+facing, roughing, finishing (face first, as on a real lathe).
+``FinishAllowance`` leaves radial stock for the finish pass
+(0 = rough to the profile); it requires ``DoFinishing``.
 """
 
 import json
@@ -71,7 +92,7 @@ translate = FreeCAD.Qt.translate
 __title__ = "CAM Turning Operation"
 __author__ = "Neal Peacock"
 __url__ = "https://www.freecad.org"
-__doc__ = "Turning operation: XZ profile extraction + roughing kernel."
+__doc__ = "Turning operation: XZ profile extraction + roughing + finishing (TNRC) + facing."
 
 if False:
     Path.Log.setLevel(Path.Log.Level.DEBUG, Path.Log.thisModule())
@@ -478,13 +499,17 @@ def _stock_radius_max(stock, z_lo, z_hi):
 
 
 def plan_roughing_passes(profile, stock, depth_of_cut, nose_radius,
-                         clearance=_ROUGH_CLEARANCE):
+                         clearance=_ROUGH_CLEARANCE, finish_allowance=0.0):
     """Plan the roughing passes for one profile + stock.
 
     ``profile``: [(radius, z), ...] in lathe coordinates, z increasing.
     ``stock``: {"radius", "z_from", "z_to"} (bar) or {"profile",
     "z_from", "z_to"} (cast).  ``depth_of_cut`` and ``nose_radius``
-    in mm (nose_radius >= 0).
+    in mm (nose_radius >= 0).  ``finish_allowance`` (Piece 4) is the
+    radial stock left for the finishing pass: stations stop at
+    target + finish_allowance instead of at the target, so the finish
+    pass has material to take off.  0 (the default) roughs to the
+    profile, as in Piece 3.
 
     Returns (passes, blocked): ``passes`` is a list of dicts with
     cut_radius (finished surface radius), centre_radius (programmed
@@ -496,10 +521,13 @@ def plan_roughing_passes(profile, stock, depth_of_cut, nose_radius,
     profile = [(float(r), float(z)) for r, z in profile]
     doc = float(depth_of_cut)
     rn = float(nose_radius)
+    fa = float(finish_allowance)
     if doc <= 0:
         raise ValueError("Turning roughing: depth of cut must be > 0")
     if rn < 0:
         raise ValueError("Turning roughing: nose radius must be >= 0")
+    if fa < 0:
+        raise ValueError("Turning roughing: finish allowance must be >= 0")
     if len(profile) < 3:
         raise ValueError("Turning roughing: profile has too few points")
     z_from = float(stock["z_from"])
@@ -533,10 +561,10 @@ def plan_roughing_passes(profile, stock, depth_of_cut, nose_radius,
     passes = []
     blocked = []
     for run_index, (r_lo, r_hi, zlo, zhi) in enumerate(runs):
-        target = max(r_lo, r_hi)
+        target = max(r_lo, r_hi) + fa
         rs_max = _stock_radius_max(stock, zlo, zhi)
         if rs_max <= target + 1e-9:
-            continue  # nothing to remove on this run
+            continue  # nothing to remove on this run (finish takes it)
         stations = []
         c = rs_max - doc
         while c > target + 1e-9:
@@ -619,6 +647,347 @@ def roughing_commands(passes, stock, feed_mm_min,
         commands.append(
             Path.Command("G0", {"X": 2.0 * rapid_r, "Z": p["z_end"]})
         )
+    commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park}))
+    return commands
+
+
+# ---------------------------------------------------------------------------
+# Finishing kernel (Piece 4) — one profile pass with TNRC.
+#
+# The tool nose centre follows the part profile offset outward by the
+# nose radius, on the stock side of every segment.  The cutting
+# direction is free end -> chuck end (decreasing z); traversed that
+# way the outer boundary of a revolved solid has the material on its
+# right, so the offset is rn to the LEFT of the direction of travel
+# (the left normal of each segment).  Consecutive offset segments are
+# joined at their line intersection — the sharp corner of the offset
+# profile.  The path starts where the first offset segment meets the
+# line tangent to the free-end face (z = z_max + rn, the tool
+# approaching from the void) and ends where the last offset segment
+# meets the line tangent to the chuck-end face (z = z_min + rn, the
+# tool stopping tangent to the held end).
+#
+# Two guards run before any command is emitted (an undercut anywhere
+# is a fail, not a tolerance item — plan §9 risk 3):
+#   (1) the centre path must run free end -> chuck end (z
+#       non-increasing) — a z increase means an offset join doubled
+#       back, i.e. a feature narrower than the nose;
+#   (2) every centre point must stay >= rn from the WHOLE profile
+#       (the disk never overlaps the part), checked as the minimum
+#       point-to-segment distance over every profile segment.
+# A groove the nose cannot finish is bridged along the outer envelope
+# (Piece 6's job) and reported in ``skipped`` — never silently cut,
+# never silently skipped (LibLathe's silent groove skip, Piece 0.5
+# §1.7, is the failure mode this avoids).
+# ---------------------------------------------------------------------------
+
+def _outer_chain(profile):
+    """Outer boundary chain in cutting order (free end -> chuck end).
+
+    The extracted profile runs chuck end -> free end along the outer
+    boundary with axis points at both ends; drop the axis points and
+    reverse.  The two end faces are excluded: facing owns the free
+    end, the chuck end is held.
+    """
+    pts = [(float(r), float(z)) for r, z in profile]
+    while len(pts) > 2 and abs(pts[0][0]) < 1e-9:
+        pts.pop(0)
+    while len(pts) > 2 and abs(pts[-1][0]) < 1e-9:
+        pts.pop()
+    pts.reverse()
+    return pts
+
+
+def _bridge_grooves(chain):
+    """Bridge re-entrant grooves in the cutting-order chain.
+
+    A groove is a maximal run entered by a radial-in segment (a
+    shoulder face stepping toward the axis) that later exits by a
+    radial-out segment returning to at least the entry radius.  The
+    run between entry and exit is replaced by the straight envelope
+    segment entry -> exit, and the groove is reported in ``skipped``
+    (z range, floor radius).  A dip that never returns to its entry
+    radius is a step-down toward the chuck, not a groove: it is left
+    for the offset machinery, which handles it.  Returns
+    (bridged_chain, skipped).
+    """
+    bridged = [chain[0]]
+    skipped = []
+    i = 0
+    n = len(chain)
+    while i < n - 1:
+        a, b = chain[i], chain[i + 1]
+        if abs(b[1] - a[1]) < 1e-9 and b[0] < a[0] - 1e-9:
+            # Radial-in entry: look for a radial-out exit back to
+            # at least the entry radius.
+            j = None
+            for k in range(i + 2, n):
+                prev, cur = chain[k - 1], chain[k]
+                if (
+                    abs(cur[1] - prev[1]) < 1e-9
+                    and cur[0] > prev[0] + 1e-9
+                    and cur[0] >= a[0] - 1e-9
+                ):
+                    j = k
+                    break
+            if j is not None:
+                floor_r = min(p[0] for p in chain[i + 1:j])
+                skipped.append(
+                    {
+                        "z_from": min(chain[i][1], chain[j][1]),
+                        "z_to": max(chain[i][1], chain[j][1]),
+                        "floor_radius": floor_r,
+                        "entry_radius": a[0],
+                    }
+                )
+                bridged.append(chain[j])
+                i = j
+                continue
+        bridged.append(b)
+        i += 1
+    return bridged, skipped
+
+
+def _line_intersection(p1, p2, p3, p4):
+    """Intersection of the lines p1->p2 and p3->p4, or None if parallel."""
+    x1, y1 = p1
+    x2, y2 = p2
+    x3, y3 = p3
+    x4, y4 = p4
+    den = (x2 - x1) * (y4 - y3) - (y2 - y1) * (x4 - x3)
+    if abs(den) < 1e-12:
+        return None
+    t = ((x3 - x1) * (y4 - y3) - (y3 - y1) * (x4 - x3)) / den
+    return (x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+
+
+def _point_segment_distance(p, a, b):
+    """Distance from point p to segment a->b (all (r, z))."""
+    px, py = p
+    ax, ay = a
+    bx, by = b
+    dx, dy = bx - ax, by - ay
+    length2 = dx * dx + dy * dy
+    if length2 < 1e-18:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def plan_finish_pass(profile, nose_radius):
+    """Plan the finishing centre path for one profile.
+
+    ``profile``: [(radius, z), ...] in lathe coordinates, z increasing.
+    ``nose_radius`` in mm (nose_radius >= 0).  Returns
+    (centre_path, skipped): centre_path is [(radius, z), ...] of nose
+    centre positions in cutting order (free end -> chuck end), and
+    skipped lists the grooves bridged along the envelope (each with
+    z_from / z_to / floor_radius / entry_radius).
+
+    Raises ValueError (loud, before any command is emitted) when the
+    nose cannot finish the profile: a centre path that doubles back
+    in z, or a centre point closer than the nose radius to the
+    profile (the disk would undercut it).
+    """
+    rn = float(nose_radius)
+    if rn < 0:
+        raise ValueError("Turning finishing: nose radius must be >= 0")
+    profile = [(float(r), float(z)) for r, z in profile]
+    if len(profile) < 3:
+        raise ValueError("Turning finishing: profile has too few points")
+    chain = _outer_chain(profile)
+    chain, skipped = _bridge_grooves(chain)
+    if len(chain) < 2:
+        raise ValueError("Turning finishing: outer profile has too few points")
+
+    # Offset segments: each profile segment shifted by rn along its
+    # left normal (the stock side, see the module note above).
+    offs = []
+    for a, b in zip(chain, chain[1:]):
+        dr, dz = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(dr, dz)
+        if length < 1e-12:
+            continue
+        d = (dr / length, dz / length)
+        nrm = (-d[1], d[0])
+        offs.append(
+            (
+                (a[0] + rn * nrm[0], a[1] + rn * nrm[1]),
+                (b[0] + rn * nrm[0], b[1] + rn * nrm[1]),
+            )
+        )
+    if not offs:
+        raise ValueError("Turning finishing: no offset segments")
+
+    z_max = max(z for _r, z in profile)
+    z_min = min(z for _r, z in profile)
+    points = []
+    # Start: first offset line meets the free-end face tangent
+    # (z = z_max + rn).  Parallel (first segment radial at the free
+    # end) means the offset line IS that tangent: use its start.
+    start = _line_intersection(
+        offs[0][0], offs[0][1], (0.0, z_max + rn), (1.0, z_max + rn)
+    )
+    points.append(start if start is not None else offs[0][0])
+    # Interior joins: intersection of consecutive offset lines.
+    # Collinear consecutive segments share one offset line: the
+    # shared offset endpoint is the join.
+    for i in range(len(offs) - 1):
+        join = _line_intersection(
+            offs[i][0], offs[i][1], offs[i + 1][0], offs[i + 1][1]
+        )
+        points.append(join if join is not None else offs[i][1])
+    # End: last offset line meets the chuck-end face tangent
+    # (z = z_min + rn).  Parallel means the last segment is radial
+    # at the chuck end: use its end.
+    end = _line_intersection(
+        offs[-1][0], offs[-1][1], (0.0, z_min + rn), (1.0, z_min + rn)
+    )
+    points.append(end if end is not None else offs[-1][1])
+    # Dedupe consecutive points.
+    deduped = [points[0]]
+    for p in points[1:]:
+        if math.hypot(p[0] - deduped[-1][0], p[1] - deduped[-1][1]) > 1e-9:
+            deduped.append(p)
+    points = deduped
+
+    # Guard 1: the centre path runs free end -> chuck end (z
+    # non-increasing).  A z increase means an offset join doubled
+    # back — a feature narrower than the nose.
+    for (r0, z0), (r1, z1) in zip(points, points[1:]):
+        if z1 > z0 + 1e-9:
+            raise ValueError(
+                "Turning finishing: centre path doubles back in z "
+                "(%.3f -> %.3f mm) — a feature is narrower than the "
+                "%.3f mm nose radius" % (z0, z1, rn)
+            )
+    # Guard 2: every centre point stays >= rn from the whole profile
+    # (the disk never overlaps the part).  This is the TNRC
+    # correctness guard: an undercut anywhere is caught here.
+    segments = list(zip(profile, profile[1:]))
+    for p in points:
+        dmin = min(_point_segment_distance(p, a, b) for a, b in segments)
+        if dmin < rn - 1e-6:
+            raise ValueError(
+                "Turning finishing: nose centre (%.3f, %.3f) is %.6f mm "
+                "from the profile (nose radius %.3f mm) — the tool "
+                "would undercut the profile" % (p[0], p[1], dmin, rn)
+            )
+    return points, skipped
+
+
+def finishing_commands(centre_path, stock, feed_mm_min,
+                       clearance=_ROUGH_CLEARANCE):
+    """Render a planned finish pass as a Path.Command list (G0/G1, X diameter).
+
+    Rapid in air beyond the stock end, rapid to the first centre
+    radius, G1 approach feed onto the profile, then one G1 per
+    centre-path leg (axial feeds and radial shoulder moves), radial
+    rapid retract, park.  The programmed point is the nose centre
+    throughout (finished surface at centre minus nose radius).
+    Returns [] when there is no centre path.
+    """
+    if not centre_path:
+        return []
+    if "profile" in stock:
+        r_max = max(r for r, _z in stock["profile"])
+    else:
+        r_max = float(stock["radius"])
+    rapid_r = r_max + clearance
+    z_park = float(stock["z_to"]) + _ROUGH_PARK_Z
+    z_start = float(stock["z_to"]) + clearance
+    feed = float(feed_mm_min)
+    r0, z0 = centre_path[0]
+    commands = [Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park})]
+    commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_start}))
+    commands.append(Path.Command("G0", {"X": 2.0 * r0, "Z": z_start}))
+    commands.append(
+        Path.Command("G1", {"X": 2.0 * r0, "Z": z0, "F": feed})
+    )
+    for r, z in centre_path[1:]:
+        commands.append(Path.Command("G1", {"X": 2.0 * r, "Z": z, "F": feed}))
+    r_last, z_last = centre_path[-1]
+    commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_last}))
+    commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park}))
+    return commands
+
+
+# ---------------------------------------------------------------------------
+# Facing kernel (Piece 4) — radial step-downs at fixed Z.
+#
+# A special case of the Piece 3 kernel with the axes swapped: where
+# roughing steps down in radius with axial feeds, facing steps down in
+# Z with radial feeds.  Each station is a nose-centre z; the face
+# plane it cuts is z_centre - rn (stock on the +Z side, the Piece 0
+# verifier's facing convention).  Stations step down by 2*rn (one
+# nose diameter — the disk's reach, so no layer is left between
+# passes) from the stock end (first disk top flush with the stock
+# end) to the final station exactly at face Z + rn (face plane
+# exactly on the part's end face).  The radial feed runs to the axis
+# (X 0 — the nose centre on the axis), so the face is swept to the
+# centre.  Bar stock only: a cast stock has no flat end face to step
+# down from.  When the bar end is already at the face (no overhang)
+# there is nothing to face.
+# ---------------------------------------------------------------------------
+
+def plan_facing_passes(stock, z_face, nose_radius):
+    """Plan the facing stations for one stock + face Z.
+
+    ``stock``: {"radius", "z_from", "z_to"} (bar) or {"profile", ...}
+    (cast).  ``z_face`` is the part's end-face Z (its max z).
+    Returns (stations, note): stations is the list of nose-centre z
+    values, highest first; note explains an empty list (no overhang,
+    or cast stock).  Raises ValueError when the bar overhangs the
+    face but the nose radius is 0 — a sharp tool cannot step a facing
+    pass down, so this fails loudly instead of emitting one pass and
+    leaving the slice above the face.
+    """
+    rn = float(nose_radius)
+    if "profile" in stock:
+        return [], "cast stock — facing needs bar stock"
+    z_to = float(stock["z_to"])
+    if z_to <= float(z_face) + 1e-9:
+        return [], "no overhang — bar end is already at the face"
+    if rn <= 0:
+        raise ValueError(
+            "Turning facing: nose radius must be > 0 to step a facing "
+            "pass down (got %.3f mm)" % rn
+        )
+    stations = []
+    zc = z_to - rn  # first disk top flush with the stock end
+    z_final = float(z_face) + rn  # final face plane exactly on the face
+    while zc > z_final + 1e-9:
+        stations.append(zc)
+        zc -= 2.0 * rn
+    stations.append(z_final)
+    deduped = []
+    for s in stations:
+        if not deduped or abs(s - deduped[-1]) > 1e-9:
+            deduped.append(s)
+    return deduped, ""
+
+
+def facing_commands(stations, stock, feed_mm_min,
+                    clearance=_ROUGH_CLEARANCE):
+    """Render facing stations as a Path.Command list (G0/G1, X diameter).
+
+    Per station: rapid in air to the station z at the rapid radius,
+    G1 radial feed to the axis (X 0), rapid retract.  Opens/closes
+    with a park move.  Returns [] when there is nothing to face.
+    """
+    if not stations:
+        return []
+    r_max = float(stock["radius"])
+    rapid_r = r_max + clearance
+    z_park = float(stock["z_to"]) + _ROUGH_PARK_Z
+    feed = float(feed_mm_min)
+    commands = [Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park})]
+    for zc in stations:
+        commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": zc}))
+        commands.append(
+            Path.Command("G1", {"X": 0.0, "Z": zc, "F": feed})
+        )
+        commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": zc}))
     commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park}))
     return commands
 
@@ -715,6 +1084,39 @@ class ObjectTurning(PathOp.ObjectOp):
             ),
         )
         obj.DepthOfCut = 2.0
+        obj.addProperty(
+            "App::PropertyDistance",
+            "FinishAllowance",
+            "Turning",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Radial stock left by roughing for the finishing pass "
+                "(Piece 4; 0 = rough to the profile). Requires DoFinishing.",
+            ),
+        )
+        obj.FinishAllowance = 0.0
+        obj.addProperty(
+            "App::PropertyBool",
+            "DoFinishing",
+            "Turning",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Emit the finishing profile pass with tool-nose-radius "
+                "compensation (Piece 4)",
+            ),
+        )
+        obj.DoFinishing = True
+        obj.addProperty(
+            "App::PropertyBool",
+            "DoFacing",
+            "Turning",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Emit the facing pass when the bar overhangs the part "
+                "end (Piece 4)",
+            ),
+        )
+        obj.DoFacing = True
         obj.addProperty(
             "App::PropertyLinkSub",
             "StockProfile",
@@ -1090,9 +1492,10 @@ class ObjectTurning(PathOp.ObjectOp):
     def opExecute(self, obj):
         """Extract the profile, verify the fingerprint, wire diameters.
 
-        Piece 3: then generate the roughing toolpath from the profile
-        + stock + tool (see plan_roughing_passes).  With no
-        ToolController attached the profile is still extracted and
+        Piece 4: then generate facing + roughing + finishing from the
+        profile + stock + tool (see plan_facing_passes,
+        plan_roughing_passes, plan_finish_pass), in that order.  With
+        no ToolController attached the profile is still extracted and
         the op recomputes cleanly, but no cutting moves are emitted
         (same no-tool behaviour as the base class); with a controller
         whose tool has no nose radius, recompute fails loudly.
@@ -1172,7 +1575,10 @@ class ObjectTurning(PathOp.ObjectOp):
             )
         )
 
-        # --- Piece 3: roughing kernel ---
+        # --- Piece 4: facing + roughing + finishing ---
+        # Program order is facing, roughing, finishing (face first,
+        # as on a real lathe — the facing pass establishes the end
+        # face the other passes reference).
         try:
             stock = self._resolve_stock(obj, profile)
         except ValueError as exc:
@@ -1201,8 +1607,65 @@ class ObjectTurning(PathOp.ObjectOp):
                 "Turning: DepthOfCut must be > 0 (got %.3f mm)"
                 % depth_of_cut
             )
+        do_finishing = bool(getattr(obj, "DoFinishing", True))
+        do_facing = bool(getattr(obj, "DoFacing", True))
+        fa_prop = getattr(obj, "FinishAllowance", None)
+        finish_allowance = float(fa_prop.Value) if fa_prop is not None else 0.0
+        if finish_allowance < 0:
+            raise ValueError(
+                "Turning: FinishAllowance must be >= 0 (got %.3f mm)"
+                % finish_allowance
+            )
+        if finish_allowance > 0 and not do_finishing:
+            raise ValueError(
+                "Turning: FinishAllowance %.3f mm is set but DoFinishing "
+                "is off — the left stock would never be removed"
+                % finish_allowance
+            )
+        # Facing.
+        if do_facing:
+            z_face = max(z for _r, z in profile)
+            try:
+                stations, face_note = plan_facing_passes(
+                    stock, z_face, tool["nose_radius"]
+                )
+            except ValueError as exc:
+                Path.Log.error(str(exc))
+                raise
+            if stations:
+                self.commandlist.append(
+                    Path.Command(
+                        "(Turning: facing, %d passes, face Z=%.3f mm, "
+                        "nose radius %.3f mm)"
+                        % (len(stations), z_face, tool["nose_radius"])
+                    )
+                )
+                self.commandlist.extend(
+                    facing_commands(stations, stock, tool["feed_mm_min"])
+                )
+            else:
+                self.commandlist.append(
+                    Path.Command("(Turning: facing skipped — %s)" % face_note)
+                )
+        # Roughing.
         passes, blocked = plan_roughing_passes(
-            profile, stock, depth_of_cut, tool["nose_radius"]
+            profile, stock, depth_of_cut, tool["nose_radius"],
+            finish_allowance=finish_allowance,
+        )
+        self.commandlist.append(
+            Path.Command(
+                "(Turning: roughing, %d passes, depth of cut %.3f mm, "
+                "nose radius %.3f mm%s%s)"
+                % (
+                    len(passes),
+                    depth_of_cut,
+                    tool["nose_radius"],
+                    (", finish allowance %.3f mm" % finish_allowance)
+                    if finish_allowance > 0
+                    else "",
+                    (", %d blocked" % len(blocked)) if blocked else "",
+                )
+            )
         )
         self.commandlist.extend(
             roughing_commands(passes, stock, tool["feed_mm_min"])
@@ -1218,18 +1681,43 @@ class ObjectTurning(PathOp.ObjectOp):
                     entry.get("reason", ""),
                 )
             )
-        self.commandlist.append(
-            Path.Command(
-                "(Turning: roughing, %d passes, depth of cut %.3f mm, "
-                "nose radius %.3f mm%s)"
-                % (
-                    len(passes),
-                    depth_of_cut,
-                    tool["nose_radius"],
-                    (", %d blocked" % len(blocked)) if blocked else "",
+        # Finishing.
+        if do_finishing:
+            try:
+                centre_path, skipped = plan_finish_pass(
+                    profile, tool["nose_radius"]
+                )
+            except ValueError as exc:
+                Path.Log.error(str(exc))
+                raise
+            for entry in skipped:
+                Path.Log.warning(
+                    "Turning: finishing bridged a groove (z %.3f-%.3f mm, "
+                    "floor radius %.3f mm) — groove cutting is Piece 6"
+                    % (entry["z_from"], entry["z_to"], entry["floor_radius"])
+                )
+            self.commandlist.append(
+                Path.Command(
+                    "(Turning: finishing, %d points, nose radius %.3f mm%s)"
+                    % (
+                        len(centre_path),
+                        tool["nose_radius"],
+                        # NOTE: no parentheses inside a Path.Command
+                        # comment — the parser silently drops a nested
+                        # "(" (first found as "groove(s)" -> "grooves)").
+                        (", %d %s bridged"
+                         % (len(skipped),
+                            "groove" if len(skipped) == 1 else "grooves"))
+                        if skipped
+                        else "",
+                    )
                 )
             )
-        )
+            self.commandlist.extend(
+                finishing_commands(
+                    centre_path, stock, tool["feed_mm_min"]
+                )
+            )
 
 
 def SetupProperties():
