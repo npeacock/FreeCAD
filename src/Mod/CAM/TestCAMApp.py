@@ -64,6 +64,7 @@ from CAMTests.TestPathTapGenerator import TestPathTapGenerator
 from CAMTests.TestPathThreadMilling import TestPathThreadMilling
 from CAMTests.TestPathThreadMillingGenerator import TestPathThreadMillingGenerator
 from CAMTests.TestPathToolAsset import TestPathToolAsset
+from CAMTests.TestPathTurning import TestPathTurning
 from CAMTests.TestPathToolAssetCache import (
     TestPathToolAssetCache,
     TestPathToolAssetCacheIntegration,
