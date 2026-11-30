@@ -42,6 +42,7 @@
 #include "DrawViewArch.h"
 #include "DrawViewAnchor.h"
 #include "DrawViewFeatureControlFrame.h"
+#include "DrawViewDatum.h"
 #include "DrawViewBalloon.h"
 #include "DrawViewClip.h"
 #include "DrawViewCollection.h"
@@ -104,6 +105,7 @@ PyMOD_INIT_FUNC(TechDraw)
     TechDraw::DrawViewBalloon     ::init();
     TechDraw::DrawViewAnchor      ::init();
     TechDraw::DrawViewFeatureControlFrame ::init();
+    TechDraw::DrawViewDatum           ::init();
     TechDraw::DrawLeaderLine      ::init();
     TechDraw::DrawRichAnno        ::init();
 
