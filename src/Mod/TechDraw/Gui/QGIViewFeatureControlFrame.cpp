@@ -136,6 +136,11 @@ std::vector<std::string> splitChar(const std::string& text, char sep)
     while (std::getline(ss, part, sep)) {
         out.push_back(part);
     }
+    // std::getline drops a trailing empty field ("a|" -> ["a"], not
+    // ["a", ""]); the ExtraRows encoding uses one ("...|None|").
+    if (!text.empty() && text.back() == sep) {
+        out.push_back(std::string());
+    }
     return out;
 }
 
