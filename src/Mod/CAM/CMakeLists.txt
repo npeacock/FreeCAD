@@ -372,6 +372,7 @@ SET(PathPythonOp_SRCS
     Path/Op/SurfaceSupport.py
     Path/Op/Tapping.py
     Path/Op/ThreadMilling.py
+    Path/Op/Turning.py
     Path/Op/Util.py
     Path/Op/Vcarve.py
     Path/Op/Waterline.py
@@ -405,6 +406,7 @@ SET(PathPythonOpGui_SRCS
     Path/Op/Gui/Surface.py
     Path/Op/Gui/Tapping.py
     Path/Op/Gui/ThreadMilling.py
+    Path/Op/Gui/Turning.py
     Path/Op/Gui/Vcarve.py
     Path/Op/Gui/Waterline.py
 )
@@ -563,6 +565,7 @@ SET(Tests_SRCS
     CAMTests/TestPathToolLibrarySerializer.py
     CAMTests/TestPathToolMachine.py
     CAMTests/TestPathToolController.py
+    CAMTests/TestPathTurning.py
     CAMTests/TestPathUtil.py
     CAMTests/TestPathVcarve.py
     CAMTests/TestPathVoronoi.py
