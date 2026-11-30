@@ -96,6 +96,29 @@ Z + W/2) — never into the part.  Both use a second ToolController
 link (``GroovingToolController``) resolved the same way as the
 turning tool: insert width via ``get_width()`` on the attached
 tool's Proxy, nose radius via ``TurningToolMixin.get_nose_radius()``.
+
+Piece 7 adds threading (``plan_threading_passes``) as an op MODE
+(``DoThreading``), not a sub-op — same 80% bar as Piece 6: the
+pass generation (~150 lines) reuses the op's fingerprint, stock
+resolution and command-emission shape, and a sub-op would
+duplicate the whole opExecute to own it.  Threading is
+thread-MILLING with a 60 degree V-bit on the rotary axis (Makera
+has no G33/G76, no spindle sync — see
+CAM-Turning-Piece7-Results.md §1): each depth stage is one
+helical pass at the thread pitch (16 turns per stage over 40 mm
+for M20x2.5), the tip stepping down by ThreadDepthOfCut per stage
+to the minor radius, with helical ramp-in/out (ThreadRampTurns
+turns each) instead of a radial plunge.  The tool is a third
+ToolController link (``ThreadingToolController``) holding the
+V-bit; its included angle is read from the tool (CuttingEdgeAngle),
+never defaulted.  Threading is PARAMETRIC: the threaded part solid
+is helical, so profile extraction correctly refuses it (the
+revolved section reproduces Rod-C only to 0.551%), and
+threading-only mode builds the core profile from the thread
+properties instead.  A ``DoRoughing`` flag (default True) is added
+so threading-only mode can skip roughing — without it, roughing
+would turn the thread region down to the minor diameter before
+threading cut it.
 """
 
 import json
@@ -117,7 +140,7 @@ translate = FreeCAD.Qt.translate
 __title__ = "CAM Turning Operation"
 __author__ = "Neal Peacock"
 __url__ = "https://www.freecad.org"
-__doc__ = "Turning operation: XZ profile extraction + roughing + finishing (TNRC) + facing + grooving + part-off."
+__doc__ = "Turning operation: XZ profile extraction + roughing + finishing (TNRC) + facing + grooving + part-off + threading (V-bit thread-milling)."
 
 if False:
     Path.Log.setLevel(Path.Log.Level.DEBUG, Path.Log.thisModule())
@@ -1353,6 +1376,227 @@ def partoff_commands(pass_dict, stock, feed_mm_min,
     ]
 
 
+# ---------------------------------------------------------------------------
+# Threading kernel (Piece 7) — external thread, thread-milled with a
+# V-bit on the rotary axis (Makera: no G33/G76, no spindle sync).
+#
+# DESIGN (see CAM-Turning-Piece7-Results.md §1 for the evidence):
+# a thread mill cannot cut this thread — its V teeth lie in planes
+# containing the (vertical) tool axis, while the thread's V must lie
+# in a plane containing the (horizontal) workpiece axis, and the two
+# axes are perpendicular on the Makera, so a thread mill's V is
+# rotated 90 degrees from the thread's V.  A conical V-bit is a
+# solid of revolution whose cross-section in ANY plane through its
+# axis is the V — including the thread's axial (X-Z) plane — so it
+# cuts the true V groove.  The 60 degree V-bit is the shipped Makera
+# bit (toolbit://60degree_Vbit, CuttingEdgeAngle 60, TipDiameter
+# 0.1 mm); its flanks sit at 30 degrees from radial, exactly the
+# ISO metric flank angle, so its groove fits INSIDE the analytic
+# groove everywhere (corpus triangle flanks 39.13 degrees, ISO
+# flanks 30 degrees) and never gouges — it leaves material, a
+# uniform +0.415 mm of ridge width against the ISO form, which the
+# gate measures.  A flat endmill cannot cut this thread at all: its
+# rectangular groove is wider than the analytic V groove near the
+# root at every diameter, so it gouges the ridge flanks.
+#
+# Each depth stage is ONE helical pass: the V-bit tip follows the
+# thread helix (2.5 mm of axial travel per 360 degrees of A) from
+# z_from to z_to — 40 mm / 2.5 mm = 16 turns per stage (the
+# corpus's "16 passes per depth stage").  The tip radius steps
+# down by ThreadDepthOfCut per stage (0.4 mm: tips 9.6, 9.2, 8.8,
+# 8.465) and lands exactly on the minor radius on the last stage.
+# Entry/exit are helical RAMPS, not radial plunges: the tip
+# descends from above the bar surface to the stage tip over
+# ThreadRampTurns turns (2 turns, 5 mm) at the thread start, and
+# rises back over 2 turns at the end.  A radial plunge would cut a
+# full-circumference notch at one angle only (a plunge with A fixed
+# cuts a dent, not a groove) and would need the workpiece to spin
+# a full turn at depth to clear it; the ramp is a proper helical
+# motion, stays inside the analytic groove everywhere (it only ever
+# removes material the full-depth groove also removes), and leaves
+# the first/last turns shallow — a real thread runout, measured by
+# the verifier as uncovered material, never a gouge.
+#
+# The programmed point is the V-bit TIP (a point — the 0.1 mm tip
+# flat is modelled as a point; the 0.05 mm tip radius is noted in
+# the results, not modelled).  The kernel is controller-agnostic
+# lathe G0/G1 (X in diameter mode, Z axial); the Makera post
+# translates the helical legs to X + A at the thread pitch (Piece 7
+# post work) and refuses mixed turning+threading programs (one tool
+# per program — a mixed program would need a mid-program tool
+# change the post does not do).
+#
+# Threading is PARAMETRIC, not profile-derived: the threaded part
+# solid is helical, so extract_turning_profile correctly REFUSES
+# it (the revolved section reproduces the Rod-C solid only to
+# 0.551% — Piece 7 probe) and threading-only mode builds the core
+# profile from the thread properties instead (minor radius over the
+# stock span).  The thread parameters are the op properties, and
+# the gate — not the op — verifies them against the corpus part.
+# ---------------------------------------------------------------------------
+
+def plan_threading_passes(pitch, major_r, minor_r, z_from, z_to,
+                          depth_of_cut, tool_angle_deg, ramp_turns,
+                          stock_radius):
+    """Plan the threading depth stages for one external thread.
+
+    ``pitch`` (mm per turn), ``major_r`` / ``minor_r`` (crest / root
+    radii), ``z_from`` / ``z_to`` (thread span, axial), ``depth_of_cut``
+    (radial depth per stage), ``tool_angle_deg`` (V-bit included
+    angle), ``ramp_turns`` (helical ramp-in/out length, in turns),
+    ``stock_radius`` (bar radius at the thread — must equal the major
+    radius: the thread is cut into a bar turned to the major
+    diameter).  Returns (stages, note): stages is a list of dicts
+    with tip_radius (V-bit tip radius for the stage), z_from / z_to
+    (thread span), ramp_len (mm) and r_start (tip radius at the ramp
+    start, above the bar surface).
+    """
+    pitch = float(pitch)
+    major_r = float(major_r)
+    minor_r = float(minor_r)
+    z_from = float(z_from)
+    z_to = float(z_to)
+    doc = float(depth_of_cut)
+    angle = float(tool_angle_deg)
+    ramp_turns = int(ramp_turns)
+    stock_r = float(stock_radius)
+    if pitch <= 0:
+        raise ValueError(
+            "Turning threading: thread pitch must be > 0 (got %.3f mm)"
+            % pitch
+        )
+    if major_r <= minor_r:
+        raise ValueError(
+            "Turning threading: major radius %.3f mm must be larger "
+            "than the minor radius %.3f mm" % (major_r, minor_r)
+        )
+    depth = major_r - minor_r
+    if doc <= 0:
+        raise ValueError(
+            "Turning threading: depth of cut must be > 0 (got %.3f mm)"
+            % doc
+        )
+    if not 0.0 < angle < 180.0:
+        raise ValueError(
+            "Turning threading: V-bit angle must be between 0 and 180 "
+            "degrees (got %.3f)" % angle
+        )
+    # The V groove's width at the major surface must be narrower
+    # than the pitch, or adjacent turns destroy each other: the
+    # groove would swallow the ridge between turns and no thread
+    # would remain.  (60 deg bit on M20x2.5: 2 x 1.535 x tan(30) =
+    # 1.773 mm < 2.5 mm — the ridge survives, 0.727 mm wide at the
+    # crest.  A 90 deg bit gives 3.070 mm > 2.5 mm and is refused.)
+    groove_width = 2.0 * depth * math.tan(math.radians(angle) / 2.0)
+    if groove_width >= pitch - 1e-9:
+        raise ValueError(
+            "Turning threading: V-bit angle %.1f deg cuts a groove "
+            "%.3f mm wide at the major surface, wider than the pitch "
+            "%.3f mm — adjacent turns would destroy the ridge; use a "
+            "narrower V-bit" % (angle, groove_width, pitch)
+        )
+    if z_to <= z_from:
+        raise ValueError(
+            "Turning threading: thread span z %.3f-%.3f mm has no "
+            "length" % (z_from, z_to)
+        )
+    if ramp_turns < 1:
+        raise ValueError(
+            "Turning threading: ramp length must be at least 1 turn "
+            "(got %d)" % ramp_turns
+        )
+    ramp_len = ramp_turns * pitch
+    if 2.0 * ramp_len > (z_to - z_from) + 1e-9:
+        raise ValueError(
+            "Turning threading: ramp-in + ramp-out (%d turns = %.3f "
+            "mm each) overlap on a %.3f mm thread — shorten the ramps"
+            % (ramp_turns, ramp_len, z_to - z_from)
+        )
+    if abs(stock_r - major_r) > 0.01:
+        raise ValueError(
+            "Turning threading: bar radius %.3f mm is not the thread "
+            "major radius %.3f mm — turn the bar to the major diameter "
+            "first (roughing), then thread it" % (stock_r, major_r)
+        )
+    n_stages = int(math.ceil(depth / doc - 1e-9))
+    stages = []
+    for k in range(1, n_stages + 1):
+        if k < n_stages:
+            tip = major_r - k * doc
+        else:
+            tip = minor_r  # last stage lands exactly on the minor radius
+        stages.append(
+            {
+                "tip_radius": tip,
+                "z_from": z_from,
+                "z_to": z_to,
+                "ramp_len": ramp_len,
+                "r_start": stock_r + _ROUGH_CLEARANCE,
+            }
+        )
+    return stages, ""
+
+
+def threading_commands(stages, stock, feed_mm_min,
+                       clearance=_ROUGH_CLEARANCE):
+    """Render threading stages as Path.Commands (G0/G1, X diameter).
+
+    Per stage: rapid in air at the rapid radius to the thread start,
+    G1 helical ramp-in (tip descends from above the surface to the
+    stage tip over ramp_len), G1 helical pass at the stage tip to
+    the ramp-out start, G1 helical ramp-out (tip rises back above
+    the surface), radial rapid retract.  Opens/closes with a park
+    move.  The programmed point is the V-bit TIP throughout (X in
+    diameter mode).  Returns [] when there are no stages.
+    """
+    if not stages:
+        return []
+    if "profile" in stock:
+        r_max = max(r for r, _z in stock["profile"])
+    else:
+        r_max = float(stock["radius"])
+    rapid_r = r_max + clearance
+    z_park = float(stock["z_to"]) + _ROUGH_PARK_Z
+    feed = float(feed_mm_min)
+    commands = [Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park})]
+    for stage in stages:
+        tip = float(stage["tip_radius"])
+        z_from = float(stage["z_from"])
+        z_to = float(stage["z_to"])
+        ramp_len = float(stage["ramp_len"])
+        r_start = float(stage["r_start"])
+        commands.append(
+            Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_from})
+        )
+        # Ramp-in: slanted G1 (radius and Z both change) — the Makera
+        # post translates it as a helical descent at the thread pitch.
+        commands.append(
+            Path.Command(
+                "G1",
+                {"X": 2.0 * tip, "Z": z_from + ramp_len, "F": feed},
+            )
+        )
+        # Helical pass at the stage tip.
+        commands.append(
+            Path.Command(
+                "G1",
+                {"X": 2.0 * tip, "Z": z_to - ramp_len, "F": feed},
+            )
+        )
+        # Ramp-out: slanted G1 back above the surface.
+        commands.append(
+            Path.Command(
+                "G1",
+                {"X": 2.0 * r_start, "Z": z_to, "F": feed},
+            )
+        )
+        commands.append(
+            Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_to})
+        )
+    commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park}))
+    return commands
+
+
 class ObjectTurning(PathOp.ObjectOp):
     """Proxy object for Turning operations (Piece 2: shell + profile)."""
 
@@ -1446,6 +1690,19 @@ class ObjectTurning(PathOp.ObjectOp):
         )
         obj.DepthOfCut = 2.0
         obj.addProperty(
+            "App::PropertyBool",
+            "DoRoughing",
+            "Turning",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Emit the roughing step-down passes (Piece 3). Turn "
+                "off for threading-only mode (Piece 7): roughing "
+                "would turn the thread region down to the minor "
+                "diameter before threading cut it.",
+            ),
+        )
+        obj.DoRoughing = True
+        obj.addProperty(
             "App::PropertyDistance",
             "FinishAllowance",
             "Turning",
@@ -1516,6 +1773,100 @@ class ObjectTurning(PathOp.ObjectOp):
         )
         obj.PartOffZ = 0.0
         obj.addProperty(
+            "App::PropertyBool",
+            "DoThreading",
+            "Threading",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Cut an external thread by thread-milling with a "
+                "V-bit on the rotary axis (Piece 7). Needs "
+                "ThreadingToolController with a V-bit; runs last, "
+                "after part-off. Makera has no G33/G76 — the thread "
+                "is a helix at the thread pitch, not a synchronised "
+                "lathe pass.",
+            ),
+        )
+        obj.DoThreading = False
+        obj.addProperty(
+            "App::PropertyDistance",
+            "ThreadPitch",
+            "Threading",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Thread pitch in mm per turn (M20x2.5: 2.5). One "
+                "helical pass per depth stage covers "
+                "(ThreadZTo - ThreadZFrom) / pitch turns.",
+            ),
+        )
+        obj.ThreadPitch = 2.5
+        obj.addProperty(
+            "App::PropertyDistance",
+            "ThreadMajorDiameter",
+            "Threading",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Thread major (crest) diameter. The bar must already "
+                "be turned to this diameter — threading cuts into a "
+                "bar at the major diameter, it does not turn it down.",
+            ),
+        )
+        obj.ThreadMajorDiameter = 20.0
+        obj.addProperty(
+            "App::PropertyDistance",
+            "ThreadMinorDiameter",
+            "Threading",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Thread minor (root) diameter. The last depth stage "
+                "lands exactly on this diameter.",
+            ),
+        )
+        obj.ThreadMinorDiameter = 16.93
+        obj.addProperty(
+            "App::PropertyDistance",
+            "ThreadZFrom",
+            "Threading",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Thread start (axial Z, chuck end z=0).",
+            ),
+        )
+        obj.ThreadZFrom = 10.0
+        obj.addProperty(
+            "App::PropertyDistance",
+            "ThreadZTo",
+            "Threading",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Thread end (axial Z).",
+            ),
+        )
+        obj.ThreadZTo = 50.0
+        obj.addProperty(
+            "App::PropertyDistance",
+            "ThreadDepthOfCut",
+            "Threading",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Radial depth per threading stage (V-bit tip step-down "
+                "per helical pass).",
+            ),
+        )
+        obj.ThreadDepthOfCut = 0.4
+        obj.addProperty(
+            "App::PropertyInteger",
+            "ThreadRampTurns",
+            "Threading",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Helical ramp-in/out length in turns at each end of "
+                "the thread (the tip descends from above the bar "
+                "surface to the stage tip over this many turns, and "
+                "rises back at the end).",
+            ),
+        )
+        obj.ThreadRampTurns = 2
+        obj.addProperty(
             "App::PropertyLinkSub",
             "StockProfile",
             "Stock",
@@ -1544,6 +1895,17 @@ class ObjectTurning(PathOp.ObjectOp):
                 "(insert width, nose radius). Needed when DoGrooving "
                 "is on and the profile has grooves, or when DoPartOff "
                 "is on (Piece 6).",
+            ),
+        )
+        obj.addProperty(
+            "App::PropertyLink",
+            "ThreadingToolController",
+            "Path",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Tool controller with the V-bit for threading "
+                "(CuttingEdgeAngle, tip diameter). Needed when "
+                "DoThreading is on (Piece 7).",
             ),
         )
         obj.addProperty(
@@ -1974,6 +2336,84 @@ class ObjectTurning(PathOp.ObjectOp):
         return {"width": w, "nose_radius": rn, "feed_mm_min": feed,
                 "tool": tool_doc}
 
+    def _resolve_threading_tool(self, obj):
+        """Resolve the threading V-bit from ThreadingToolController.
+
+        Returns None when no ThreadingToolController is attached (the
+        caller decides whether that is an error: threading needs it).
+        Raises ValueError when a controller is attached but its tool
+        has no cutting-edge angle (e.g. a turning insert or an
+        endmill used as a threading tool) or its tip is too blunt:
+        threading with an unknown V angle would be silently wrong,
+        so this fails loudly instead.  The angle is read ONLY from
+        the attached V-bit tool (CuttingEdgeAngle property, or a
+        get_cutting_edge_angle() Proxy method when one exists) —
+        never invented, never defaulted.  The tip must be near-sharp
+        (TipDiameter <= 0.2 mm): the tip flat is the groove's root
+        flat, and a blunt tip overcuts the root the model assumes is
+        a point.
+        """
+        tc = getattr(obj, "ThreadingToolController", None)
+        if tc is None or getattr(tc, "ToolNumber", 0) == 0:
+            return None
+        try:
+            tool_doc = tc.Proxy.getTool(tc)
+        except Exception as exc:
+            raise ValueError(
+                "Turning: cannot resolve the threading tool from "
+                "ThreadingToolController %r (%r)" % (tc.Name, exc)
+            )
+        if tool_doc is None:
+            raise ValueError(
+                "Turning: ThreadingToolController %r has no tool "
+                "attached" % (tc.Name,)
+            )
+        angle = None
+        proxy = getattr(tool_doc, "Proxy", None)
+        if proxy is not None and hasattr(
+            proxy, "get_cutting_edge_angle"
+        ):
+            angle = proxy.get_cutting_edge_angle()
+        elif hasattr(tool_doc, "CuttingEdgeAngle"):
+            angle = tool_doc.CuttingEdgeAngle
+        if angle is None:
+            raise ValueError(
+                "Turning: tool %r has no cutting-edge angle — a "
+                "threading op needs a V-bit (CuttingEdgeAngle); a "
+                "turning insert or an endmill cannot be used here"
+                % (tool_doc.Name,)
+            )
+        ang = float(angle.Value) if hasattr(angle, "Value") else float(angle)
+        if not 0.0 < ang < 180.0:
+            raise ValueError(
+                "Turning: tool %r has a cutting-edge angle of %.3f "
+                "degrees" % (tool_doc.Name, ang)
+            )
+        tip_d = 0.0
+        if hasattr(tool_doc, "TipDiameter"):
+            tip_raw = tool_doc.TipDiameter
+            tip_d = (
+                float(tip_raw.Value)
+                if hasattr(tip_raw, "Value")
+                else float(tip_raw)
+            )
+        if tip_d > 0.2:
+            raise ValueError(
+                "Turning: tool %r has a tip diameter of %.3f mm — the "
+                "V-bit tip must be near-sharp (<= 0.2 mm) for "
+                "threading, or the groove root is overcut"
+                % (tool_doc.Name, tip_d)
+            )
+        feed = _ROUGH_DEFAULT_FEED
+        try:
+            hfeed = tc.HorizFeed.getValueAs("mm/min")
+        except Exception:
+            hfeed = 0.0
+        if hfeed > 0:
+            feed = hfeed
+        return {"angle_deg": ang, "tip_diameter": tip_d,
+                "feed_mm_min": feed, "tool": tool_doc}
+
     def opExecute(self, obj):
         """Extract the profile, verify the fingerprint, wire diameters.
 
@@ -1981,12 +2421,20 @@ class ObjectTurning(PathOp.ObjectOp):
         grooving + part-off from the profile + stock + tools (see
         plan_facing_passes, plan_roughing_passes, plan_finish_pass,
         plan_grooving_passes, plan_partoff_passes), in that order.
-        With no ToolController attached the profile is still extracted
+        Piece 7 adds threading last (plan_threading_passes).  With
+        no ToolController attached the profile is still extracted
         and the op recomputes cleanly, but no cutting moves are
         emitted (same no-tool behaviour as the base class); with a
         controller whose tool has no nose radius, recompute fails
         loudly.  Grooving needs a GroovingToolController when the
-        profile has grooves; part-off needs one whenever it is on.
+        profile has grooves; part-off needs one whenever it is on;
+        threading needs a ThreadingToolController with a V-bit.
+        Threading-only mode (DoThreading on, every other mode off)
+        does NOT extract the profile: a threaded part solid is
+        helical, and extraction correctly refuses it, so the core
+        profile is built from the thread properties instead — and
+        no turning tool is needed, so the no-tool early return does
+        not apply either.
         """
         try:
             resolved = self._resolve_source(obj)
@@ -2041,27 +2489,91 @@ class ObjectTurning(PathOp.ObjectOp):
             Path.Log.error(msg)
             raise ValueError(msg)
 
-        try:
-            shape = self._source_shape(resolved)
-            profile = extract_turning_profile(shape, axis=str(obj.LatheAxis))
-        except ValueError as exc:
-            obj.ProfileStatus = "EXTRACTION_FAILED"
-            obj.ProfileData = ""
-            Path.Log.error(str(exc))
-            raise
-
-        obj.ProfileData = json.dumps(profile)
-        radii = [r for r, _z in profile if r > 1e-9]
-        if radii:
-            obj.MinDiameter = 2.0 * min(radii)
-            obj.MaxDiameter = 2.0 * max(radii)
-        obj.ProfileStatus = "OK"
-        self.commandlist.append(
-            Path.Command(
-                "(Turning: profile extracted, %d points, diameters %.3f-%.3f mm)"
-                % (len(profile), obj.MinDiameter.Value, obj.MaxDiameter.Value)
-            )
+        # Mode flags, read once up front: the threading-only branch
+        # below and the tool-resolution branch both depend on them.
+        do_roughing = bool(getattr(obj, "DoRoughing", True))
+        do_finishing = bool(getattr(obj, "DoFinishing", True))
+        do_facing = bool(getattr(obj, "DoFacing", True))
+        do_grooving = bool(getattr(obj, "DoGrooving", True))
+        do_partoff = bool(getattr(obj, "DoPartOff", False))
+        do_threading = bool(getattr(obj, "DoThreading", False))
+        threading_only = do_threading and not (
+            do_roughing or do_facing or do_finishing or do_grooving
+            or do_partoff
         )
+
+        if threading_only:
+            # Piece 7: the threaded part solid is helical, so profile
+            # extraction correctly refuses it (the revolved section
+            # reproduces Rod-C only to 0.551% — the extraction guard
+            # doing its job).  Threading is parametric: the core
+            # profile comes from the thread properties, not from
+            # sectioning the solid.  The core is the minor-diameter
+            # cylinder over the STOCK span (the unthreaded ends are
+            # at the major diameter, but the core profile is the
+            # minor cylinder the thread is cut into — it matches the
+            # corpus expected.json profile).  The fingerprint above
+            # still guards the source, and _resolve_stock below
+            # still validates the bar against this profile.
+            minor_prop = getattr(obj, "ThreadMinorDiameter", None)
+            major_prop = getattr(obj, "ThreadMajorDiameter", None)
+            zto_prop = getattr(obj, "ThreadZTo", None)
+            stock_len_prop = getattr(obj, "StockLength", None)
+            minor_r = (
+                float(minor_prop.Value) / 2.0 if minor_prop is not None
+                else 0.0
+            )
+            major_r = (
+                float(major_prop.Value) / 2.0 if major_prop is not None
+                else 0.0
+            )
+            z_to = float(zto_prop.Value) if zto_prop is not None else 0.0
+            stock_len = (
+                float(stock_len_prop.Value)
+                if stock_len_prop is not None else 0.0
+            )
+            z_end = stock_len if stock_len > 0 else z_to
+            if minor_r <= 0 or major_r <= minor_r or z_end <= 0:
+                raise ValueError(
+                    "Turning: threading-only mode needs the thread "
+                    "properties set (ThreadMajorDiameter %.3f mm, "
+                    "ThreadMinorDiameter %.3f mm, ThreadZTo %.3f mm)"
+                    % (2.0 * major_r, 2.0 * minor_r, z_to)
+                )
+            profile = [(minor_r, 0.0), (minor_r, z_end)]
+            obj.ProfileData = json.dumps(profile)
+            obj.MinDiameter = 2.0 * minor_r
+            obj.MaxDiameter = 2.0 * major_r
+            obj.ProfileStatus = "OK"
+            self.commandlist.append(
+                Path.Command(
+                    "(Turning: threading-only, core profile from "
+                    "thread properties, diameters %.3f-%.3f mm)"
+                    % (obj.MinDiameter.Value, obj.MaxDiameter.Value)
+                )
+            )
+        else:
+            try:
+                shape = self._source_shape(resolved)
+                profile = extract_turning_profile(shape, axis=str(obj.LatheAxis))
+            except ValueError as exc:
+                obj.ProfileStatus = "EXTRACTION_FAILED"
+                obj.ProfileData = ""
+                Path.Log.error(str(exc))
+                raise
+
+            obj.ProfileData = json.dumps(profile)
+            radii = [r for r, _z in profile if r > 1e-9]
+            if radii:
+                obj.MinDiameter = 2.0 * min(radii)
+                obj.MaxDiameter = 2.0 * max(radii)
+            obj.ProfileStatus = "OK"
+            self.commandlist.append(
+                Path.Command(
+                    "(Turning: profile extracted, %d points, diameters %.3f-%.3f mm)"
+                    % (len(profile), obj.MinDiameter.Value, obj.MaxDiameter.Value)
+                )
+            )
 
         # --- Piece 4: facing + roughing + finishing ---
         # Program order is facing, roughing, finishing (face first,
@@ -2072,33 +2584,36 @@ class ObjectTurning(PathOp.ObjectOp):
         except ValueError as exc:
             Path.Log.error(str(exc))
             raise
-        try:
-            tool = self._resolve_tool(obj)
-        except ValueError as exc:
-            Path.Log.error(str(exc))
-            raise
-        if tool is None:
-            Path.Log.error(
-                "Turning: no ToolController selected — profile "
-                "extracted, no toolpath generated"
-            )
-            self.commandlist.append(
-                Path.Command("(Turning: no tool controller — no toolpath)")
-            )
-            return
+        if threading_only:
+            # No turning tool is needed: threading uses the V-bit
+            # (resolved in the threading block below), and the
+            # no-tool early return must not swallow the threading
+            # passes.
+            tool = None
+        else:
+            try:
+                tool = self._resolve_tool(obj)
+            except ValueError as exc:
+                Path.Log.error(str(exc))
+                raise
+            if tool is None:
+                Path.Log.error(
+                    "Turning: no ToolController selected — profile "
+                    "extracted, no toolpath generated"
+                )
+                self.commandlist.append(
+                    Path.Command("(Turning: no tool controller — no toolpath)")
+                )
+                return
         doc_prop = getattr(obj, "DepthOfCut", None)
         depth_of_cut = (
             float(doc_prop.Value) if doc_prop is not None else 2.0
         )
-        if depth_of_cut <= 0:
+        if do_roughing and depth_of_cut <= 0:
             raise ValueError(
                 "Turning: DepthOfCut must be > 0 (got %.3f mm)"
                 % depth_of_cut
             )
-        do_finishing = bool(getattr(obj, "DoFinishing", True))
-        do_facing = bool(getattr(obj, "DoFacing", True))
-        do_grooving = bool(getattr(obj, "DoGrooving", True))
-        do_partoff = bool(getattr(obj, "DoPartOff", False))
         if do_partoff and do_facing:
             # Facing removes the whole bar overhang past the part end
             # face — the very bar the part-off plunge needs.  The two
@@ -2153,40 +2668,43 @@ class ObjectTurning(PathOp.ObjectOp):
                 self.commandlist.append(
                     Path.Command("(Turning: facing skipped — %s)" % face_note)
                 )
-        # Roughing.
-        passes, blocked = plan_roughing_passes(
-            profile, stock, depth_of_cut, tool["nose_radius"],
-            finish_allowance=finish_allowance,
-        )
-        self.commandlist.append(
-            Path.Command(
-                "(Turning: roughing, %d passes, depth of cut %.3f mm, "
-                "nose radius %.3f mm%s%s)"
-                % (
-                    len(passes),
-                    depth_of_cut,
-                    tool["nose_radius"],
-                    (", finish allowance %.3f mm" % finish_allowance)
-                    if finish_allowance > 0
-                    else "",
-                    (", %d blocked" % len(blocked)) if blocked else "",
+        # Roughing (Piece 7: skipped when DoRoughing is off — a
+        # threading-only op must not turn the thread region down to
+        # the minor diameter before threading cuts it).
+        if do_roughing:
+            passes, blocked = plan_roughing_passes(
+                profile, stock, depth_of_cut, tool["nose_radius"],
+                finish_allowance=finish_allowance,
+            )
+            self.commandlist.append(
+                Path.Command(
+                    "(Turning: roughing, %d passes, depth of cut %.3f mm, "
+                    "nose radius %.3f mm%s%s)"
+                    % (
+                        len(passes),
+                        depth_of_cut,
+                        tool["nose_radius"],
+                        (", finish allowance %.3f mm" % finish_allowance)
+                        if finish_allowance > 0
+                        else "",
+                        (", %d blocked" % len(blocked)) if blocked else "",
+                    )
                 )
             )
-        )
-        self.commandlist.extend(
-            roughing_commands(passes, stock, tool["feed_mm_min"])
-        )
-        for entry in blocked:
-            Path.Log.warning(
-                "Turning: roughing pass skipped (blocked): cut radius "
-                "%.3f mm at z %.3f-%.3f mm — %s"
-                % (
-                    entry["cut_radius"],
-                    entry["z_lo"],
-                    entry["z_hi"],
-                    entry.get("reason", ""),
-                )
+            self.commandlist.extend(
+                roughing_commands(passes, stock, tool["feed_mm_min"])
             )
+            for entry in blocked:
+                Path.Log.warning(
+                    "Turning: roughing pass skipped (blocked): cut radius "
+                    "%.3f mm at z %.3f-%.3f mm — %s"
+                    % (
+                        entry["cut_radius"],
+                        entry["z_lo"],
+                        entry["z_hi"],
+                        entry.get("reason", ""),
+                    )
+                )
         # Finishing.
         if do_finishing:
             try:
@@ -2321,6 +2839,75 @@ class ObjectTurning(PathOp.ObjectOp):
             )
             self.commandlist.extend(
                 partoff_commands(partoff, stock, gtool["feed_mm_min"])
+            )
+        # --- Piece 7: threading (last, as on a real lathe) ---
+        if do_threading:
+            try:
+                ttool = self._resolve_threading_tool(obj)
+            except ValueError as exc:
+                Path.Log.error(str(exc))
+                raise
+            if ttool is None:
+                raise ValueError(
+                    "Turning: DoThreading is on but no "
+                    "ThreadingToolController is attached — attach the "
+                    "V-bit or turn DoThreading off"
+                )
+            pitch = float(getattr(obj, "ThreadPitch").Value)
+            major_r = float(getattr(obj, "ThreadMajorDiameter").Value) / 2.0
+            minor_r = float(getattr(obj, "ThreadMinorDiameter").Value) / 2.0
+            z_from = float(getattr(obj, "ThreadZFrom").Value)
+            z_to = float(getattr(obj, "ThreadZTo").Value)
+            thread_doc = float(getattr(obj, "ThreadDepthOfCut").Value)
+            ramp_turns = int(getattr(obj, "ThreadRampTurns"))
+            if "profile" in stock:
+                try:
+                    stock_r = _stock_radius_max(stock, z_from, z_to)
+                except ValueError:
+                    raise ValueError(
+                        "Turning: cast stock does not cover the thread "
+                        "span z %.3f-%.3f mm" % (z_from, z_to)
+                    )
+            else:
+                stock_r = float(stock["radius"])
+            if z_from < float(stock["z_from"]) - 1e-9 or z_to > float(
+                stock["z_to"]
+            ) + 1e-9:
+                raise ValueError(
+                    "Turning: thread span z %.3f-%.3f mm lies outside "
+                    "the bar (z %.3f-%.3f mm)"
+                    % (
+                        z_from,
+                        z_to,
+                        float(stock["z_from"]),
+                        float(stock["z_to"]),
+                    )
+                )
+            try:
+                stages, _note = plan_threading_passes(
+                    pitch, major_r, minor_r, z_from, z_to, thread_doc,
+                    ttool["angle_deg"], ramp_turns, stock_r,
+                )
+            except ValueError as exc:
+                Path.Log.error(str(exc))
+                raise
+            turns = (z_to - z_from) / pitch
+            self.commandlist.append(
+                Path.Command(
+                    "(Turning: threading, %d stages, pitch %.3f mm, "
+                    "%.0f turns per stage, V-bit %.1f deg, minor "
+                    "radius %.3f mm)"
+                    % (
+                        len(stages),
+                        pitch,
+                        turns,
+                        ttool["angle_deg"],
+                        minor_r,
+                    )
+                )
+            )
+            self.commandlist.extend(
+                threading_commands(stages, stock, ttool["feed_mm_min"])
             )
 
 
