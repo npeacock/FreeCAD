@@ -59,6 +59,17 @@ the op-level toolpath (grooving + part-off sections, grooving-tool
 resolution via get_width, loud failures for a missing/wrong
 grooving tool, facing + part-off incompatibility, part-off with no
 bar).  The D6 verifier gates live in gate_piece6.py.
+
+Piece 7 covers: the threading planner (depth stages by
+ThreadDepthOfCut, last stage exactly on the minor radius, helical
+ramp-in/out, loud validations: pitch, diameters, V-bit angle vs
+groove width, ramp overlap, bar at the major diameter) and the
+threading commands (per stage: ramp-in, helix, ramp-out, all G1 at
+the V-bit tip), plus the op-level threading-only path (the core
+profile from the thread properties on a helical solid the extractor
+refuses, no V-bit / wrong tool fail loudly, DoRoughing False skips
+roughing).  The D7 gate (pitch, pass count, profile, volume,
+Makera post) lives in gate_piece7.py.
 """
 
 import json
@@ -126,7 +137,7 @@ class TestPathTurning(PathTestBase):
 
     def _make_op_with_tool(self, profile, axis="Z", depth_of_cut=2.0,
                             toolbit="toolbit://DCMT070208_Roughing",
-                            do_finishing=True, do_facing=True,
+                            do_roughing=True, do_finishing=True, do_facing=True,
                             finish_allowance=0.0, do_grooving=True,
                             do_partoff=False, grooving_toolbit=None,
                             part_off_z=0.0, stock_length=None):
@@ -141,6 +152,7 @@ class TestPathTurning(PathTestBase):
         op.ToolController = tc
         if depth_of_cut != 2.0:
             op.DepthOfCut = depth_of_cut
+        op.DoRoughing = do_roughing
         op.DoFinishing = do_finishing
         op.DoFacing = do_facing
         if finish_allowance != 0.0:
@@ -176,11 +188,11 @@ class TestPathTurning(PathTestBase):
         Sections are delimited by the "(Turning: <section>, ...)"
         comment commands, which the op emits BEFORE each section's
         commands.  Returns {"facing": [...], "roughing": [...],
-        "finishing": [...], "grooving": [...], "part-off": [...]} of
-        (X diameter, Z) tuples.
+        "finishing": [...], "grooving": [...], "part-off": [...],
+        "threading": [...]} of (X diameter, Z) tuples.
         """
         sections = {"facing": [], "roughing": [], "finishing": [],
-                    "grooving": [], "part-off": []}
+                    "grooving": [], "part-off": [], "threading": []}
         current = None
         for cmd in op.Path.Commands:
             if cmd.Name in ("G0", "G1"):
@@ -800,4 +812,183 @@ class TestPathTurning(PathTestBase):
             SHAFT_A, do_facing=False, do_partoff=True,
             stock_length=110.0,
         )
+        self.assertIn("Invalid", op.State)
+
+    # -- Piece 7: threading (V-bit thread-milling) ---------------------
+
+    def _make_threading_op(self, part_shape="cylinder", do_roughing=False,
+                           do_finishing=False, do_facing=False,
+                           threading_toolbit="toolbit://60degree_Vbit",
+                           turning_toolbit=None):
+        """A Rod-C threading op: bar D20 x 60, M20x2.5 over z 10-50.
+
+        ``part_shape`` is "cylinder" (a plain bar, whose profile
+        extraction would succeed -- threading-only skips it) or "box"
+        (a non-revolved solid, whose extraction must fail when any
+        other mode is on).  ``threading_toolbit`` None = no V-bit.
+        """
+        if part_shape == "cylinder":
+            part = self.doc.addObject("Part::Cylinder", "Part")
+            part.Radius = 10.0
+            part.Height = 60.0
+        else:
+            part = self.doc.addObject("Part::Feature", "Part")
+            part.Shape = Part.makeBox(60, 40, 10)
+        job = PathJob.Create("Job", [part], None)
+        self.doc.recompute()
+        op = PathTurning.Create("Turning", parentJob=job)
+        if turning_toolbit is not None:
+            tool = cam_assets.get(turning_toolbit).attach_to_doc(doc=self.doc)
+            tc = PathToolController.Create("TC: Test", tool, 14)
+            tc.HorizFeed = 200.0 / 60.0
+            tc.VertFeed = 200.0 / 60.0
+            tc.HorizRapid = 1000.0 / 60.0
+            tc.VertRapid = 1000.0 / 60.0
+            op.ToolController = tc
+        if threading_toolbit is not None:
+            vtool = cam_assets.get(threading_toolbit).attach_to_doc(doc=self.doc)
+            vtc = PathToolController.Create("TC: VBit", vtool, 2)
+            vtc.HorizFeed = 200.0 / 60.0
+            vtc.VertFeed = 200.0 / 60.0
+            vtc.HorizRapid = 1000.0 / 60.0
+            vtc.VertRapid = 1000.0 / 60.0
+            op.ThreadingToolController = vtc
+        op.DoRoughing = do_roughing
+        op.DoFinishing = do_finishing
+        op.DoFacing = do_facing
+        op.DoGrooving = False
+        op.DoPartOff = False
+        op.DoThreading = True
+        op.StockDiameter = 20.0
+        op.StockLength = 60.0
+        op.ThreadPitch = 2.5
+        op.ThreadMajorDiameter = 20.0
+        op.ThreadMinorDiameter = 16.93
+        op.ThreadZFrom = 10.0
+        op.ThreadZTo = 50.0
+        op.ThreadDepthOfCut = 0.4
+        op.ThreadRampTurns = 2
+        self.doc.recompute()
+        return part, job, op
+
+    def testPlanThreadingRodC(self):
+        # M20x2.5: 1.535 mm of radial depth at 0.4 mm/stage is 4
+        # stages; the last lands exactly on the minor radius.
+        stages, _note = PathTurning.plan_threading_passes(
+            2.5, 10.0, 8.465, 10.0, 50.0, 0.4, 60.0, 2, 10.0)
+        self.assertEqual(len(stages), 4)
+        self.assertEqual(
+            [round(s["tip_radius"], 9) for s in stages],
+            [9.6, 9.2, 8.8, 8.465],
+        )
+        self.assertEqual([s["ramp_len"] for s in stages], [5.0] * 4)
+        self.assertEqual([s["r_start"] for s in stages], [12.0] * 4)
+        self.assertEqual(
+            [(s["z_from"], s["z_to"]) for s in stages],
+            [(10.0, 50.0)] * 4,
+        )
+
+    def testPlanThreadingValidations(self):
+        plan = PathTurning.plan_threading_passes
+        base = dict(pitch=2.5, major_r=10.0, minor_r=8.465, z_from=10.0,
+                    z_to=50.0, depth_of_cut=0.4, tool_angle_deg=60.0,
+                    ramp_turns=2, stock_radius=10.0)
+        for bad in (
+            dict(pitch=0.0),
+            dict(major_r=8.0),
+            dict(depth_of_cut=0.0),
+            dict(tool_angle_deg=0.0),
+            # A 90 deg bit cuts a 3.070 mm groove at the major
+            # surface -- wider than the 2.5 mm pitch, so adjacent
+            # turns would destroy the ridge.
+            dict(tool_angle_deg=90.0),
+            dict(ramp_turns=0),
+            dict(ramp_turns=9),
+            dict(stock_radius=11.0),
+            dict(z_to=50.0, z_from=50.0),
+        ):
+            kw = dict(base)
+            kw.update(bad)
+            with self.assertRaises(ValueError, msg=str(bad)):
+                plan(**kw)
+
+    def testThreadingCommands(self):
+        stages, _note = PathTurning.plan_threading_passes(
+            2.5, 10.0, 8.465, 10.0, 50.0, 0.4, 60.0, 2, 10.0)
+        stock = {"radius": 10.0, "z_from": 0.0, "z_to": 60.0}
+        cmds = PathTurning.threading_commands(stages, stock, 200.0 / 60.0)
+        # Park + 4 x (G0 + 3 G1 + G0) + park = 22 commands, 12 G1s.
+        self.assertEqual(len(cmds), 22)
+        g1s = [(c.Parameters["X"], c.Parameters["Z"])
+               for c in cmds if c.Name == "G1"]
+        self.assertEqual(len(g1s), 12)
+        # Stage 1: ramp-in (tip descends 12 -> 9.6 over z 10-15),
+        # helix at the tip (z 15-45), ramp-out (9.6 -> 12, z 45-50).
+        self.assertEqual(
+            [(round(x, 9), round(z, 9)) for x, z in g1s[:3]],
+            [(19.2, 15.0), (19.2, 45.0), (24.0, 50.0)],
+        )
+        # Stage 4 lands on the minor radius (X 16.93 = 2 x 8.465).
+        self.assertEqual(
+            [(round(x, 9), round(z, 9)) for x, z in g1s[9:]],
+            [(16.93, 15.0), (16.93, 45.0), (24.0, 50.0)],
+        )
+        self.assertEqual(
+            PathTurning.threading_commands([], stock, 200.0 / 60.0), [])
+
+    def testOpThreadingOnly(self):
+        # Threading-only on a plain bar: the core profile comes from
+        # the thread properties (the extractor is skipped), the
+        # threading section has 12 G1s, nothing else is cut.
+        _part, _job, op = self._make_threading_op()
+        self.assertEqual(op.ProfileStatus, "OK")
+        assert_profile(self, op.ProfileData, [(8.465, 0.0), (8.465, 60.0)])
+        self.assertRoughly(op.MinDiameter.Value, 16.93, 0.01)
+        self.assertRoughly(op.MaxDiameter.Value, 20.0, 0.01)
+        sections = self._sections(op)
+        self.assertEqual(len(sections["threading"]), 12)
+        self.assertEqual(sections["roughing"], [])
+        self.assertEqual(sections["finishing"], [])
+        self.assertEqual(sections["facing"], [])
+        comments = [c.toGCode() for c in op.Path.Commands
+                    if c.Name not in ("G0", "G1")]
+        self.assertTrue(
+            any("(Turning: threading, 4 stages, pitch 2.500 mm, 16 turns "
+                "per stage, V-bit 60.0 deg" in c for c in comments)
+        )
+
+    def testOpThreadingNoVBitFailsLoudly(self):
+        # DoThreading on with no ThreadingToolController: loud
+        # failure, not a thread cut with an invented angle.
+        _part, _job, op = self._make_threading_op(
+            threading_toolbit=None)
+        self.assertIn("Invalid", op.State)
+
+    def testOpThreadingTurningInsertFailsLoudly(self):
+        # A turning insert as the threading tool has no
+        # CuttingEdgeAngle: loud failure, not a thread cut with a
+        # flat endmill's rectangular groove.
+        _part, _job, op = self._make_threading_op(
+            threading_toolbit="toolbit://DCMT070208_Roughing")
+        self.assertIn("Invalid", op.State)
+
+    def testOpDoRoughingFalseSkipsRoughing(self):
+        # DoRoughing off with finishing on: the finishing pass runs,
+        # no roughing section appears.
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_A, do_roughing=False, do_finishing=True,
+        )
+        self.assertEqual(op.ProfileStatus, "OK")
+        sections = self._sections(op)
+        self.assertEqual(sections["roughing"], [])
+        self.assertEqual(len(sections["finishing"]), 6)
+
+    def testOpThreadingPlusRoughingOnNonRevolvedFails(self):
+        # Threading + roughing on a non-revolved solid: threading-only
+        # does not apply, so the profile is extracted -- and the
+        # extraction fails loudly, as it must for a helical solid
+        # (Rod-C in the gate: the same path, EXTRACTION_FAILED).
+        _part, _job, op = self._make_threading_op(
+            part_shape="box", do_roughing=True)
+        self.assertEqual(op.ProfileStatus, "EXTRACTION_FAILED")
         self.assertIn("Invalid", op.State)

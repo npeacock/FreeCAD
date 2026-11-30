@@ -10,6 +10,14 @@
 # page are emitted (G0/G1/G17/G21/G28/G90, M3/M5/M6/M7/M9/M30, X/Y/Z/A/
 # F/S/T); G96/G97, G71/G70, G33/G76, G95, M4, M8 are refused loudly.
 #
+# Piece 7 adds threading: a V-bit (point tip) cuts the thread helix at
+# the thread pitch -- threading legs (axial helical pass, slanted
+# helical ramp) are segmented by axial travel at the pitch (one G1 per
+# pitch of X, dA = 360 deg per segment), with no Rt offset and no
+# tangency guard.  Mixed turning+threading programs are refused (one
+# tool per program); a threading leg with no pitch, a radial leg in
+# the threading section, and a non-V-bit threading tool are refused.
+#
 # Two levels here: Translator unit tests on hand-built lathe item
 # lists (pure, no FreeCAD objects), and export() tests with a fake
 # Turning op (real Path.Command objects, plain-Python ToolController
@@ -46,14 +54,30 @@ class _FakeTool(object):
             return 0.8
 
 
+class _FakeVBit(object):
+    """A 60 deg V-bit: CuttingEdgeAngle 60 deg, TipDiameter 0.1 mm.
+
+    No get_nose_radius and no get_cutting_edge_angle on the Proxy --
+    the post reads CuttingEdgeAngle straight off the tool, as the
+    kernel does.
+    """
+    class Proxy(object):
+        pass
+
+    CuttingEdgeAngle = _FakeQuantity(60.0)
+    TipDiameter = _FakeQuantity(0.1)
+
+
 class _FakeToolController(object):
     def __init__(self, tool_number=1, spindle_speed=10000.0,
-                 spindle_mode="Fixed RPM", spindle_dir="Forward"):
+                 spindle_mode="Fixed RPM", spindle_dir="Forward",
+                 tool=None):
         self.ToolNumber = tool_number
         self.SpindleSpeed = spindle_speed
         self.SpindleMode = spindle_mode
         self.SpindleDir = spindle_dir
         self.Name = "TC: DCMT070208"
+        self._tool = tool if tool is not None else _FakeTool()
 
         class _Feed(object):
             @staticmethod
@@ -63,18 +87,22 @@ class _FakeToolController(object):
         self.HorizFeed = _Feed()
 
         class _Proxy(object):
-            @staticmethod
-            def getTool(_tc):
-                return _FakeTool()
+            def __init__(self, tool):
+                self._tool = tool
 
-        self.Proxy = _Proxy()
+            def getTool(self, _tc):
+                return self._tool
+
+        self.Proxy = _Proxy(self._tool)
 
 
 class _FakeTurningOp(object):
     """A Turning op shape: real Path, fake controller/tool/stock."""
     def __init__(self, commands, tool_number=1, spindle_speed=10000.0,
                  spindle_mode="Fixed RPM", spindle_dir="Forward",
-                 stock_diameter=50.0, stock_length=100.0):
+                 stock_diameter=50.0, stock_length=100.0,
+                 do_threading=False, threading_tool_number=2,
+                 threading_tool="vbit", thread_pitch=2.5):
         self.Name = "Turning"
         self.Label = "Turning"
         self.Path = Path.Path(commands)
@@ -84,6 +112,18 @@ class _FakeTurningOp(object):
         self.StockDiameter = _FakeQuantity(stock_diameter)
         self.StockLength = _FakeQuantity(stock_length)
         self.StockProfile = None
+        self.DoThreading = do_threading
+        self.ThreadPitch = _FakeQuantity(thread_pitch)
+        if do_threading and threading_tool is None:
+            self.ThreadingToolController = None
+        elif do_threading:
+            tool = (_FakeVBit() if threading_tool == "vbit"
+                    else _FakeTool())
+            self.ThreadingToolController = _FakeToolController(
+                threading_tool_number, spindle_speed, spindle_mode,
+                spindle_dir, tool=tool)
+        else:
+            self.ThreadingToolController = None
 
 
 def _fake_op_commands():
@@ -125,6 +165,42 @@ def _a_values(gcode):
         if m:
             out.append(float(m.group(1)))
     return out
+
+
+def _fake_threading_op_commands():
+    """One threading stage of the Rod-C program (kernel output):
+    park, traverse to the thread start, ramp-in (tip 12 -> 9.6 over
+    z 10-15), helix at the tip (z 15-45), ramp-out (9.6 -> 12, z
+    45-50), retract.  Rapids are the kernel's: radius stock+2 (24),
+    park z stock+10 (70)."""
+    return [
+        Path.Command("(Turning: threading, 4 stages, pitch 2.500 mm, "
+                     "16 turns per stage, V-bit 60.0 deg, minor radius "
+                     "8.465 mm)"),
+        Path.Command("G0 X24.000 Z70.000"),
+        Path.Command("G0 X24.000 Z10.000"),
+        Path.Command("G1 X19.200 Z15.000 F200.000"),
+        Path.Command("G1 X19.200 Z45.000 F200.000"),
+        Path.Command("G1 X24.000 Z50.000 F200.000"),
+        Path.Command("G0 X24.000 Z50.000"),
+        Path.Command("G0 X24.000 Z70.000"),
+    ]
+
+
+def _fake_threading_items():
+    """The same stage as (name, params) items for Translator tests."""
+    return [
+        ("comment", "(Turning: threading, 4 stages, pitch 2.500 mm, "
+                    "16 turns per stage, V-bit 60.0 deg, minor radius "
+                    "8.465 mm)"),
+        ("G0", {"X": 24.0, "Z": 70.0}),
+        ("G0", {"X": 24.0, "Z": 10.0}),
+        ("G1", {"X": 19.2, "Z": 15.0, "F": 200.0}),
+        ("G1", {"X": 19.2, "Z": 45.0, "F": 200.0}),
+        ("G1", {"X": 24.0, "Z": 50.0, "F": 200.0}),
+        ("G0", {"X": 24.0, "Z": 50.0}),
+        ("G0", {"X": 24.0, "Z": 70.0}),
+    ]
 
 
 def _g_words(gcode):
@@ -349,3 +425,173 @@ class TestMakeraPost(PathTestUtils.PathTestBase):
                 ("G0", {"X": 54.0, "Z": 101.5}),
                 ("G1", {"X": 0.0, "Z": 101.5, "F": 200.0}),
             ])
+
+    # -- Piece 7: threading (V-bit thread-milling) --------------------
+
+    def test140_segment_thread_math(self):
+        """segment_thread: segmentation by AXIAL travel at the pitch --
+        5 mm at 2.5 mm pitch is 2 segments, each 2.5 mm of X and
+        360 deg of A, the tip interpolated linearly."""
+        segs = postprocessor.segment_thread(10.0, 12.0, 15.0, 9.6,
+                                            0.0, 2.5, 2400.0)
+        self.assertEqual(len(segs), 2)
+        self.assertAlmostEqual(segs[0][0], 12.5, places=9)
+        self.assertAlmostEqual(segs[0][1], 10.8, places=9)
+        self.assertAlmostEqual(segs[0][2], 360.0, places=9)
+        self.assertAlmostEqual(segs[1][0], 15.0, places=9)
+        self.assertAlmostEqual(segs[1][1], 9.6, places=9)
+        self.assertAlmostEqual(segs[1][2], 720.0, places=9)
+        self.assertTrue(all(s[3] == 2400.0 for s in segs))
+        # The helix: 30 mm at 2.5 mm pitch is 12 segments, each
+        # exactly one turn.
+        helix = postprocessor.segment_thread(15.0, 9.6, 45.0, 9.6,
+                                             720.0, 2.5, 2400.0)
+        self.assertEqual(len(helix), 12)
+        for i, s in enumerate(helix):
+            self.assertAlmostEqual(s[0], 17.5 + 2.5 * i, places=9)
+            self.assertAlmostEqual(s[1], 9.6, places=9)
+            self.assertAlmostEqual(s[2], 720.0 + 360.0 * (i + 1),
+                                   places=9)
+
+    def test150_threading_legs(self):
+        """One threading stage through the Translator: 16 G1s (2 ramp
+        + 12 helix + 2 ramp-out), pitch exactly 2.5 mm on every
+        segment, A monotonic, tip height is the programmed radius
+        (no Rt offset -- the V-bit tip is a point)."""
+        tr = postprocessor.Translator(0.0, 10.0, 60.0,
+                                      thread_angle=60.0, thread_pitch=2.5)
+        lines, stats = tr.translate(_fake_threading_items())
+        g1 = [ln for ln in lines if ln.startswith("G1 ")]
+        self.assertEqual(len(g1), 16)
+        xs = [float(re.search(r"X(-?\d+\.\d+)", ln).group(1))
+              for ln in g1]
+        zs = [float(re.search(r"Z(-?\d+\.\d+)", ln).group(1))
+              for ln in g1]
+        a = _a_values("\n".join(lines))
+        self.assertEqual(a, sorted(a))
+        self.assertTrue(all("F2400" in ln for ln in g1))
+        # X steps by exactly one pitch per segment, from 12.5 to 50.
+        self.assertAlmostEqual(xs[0], 12.5, places=3)
+        self.assertAlmostEqual(xs[-1], 50.0, places=3)
+        for x0, x1, a0, a1 in zip(xs, xs[1:], a, a[1:]):
+            self.assertAlmostEqual((x1 - x0) / ((a1 - a0) / 360.0),
+                                   2.5, places=6)
+        # The helix (segments 3-14) runs at the stage tip, 9.600.
+        self.assertTrue(all(abs(z - 9.6) < 1e-9 for z in zs[2:14]))
+        # Ramp-in descends 12 -> 9.6, ramp-out rises 9.6 -> 12.
+        self.assertAlmostEqual(zs[0], 10.8, places=3)
+        self.assertAlmostEqual(zs[1], 9.6, places=3)
+        self.assertAlmostEqual(zs[14], 10.8, places=3)
+        self.assertAlmostEqual(zs[15], 12.0, places=3)
+        self.assertEqual(stats["cut_segments"], 16)
+        self.assertAlmostEqual(stats["total_a_deg"], 5760.0, places=6)
+
+    def test160_threading_ramp_slanted_allowed(self):
+        """A slanted leg in the threading section is a helical ramp,
+        not a taper: it is legal (the Piece 5 slanted refusal does
+        not apply here)."""
+        tr = postprocessor.Translator(0.0, 10.0, 60.0,
+                                      thread_angle=60.0, thread_pitch=2.5)
+        lines, _stats = tr.translate([
+            ("comment", "(Turning: threading, 4 stages, pitch 2.500 mm, "
+                        "16 turns per stage, V-bit 60.0 deg, minor radius "
+                        "8.465 mm)"),
+            ("G0", {"X": 24.0, "Z": 70.0}),
+            ("G0", {"X": 24.0, "Z": 10.0}),
+            ("G1", {"X": 19.2, "Z": 15.0, "F": 200.0}),
+        ])
+        g1 = [ln for ln in lines if ln.startswith("G1 ")]
+        self.assertEqual(len(g1), 2)
+
+    def test170_threading_radial_refused(self):
+        """A pure radial leg in the threading section would be a V-bit
+        plunge (a dent, not a groove): refused loudly."""
+        tr = postprocessor.Translator(0.0, 10.0, 60.0,
+                                      thread_angle=60.0, thread_pitch=2.5)
+        with self.assertRaises(ValueError):
+            tr.translate([
+                ("comment", "(Turning: threading, 4 stages, pitch 2.500 mm, "
+                            "16 turns per stage, V-bit 60.0 deg, minor radius "
+                            "8.465 mm)"),
+                ("G0", {"X": 24.0, "Z": 70.0}),
+                ("G0", {"X": 24.0, "Z": 30.0}),
+                ("G1", {"X": 19.2, "Z": 30.0, "F": 200.0}),
+            ])
+
+    def test180_threading_without_pitch_refused(self):
+        """Threading legs with no thread pitch on the Translator:
+        refused, not posted with an invented pitch."""
+        tr = postprocessor.Translator(0.8, 25.0, 100.0)
+        with self.assertRaises(ValueError):
+            tr.translate(_fake_threading_items())
+
+    def test190_export_threading_op(self):
+        """export() on a fake threading op: M6 T2, M3 S10000, M7
+        airflow, M30 end, only Makera-confirmed words (no G33/G76),
+        A monotonic, 16 G1s for the one stage."""
+        op = _FakeTurningOp(_fake_threading_op_commands(),
+                            stock_diameter=20.0, stock_length=60.0,
+                            do_threading=True)
+        gcode = postprocessor.export(
+            [op], "-", "--no-header --no-show-editor")
+        self.assertIn("M6 T2", gcode)
+        self.assertIn("M3 S10000", gcode)
+        self.assertIn("M7", gcode)
+        self.assertIn("M30", gcode)
+        self.assertNotIn("G33", gcode)
+        self.assertNotIn("G76", gcode)
+        self.assertNotIn("G95", gcode)
+        self.assertNotIn("G96", gcode)
+        self.assertNotIn("G97", gcode)
+        words = _g_words(gcode)
+        self.assertTrue(words <= {"G0", "G1", "G17", "G21", "G28", "G90",
+                                  "M3", "M5", "M6", "M7", "M9", "M30"},
+                         "unexpected words: %s" % sorted(words))
+        a = _a_values(gcode)
+        self.assertEqual(a, sorted(a))
+        self.assertEqual(len(a), 16)
+        self.assertAlmostEqual(a[-1], 5760.0, places=6)
+
+    def test200_export_mixed_refused(self):
+        """A program with finishing AND threading sections needs a
+        mid-program tool change (insert -> V-bit): refused loudly.
+
+        The stock is the finishing op's (D50 x 100: the rapids say
+        radius 27, park 110), so _read_stock passes and the refusal
+        is the mixed-program check, not a stock mismatch.
+        """
+        cmds = _fake_op_commands() + _fake_threading_op_commands()
+        op = _FakeTurningOp(cmds, stock_diameter=50.0,
+                            stock_length=100.0, do_threading=True)
+        with self.assertRaises(ValueError):
+            postprocessor.export(
+                [op], "-", "--no-header --no-show-editor")
+
+    def test210_export_threading_no_tool_refused(self):
+        """DoThreading on with no ThreadingToolController: refused."""
+        op = _FakeTurningOp(_fake_threading_op_commands(),
+                            stock_diameter=20.0, stock_length=60.0,
+                            do_threading=True, threading_tool=None)
+        with self.assertRaises(ValueError):
+            postprocessor.export(
+                [op], "-", "--no-header --no-show-editor")
+
+    def test220_export_threading_insert_refused(self):
+        """A turning insert as the threading tool has no
+        CuttingEdgeAngle: refused, not posted with an invented V."""
+        op = _FakeTurningOp(_fake_threading_op_commands(),
+                            stock_diameter=20.0, stock_length=60.0,
+                            do_threading=True, threading_tool="insert")
+        with self.assertRaises(ValueError):
+            postprocessor.export(
+                [op], "-", "--no-header --no-show-editor")
+
+    def test230_threading_skips_feed_per_rev_rule(self):
+        """The feed-per-rev overlap rule is a turning rule: a
+        threading-only post does not apply it (there are no turning
+        legs to overlap-check)."""
+        tr = postprocessor.Translator(0.0, 10.0, 60.0, feed_per_rev=4.0,
+                                      thread_angle=60.0, thread_pitch=2.5)
+        lines, _stats = tr.translate(_fake_threading_items())
+        self.assertEqual(
+            len([ln for ln in lines if ln.startswith("G1 ")]), 16)
