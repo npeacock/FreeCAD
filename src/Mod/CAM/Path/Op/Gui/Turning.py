@@ -485,13 +485,26 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
             )
             % (obj.StockType, obj.StockDiameter.Value, obj.StockLength.Value)
         )
-        # Mode checkboxes follow their tools: a mode whose tool is
-        # missing is disabled (its property is left alone — getFields
-        # only writes enabled checkboxes, so opening the panel with no
-        # tool cannot silently turn a mode off).
-        turning = getattr(obj, "ToolController", None)
-        grooving = getattr(obj, "GroovingToolController", None)
-        threading = getattr(obj, "ThreadingToolController", None)
+        # Mode checkboxes follow their tools, and the spindle label
+        # follows the turning tool — from the given controllers (the
+        # op's applied ones in setFields/updateData, the combo
+        # selections while the user is editing).
+        self._refresh_tool_widgets(
+            getattr(obj, "ToolController", None),
+            getattr(obj, "GroovingToolController", None),
+            getattr(obj, "ThreadingToolController", None),
+            status,
+        )
+
+    def _refresh_tool_widgets(self, turning, grooving, threading, status=None):
+        """Enablement + spindle label + tool warnings for given tools.
+
+        A mode whose tool is missing is disabled (its property is left
+        alone — getFields only writes enabled checkboxes, so opening
+        the panel with no tool cannot silently turn a mode off).
+        """
+        if status is None:
+            status = str(getattr(self.obj, "ProfileStatus", ""))
         has_turning = turning is not None and getattr(
             turning, "ToolNumber", 0
         ) != 0
@@ -531,6 +544,21 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
             )
         self.warningLabel.setText("\n".join(warnings))
 
+    def _on_tool_combo_changed(self):
+        """A tool combo changed: refresh enablement + spindle label now.
+
+        The framework's getSignalsForUpdate connection writes the
+        choice to the op on Apply; this handler only updates the
+        panel's own state from the combo selections, so the user sees
+        the modes enable and the spindle mode the moment a tool is
+        picked, not after Apply.
+        """
+        self._refresh_tool_widgets(
+            self._combo_selection(self.obj, self.toolCombo),
+            self._combo_selection(self.obj, self.groovingCombo),
+            self._combo_selection(self.obj, self.threadingCombo),
+        )
+
     def _current_profile(self, obj):
         """Cached profile, or a one-off live extraction (no recompute).
 
@@ -547,13 +575,7 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
         if profile:
             return [tuple(p) for p in profile], ""
         try:
-            job = PathUtils.findParentJob(obj)
-            model = list(job.Model.Group) if job is not None else []
-            if not model:
-                return [], translate(
-                    "CAM_Turning", "no model in the job to extract a profile from"
-                )
-            resolved = [(m, []) for m in model]
+            resolved = obj.Proxy._resolve_source(obj)
             shape = obj.Proxy._source_shape(resolved)
             profile = PathTurning.extract_turning_profile(
                 shape, axis=str(self.latheAxisCombo.currentText())
@@ -716,8 +738,10 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
         return signals
 
     def registerSignalHandlers(self, obj):
-        """registerSignalHandlers(obj) ... Preview button only."""
+        """registerSignalHandlers(obj) ... Preview button + tool combos."""
         self.previewButton.clicked.connect(self.onPreview)
+        for combo in (self.toolCombo, self.groovingCombo, self.threadingCombo):
+            combo.currentIndexChanged.connect(self._on_tool_combo_changed)
 
     def updateData(self, obj, prop):
         """updateData(obj, prop) ... refresh labels when the op changes."""
