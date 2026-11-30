@@ -20,6 +20,8 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <algorithm>
+#include <cmath>
 #include <sstream>
 
 #include <Standard_Failure.hxx>
@@ -182,10 +184,26 @@ App::DocumentObjectExecReturn* PushFace::execute()
     // closed solid the face normal points outward, so +Distance is
     // outward (fuse) and -Distance is inward (cut). For a
     // cylindrical/conical face the offset is taken along the same
-    // normal, so the sign rule is unchanged.
-    TopoDS_Shape prism;
+    // normal, so the sign rule is unchanged. Piece 6: when a
+    // neighbour is angled to the push, the ThruSections trim path
+    // runs instead of the prism path (or refuses loudly if the trim
+    // cannot be built) — the prism boolean would leave a step and
+    // return the wrong volume.
+    TopoDS_Shape tool;
+    bool trim = false;
+    DirectEdit::TrimResult trimInfo;
     try {
-        prism = DirectEdit::buildPrism(baseShape.getShape(), face, distance);
+        std::string detail;
+        if (DirectEdit::trimRequired(baseShape.getShape(), face, detail)) {
+            trim = true;
+            trimInfo = DirectEdit::buildTrimLoft(
+                baseShape.getShape(), face, distance
+            );
+            tool = trimInfo.solid;
+        }
+        else {
+            tool = DirectEdit::buildPrism(baseShape.getShape(), face, distance);
+        }
     }
     catch (Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());
@@ -194,7 +212,7 @@ App::DocumentObjectExecReturn* PushFace::execute()
         return new App::DocumentObjectExecReturn(e.GetMessageString());
     }
 
-    AddSubShape.setValue(Part::TopoShape(prism));
+    AddSubShape.setValue(Part::TopoShape(tool));
     addSubType = distance > 0.0 ? Additive : Subtractive;
 
     try {
@@ -204,7 +222,7 @@ App::DocumentObjectExecReturn* PushFace::execute()
         Part::TopoShape result;
         const char* op = distance > 0.0 ? Part::OpCodes::Fuse : Part::OpCodes::Cut;
         result.makeElementBoolean(
-            op, {baseShape, Part::TopoShape(prism)}, nullptr, FuzzyTolerance.getValue()
+            op, {baseShape, Part::TopoShape(tool)}, nullptr, FuzzyTolerance.getValue()
         );
         if (result.isNull()) {
             return new App::DocumentObjectExecReturn(
@@ -236,6 +254,31 @@ App::DocumentObjectExecReturn* PushFace::execute()
         }
         if (!shape.isClosed()) {
             return new App::DocumentObjectExecReturn("PushFace: result is not a closed solid");
+        }
+        if (trim) {
+            // Piece 6 topology contract: a topology-preserving trim
+            // keeps the face count, and the moved face must be present
+            // in its new plane with the re-trimmed area. A fin below
+            // the solid (DE-08 +8 mm) or any other topology change
+            // trips the face count instead of shipping a wrong solid.
+            size_t baseFaces = baseShape.getSubShapes(TopAbs_FACE).size();
+            size_t resFaces = shape.getSubShapes(TopAbs_FACE).size();
+            if (resFaces != baseFaces) {
+                std::stringstream ss;
+                ss << "PushFace: trim: result has " << resFaces << " faces, base has "
+                   << baseFaces << " — the trim changed topology and is refused";
+                return new App::DocumentObjectExecReturn(ss.str());
+            }
+            double got = DirectEdit::movedFaceAreaIn(
+                shape, trimInfo.newPlanePoint, trimInfo.newNormal
+            );
+            if (std::fabs(got - trimInfo.newFaceArea)
+                > std::max(0.01, 0.001 * trimInfo.newFaceArea)) {
+                std::stringstream ss;
+                ss << "PushFace: trim: moved face in result has area " << got
+                   << ", expected " << trimInfo.newFaceArea;
+                return new App::DocumentObjectExecReturn(ss.str());
+            }
         }
 
         shape = getSolid(shape);
