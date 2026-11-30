@@ -21,10 +21,7 @@
 # *                                                                         *
 # ***************************************************************************
 
-"""CAM Turning operation (Piece 2: op shell + profile extraction).
-
-No toolpath kernel yet — this piece proves the op shell and the
-profile extraction, nothing more (CAM-Turning-Plan.md §8 Piece 2).
+"""CAM Turning operation (Piece 3: op shell + profile extraction + roughing).
 
 The profile source is the op's standard ``Base`` geometry (faces /
 edges, or the whole model when Base is empty).  At first recompute the
@@ -36,6 +33,23 @@ LOUDLY (ValueError from execute, ProfileStatus =
 FINGERPRINT_MISMATCH, ProfileData cleared) instead of silently
 cutting the wrong profile.  Set ReRecordFingerprint to re-record
 after an intentional part edit.
+
+Piece 3 adds the roughing kernel (``plan_roughing_passes``): XZ
+step-down passes from the stock profile to the part profile at the
+op's depth of cut, offset by the tool-nose radius read from the
+ToolController's lathe tool
+(``TurningToolMixin.get_nose_radius()`` — the nose radius is a real
+consumed property, never a stored-but-unread number).  The kernel is
+pure Python on the extracted profile polyline: the Clipper-based
+``Path.Area`` kernel was measured (see CAM-Turning-Piece3-Results.md)
+and does NOT generate roughing stations — nested offsets of the
+removal region pinch off (offset -6 mm yields zero wires) and emit
+non-station edges — so the offsetting is built directly in the op.
+Stock is a bar cylinder first; a cast profile second (same kernel, a
+different stock profile input via the StockProfile property).
+Emitted commands are G0/G1 with X in diameter mode and Z axial; the
+programmed point is the tool nose centre (finished surface at centre
+minus nose radius — the Piece 0 verifier convention).
 """
 
 import json
@@ -57,7 +71,7 @@ translate = FreeCAD.Qt.translate
 __title__ = "CAM Turning Operation"
 __author__ = "Neal Peacock"
 __url__ = "https://www.freecad.org"
-__doc__ = "Turning operation: extract the XZ half-profile of a revolved part."
+__doc__ = "Turning operation: XZ profile extraction + roughing kernel."
 
 if False:
     Path.Log.setLevel(Path.Log.Level.DEBUG, Path.Log.thisModule())
@@ -308,23 +322,338 @@ def extract_turning_profile(shape, axis="Z", deflection=0.01):
     return profile
 
 
+# ---------------------------------------------------------------------------
+# Roughing kernel (Piece 3) — pure Python on the extracted profile polyline.
+#
+# A pass is one straight axial feed at a fixed nose-centre radius:
+# the tool rapids in air beyond the free end of the stock, feeds in -Z
+# to one nose radius past the shoulder of its run (so the nose disk
+# ends exactly tangent to the shoulder plane and never enters the
+# part), then retracts radially in air.  The finished surface of a
+# pass is at centre radius minus nose radius, so a pass that cuts to
+# radius ``c`` is programmed at centre radius ``c + rn`` and emits
+# X = 2 * (c + rn) (diameter mode).
+#
+# Stations per axial run: from the stock radius over that run, step
+# down by the depth of cut, with the final station exactly on the
+# part radius (the last step may be shorter than the depth of cut).
+# Runs are cut chuck-end first (increasing z), stations deepest-last
+# within a run — the Piece 0 reference toolpath's order, which the
+# verifier gate reproduces exactly.  A pass is dropped as redundant
+# when an earlier pass already sweeps its whole volume: same feed
+# start, an end at or below its end, and a cut radius at or below
+# its cut (the earlier pass's flank then covers the later pass's
+# flank and nose caps).  On Shaft-A this drops the Ø30 section's
+# 23/21 stations — the Ø40 passes already cut to 23/21 over that
+# z-range — leaving 6 passes with the identical swept volume (the
+# Piece 0 reference's 8, minus 2 air passes; LibLathe's 8-of-14 air
+# passes are the failure mode this avoids).
+#
+# A pass is BLOCKED (skipped, counted, warned — never cut) when a
+# fatter run sits above it toward the free end: the straight feed from
+# beyond the stock end would have to travel through that run's
+# material.  Such profiles (a flange at the free end) need radial-entry
+# passes, which are not Piece 3 work.  Shaft-A/B are monotonic
+# (radius non-increasing toward the free end), so no pass blocks there.
+# ---------------------------------------------------------------------------
+
+# mm: radial clearance for rapids + axial overtravel past the free end.
+_ROUGH_CLEARANCE = 2.0
+# mm: final park position past the stock end.
+_ROUGH_PARK_Z = 10.0
+# mm/min: feed used when the ToolController has no feed set (a fresh
+# ToolController's HorizFeed is 0 — see exp_tool2.py).
+_ROUGH_DEFAULT_FEED = 200.0
+
+
+def _radius_at(profile, z):
+    """Part radius at axial position z (linear on tapers).
+
+    At a shoulder z the MINIMUM of the adjacent runs is returned — the
+    same tangency-safe convention as the Piece 0 verifier: a nose disk
+    tangent to the shoulder plane is not misread as cutting into the
+    fatter run below it.  Returns 0.0 outside the profile span.
+    """
+    pts = [(float(r), float(zz)) for r, zz in profile]
+    if not pts:
+        return 0.0
+    if z < pts[0][1] - 1e-9 or z > pts[-1][1] + 1e-9:
+        return 0.0
+    cands = []
+    for (r1, z1), (r2, z2) in zip(pts, pts[1:]):
+        if abs(z2 - z1) < 1e-12:
+            continue  # shoulder face: no radius at a single z
+        zlo, zhi = min(z1, z2), max(z1, z2)
+        if zlo - 1e-9 <= z <= zhi + 1e-9:
+            t = (z - z1) / (z2 - z1)
+            cands.append(r1 + t * (r2 - r1))
+    if not cands:
+        return 0.0
+    return min(cands)
+
+
+def _radius_max_at(profile, z):
+    """Largest profile radius meeting axial position z.
+
+    The counterpart of _radius_at for containment questions: at a
+    shoulder z the stock radius that matters is the LARGEST adjacent
+    run — the part point (25, 20) on a shoulder plane is contained in
+    a cast stock that is r25 just below z=20 and r22 just above it,
+    even though _radius_at (min convention) would report 22 there.
+    """
+    pts = [(float(r), float(zz)) for r, zz in profile]
+    if not pts:
+        return 0.0
+    if z < pts[0][1] - 1e-9 or z > pts[-1][1] + 1e-9:
+        return 0.0
+    cands = []
+    for (r1, z1), (r2, z2) in zip(pts, pts[1:]):
+        if abs(z2 - z1) < 1e-12:
+            continue
+        zlo, zhi = min(z1, z2), max(z1, z2)
+        if zlo - 1e-9 <= z <= zhi + 1e-9:
+            t = (z - z1) / (z2 - z1)
+            cands.append(r1 + t * (r2 - r1))
+    if not cands:
+        return 0.0
+    return max(cands)
+
+
+def _profile_runs(profile):
+    """Axial runs of the profile: [(r_lo, r_hi, z_lo, z_hi), ...].
+
+    One run per profile segment with axial extent (cylinder or taper);
+    shoulder faces (dz == 0) are boundaries, not runs.  Runs are
+    ordered by increasing z.
+    """
+    pts = [(float(r), float(z)) for r, z in profile]
+    runs = []
+    for (r1, z1), (r2, z2) in zip(pts, pts[1:]):
+        if abs(z2 - z1) < 1e-9:
+            continue
+        if z2 > z1:
+            runs.append((r1, r2, z1, z2))
+        else:
+            runs.append((r2, r1, z2, z1))
+    return runs
+
+
+def _stock_radius_at(stock, z):
+    """Stock radius at axial position z.
+
+    ``stock`` is {"radius": R, ...} for a bar (constant) or
+    {"profile": [(r, z), ...], ...} for a cast profile (interpolated
+    with the same min-at-shoulder convention as _radius_at).
+    Returns None outside the stock's axial span.
+    """
+    if "profile" in stock:
+        if z < stock["z_from"] - 1e-9 or z > stock["z_to"] + 1e-9:
+            return None
+        return _radius_at(stock["profile"], z)
+    if z < stock["z_from"] - 1e-9 or z > stock["z_to"] + 1e-9:
+        return None
+    return float(stock["radius"])
+
+
+def _stock_radius_max(stock, z_lo, z_hi):
+    """Maximum stock radius over [z_lo, z_hi].
+
+    Samples the run ends plus every stock-profile vertex inside the
+    range (a piecewise-linear stock radius attains its max at a vertex
+    or an end).
+    """
+    zs = [z_lo, z_hi]
+    if "profile" in stock:
+        zs.extend(
+            z for _r, z in stock["profile"] if z_lo + 1e-9 < z < z_hi - 1e-9
+        )
+    vals = [_stock_radius_at(stock, z) for z in zs]
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        raise ValueError(
+            "Turning roughing: stock does not cover axial range "
+            "%.3f-%.3f mm" % (z_lo, z_hi)
+        )
+    return max(vals)
+
+
+def plan_roughing_passes(profile, stock, depth_of_cut, nose_radius,
+                         clearance=_ROUGH_CLEARANCE):
+    """Plan the roughing passes for one profile + stock.
+
+    ``profile``: [(radius, z), ...] in lathe coordinates, z increasing.
+    ``stock``: {"radius", "z_from", "z_to"} (bar) or {"profile",
+    "z_from", "z_to"} (cast).  ``depth_of_cut`` and ``nose_radius``
+    in mm (nose_radius >= 0).
+
+    Returns (passes, blocked): ``passes`` is a list of dicts with
+    cut_radius (finished surface radius), centre_radius (programmed
+    nose-centre radius = cut + nose), z_start (feed start, in air
+    beyond the stock end) and z_end (feed end, one nose radius past
+    the run's shoulder); ``blocked`` lists the passes that were
+    skipped because a fatter run sits above them (see module note).
+    """
+    profile = [(float(r), float(z)) for r, z in profile]
+    doc = float(depth_of_cut)
+    rn = float(nose_radius)
+    if doc <= 0:
+        raise ValueError("Turning roughing: depth of cut must be > 0")
+    if rn < 0:
+        raise ValueError("Turning roughing: nose radius must be >= 0")
+    if len(profile) < 3:
+        raise ValueError("Turning roughing: profile has too few points")
+    z_from = float(stock["z_from"])
+    z_to = float(stock["z_to"])
+    if z_to <= z_from:
+        raise ValueError("Turning roughing: stock has no axial extent")
+    # The stock must contain the part.  At a shoulder z the containment
+    # radius is the LARGEST adjacent stock run (_radius_max_at): a part
+    # point on the shoulder plane is contained if either neighbouring
+    # run covers it.  (Using the min convention here would wrongly
+    # reject a cast stock that steps down at a part shoulder.)
+    for r, z in profile:
+        if "profile" in stock:
+            rs = _radius_max_at(stock["profile"], z)
+        else:
+            rs = _stock_radius_at(stock, z)
+        if rs is None:
+            raise ValueError(
+                "Turning roughing: stock does not cover the part at "
+                "z=%.3f mm" % z
+            )
+        if rs < r - 1e-6:
+            raise ValueError(
+                "Turning roughing: stock radius %.3f mm at z=%.3f mm is "
+                "smaller than the part radius %.3f mm — the part cannot "
+                "come from this stock" % (rs, z, r)
+            )
+
+    runs = _profile_runs(profile)
+    z_start = z_to + clearance
+    passes = []
+    blocked = []
+    for run_index, (r_lo, r_hi, zlo, zhi) in enumerate(runs):
+        target = max(r_lo, r_hi)
+        rs_max = _stock_radius_max(stock, zlo, zhi)
+        if rs_max <= target + 1e-9:
+            continue  # nothing to remove on this run
+        stations = []
+        c = rs_max - doc
+        while c > target + 1e-9:
+            stations.append(c)
+            c -= doc
+        stations.append(target)
+        for cut in stations:
+            # Blocked if any run above this one is fatter than the cut
+            # radius: the straight feed from beyond the stock end would
+            # travel through that run's material.
+            fat_above = any(
+                max(o_rlo, o_rhi) > cut + 1e-9 and o_zlo >= zlo - 1e-9
+                for (o_rlo, o_rhi, o_zlo, _o_zhi) in runs
+                if (o_rlo, o_rhi, o_zlo, _o_zhi) != (r_lo, r_hi, zlo, zhi)
+            )
+            entry = {
+                "cut_radius": cut,
+                "centre_radius": cut + rn,
+                "z_start": z_start,
+                "z_end": zlo + rn,
+                "z_lo": zlo,
+                "z_hi": zhi,
+                "run_index": run_index,
+            }
+            if fat_above:
+                entry["reason"] = (
+                    "a run above z=%.3f mm is fatter than the cut radius "
+                    "%.3f mm" % (zlo, cut)
+                )
+                blocked.append(entry)
+            else:
+                passes.append(entry)
+    # Drop redundant passes: a pass whose swept volume an earlier pass
+    # already covers (earlier cut <= this cut, earlier end <= this end
+    # — all passes share the same feed start in air beyond the stock
+    # end).  Blocked passes never run, so they cover nothing.
+    kept = []
+    for p in passes:
+        redundant = any(
+            q["cut_radius"] <= p["cut_radius"] + 1e-9
+            and q["z_end"] <= p["z_end"] + 1e-9
+            for q in kept
+        )
+        if not redundant:
+            kept.append(p)
+    return kept, blocked
+
+
+def roughing_commands(passes, stock, feed_mm_min,
+                      clearance=_ROUGH_CLEARANCE):
+    """Render planned passes as a Path.Command list (G0/G1, X diameter).
+
+    Program shape (per pass): rapid in air beyond the free end, rapid
+    to the pass diameter, feed to one nose radius past the shoulder,
+    radial rapid retract.  The program opens and closes with a park
+    move in air past the stock end.  Returns [] when there is nothing
+    to rough (stock already at profile).
+    """
+    if not passes:
+        return []
+    if "profile" in stock:
+        r_max = max(r for r, _z in stock["profile"])
+    else:
+        r_max = float(stock["radius"])
+    rapid_r = r_max + clearance
+    z_park = float(stock["z_to"]) + _ROUGH_PARK_Z
+    feed = float(feed_mm_min)
+    commands = [Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park})]
+    for p in passes:
+        x_diam = 2.0 * p["centre_radius"]
+        commands.append(
+            Path.Command("G0", {"X": 2.0 * rapid_r, "Z": p["z_start"]})
+        )
+        commands.append(Path.Command("G0", {"X": x_diam, "Z": p["z_start"]}))
+        commands.append(
+            Path.Command(
+                "G1", {"X": x_diam, "Z": p["z_end"], "F": feed}
+            )
+        )
+        commands.append(
+            Path.Command("G0", {"X": 2.0 * rapid_r, "Z": p["z_end"]})
+        )
+    commands.append(Path.Command("G0", {"X": 2.0 * rapid_r, "Z": z_park}))
+    return commands
+
+
 class ObjectTurning(PathOp.ObjectOp):
     """Proxy object for Turning operations (Piece 2: shell + profile)."""
 
     def opFeatures(self, obj):
         """Turning uses the diameters scaffolding plus base geometry.
 
-        NOTE: FeatureTool is deliberately NOT set.  A turning toolbit
-        has no Diameter property (verified in Piece 2 exp2: a DCMT
-        toolbit raises AttributeError on .Diameter), and
-        ObjectOp.execute() calls float(tool.Diameter) for any op with
-        FeatureTool — so including it would make every recompute raise.
-        The ToolController link is still added by initOperation (below)
-        so the kernel/post (Pieces 3/5) can read the lathe tool and its
-        spindle mode; with no controller attached, execute() proceeds
-        and CycleTime reports "Tool Error", as for any op without a
-        tool.  FeatureTool (and a Diameter concept for lathe tools) is
-        a Piece 3 question, not a Piece 2 silent workaround.
+        NOTE (Piece 3 decision — FeatureTool stays OFF, recorded
+        explicitly, no fake Diameter): a turning toolbit has no
+        Diameter property (verified Piece 2 exp2 and Piece 3
+        exp_tool.py: a DCMT toolbit raises AttributeError on
+        .Diameter), and ObjectOp.execute() calls
+        float(tool.Diameter) for any op with FeatureTool — so
+        including it would make every recompute raise.  There is no
+        honest Diameter to give a lathe insert: the ISO inscribed
+        circle (6.35 mm on a DCMT0702) is a real quantity, but it is
+        NOT a rotary-tool diameter — execute() uses Diameter as the
+        cutter radius (self.radius = Diameter/2, OpToolDiameter) and
+        downstream code (rest machining, cycle time) would treat the
+        insert as a 6.35 mm endmill.  Aliasing the inscribed circle,
+        the nose diameter (2*rn) or the shank width to Diameter would
+        all be silently wrong in exactly that way.  So the op keeps
+        the bare ToolController link (added in initOperation) and
+        opExecute resolves the tool from it directly: nose radius via
+        TurningToolMixin.get_nose_radius() on the attached tool's
+        Proxy (verified Piece 3 exp_tool2.py: getTool() returns the
+        attached FeaturePython document object, and the accessor
+        lives on its Proxy), feeds and spindle mode from the
+        ToolController itself.  CycleTime still works — it reads
+        obj.ToolController directly (Base.py getCycleTimeEstimate),
+        not the FeatureTool path.  If upstream ever adds a real
+        lathe Diameter concept, revisit — do not invent one here.
         """
         return (
             PathOp.FeatureDiameters
@@ -376,6 +705,16 @@ class ObjectTurning(PathOp.ObjectOp):
             "Stock",
             QT_TRANSLATE_NOOP("App::Property", "Bar stock length along the lathe axis"),
         )
+        obj.addProperty(
+            "App::PropertyDistance",
+            "DepthOfCut",
+            "Turning",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Radial depth of cut per roughing pass (Piece 3)",
+            ),
+        )
+        obj.DepthOfCut = 2.0
         obj.addProperty(
             "App::PropertyLinkSub",
             "StockProfile",
@@ -601,11 +940,162 @@ class ObjectTurning(PathOp.ObjectOp):
             )
         return solids[0]
 
+    def _resolve_stock(self, obj, profile):
+        """Resolve the stock to the kernel's stock dict (bar or cast).
+
+        Bar: radius from StockDiameter, axial span from the profile
+        (extended to StockLength when the bar is longer than the
+        part).  CastProfile: extract the profile of the linked stock
+        solid with the same extractor as the part (so a non-revolved
+        stock fails loudly the same way).  Raises ValueError when the
+        stock cannot contain the part — never a silently short bar.
+        """
+        stock_type = str(getattr(obj, "StockType", "Bar"))
+        z_min = min(z for _r, z in profile)
+        z_max = max(z for _r, z in profile)
+        if stock_type == "CastProfile":
+            # StockProfile is a PropertyLinkSub: a single
+            # (object, [subelements]) tuple, NOT a list of entries
+            # (assigning a list raises "Expect input sequence of
+            # size 2" — found by dbg_cast.py).
+            raw = getattr(obj, "StockProfile", None)
+            entries = []
+            if raw is not None:
+                if isinstance(raw, tuple) and len(raw) == 2:
+                    link_obj, subs = raw
+                    if link_obj is not None:
+                        entries = [(link_obj, list(subs))]
+                else:
+                    entries = list(raw)
+            if not entries:
+                raise ValueError(
+                    "Turning: StockType is CastProfile but no "
+                    "StockProfile is linked"
+                )
+            solids = []
+            for link_obj, subs in entries:
+                if link_obj is None:
+                    continue
+                shape = getattr(link_obj, "Shape", None)
+                if shape is None or shape.isNull():
+                    raise ValueError(
+                        "Turning: StockProfile %r has no shape"
+                        % (link_obj.Name,)
+                    )
+                if subs:
+                    owner = shape
+                else:
+                    owner = shape
+                for solid in owner.Solids:
+                    if all(
+                        solid.distToShape(s)[0] > 1e-7 for s in solids
+                    ):
+                        solids.append(solid)
+            if len(solids) != 1:
+                raise ValueError(
+                    "Turning: StockProfile must resolve to 1 solid, "
+                    "got %d" % len(solids)
+                )
+            cast = extract_turning_profile(
+                solids[0], axis=str(getattr(obj, "LatheAxis", "Z"))
+            )
+            cz_min = min(z for _r, z in cast)
+            cz_max = max(z for _r, z in cast)
+            if cz_min > z_min + 1e-9 or cz_max < z_max - 1e-9:
+                raise ValueError(
+                    "Turning: cast stock spans z %.3f-%.3f mm but the "
+                    "part spans z %.3f-%.3f mm — the stock must cover "
+                    "the part" % (cz_min, cz_max, z_min, z_max)
+                )
+            return {"profile": cast, "z_from": cz_min, "z_to": cz_max}
+        # Bar stock.
+        radius = float(obj.StockDiameter.Value) / 2.0
+        length = float(obj.StockLength.Value)
+        if radius <= 0:
+            raise ValueError(
+                "Turning: StockDiameter must be > 0 for bar stock"
+            )
+        if length > 0 and length < (z_max - z_min) - 1e-9:
+            raise ValueError(
+                "Turning: bar stock length %.3f mm is shorter than the "
+                "part (%.3f mm)" % (length, z_max - z_min)
+            )
+        z_to = z_min + length if length > 0 else z_max
+        r_max = max(r for r, _z in profile)
+        if radius < r_max - 1e-9:
+            raise ValueError(
+                "Turning: bar stock radius %.3f mm is smaller than the "
+                "part's largest radius %.3f mm" % (radius, r_max)
+            )
+        return {"radius": radius, "z_from": z_min, "z_to": z_to}
+
+    def _resolve_tool(self, obj):
+        """Resolve the lathe tool from the bare ToolController link.
+
+        Returns None when no ToolController is attached (the op then
+        extracts the profile but emits no toolpath — the same
+        no-tool behaviour as the base class).  Raises ValueError when
+        a controller is attached but its tool has no nose radius
+        (e.g. a milling toolbit on a turning op): cutting with an
+        unknown nose radius would be silently wrong, so this fails
+        loudly instead.  The nose radius is read ONLY through
+        TurningToolMixin.get_nose_radius() on the attached tool's
+        Proxy (falling back to the tool document object's NoseRadius
+        property, which the mixin itself reads) — never invented,
+        never defaulted.
+        """
+        tc = getattr(obj, "ToolController", None)
+        if tc is None or getattr(tc, "ToolNumber", 0) == 0:
+            return None
+        try:
+            tool_doc = tc.Proxy.getTool(tc)
+        except Exception as exc:
+            raise ValueError(
+                "Turning: cannot resolve the tool from ToolController "
+                "%r (%r)" % (tc.Name, exc)
+            )
+        if tool_doc is None:
+            raise ValueError(
+                "Turning: ToolController %r has no tool attached"
+                % (tc.Name,)
+            )
+        nose = None
+        proxy = getattr(tool_doc, "Proxy", None)
+        if proxy is not None and hasattr(proxy, "get_nose_radius"):
+            nose = proxy.get_nose_radius()
+        elif hasattr(tool_doc, "NoseRadius"):
+            nose = tool_doc.NoseRadius
+        if nose is None:
+            raise ValueError(
+                "Turning: tool %r has no nose radius — a turning op "
+                "needs a lathe insert (TurningToolMixin."
+                "get_nose_radius); a milling tool cannot be used here"
+                % (tool_doc.Name,)
+            )
+        rn = float(nose.Value) if hasattr(nose, "Value") else float(nose)
+        if rn < 0:
+            raise ValueError(
+                "Turning: tool %r has a negative nose radius %.3f mm"
+                % (tool_doc.Name, rn)
+            )
+        feed = _ROUGH_DEFAULT_FEED
+        try:
+            hfeed = tc.HorizFeed.getValueAs("mm/min")
+        except Exception:
+            hfeed = 0.0
+        if hfeed > 0:
+            feed = hfeed
+        return {"nose_radius": rn, "feed_mm_min": feed, "tool": tool_doc}
+
     def opExecute(self, obj):
         """Extract the profile, verify the fingerprint, wire diameters.
 
-        No toolpath is generated in this piece — the Path holds comment
-        commands only (Piece 3 generates the roughing passes).
+        Piece 3: then generate the roughing toolpath from the profile
+        + stock + tool (see plan_roughing_passes).  With no
+        ToolController attached the profile is still extracted and
+        the op recomputes cleanly, but no cutting moves are emitted
+        (same no-tool behaviour as the base class); with a controller
+        whose tool has no nose radius, recompute fails loudly.
         """
         try:
             resolved = self._resolve_source(obj)
@@ -681,7 +1171,65 @@ class ObjectTurning(PathOp.ObjectOp):
                 % (len(profile), obj.MinDiameter.Value, obj.MaxDiameter.Value)
             )
         )
-        self.commandlist.append(Path.Command("(Turning: no toolpath yet — Piece 3)"))
+
+        # --- Piece 3: roughing kernel ---
+        try:
+            stock = self._resolve_stock(obj, profile)
+        except ValueError as exc:
+            Path.Log.error(str(exc))
+            raise
+        try:
+            tool = self._resolve_tool(obj)
+        except ValueError as exc:
+            Path.Log.error(str(exc))
+            raise
+        if tool is None:
+            Path.Log.error(
+                "Turning: no ToolController selected — profile "
+                "extracted, no toolpath generated"
+            )
+            self.commandlist.append(
+                Path.Command("(Turning: no tool controller — no toolpath)")
+            )
+            return
+        doc_prop = getattr(obj, "DepthOfCut", None)
+        depth_of_cut = (
+            float(doc_prop.Value) if doc_prop is not None else 2.0
+        )
+        if depth_of_cut <= 0:
+            raise ValueError(
+                "Turning: DepthOfCut must be > 0 (got %.3f mm)"
+                % depth_of_cut
+            )
+        passes, blocked = plan_roughing_passes(
+            profile, stock, depth_of_cut, tool["nose_radius"]
+        )
+        self.commandlist.extend(
+            roughing_commands(passes, stock, tool["feed_mm_min"])
+        )
+        for entry in blocked:
+            Path.Log.warning(
+                "Turning: roughing pass skipped (blocked): cut radius "
+                "%.3f mm at z %.3f-%.3f mm — %s"
+                % (
+                    entry["cut_radius"],
+                    entry["z_lo"],
+                    entry["z_hi"],
+                    entry.get("reason", ""),
+                )
+            )
+        self.commandlist.append(
+            Path.Command(
+                "(Turning: roughing, %d passes, depth of cut %.3f mm, "
+                "nose radius %.3f mm%s)"
+                % (
+                    len(passes),
+                    depth_of_cut,
+                    tool["nose_radius"],
+                    (", %d blocked" % len(blocked)) if blocked else "",
+                )
+            )
+        )
 
 
 def SetupProperties():
