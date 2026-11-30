@@ -90,6 +90,8 @@ SET(Draw_SRCS
     DrawViewBalloon.h
     DrawViewAnchor.cpp
     DrawViewAnchor.h
+    DrawViewFeatureControlFrame.cpp
+    DrawViewFeatureControlFrame.h
     DrawViewSection.cpp
     DrawViewSection.h
     DrawHatch.cpp
