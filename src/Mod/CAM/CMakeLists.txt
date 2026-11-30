@@ -179,6 +179,7 @@ SET(PathPythonToolsToolBitMixins_SRCS
     Path/Tool/toolbit/mixins/__init__.py
     Path/Tool/toolbit/mixins/rotary.py
     Path/Tool/toolbit/mixins/cutting.py
+    Path/Tool/toolbit/mixins/turning.py
 )
 
 SET(PathPythonToolsToolBitModels_SRCS
@@ -191,6 +192,7 @@ SET(PathPythonToolsToolBitModels_SRCS
     Path/Tool/toolbit/models/dovetail.py
     Path/Tool/toolbit/models/drill.py
     Path/Tool/toolbit/models/endmill.py
+    Path/Tool/toolbit/models/groovinginsert.py
     Path/Tool/toolbit/models/radius.py
     Path/Tool/toolbit/models/probe.py
     Path/Tool/toolbit/models/reamer.py
@@ -198,6 +200,7 @@ SET(PathPythonToolsToolBitModels_SRCS
     Path/Tool/toolbit/models/tap.py
     Path/Tool/toolbit/models/taperedballnose.py
     Path/Tool/toolbit/models/threadmill.py
+    Path/Tool/toolbit/models/turninginsert.py
     Path/Tool/toolbit/models/vbit.py
 )
 
@@ -273,6 +276,7 @@ SET(PathPythonToolsShapeModels_SRCS
     Path/Tool/shape/models/dovetail.py
     Path/Tool/shape/models/drill.py
     Path/Tool/shape/models/endmill.py
+    Path/Tool/shape/models/groovinginsert.py
     Path/Tool/shape/models/radius.py
     Path/Tool/shape/models/icon.py
     Path/Tool/shape/models/probe.py
@@ -281,6 +285,7 @@ SET(PathPythonToolsShapeModels_SRCS
     Path/Tool/shape/models/tap.py
     Path/Tool/shape/models/taperedballnose.py
     Path/Tool/shape/models/threadmill.py
+    Path/Tool/shape/models/turninginsert.py
     Path/Tool/shape/models/vbit.py
 )
 
