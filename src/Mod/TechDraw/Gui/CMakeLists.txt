@@ -176,6 +176,8 @@ SET(TechDrawGui_SRCS
     TaskCustomizeFormat.h
     DrawGuiUtil.cpp
     DrawGuiUtil.h
+    GdtAnchor.cpp
+    GdtAnchor.h
     Rez.cpp
     Rez.h
     SymbolChooser.ui
