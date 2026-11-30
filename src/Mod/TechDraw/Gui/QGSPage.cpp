@@ -1008,6 +1008,18 @@ void QGSPage::fixOrphans(bool force)
             }
         }
     }
+
+    // Piece 4 (GD&T): repair parentage of items that were attached while
+    // their owner link was still unresolved (document restore). A frame
+    // or datum whose AnchorView link had not resolved yet lands in the
+    // scene with no parent (and at scene position 0,0, i.e. off the
+    // page), and nothing re-parented it: setViewParents() only ran from
+    // addChildrenToPage(), which only runs when the MDI page tab is
+    // shown — the export path never shows it. setViewParents() only
+    // touches items with no group, so correctly-parented items are
+    // untouched; newly attached items get the X/Y remapping in
+    // addItemToParent().
+    setViewParents();
 }
 
 bool QGSPage::orphanExists(const char* viewName, const std::vector<App::DocumentObject*>& list)
