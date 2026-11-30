@@ -55,6 +55,7 @@ class JobTemplate:
     Description = "Desc"
     GeometryTolerance = "Tolerance"
     Job = "Job"
+    Machine = "Machine"
     PostProcessor = "Post"
     PostProcessorArgs = "PostArgs"
     PostProcessorOutputFile = "Output"
@@ -128,6 +129,17 @@ class ObjectJob:
             QT_TRANSLATE_NOOP(
                 "App::Property",
                 "Arguments for the Post Processor (specific to the script)",
+            ),
+        )
+        obj.addProperty(
+            "App::PropertyString",
+            "Machine",
+            "Output",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Machine asset id (e.g. makera-carvera-air); the post "
+                "processor reads its limits from it. Empty means no "
+                "machine attached (legacy behaviour).",
             ),
         )
         obj.addProperty(
@@ -522,6 +534,19 @@ class ObjectJob:
                 QT_TRANSLATE_NOOP("App::Property", "Select the type of Job"),
             )
 
+        if not hasattr(obj, "Machine"):
+            obj.addProperty(
+                "App::PropertyString",
+                "Machine",
+                "Output",
+                QT_TRANSLATE_NOOP(
+                    "App::Property",
+                    "Machine asset id (e.g. makera-carvera-air); the post "
+                    "processor reads its limits from it. Empty means no "
+                    "machine attached (legacy behaviour).",
+                ),
+            )
+
         for n in self.propertyEnumerations():
             setattr(obj, n[0], n[1])
 
@@ -571,6 +596,8 @@ class ObjectJob:
                         obj.PostProcessorArgs = attrs.get(JobTemplate.PostProcessorArgs)
                     else:
                         obj.PostProcessorArgs = ""
+                if attrs.get(JobTemplate.Machine):
+                    obj.Machine = attrs.get(JobTemplate.Machine)
                 if attrs.get(JobTemplate.PostProcessorOutputFile):
                     obj.PostProcessorOutputFile = attrs.get(JobTemplate.PostProcessorOutputFile)
                 if attrs.get(JobTemplate.Description):
@@ -616,6 +643,8 @@ class ObjectJob:
             attrs[JobTemplate.Fixtures] = [{f: True} for f in obj.Fixtures]
             attrs[JobTemplate.OrderOutputBy] = obj.OrderOutputBy
             attrs[JobTemplate.SplitOutput] = obj.SplitOutput
+        if obj.Machine:
+            attrs[JobTemplate.Machine] = obj.Machine
         if obj.PostProcessorOutputFile:
             attrs[JobTemplate.PostProcessorOutputFile] = obj.PostProcessorOutputFile
         attrs[JobTemplate.GeometryTolerance] = str(obj.GeometryTolerance.Value)
