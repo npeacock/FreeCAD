@@ -157,6 +157,38 @@ def _fake_op_commands():
     ]
 
 
+class _FakeJob(object):
+    """A Job shape: only the Machine id + PostProcessor matter to
+    the post's machine resolution."""
+    def __init__(self, machine=""):
+        self.Name = "Job"
+        self.Label = "Job"
+        self.Machine = machine
+        self.PostProcessor = "makera"
+
+
+class _FakeFixture(object):
+    """A WrapperPost fixture temp object: InList holds the Job."""
+    def __init__(self, job):
+        self.Name = "Fixture"
+        self.Label = "Fixture"
+        self.InList = [job]
+
+
+def _big_stock_commands():
+    """The fake op's commands rescaled to Ø100 x 250 stock: rapids
+    at radius stock+2 (X104) and park z stock+10 (Z260), so
+    _read_stock infers exactly the big stock."""
+    out = []
+    for cmd in _fake_op_commands():
+        text = cmd.toGCode()
+        for old, new in (("X54.000", "X104.000"), ("Z110.000", "Z260.000"),
+                         ("Z104.200", "Z254.200"), ("Z102.000", "Z252.000")):
+            text = text.replace(old, new)
+        out.append(Path.Command(text))
+    return out
+
+
 def _a_values(gcode):
     """A values of the G1 lines, in order (floats)."""
     out = []
@@ -595,3 +627,76 @@ class TestMakeraPost(PathTestUtils.PathTestBase):
         lines, _stats = tr.translate(_fake_threading_items())
         self.assertEqual(
             len([ln for ln in lines if ln.startswith("G1 ")]), 16)
+
+    # -- Piece 11: machine-based post pipeline -----------------------
+
+    def test240_find_job(self):
+        """_find_job: no job in a bare op list; the Job itself; and
+        a fixture temp object whose InList holds the Job (the
+        WrapperPost sublist shape)."""
+        op = _FakeTurningOp(_fake_op_commands())
+        self.assertIsNone(postprocessor._find_job([op]))
+        job = _FakeJob("makera-carvera-air")
+        self.assertIs(postprocessor._find_job([job, op]), job)
+        fixture = _FakeFixture(job)
+        self.assertIs(postprocessor._find_job([fixture, op]), job)
+
+    def test250_machine_byte_identical(self):
+        """G4: the Shaft-A-shaped fake program posts byte-identical
+        with no machine, with Job.Machine=makera-carvera-air (direct
+        and via a fixture InList) -- the machine only changes where
+        the limits come from, not the emitted text."""
+        op = _FakeTurningOp(_fake_op_commands())
+        job = _FakeJob("makera-carvera-air")
+        args = "--no-header --no-show-editor"
+        plain = postprocessor.export([op], "-", args)
+        via_job = postprocessor.export([job, op], "-", args)
+        via_fixture = postprocessor.export([_FakeFixture(job), op], "-", args)
+        self.assertEqual(via_job, plain)
+        self.assertEqual(via_fixture, plain)
+
+    def test260_machine_unknown_id_refused(self):
+        """An unknown Job.Machine id fails loudly, not silently
+        with the post's own defaults."""
+        op = _FakeTurningOp(_fake_op_commands())
+        job = _FakeJob("no-such-machine")
+        with self.assertRaisesRegex(ValueError, "not a known machine id"):
+            postprocessor.export(
+                [job, op], "-", "--no-header --no-show-editor")
+
+    def test270_machine_envelope_refused(self):
+        """Stock over the Air envelope (Ø100 x 250 vs Ø92 x 200)
+        is refused loudly, naming the limit."""
+        op = _FakeTurningOp(_big_stock_commands(),
+                            stock_diameter=100.0, stock_length=250.0)
+        job = _FakeJob("makera-carvera-air")
+        with self.assertRaisesRegex(ValueError, "does not fit"):
+            postprocessor.export(
+                [job, op], "-", "--no-header --no-show-editor")
+
+    def test280_machine_spindle_max(self):
+        """CLI --spindle-max above the Air ceiling (15000 > 13000)
+        is refused; a tighter CLI ceiling (12000) posts fine and
+        matches the no-machine run at the same CLI."""
+        op = _FakeTurningOp(_fake_op_commands())
+        job = _FakeJob("makera-carvera-air")
+        with self.assertRaisesRegex(ValueError, "exceeds the attached machine"):
+            postprocessor.export(
+                [job, op], "-", "--no-header --no-show-editor --spindle-max 15000")
+        with_machine = postprocessor.export(
+            [job, op], "-", "--no-header --no-show-editor --spindle-max 12000")
+        without_machine = postprocessor.export(
+            [op], "-", "--no-header --no-show-editor --spindle-max 12000")
+        self.assertEqual(with_machine, without_machine)
+
+    def test290_machine_a_speed(self):
+        """CLI --a-speed above the Air rotary max (3000 > 2400) is
+        refused; the machine's own 2400 default posts fine."""
+        op = _FakeTurningOp(_fake_op_commands())
+        job = _FakeJob("makera-carvera-air")
+        with self.assertRaisesRegex(ValueError, "A speed"):
+            postprocessor.export(
+                [job, op], "-", "--no-header --no-show-editor --a-speed 3000")
+        gcode = postprocessor.export(
+            [job, op], "-", "--no-header --no-show-editor")
+        self.assertIn("F2400", gcode)

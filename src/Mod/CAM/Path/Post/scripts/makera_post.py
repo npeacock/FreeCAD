@@ -110,6 +110,15 @@ the Piece 5 results as the follow-on, but no taper gate exists yet,
 so the post refuses them); axial legs whose interval the cutter
 cannot cover are centred (see above); cast stock is supported only
 through the rapid-inferred stock envelope; one tool per program.
+
+MACHINE (Piece 11): if the Job carries a Machine id
+(Job.Machine, e.g. "makera-carvera-air"), the post reads its limits
+from the machine asset -- spindle ceiling, A-axis max rate, and the
+work envelope, which the stock is validated against (stock over the
+envelope is refused, not posted). Precedence: CLI arg > machine >
+module default, so a program posted with no machine attached is
+byte-identical to Piece 5. Only builtin machine ids resolve; an
+unknown id fails loudly.
 """
 
 import argparse
@@ -196,12 +205,14 @@ parser.add_argument("--cutter-diameter", default=str(DEF_CUTTER_DIAMETER),
                     help="flat endmill diameter in mm (default 3.175)")
 parser.add_argument("--feed-per-rev", default=str(DEF_FEED_PER_REV),
                     help="mm of travel per A revolution (default 1.0)")
-parser.add_argument("--a-speed", default=str(DEF_A_SPEED),
-                    help="A-axis rate in deg/min, max 2400 (default 2400)")
+parser.add_argument("--a-speed", default=None,
+                    help="A-axis rate in deg/min (default: the attached "
+                    "machine's rotary max, else 2400)")
 parser.add_argument("--spindle", default=None,
                     help="spindle RPM, overrides the ToolController")
-parser.add_argument("--spindle-max", default=str(DEF_SPINDLE_MAX),
-                    help="spindle RPM ceiling (default 13000, Air)")
+parser.add_argument("--spindle-max", default=None,
+                    help="spindle RPM ceiling (default: the attached "
+                    "machine's max RPM, else 13000, Air)")
 parser.add_argument("--z-centre", default=str(DEF_Z_CENTRE),
                     help="work Z of the rotary-axis centreline (default 0)")
 parser.add_argument("--x-origin", default=str(DEF_X_ORIGIN),
@@ -303,7 +314,8 @@ class Translator:
                  a_speed=DEF_A_SPEED,
                  z_centre=DEF_Z_CENTRE, x_origin=DEF_X_ORIGIN,
                  clearance=DEF_CLEARANCE,
-                 thread_angle=None, thread_pitch=None):
+                 thread_angle=None, thread_pitch=None,
+                 a_speed_max=A_MAX_DEG_MIN):
         self.rn = float(rn)
         self.stock_radius = float(stock_radius)
         self.stock_end = float(stock_end)
@@ -325,6 +337,7 @@ class Translator:
         self.thread_pitch = (
             None if thread_pitch is None else float(thread_pitch)
         )
+        self.a_speed_max = float(a_speed_max)
         if self.thread_angle is not None and not (
             0.0 < self.thread_angle < 180.0
         ):
@@ -350,10 +363,10 @@ class Translator:
                 "diameter %.3f mm -- successive revolutions would not "
                 "overlap and the turned surface would be a helical "
                 "groove" % (self.feed_per_rev, 2.0 * self.rt))
-        if self.a_speed <= 0 or self.a_speed > A_MAX_DEG_MIN:
+        if self.a_speed <= 0 or self.a_speed > self.a_speed_max:
             raise ValueError(
                 "Makera post: A speed %.1f deg/min is outside 0-%.0f"
-                % (self.a_speed, A_MAX_DEG_MIN))
+                % (self.a_speed, self.a_speed_max))
         # State: current cutter-tip position (machine X, tip height
         # above the centreline) and absolute A.  None = not placed.
         self.x = None
@@ -991,16 +1004,106 @@ def _process_args(argstring):
     return opts
 
 
+def _find_job(objectslist):
+    """Finds the Job in an export() objectslist, or None.
+
+    The WrapperPost sublist holds fixture temp objects (whose InList
+    holds the Job), tool controllers and ops -- never the Job itself.
+    So: direct match first (an object with Machine + PostProcessor
+    properties), then fixture objects' InList, then any op's
+    Document. Fake ops in the unit tests have no Document, so the
+    direct match is what the tests exercise.
+    """
+    for obj in objectslist:
+        if hasattr(obj, "Machine") and hasattr(obj, "PostProcessor"):
+            return obj
+    for obj in objectslist:
+        for parent in getattr(obj, "InList", None) or []:
+            if hasattr(parent, "Machine") and hasattr(parent, "PostProcessor"):
+                return parent
+    for obj in objectslist:
+        doc = getattr(obj, "Document", None)
+        if doc is not None:
+            for candidate in doc.Objects:
+                if hasattr(candidate, "Machine") and hasattr(
+                    candidate, "PostProcessor"
+                ):
+                    return candidate
+    return None
+
+
+def _resolve_machine(objectslist):
+    """Resolves the Job's Machine to a Machine asset, or None.
+
+    Returns (machine_or_None, machine_id). No Job, or a Job with an
+    empty Machine, means no machine attached (legacy behaviour: the
+    post's own defaults). An unknown id fails loudly -- silently
+    posting with the wrong limits would be worse than refusing.
+    Only builtin machine ids resolve today (Path.Tool.machine
+    registry); a user asset-store id is a named follow-on, not a
+    silent fallback.
+    """
+    job = _find_job(objectslist)
+    if job is None:
+        return None, ""
+    machine_id = str(getattr(job, "Machine", "") or "")
+    if not machine_id:
+        return None, ""
+    try:
+        from Path.Tool.machine import machine_by_id
+    except Exception as exc:  # pragma: no cover - import failure
+        raise ValueError(
+            "Makera post: cannot load the machine registry (%s)" % exc
+        )
+    machine = machine_by_id(machine_id)
+    if machine is None:
+        raise ValueError(
+            "Makera post: Job Machine %r is not a known machine id "
+            "(builtin machines: makera-carvera-air)" % machine_id
+        )
+    return machine, machine_id
+
+
+def _machine_rotary_max_deg_min(machine, name="A"):
+    """Max rotary speed (deg/min) for the named axis, or None."""
+    if machine is None:
+        return None
+    axis = machine.get_rotary_axis(name)
+    if axis is None:
+        return None
+    value = axis.get("max_speed_deg_min")
+    return float(value) if value is not None else None
+
+
 # ---------------------------------------------------------------------------
 # export() -- the WrapperPost entry point (grbl_post shape)
 # ---------------------------------------------------------------------------
 
 def export(objectslist, filename, argstring):
+    machine, machine_id = _resolve_machine(objectslist)
     opts = _process_args(argstring)
     cutter_diameter = float(opts.cutter_diameter)
     feed_per_rev = float(opts.feed_per_rev)
-    a_speed = float(opts.a_speed)
-    spindle_max = float(opts.spindle_max)
+    # Limit precedence: CLI arg > attached machine > module default.
+    # --a-speed / --spindle-max now default to None so "not given"
+    # is distinguishable from "given as the old default".
+    machine_a_max = _machine_rotary_max_deg_min(machine)
+    if opts.a_speed is not None:
+        a_speed = float(opts.a_speed)
+    elif machine_a_max is not None:
+        a_speed = machine_a_max
+    else:
+        a_speed = DEF_A_SPEED
+    a_speed_max = machine_a_max if machine_a_max is not None else A_MAX_DEG_MIN
+    machine_spindle_max = (
+        machine.get_max_rpm_value() if machine is not None else None
+    )
+    if opts.spindle_max is not None:
+        spindle_max = float(opts.spindle_max)
+    elif machine_spindle_max is not None:
+        spindle_max = machine_spindle_max
+    else:
+        spindle_max = DEF_SPINDLE_MAX
     z_centre = float(opts.z_centre)
     x_origin = float(opts.x_origin)
     clearance = float(opts.clearance)
@@ -1008,6 +1111,11 @@ def export(objectslist, filename, argstring):
         raise ValueError(
             "Makera post: --spindle-max %.0f RPM is outside 0-%.0f "
             "(Carvera ceiling)" % (spindle_max, SPINDLE_MAX_CARVERA))
+    if machine_spindle_max is not None and spindle_max > machine_spindle_max:
+        raise ValueError(
+            "Makera post: --spindle-max %.0f RPM exceeds the attached "
+            "machine %r ceiling %.0f RPM"
+            % (spindle_max, machine_id, machine_spindle_max))
 
     ops = _iter_turning_ops(objectslist)
     if not ops:
@@ -1069,6 +1177,14 @@ def export(objectslist, filename, argstring):
         if feed_note:
             feed_notes.append(feed_note)
         stock_radius, stock_end = _read_stock(op, items)
+        if machine is not None:
+            ok, messages = machine.validate_stock(2.0 * stock_radius, stock_end)
+            if not ok:
+                raise ValueError(
+                    "Makera post: stock (diameter %.3f, length %.3f) does "
+                    "not fit the attached machine %r: %s"
+                    % (2.0 * stock_radius, stock_end, machine_id, "; ".join(messages))
+                )
         per_op.append((op, rn, stock_radius, stock_end, items, ang,
                        pitch))
 
@@ -1108,7 +1224,8 @@ def export(objectslist, filename, argstring):
                         feed_per_rev=feed_per_rev,
                         a_speed=a_speed, z_centre=z_centre,
                         x_origin=x_origin, clearance=clearance,
-                        thread_angle=ang, thread_pitch=pitch)
+                        thread_angle=ang, thread_pitch=pitch,
+                        a_speed_max=a_speed_max)
         lines, stats = tr.translate(items)
         for line in lines:
             if line.startswith("(") and not OUTPUT_COMMENTS:
