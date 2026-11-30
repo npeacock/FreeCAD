@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
+import pathlib
 import unittest
 import FreeCAD
 from Path.Tool.machine.definitions import (
@@ -250,6 +251,27 @@ class TestPathToolMachine(unittest.TestCase):
             post_processor="makera",
         )
 
+    def _assert_machine_equal(self, a, b):
+        # Field-wise comparison: dict equality is too strict across a
+        # Quantity round-trip (4000 mm/min comes back as
+        # 4000.0000000000005 through the unit conversion, and ints
+        # become floats).
+        self.assertEqual(a.id, b.id)
+        self.assertEqual(a.label, b.label)
+        self.assertEqual(a.kind, b.kind)
+        self.assertEqual(a.spindle_axis, b.spindle_axis)
+        self.assertEqual(a.rotary_axes, b.rotary_axes)
+        self.assertEqual(a.kinematics, b.kinematics)
+        self.assertEqual(a.work_envelope, b.work_envelope)
+        self.assertEqual(a.post_processor, b.post_processor)
+        self.assertAlmostEqual(a.max_power.getValueAs("W").Value, b.max_power.getValueAs("W").Value)
+        self.assertAlmostEqual(a.get_min_rpm_value(), b.get_min_rpm_value())
+        self.assertAlmostEqual(a.get_max_rpm_value(), b.get_max_rpm_value())
+        self.assertAlmostEqual(a.max_torque.getValueAs("Nm").Value, b.max_torque.getValueAs("Nm").Value)
+        self.assertAlmostEqual(a.get_peak_torque_rpm_value(), b.get_peak_torque_rpm_value())
+        self.assertAlmostEqual(a.min_feed.getValueAs("mm/min").Value, b.min_feed.getValueAs("mm/min").Value)
+        self.assertAlmostEqual(a.max_feed.getValueAs("mm/min").Value, b.max_feed.getValueAs("mm/min").Value)
+
     def test_v2_fields_roundtrip_dict(self):
         machine = self._v2_machine()
         restored = Machine.from_dict(machine.to_dict(), machine.id)
@@ -270,7 +292,7 @@ class TestPathToolMachine(unittest.TestCase):
     def test_v2_fields_roundtrip_bytes(self):
         machine = self._v2_machine()
         restored = Machine.from_bytes(machine.to_bytes(None), machine.id, None)
-        self.assertEqual(restored.to_dict(), machine.to_dict())
+        self._assert_machine_equal(restored, machine)
 
     def test_default_machine_roundtrip_preserves_power_and_rpm(self):
         # Regression test for the Piece 11 round-trip fix: a default
@@ -397,6 +419,19 @@ class TestPathToolMachine(unittest.TestCase):
         self.assertIsNotNone(air)
         self.assertEqual(air.get_max_rpm_value(), 13000)
         self.assertIsNone(machine_by_id("no-such-machine"))
+
+    def test_carvera_air_fcm_matches_factory(self):
+        fcm = (
+            pathlib.Path(FreeCAD.getHomePath())
+            / "Mod"
+            / "CAM"
+            / "Tools"
+            / "Machine"
+            / "carvera-air.fcm"
+        )
+        self.assertTrue(fcm.is_file(), "shipped carvera-air.fcm missing: %s" % fcm)
+        shipped = Machine.from_bytes(fcm.read_bytes(), MAKERA_CARVERA_AIR_ID, None)
+        self._assert_machine_equal(shipped, makera_carvera_air())
 
 
 if __name__ == "__main__":

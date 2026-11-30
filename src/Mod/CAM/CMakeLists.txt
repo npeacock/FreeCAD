@@ -464,6 +464,10 @@ SET(Tools_Library_SRCS
     Tools/Library/Default.fctl
 )
 
+SET(Tools_Machine_SRCS
+    Tools/Machine/carvera-air.fcm
+)
+
 SET(Tools_Shape_SRCS
     Tools/Shape/ballend.fcstd
     Tools/Shape/ballend.svg
@@ -657,6 +661,7 @@ SET(all_files
     ${Tools_SRCS}
     ${Tools_Bit_SRCS}
     ${Tools_Library_SRCS}
+    ${Tools_Machine_SRCS}
     ${Tools_Shape_SRCS}
     ${Path_Images}
     ${Path_Data}
@@ -983,6 +988,13 @@ INSTALL(
         ${Tools_Library_SRCS}
     DESTINATION
         Mod/CAM/Tools/Library
+)
+
+INSTALL(
+    FILES
+        ${Tools_Machine_SRCS}
+    DESTINATION
+        Mod/CAM/Tools/Machine
 )
 
 INSTALL(
