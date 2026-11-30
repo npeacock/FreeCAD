@@ -89,6 +89,7 @@ SET(TechDrawGui_SRCS
     CommandExtensionDims.cpp
     CommandExtensionDims.h
     CommandExtensionPack.cpp
+    CommandGdt.cpp
     CommandStack.cpp
     CommandHelpers.cpp
     CommandHelpers.h

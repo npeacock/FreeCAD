@@ -165,6 +165,8 @@ Gui::MenuItem* Workbench::setupMenuBar() const
     *annotations << "TechDraw_Annotation";
     *annotations << "TechDraw_RichTextAnnotation";
     *annotations << "TechDraw_Balloon";
+    *annotations << "TechDraw_FeatureControlFrame";
+    *annotations << "TechDraw_DatumFeature";
     *annotations << "TechDraw_AxoLengthDimension";
 
     // stacking
@@ -397,6 +399,8 @@ Gui::ToolBarItem* Workbench::setupToolBars() const
     *anno << "TechDraw_ShowAll";
     *anno << "TechDraw_WeldSymbol";
     *anno << "TechDraw_SurfaceFinishSymbols";
+    *anno << "TechDraw_FeatureControlFrame";
+    *anno << "TechDraw_DatumFeature";
     *anno << "TechDraw_HoleShaftFit";
     return root;
 }
@@ -494,6 +498,8 @@ Gui::ToolBarItem* Workbench::setupCommandBars() const
     *anno << "TechDraw_ShowAll";
     *anno << "TechDraw_WeldSymbol";
     *anno << "TechDraw_SurfaceFinishSymbols";
+    *anno << "TechDraw_FeatureControlFrame";
+    *anno << "TechDraw_DatumFeature";
     *anno << "TechDraw_HoleShaftFit";
 
     return root;

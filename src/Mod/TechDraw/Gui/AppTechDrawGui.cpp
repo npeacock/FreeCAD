@@ -75,6 +75,7 @@ void CreateTechDrawCommandsExtensionDims();
 void CreateTechDrawCommandsExtensions();
 void CreateTechDrawCommandsStack();
 void CreateTechDrawCommandsAlign();
+void CreateTechDrawCommandsGdt();
 
 void loadTechDrawResource()
 {
@@ -132,6 +133,7 @@ PyMOD_INIT_FUNC(TechDrawGui)
     CreateTechDrawCommandsDims();
     CreateTechDrawCommandsStack();
     CreateTechDrawCommandsAlign();
+    CreateTechDrawCommandsGdt();
 
     TechDrawGui::Workbench::init();
     TechDrawGui::MDIViewPage::init();
