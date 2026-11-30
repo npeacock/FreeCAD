@@ -33,7 +33,10 @@
  *                 Invalid, never silently stored wrong.
  *
  * The triangle + lettered box geometry is rendering (piece 3); the
- * data here is the letter + the anchor. Full ISO 5459 datum-system
+ * data here is the letter + the anchor. The anchor runs in Plane
+ * fingerprint mode (kind + type + plane normal + offset, area ignored),
+ * because a datum face's identity is its plane, not its size.
+ * Full ISO 5459 datum-system
  * rules (common datums A–B, datum targets, datum shift) are out of
  * v1 — the frame's DatumReferences list already holds common datums,
  * and this object must not make them impossible later.

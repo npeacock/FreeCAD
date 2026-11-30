@@ -35,6 +35,8 @@
  *   AnchorFingerprint — geometric fingerprint of the anchored element
  *                       (kind + surface/curve type + area/length +
  *                       bounding-box extents; for a vertex, its point).
+ *                       For a planar face it also carries the plane
+ *                       normal + offset (see AnchorFingerprintMode).
  *                       The fingerprint is the guard, same discipline as
  *                       DirectEdit (item 3): mismatch -> fail loud, never
  *                       silently re-point. Absolute position is
@@ -49,6 +51,15 @@
  *                       on. The 2D projected point (ProjectedPoint) is
  *                       derived at view recompute, display only, never
  *                       identity.
+ *   AnchorFingerprintMode — "Strict" (default, piece 1): the guard
+ *                       compares kind + type + area/length + bbox
+ *                       extents. "Plane" (piece 2, datum faces): the
+ *                       guard compares kind + type + plane normal +
+ *                       plane offset, IGNORING area and extents — a
+ *                       datum face's identity is its plane, not its
+ *                       size, so a size edit (60 -> 70) survives while
+ *                       a different plane still fails loud. Plane mode
+ *                       refuses non-planar elements.
  *
  * Resolution on recompute: key -> element-map lookup in the anchor
  * feature's current shape (direct, then history unique, then history
@@ -106,6 +117,7 @@ public:
     App::PropertyLink AnchorFeature;
     App::PropertyString AnchorElementKey;
     App::PropertyString AnchorFingerprint;
+    App::PropertyEnumeration AnchorFingerprintMode;
     App::PropertyLink AnchorView;
 
     // -- resolution outputs (written by execute(), display/diagnosis) --
@@ -116,6 +128,8 @@ public:
     App::PropertyVector ProjectedPoint;      // 2D projected point (display only, NOT identity)
 
     App::DocumentObjectExecReturn* execute() override;
+
+    static const char* FingerprintModeEnums[];
 
     // No dedicated ViewProvider yet (prototype): inherit DrawView's.
     // Headless use does not need one.

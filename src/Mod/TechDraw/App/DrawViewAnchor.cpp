@@ -24,6 +24,7 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <gp_Pln.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
@@ -50,6 +51,8 @@ using namespace TechDraw;
 
 PROPERTY_SOURCE(TechDraw::DrawViewAnchor, TechDraw::DrawView)
 
+const char* DrawViewAnchor::FingerprintModeEnums[] = {"Strict", "Plane", nullptr};
+
 namespace
 {
 
@@ -67,6 +70,11 @@ struct Fingerprint
     double measure = 0.0;  // face area (mm^2) or edge length (mm); 0 for a vertex
     Base::Vector3d bboxSize = Base::Vector3d(0.0, 0.0, 0.0);  // bounding-box extents (dx, dy, dz); 0 for a vertex
     Base::Vector3d point = Base::Vector3d(0.0, 0.0, 0.0);     // vertex point; 0 for face/edge
+    // Plane data (planar faces only): unit normal + signed plane offset
+    // (normal . a point on the plane). Compared only in Plane mode.
+    Base::Vector3d planeNormal = Base::Vector3d(0.0, 0.0, 0.0);
+    double planeOffset = 0.0;
+    bool hasPlane = false;
 };
 
 std::string surfaceTypeName(GeomAbs_SurfaceType t)
@@ -125,6 +133,16 @@ bool computeFingerprint(const Part::TopoShape& sub, Fingerprint& fp)
         BRepGProp::SurfaceProperties(shape, props);
         fp.measure = props.Mass();
         fp.bboxSize = bboxExtents(shape);
+        if (adapt.GetType() == GeomAbs_Plane) {
+            // A planar face's identity is its plane, not its size:
+            // record normal + offset for Plane fingerprint mode.
+            gp_Pln pln = adapt.Plane();
+            gp_Dir n = pln.Axis().Direction();
+            gp_Pnt loc = pln.Location();
+            fp.planeNormal = Base::Vector3d(n.X(), n.Y(), n.Z());
+            fp.planeOffset = n.X() * loc.X() + n.Y() * loc.Y() + n.Z() * loc.Z();
+            fp.hasPlane = true;
+        }
         return true;
     }
     if (shape.ShapeType() == TopAbs_EDGE) {
@@ -152,13 +170,24 @@ bool computeFingerprint(const Part::TopoShape& sub, Fingerprint& fp)
 // feature legitimately moves on a model edit (the hole centre moves
 // 30 -> 35 mm in X on the 60 -> 70 edit), so it cannot be part of the
 // guard. Format: "Face|Cylinder|628.318531|20.000000,20.000000,10.000000"
-// or "Vertex|Vertex|0.000000,0.000000,8.000000".
+// or "Vertex|Vertex|0.000000,0.000000,8.000000". A planar face appends
+// its plane normal + offset:
+// "Face|Plane|2400.000000|60.000000,40.000000,0.000000|0.000000,0.000000,-1.000000|0.000000".
+// The appended fields are recorded in every mode but compared only in
+// Plane mode, so Strict behaviour is unchanged.
 std::string formatFingerprint(const Fingerprint& fp)
 {
-    char buf[256];
+    char buf[512];
     if (fp.kind == "Vertex") {
         std::snprintf(buf, sizeof(buf), "Vertex|Vertex|%.6f,%.6f,%.6f",
                       fp.point.x, fp.point.y, fp.point.z);
+    }
+    else if (fp.kind == "Face" && fp.hasPlane) {
+        std::snprintf(buf, sizeof(buf), "%s|%s|%.6f|%.6f,%.6f,%.6f|%.6f,%.6f,%.6f|%.6f",
+                      fp.kind.c_str(), fp.geomType.c_str(), fp.measure,
+                      fp.bboxSize.x, fp.bboxSize.y, fp.bboxSize.z,
+                      fp.planeNormal.x, fp.planeNormal.y, fp.planeNormal.z,
+                      fp.planeOffset);
     }
     else {
         std::snprintf(buf, sizeof(buf), "%s|%s|%.6f|%.6f,%.6f,%.6f",
@@ -204,6 +233,24 @@ bool parseFingerprint(const std::string& text, Fingerprint& fp)
         fp.geomType = "Vertex";
         return parseVec(parts[2], fp.point);
     }
+    if (parts.size() == 6 && parts[0] == "Face" && parts[1] == "Plane") {
+        // Planar face with plane data (new form; old 4-field planar
+        // fingerprints still parse below, with hasPlane == false).
+        fp.kind = parts[0];
+        fp.geomType = parts[1];
+        try {
+            fp.measure = std::stod(parts[2]);
+            fp.planeOffset = std::stod(parts[5]);
+        }
+        catch (...) {
+            return false;
+        }
+        if (!parseVec(parts[3], fp.bboxSize) || !parseVec(parts[4], fp.planeNormal)) {
+            return false;
+        }
+        fp.hasPlane = true;
+        return true;
+    }
     if (parts.size() == 4) {
         fp.kind = parts[0];
         fp.geomType = parts[1];
@@ -218,10 +265,35 @@ bool parseFingerprint(const std::string& text, Fingerprint& fp)
     return false;
 }
 
-bool fingerprintMatches(const Fingerprint& stored, const Fingerprint& fresh)
+// planeMode == false: Strict (piece 1) — kind + type + measure + bbox
+// extents. planeMode == true: Plane — kind + type + plane normal +
+// plane offset, IGNORING measure and extents (a datum face's size may
+// legitimately change on edit; its plane is its identity). Plane mode
+// refuses anything without plane data on either side.
+bool fingerprintMatches(const Fingerprint& stored, const Fingerprint& fresh, bool planeMode)
 {
     if (stored.kind != fresh.kind || stored.geomType != fresh.geomType) {
         return false;
+    }
+    if (planeMode) {
+        if (!stored.hasPlane || !fresh.hasPlane) {
+            return false;
+        }
+        // Align the normals: a plane's normal sign may flip if the face
+        // orientation flips, so compare with the sign folded out.
+        Base::Vector3d fn = fresh.planeNormal;
+        double foff = fresh.planeOffset;
+        double dot = stored.planeNormal.x * fn.x + stored.planeNormal.y * fn.y
+            + stored.planeNormal.z * fn.z;
+        if (dot < 0.0) {
+            fn = Base::Vector3d(-fn.x, -fn.y, -fn.z);
+            foff = -foff;
+            dot = -dot;
+        }
+        if (dot < 1.0 - 1e-6) {
+            return false;
+        }
+        return std::fabs(stored.planeOffset - foff) <= fpAbsTol;
     }
     if (stored.kind == "Vertex") {
         return std::fabs(stored.point.x - fresh.point.x) <= fpPointTol
@@ -266,6 +338,8 @@ DrawViewAnchor::DrawViewAnchor()
     ADD_PROPERTY_TYPE(AnchorFingerprint, (""), "Anchor", App::Prop_None,
                       "Geometric fingerprint of the anchored element (guard: mismatch fails loud). "
                       "Empty on first execute: the current fingerprint is adopted.");
+    AnchorFingerprintMode.setEnums(FingerprintModeEnums);
+    ADD_PROPERTY(AnchorFingerprintMode, ((long)0));  // Strict (piece-1 behaviour)
     ADD_PROPERTY_TYPE(AnchorView, (nullptr), "Anchor", App::Prop_None,
                       "DrawViewPart the anchor is displayed on (2D projection is display only)");
 
@@ -376,7 +450,10 @@ App::DocumentObjectExecReturn* DrawViewAnchor::execute()
                             shape.getSubTopoShape(ctype, cidx, true);
                         Fingerprint candFp;
                         if (!sub.isNull() && computeFingerprint(sub, candFp)
-                            && fingerprintMatches(stored, candFp)) {
+                            && fingerprintMatches(stored, candFp,
+                                                  std::string(AnchorFingerprintMode
+                                                                  .getValueAsString())
+                                                      == "Plane")) {
                             matches++;
                             match = cand;
                         }
@@ -438,7 +515,15 @@ App::DocumentObjectExecReturn* DrawViewAnchor::execute()
         if (!parseFingerprint(storedText, stored)) {
             anchorFail(this, "stored AnchorFingerprint '" + storedText + "' is unparseable");
         }
-        if (!fingerprintMatches(stored, fresh)) {
+        bool planeMode = std::string(AnchorFingerprintMode.getValueAsString()) == "Plane";
+        if (planeMode && !stored.hasPlane) {
+            anchorFail(this,
+                       "AnchorFingerprintMode is 'Plane' but the stored fingerprint '"
+                           + storedText
+                           + "' carries no plane data (adopted in Strict mode or for a "
+                             "non-planar element) - re-create the anchor");
+        }
+        if (!fingerprintMatches(stored, fresh, planeMode)) {
             anchorFail(this,
                        "fingerprint mismatch for key '" + key + "': resolved '" + indexed + "' is "
                            + formatFingerprint(fresh) + " but the anchor was created for "

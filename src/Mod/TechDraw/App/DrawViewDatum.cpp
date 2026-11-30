@@ -56,6 +56,11 @@ DrawViewDatum::DrawViewDatum()
                       "Datum letter (A, B, C, ...). Empty at creation: auto-assigned "
                       "to the next free letter on the page. A letter already used by "
                       "another datum on the same page is refused.");
+    // A datum face is identified by its plane, not its size (a datum on
+    // the base face must survive a 60 -> 70 size edit), so the anchor
+    // runs in Plane fingerprint mode: kind + type + plane normal +
+    // plane offset, ignoring area and extents.
+    AnchorFingerprintMode.setValue("Plane");
 }
 
 DrawViewDatum::~DrawViewDatum() = default;
