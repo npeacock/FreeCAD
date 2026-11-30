@@ -21,7 +21,7 @@
 # *                                                                         *
 # ***************************************************************************
 
-"""Unit tests for the CAM Turning operation (Pieces 2 + 3).
+"""Unit tests for the CAM Turning operation (Pieces 2 + 3 + 4).
 
 Piece 2 covers: profile extraction exact on the Shaft-A / Shaft-B
 analytic profiles (0.01 mm), diameter + stock wiring, fingerprint
@@ -41,9 +41,20 @@ when the stock is smaller than the part, the op-level toolpath
 (G1 X/Z values, no tool -> no cutting moves, milling tool -> Invalid).
 The D1 verifier gate lives in gate_piece3.py (Piece 0 verifier over
 the op's actual Path.Command output).
+
+Piece 4 covers: the finishing centre path (TNRC offset polyline,
+exact centre points on Shaft-A, on-profile distance check, groove
+bridging on Shaft-B, loud failure on a feature narrower than the
+nose), the facing stations (step-down by one nose diameter, final
+face plane exactly on the part end, no-overhang and cast no-ops),
+the finish allowance (roughing stops short, finishing takes it off),
+and the op-level toolpath (roughing + finishing + facing sections,
+split by the section comments).  The D1/D2 verifier gates live in
+gate_piece4.py.
 """
 
 import json
+import math
 
 import FreeCAD
 import Part
@@ -106,7 +117,9 @@ class TestPathTurning(PathTestBase):
         return part, job, op
 
     def _make_op_with_tool(self, profile, axis="Z", depth_of_cut=2.0,
-                            toolbit="toolbit://DCMT070208_Roughing"):
+                            toolbit="toolbit://DCMT070208_Roughing",
+                            do_finishing=True, do_facing=True,
+                            finish_allowance=0.0):
         part, job, op = self._make_op(profile, axis)
         tool = cam_assets.get(toolbit).attach_to_doc(doc=self.doc)
         tc = PathToolController.Create("TC: Test", tool, 14)
@@ -118,6 +131,10 @@ class TestPathTurning(PathTestBase):
         op.ToolController = tc
         if depth_of_cut != 2.0:
             op.DepthOfCut = depth_of_cut
+        op.DoFinishing = do_finishing
+        op.DoFacing = do_facing
+        if finish_allowance != 0.0:
+            op.FinishAllowance = finish_allowance
         self.doc.recompute()
         return part, job, op, tc
 
@@ -128,6 +145,29 @@ class TestPathTurning(PathTestBase):
             if cmd.Name == "G1":
                 out.append((cmd.Parameters["X"], cmd.Parameters["Z"]))
         return out
+
+    def _sections(self, op):
+        """Split the op's G1 moves into facing/roughing/finishing lists.
+
+        Sections are delimited by the "(Turning: <section>, ...)"
+        comment commands, which the op emits BEFORE each section's
+        commands.  Returns {"facing": [...], "roughing": [...],
+        "finishing": [...]} of (X diameter, Z) tuples.
+        """
+        sections = {"facing": [], "roughing": [], "finishing": []}
+        current = None
+        for cmd in op.Path.Commands:
+            if cmd.Name in ("G0", "G1"):
+                if cmd.Name == "G1" and current in sections:
+                    sections[current].append(
+                        (cmd.Parameters["X"], cmd.Parameters["Z"])
+                    )
+            else:
+                text = cmd.toGCode()
+                for key in sections:
+                    if "(Turning: %s" % key in text:
+                        current = key
+        return sections
 
     # -- Piece 3: roughing kernel (pure-function planning) ---------------
 
@@ -220,7 +260,11 @@ class TestPathTurning(PathTestBase):
     # -- Piece 3: op-level roughing --------------------------------------
 
     def testOpRoughingShaftA(self):
-        _part, _job, op, _tc = self._make_op_with_tool(SHAFT_A)
+        # Roughing-kernel test: finishing/facing off, so the G1 list
+        # is the roughing passes alone (Piece 3 numbers, unchanged).
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_A, do_finishing=False, do_facing=False
+        )
         self.assertEqual(op.ProfileStatus, "OK")
         moves = self._g1_moves(op)
         self.assertEqual(len(moves), 6)
@@ -238,7 +282,7 @@ class TestPathTurning(PathTestBase):
 
     def testOpDepthOfCutChange(self):
         _part, _job, op, _tc = self._make_op_with_tool(
-            SHAFT_A, depth_of_cut=1.0
+            SHAFT_A, depth_of_cut=1.0, do_finishing=False, do_facing=False
         )
         self.assertEqual(len(self._g1_moves(op)), 10)
 
@@ -314,3 +358,219 @@ class TestPathTurning(PathTestBase):
         self.doc.recompute()
         self.assertEqual(op.ProfileStatus, "EXTRACTION_FAILED")
         self.assertEqual(op.ProfileData, "")
+
+    # -- Piece 4: finishing (TNRC) ---------------------------------------
+
+    def testPlanFinishShaftA(self):
+        # The nose centre follows the profile offset outward by rn:
+        # cylinders at profile r + 0.8, shoulders at shoulder z + 0.8.
+        # (Line-intersection joins carry float noise ~1e-15, so compare
+        # with assertRoughly, not exact equality.)
+        path, skipped = PathTurning.plan_finish_pass(SHAFT_A, 0.8)
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(path), 6)
+        want = [(15.8, 100.8), (15.8, 60.8), (20.8, 60.8),
+                (20.8, 20.8), (25.8, 20.8), (25.8, 0.8)]
+        for (gr, gz), (wr, wz) in zip(path, want):
+            self.assertRoughly(gr, wr, 1e-9)
+            self.assertRoughly(gz, wz, 1e-9)
+
+    def testPlanFinishOnProfile(self):
+        # Every centre point sits exactly one nose radius from the
+        # profile — never closer (that would undercut) and never
+        # farther than rn*sqrt(2).  The sqrt(2) bound is the convex
+        # corners (free-end corner, shoulder exits): the join point is
+        # rn from both faces' extensions, so its distance to the
+        # shared vertex is rn*sqrt(2), and the corner itself is cut
+        # by the flank, not the disk.  The precise on-profile check —
+        # each emitted leg exactly rn outside its run/shoulder — is
+        # the leg check in gate_piece4.py.
+        path, _skipped = PathTurning.plan_finish_pass(SHAFT_A, 0.8)
+        segments = list(zip(SHAFT_A, SHAFT_A[1:]))
+        for p in path:
+            dmin = min(
+                PathTurning._point_segment_distance(p, a, b)
+                for a, b in segments
+            )
+            self.assertGreaterEqual(dmin, 0.8 - 1e-6)
+            self.assertLessEqual(dmin, 0.8 * 2 ** 0.5 + 0.01)
+
+    def testPlanFinishShaftBGrooveBridged(self):
+        # The Shaft-B groove is bridged along the D40 envelope and
+        # REPORTED (Piece 6's job) — never silently cut, never
+        # silently skipped.  The centre path is the Shaft-A path plus
+        # the collinear envelope points at the groove shoulders.
+        path, skipped = PathTurning.plan_finish_pass(SHAFT_B, 0.8)
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0]["z_from"], 45.0)
+        self.assertEqual(skipped[0]["z_to"], 51.0)
+        self.assertEqual(skipped[0]["floor_radius"], 17.0)
+        self.assertEqual(skipped[0]["entry_radius"], 20.0)
+        self.assertEqual(len(path), 8)
+        want = [(15.8, 100.8), (15.8, 60.8), (20.8, 60.8), (20.8, 51.0),
+                (20.8, 45.0), (20.8, 20.8), (25.8, 20.8), (25.8, 0.8)]
+        for (gr, gz), (wr, wz) in zip(path, want):
+            self.assertRoughly(gr, wr, 1e-9)
+            self.assertRoughly(gz, wz, 1e-9)
+        # No centre point dips into the groove (r < 20.8 in z 45-51).
+        for r, z in path:
+            if 45.0 < z < 51.0:
+                self.assertGreaterEqual(r, 20.8 - 1e-9)
+
+    def testPlanFinishNarrowGrooveRaises(self):
+        # A 1 mm groove entered by a taper and exited by a radial
+        # wall is narrower than the 1.6 mm nose diameter: the offset
+        # joins double back in z, so the planner fails LOUDLY instead
+        # of emitting a gouging pass.  (A full rectangular groove is
+        # bridged by _bridge_grooves; this one defeats the bridge
+        # because its entry is diagonal, not radial.)
+        narrow = [(0, 0), (25, 0), (25, 20), (20, 20), (20, 50),
+                  (17, 50), (17, 51), (20, 54), (20, 60), (15, 60),
+                  (15, 100), (0, 100)]
+        self.assertRaises(
+            ValueError, PathTurning.plan_finish_pass, narrow, 0.8
+        )
+
+    def testPlanFinishTaper(self):
+        # A tapered profile offsets along the taper's own normal: the
+        # centre path is the taper shifted by rn perpendicular to it,
+        # so every centre point is exactly rn from the taper LINE and
+        # the finished surface is exactly on the taper.  Distance to
+        # the taper SEGMENT is larger at the two ends — the centre
+        # points sit past the segment ends, on the face-tangent
+        # lines, and the end corners are cut by the flank sweep, not
+        # the disk (the same convex-corner geometry as Shaft-A).
+        taper = [(0, 0), (25, 0), (15, 100), (0, 100)]
+        path, skipped = PathTurning.plan_finish_pass(taper, 0.8)
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(path), 2)
+        self.assertRoughly(path[0][1], 100.8, 1e-9)
+        self.assertRoughly(path[-1][1], 0.8, 1e-9)
+        segments = list(zip(taper, taper[1:]))
+        for p in path:
+            # No undercut: never closer than rn to the profile.
+            dmin = min(
+                PathTurning._point_segment_distance(p, a, b)
+                for a, b in segments
+            )
+            self.assertGreaterEqual(dmin, 0.8 - 1e-6)
+        # Exact offset: distance to the taper line is rn.
+        (ax, ay), (bx, by) = taper[1], taper[2]
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        for p in path:
+            dline = abs((p[0] - ax) * dy - (p[1] - ay) * dx) / length
+            self.assertRoughly(dline, 0.8, 0.01)
+
+    # -- Piece 4: facing ---------------------------------------------------
+
+    def testPlanFacingOverhang(self):
+        # 5 mm overhang (bar 105, face 100), rn 0.8: stations step
+        # down by one nose diameter (1.6 mm) from the stock end, final
+        # station exactly at face + rn (face plane exactly on Z=100).
+        stations, note = PathTurning.plan_facing_passes(
+            {"radius": 25.0, "z_from": 0.0, "z_to": 105.0}, 100.0, 0.8
+        )
+        self.assertEqual(note, "")
+        self.assertEqual(len(stations), 4)
+        for got, want in zip(
+            stations, [104.2, 102.6, 101.0, 100.8]
+        ):
+            self.assertRoughly(got, want, 1e-9)
+        # Step-down never exceeds one nose diameter (the disk's reach).
+        for a, b in zip(stations, stations[1:]):
+            self.assertLessEqual(a - b, 1.6 + 1e-9)
+        # First disk top reaches the stock end; last face plane is Z=100.
+        self.assertRoughly(stations[0] + 0.8, 105.0, 1e-9)
+        self.assertRoughly(stations[-1] - 0.8, 100.0, 1e-9)
+
+    def testPlanFacingNoOverhang(self):
+        stations, note = PathTurning.plan_facing_passes(
+            {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}, 100.0, 0.8
+        )
+        self.assertEqual(stations, [])
+        self.assertIn("no overhang", note)
+
+    def testPlanFacingCastSkipped(self):
+        stations, note = PathTurning.plan_facing_passes(
+            {"profile": SHAFT_A, "z_from": 0.0, "z_to": 100.0}, 100.0, 0.8
+        )
+        self.assertEqual(stations, [])
+        self.assertIn("cast stock", note)
+
+    # -- Piece 4: finish allowance + op-level sections ---------------------
+
+    def testPlanRoughingFinishAllowance(self):
+        # Roughing stops 0.5 mm short of the profile (one station per
+        # run at target + 0.5); the finish pass takes the shell off.
+        stock = {"radius": 25.0, "z_from": 0.0, "z_to": 100.0}
+        passes, blocked = PathTurning.plan_roughing_passes(
+            SHAFT_A, stock, 2.0, 0.8, finish_allowance=0.5
+        )
+        self.assertEqual(blocked, [])
+        self.assertEqual(len(passes), 6)
+        self.assertEqual(
+            [p["cut_radius"] for p in passes],
+            [23.0, 21.0, 20.5, 19.0, 17.0, 15.5],
+        )
+
+    def testOpFinishingShaftA(self):
+        # Defaults: roughing (6 G1) + finishing (6 G1), no facing
+        # (the 100 mm bar has no overhang).  The finishing G1s are the
+        # centre path in diameter mode: approach onto the profile,
+        # then one G1 per centre-path leg.
+        _part, _job, op, _tc = self._make_op_with_tool(SHAFT_A)
+        self.assertEqual(op.ProfileStatus, "OK")
+        sections = self._sections(op)
+        self.assertEqual(sections["facing"], [])
+        self.assertEqual(len(sections["roughing"]), 6)
+        self.assertEqual(len(sections["finishing"]), 6)
+        want_finish = [(31.6, 100.8), (31.6, 60.8), (41.6, 60.8),
+                       (41.6, 20.8), (51.6, 20.8), (51.6, 0.8)]
+        for (gx, gz), (wx, wz) in zip(sections["finishing"], want_finish):
+            self.assertRoughly(gx, wx, 1e-9)
+            self.assertRoughly(gz, wz, 1e-9)
+        # Final diameters from the finishing pass: exact on-profile.
+        self.assertRoughly(min(x for x, _z in sections["finishing"]), 31.6, 1e-9)
+
+    def testOpFacingOverhang(self):
+        # Bar 105 mm: 4 facing G1s (radial feeds to X=0) first, then
+        # roughing (6) and finishing (6).
+        _part, _job, op, _tc = self._make_op_with_tool(SHAFT_A)
+        op.StockLength = 105.0
+        self.doc.recompute()
+        self.assertEqual(op.ProfileStatus, "OK")
+        sections = self._sections(op)
+        self.assertEqual(len(sections["facing"]), 4)
+        for (gx, gz), wz in zip(
+            sections["facing"], [104.2, 102.6, 101.0, 100.8]
+        ):
+            self.assertRoughly(gx, 0.0, 1e-9)
+            self.assertRoughly(gz, wz, 1e-9)
+        self.assertEqual(len(sections["roughing"]), 6)
+        self.assertEqual(len(sections["finishing"]), 6)
+
+    def testOpFinishAllowance(self):
+        # Allowance 0.5: roughing stops short (last cuts 20.5/15.5),
+        # finishing still runs on-profile (deepest X 41.6/31.6).
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_A, finish_allowance=0.5
+        )
+        sections = self._sections(op)
+        self.assertEqual(len(sections["roughing"]), 6)
+        self.assertEqual(
+            [x for x, _z in sections["roughing"]],
+            [47.6, 43.6, 42.6, 39.6, 35.6, 32.6],
+        )
+        self.assertEqual(len(sections["finishing"]), 6)
+        self.assertRoughly(
+            min(x for x, _z in sections["finishing"]), 31.6, 1e-9
+        )
+
+    def testOpAllowanceWithoutFinishingFailsLoudly(self):
+        # An allowance with finishing off would leave stock nothing
+        # removes: loud failure, not a silently short part.
+        _part, _job, op, _tc = self._make_op_with_tool(
+            SHAFT_A, do_finishing=False, finish_allowance=0.5
+        )
+        self.assertIn("Invalid", op.State)
