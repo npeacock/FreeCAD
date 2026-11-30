@@ -36,6 +36,12 @@ class ToolBitTurningInsert(ToolBit, CuttingToolMixin, TurningToolMixin):
         CuttingToolMixin.__init__(self, self.obj)
         self.validate_turning()
 
+    def can_rotate(self) -> bool:
+        # A lathe tool does not spin -- the workpiece does.
+        # (Overridden here, as in ToolBitProbe: the mixin method would
+        # lose to ToolBit.can_rotate in the MRO.)
+        return False
+
     @property
     def summary(self) -> str:
         nose_radius = self.get_property_str("NoseRadius", "?", precision=3)

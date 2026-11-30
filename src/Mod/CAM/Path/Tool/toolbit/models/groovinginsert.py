@@ -40,6 +40,12 @@ class ToolBitGroovingInsert(ToolBit, CuttingToolMixin, TurningToolMixin):
         """Width of the grooving insert (the groove it cuts)."""
         return self.obj.Width
 
+    def can_rotate(self) -> bool:
+        # A lathe tool does not spin -- the workpiece does.
+        # (Overridden here, as in ToolBitProbe: the mixin method would
+        # lose to ToolBit.can_rotate in the MRO.)
+        return False
+
     @property
     def summary(self) -> str:
         width = self.get_property_str("Width", "?", precision=3)

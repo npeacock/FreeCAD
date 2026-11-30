@@ -23,10 +23,11 @@
 
 """Mixin for insert-based lathe (turning / grooving) tool bits.
 
-A lathe tool does not spin -- the workpiece does -- so can_rotate()
-is False (the base ToolBit returns True; the probe precedent is also
-False). That makes get_spindle_direction() return OFF, so a toolchange
-never spins a lathe tool up like a mill cutter.
+A lathe tool does not spin -- the workpiece does -- so the concrete
+toolbit models override can_rotate() to False (as ToolBitProbe does:
+a mixin method would lose to ToolBit.can_rotate in the MRO). That
+makes get_spindle_direction() return OFF, so a toolchange never
+spins a lathe tool up like a mill cutter.
 
 The accessors below are the single place the turning kernel (Piece
 3/4) reads the insert geometry from: get_nose_radius() is the nose
@@ -51,10 +52,9 @@ class TurningToolMixin:
     Mixin class for turning tool bits.
     Provides accessors for the insert geometry the turning kernel
     consumes, and validation of the orientation properties.
+    (can_rotate() lives on the concrete toolbit models, not here --
+    see the module docstring.)
     """
-
-    def can_rotate(self) -> bool:
-        return False
 
     def get_nose_radius(self) -> FreeCAD.Units.Quantity:
         """Nose radius of the insert (the radius the kernel offsets by)."""
