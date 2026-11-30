@@ -52,6 +52,9 @@ class ToolControllerTemplate:
     Name = "name"
     SpindleDir = "dir"
     SpindleSpeed = "speed"
+    SpindleMode = "spindlemode"
+    SurfaceSpeed = "surfacespeed"
+    MaxSpindleSpeed = "maxspindlespeed"
     ToolNumber = "nr"
     Tool = "tool"
     Version = "version"
@@ -82,6 +85,35 @@ class ToolController:
             "Tool",
             QT_TRANSLATE_NOOP("App::Property", "Direction of spindle rotation"),
         )
+        obj.addProperty(
+            "App::PropertyEnumeration",
+            "SpindleMode",
+            "Tool",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Spindle speed mode: fixed RPM or constant surface speed",
+            ),
+        )
+        obj.addProperty(
+            "App::PropertyFloat",
+            "SurfaceSpeed",
+            "Tool",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Target surface speed in m/min for constant surface speed mode",
+            ),
+        )
+        obj.SurfaceSpeed = 180.0
+        obj.addProperty(
+            "App::PropertyFloat",
+            "MaxSpindleSpeed",
+            "Tool",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "Maximum spindle speed in RPM for constant surface speed mode",
+            ),
+        )
+        obj.MaxSpindleSpeed = 2500.0
         obj.addProperty(
             "App::PropertySpeed",
             "VertFeed",
@@ -132,6 +164,15 @@ class ToolController:
                 (translate("CAM_ToolController", "Reverse"), "Reverse"),
                 (translate("CAM_ToolController", "None"), "None"),
             ],  # this is the direction that the profile runs
+            "SpindleMode": [
+                (translate("CAM_ToolController", "Fixed RPM"), "Fixed RPM"),
+                (
+                    translate("CAM_ToolController", "Constant Surface Speed"),
+                    "Constant Surface Speed",
+                ),
+            ],  # Fixed RPM (G97) vs constant surface speed (G96);
+            # the post reads this (Piece 5). Default is "Fixed RPM",
+            # so existing behaviour is unchanged.
         }
 
         if dataType == "raw":
@@ -195,6 +236,16 @@ class ToolController:
                     obj.SpindleSpeed = float(template.get(ToolControllerTemplate.SpindleSpeed))
                 if template.get(ToolControllerTemplate.SpindleDir):
                     obj.SpindleDir = template.get(ToolControllerTemplate.SpindleDir)
+                if template.get(ToolControllerTemplate.SpindleMode):
+                    obj.SpindleMode = template.get(ToolControllerTemplate.SpindleMode)
+                if template.get(ToolControllerTemplate.SurfaceSpeed):
+                    obj.SurfaceSpeed = float(
+                        template.get(ToolControllerTemplate.SurfaceSpeed)
+                    )
+                if template.get(ToolControllerTemplate.MaxSpindleSpeed):
+                    obj.MaxSpindleSpeed = float(
+                        template.get(ToolControllerTemplate.MaxSpindleSpeed)
+                    )
                 if template.get(ToolControllerTemplate.ToolNumber):
                     obj.ToolNumber = int(template.get(ToolControllerTemplate.ToolNumber))
                 if template.get(ToolControllerTemplate.Tool):
@@ -245,6 +296,9 @@ class ToolController:
         attrs[ToolControllerTemplate.HorizRapid] = "%s" % (obj.HorizRapid)
         attrs[ToolControllerTemplate.SpindleSpeed] = obj.SpindleSpeed
         attrs[ToolControllerTemplate.SpindleDir] = obj.SpindleDir
+        attrs[ToolControllerTemplate.SpindleMode] = obj.SpindleMode
+        attrs[ToolControllerTemplate.SurfaceSpeed] = obj.SurfaceSpeed
+        attrs[ToolControllerTemplate.MaxSpindleSpeed] = obj.MaxSpindleSpeed
         attrs[ToolControllerTemplate.Tool] = obj.Tool.Proxy.to_dict()
         expressions = []
         for expr in obj.ExpressionEngine:

@@ -11,6 +11,7 @@ from .models.custom import ToolBitShapeCustom
 from .models.dovetail import ToolBitShapeDovetail
 from .models.drill import ToolBitShapeDrill
 from .models.endmill import ToolBitShapeEndmill
+from .models.groovinginsert import ToolBitShapeGroovingInsert
 from .models.radius import ToolBitShapeRadius
 from .models.probe import ToolBitShapeProbe
 from .models.reamer import ToolBitShapeReamer
@@ -18,6 +19,7 @@ from .models.slittingsaw import ToolBitShapeSlittingSaw
 from .models.tap import ToolBitShapeTap
 from .models.taperedballnose import ToolBitShapeTaperedBallNose
 from .models.threadmill import ToolBitShapeThreadMill
+from .models.turninginsert import ToolBitShapeTurningInsert
 from .models.vbit import ToolBitShapeVBit
 from .models.icon import (
     ToolBitShapeIcon,
@@ -38,6 +40,7 @@ __all__ = [
     "ToolBitShapeDovetail",
     "ToolBitShapeDrill",
     "ToolBitShapeEndmill",
+    "ToolBitShapeGroovingInsert",
     "ToolBitShapeRadius",
     "ToolBitShapeProbe",
     "ToolBitShapeReamer",
@@ -45,6 +48,7 @@ __all__ = [
     "ToolBitShapeTap",
     "ToolBitShapeTaperedBallNose",
     "ToolBitShapeThreadMill",
+    "ToolBitShapeTurningInsert",
     "ToolBitShapeVBit",
     "TOOL_BIT_SHAPE_NAMES",
     "ToolBitShapeIcon",

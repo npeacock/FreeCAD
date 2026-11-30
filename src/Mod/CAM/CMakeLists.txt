@@ -465,6 +465,8 @@ SET(Tools_Shape_SRCS
     Tools/Shape/drill.svg
     Tools/Shape/endmill.fcstd
     Tools/Shape/endmill.svg
+    Tools/Shape/groovinginsert.fcstd
+    Tools/Shape/groovinginsert.svg
     Tools/Shape/radius.fcstd
     Tools/Shape/radius.svg
     Tools/Shape/probe.fcstd
@@ -479,6 +481,8 @@ SET(Tools_Shape_SRCS
     Tools/Shape/taperedballnose.svg
     Tools/Shape/thread-mill.fcstd
     Tools/Shape/thread-mill.svg
+    Tools/Shape/turninginsert.fcstd
+    Tools/Shape/turninginsert.svg
     Tools/Shape/v-bit.fcstd
     Tools/Shape/v-bit.svg
 )
