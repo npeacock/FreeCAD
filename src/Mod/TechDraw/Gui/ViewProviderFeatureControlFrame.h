@@ -56,6 +56,9 @@ public:
     bool useNewSelectionModel() const override { return false; }
     void updateData(const App::Property* prop) override;
     void onChanged(const App::Property* prop) override;
+    bool doubleClicked() override;
+    void setupContextMenu(QMenu* menu, QObject* receiver, const char* member) override;
+    bool setEdit(int ModNum) override;
 
     TechDraw::DrawViewFeatureControlFrame* getViewObject() const override;
 };

@@ -206,6 +206,8 @@ SET(TechDrawGui_SRCS
     TaskComplexSection.ui
     TaskDimRepair.cpp
     TaskDimRepair.h
+    TaskFeatureControlFrame.cpp
+    TaskFeatureControlFrame.h
     TaskDimRepair.ui
     TaskCosmeticCircle.cpp
     TaskCosmeticCircle.h

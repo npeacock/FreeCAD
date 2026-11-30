@@ -18,6 +18,11 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <QMenu>
+
+#include <Gui/ActionFunction.h>
+#include <Gui/Control.h>
+#include <Gui/Selection/Selection.h>
 #include <Gui/ViewProviderDocumentObject.h>
 
 #include <Mod/TechDraw/App/LineGroup.h>
@@ -26,6 +31,7 @@
 #include "PreferencesGui.h"
 #include "QGIView.h"
 #include "QGIViewFeatureControlFrame.h"
+#include "TaskFeatureControlFrame.h"
 #include "ViewProviderFeatureControlFrame.h"
 #include "ViewProviderPage.h"
 #include "ZVALUE.h"
@@ -91,4 +97,36 @@ void ViewProviderFeatureControlFrame::onChanged(const App::Property* prop)
 TechDraw::DrawViewFeatureControlFrame* ViewProviderFeatureControlFrame::getViewObject() const
 {
     return dynamic_cast<TechDraw::DrawViewFeatureControlFrame*>(pcObject);
+}
+
+bool ViewProviderFeatureControlFrame::doubleClicked()
+{
+    startDefaultEditMode();
+    return true;
+}
+
+void ViewProviderFeatureControlFrame::setupContextMenu(QMenu* menu, QObject* receiver,
+                                                      const char* member)
+{
+    auto* func = new Gui::ActionFunction(menu);
+    QAction* act = menu->addAction(QObject::tr("Edit %1").arg(QString::fromUtf8(getObject()->Label.getValue())));
+    act->setData(QVariant((int)ViewProvider::Default));
+    func->trigger(act, [this]() {
+        this->startDefaultEditMode();
+    });
+
+    ViewProviderDrawingView::setupContextMenu(menu, receiver, member);
+}
+
+bool ViewProviderFeatureControlFrame::setEdit(int ModNum)
+{
+    if (ModNum != ViewProvider::Default) {
+        return ViewProviderDrawingView::setEdit(ModNum);
+    }
+    if (Gui::Control().activeDialog()) {
+        return false;
+    }
+    Gui::Selection().clearSelection();
+    Gui::Control().showDialog(new TaskDlgFeatureControlFrame(getViewObject(), this));
+    return true;
 }
