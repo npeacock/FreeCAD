@@ -1680,13 +1680,18 @@ def preview_plan_summary(profile, stock, tools, params):
                 profile, stock, doc, turning["nose_radius"],
                 finish_allowance=allowance,
             )
+            # cut_radius is the target PROFILE radius; the emitted X
+            # is the nose centre, one nose radius outside it.
             deepest = min(q["cut_radius"] for q in passes) if passes else 0.0
+            deepest_x = (
+                2.0 * (deepest + turning["nose_radius"]) if passes else 0.0
+            )
             lines.append(
                 "Roughing: %d passes, depth of cut %.3f mm, deepest X %.3f mm%s"
                 % (
                     len(passes),
                     doc,
-                    2.0 * deepest,
+                    deepest_x,
                     (", %d blocked" % len(blocked)) if blocked else "",
                 )
             )
