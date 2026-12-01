@@ -1037,6 +1037,15 @@ void QGSPage::fixOrphans(bool force)
             matchSceneRectToTemplate();
         }
     }
+    else {
+        // Re-draw the existing item: one attached while the document
+        // was restoring was drawn from processTemplate(), which
+        // returns empty until restore completes, leaving the renderer
+        // blank; nothing re-draws it until the MDI tab is shown, so
+        // exports (which never show the tab) would print no title
+        // block. A fresh draw here costs one SVG parse per export.
+        getTemplate()->updateView();
+    }
 }
 
 bool QGSPage::orphanExists(const char* viewName, const std::vector<App::DocumentObject*>& list)
