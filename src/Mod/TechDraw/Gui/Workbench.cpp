@@ -206,6 +206,7 @@ Gui::MenuItem* Workbench::setupMenuBar() const
     *pages << "TechDraw_PrintAll";
     *pages << "Separator";
     *pages << "TechDraw_ExportPageSVG";
+    *pages << "TechDraw_ExportAllPages";
     *pages << "TechDraw_ExportPageDXF";
 
     // views
@@ -379,6 +380,7 @@ Gui::ToolBarItem* Workbench::setupToolBars() const
     Gui::ToolBarItem* file = new Gui::ToolBarItem(root);
     file->setCommand("TechDraw File Access");
     *file << "TechDraw_ExportPageSVG";
+    *file << "TechDraw_ExportAllPages";
     *file << "TechDraw_ExportPageDXF";
 
     Gui::ToolBarItem* decor = new Gui::ToolBarItem(root);
@@ -478,6 +480,7 @@ Gui::ToolBarItem* Workbench::setupCommandBars() const
     Gui::ToolBarItem* file = new Gui::ToolBarItem(root);
     file->setCommand("TechDraw File Access");
     *file << "TechDraw_ExportPageSVG";
+    *file << "TechDraw_ExportAllPages";
     *file << "TechDraw_ExportPageDXF";
 
     Gui::ToolBarItem* decor = new Gui::ToolBarItem(root);

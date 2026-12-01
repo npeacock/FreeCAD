@@ -34,7 +34,13 @@
 #include <Mod/Part/App/OCCError.h>
 #include <Mod/TechDraw/App/DrawPage.h>
 #include <Mod/TechDraw/App/DrawPagePy.h>
+#include <Mod/TechDraw/App/DrawViewPart.h>
 #include <Mod/TechDraw/App/DrawViewPy.h>  // generated from DrawViewPy.xml
+
+#include <QApplication>
+
+#include <chrono>
+#include <thread>
 
 #include "QGIView.h"
 #include "QGSPage.h"
@@ -44,6 +50,47 @@
 
 
 namespace TechDrawGui {
+
+// Piece 6 (GD&T): wait until every DrawViewPart on a page has live
+// projected geometry. In GUI mode the HLR projection (and the face
+// extraction that follows it) run in worker threads; doc.recompute()
+// returns before they finish, so exporting immediately would produce
+// the near-empty template the piece-0 probe caught. waitingForHlr()
+// clears in onHlrFinished() (after the finished geometry is swapped
+// in) and waitingForFaces() clears in onFacesFinished() (after the
+// dims' recompute in postFaceExtractionTasks), both delivered via
+// queued Qt signals — so each poll pumps the event loop, which is
+// what lets the signals deliver. hasGeometry() guards the
+// never-started case (fresh view, flags already false, no geometry
+// yet). Returns false on timeout: the caller must NOT export.
+bool waitForPageGeometry(TechDraw::DrawPage* page, double timeoutSeconds)
+{
+    using Clock = std::chrono::steady_clock;
+    auto deadline = Clock::now() + std::chrono::duration<double>(timeoutSeconds);
+    while (true) {
+        if (QApplication::instance()) {
+            QApplication::processEvents();
+        }
+        bool ready = true;
+        for (App::DocumentObject* obj : page->getAllViews()) {
+            auto* view = freecad_cast<TechDraw::DrawViewPart*>(obj);
+            if (!view) {
+                continue;
+            }
+            if (!view->hasGeometry() || view->waitingForHlr() || view->waitingForFaces()) {
+                ready = false;
+                break;
+            }
+        }
+        if (ready) {
+            return true;
+        }
+        if (Clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
 
 class Module : public Py::ExtensionModule<Module>
 {
@@ -58,6 +105,12 @@ public:
         );
         add_varargs_method("exportPageAsSvg", &Module::exportPageAsSvg,
             "exportPageAsSvg(DrawPageObject, FilePath) -- print page as Svg to file."
+        );
+        add_varargs_method("exportAllPages", &Module::exportAllPages,
+            "exportAllPages(DocumentName, Directory) -- export every page of the document "
+            "as SVG + PDF to Directory, one pair per page named <PageName>.svg/.pdf. "
+            "Sheet numbers are renumbered first; each page waits for its HLR geometry "
+            "before exporting. Returns the list of written file paths."
         );
         add_varargs_method("addQGIToView", &Module::addQGIToView,
             "addQGIToView(View, QGraphicsItem) -- insert graphics item into view's graphic."
@@ -239,6 +292,67 @@ private:
         }
 
         return Py::None();
+    }
+
+//!exportAllPages(DocumentName, Directory) — Piece 6 (GD&T)
+    Py::Object exportAllPages(const Py::Tuple& args)
+    {
+        char* docName;
+        char* dirName;
+        if (!PyArg_ParseTuple(args.ptr(), "etet", "utf-8", &docName, "utf-8", &dirName)) {
+            throw Py::TypeError("expected (DocumentName, Directory)");
+        }
+        std::string documentName = std::string(docName);
+        std::string directory = std::string(dirName);
+        PyMem_Free(docName);
+        PyMem_Free(dirName);
+
+        App::Document* doc = App::GetApplication().getDocument(documentName.c_str());
+        if (!doc) {
+            throw Py::RuntimeError("TechDrawGui.exportAllPages: no document named '" + documentName + "'");
+        }
+        std::vector<TechDraw::DrawPage*> pages = TechDraw::DrawPage::getPages(doc);
+        if (pages.empty()) {
+            throw Py::RuntimeError("TechDrawGui.exportAllPages: document '" + documentName
+                                   + "' has no TechDraw pages");
+        }
+        if (!directory.empty() && directory.back() != '/') {
+            directory += '/';
+        }
+
+        // Renumber first (a stale number is a wrong drawing), then
+        // recompute until the call returns 0: a page touched after it
+        // was already processed in a recompute heals on the next call
+        // (see DrawPage::updateSheetNumbers).
+        TechDraw::DrawPage::updateSheetNumbers(doc);
+        for (int pass = 0; pass < 5; ++pass) {
+            if (doc->recompute() == 0) {
+                break;
+            }
+        }
+
+        Py::List written;
+        for (TechDraw::DrawPage* page : pages) {
+            std::string pageName = page->getNameInDocument();
+            if (!waitForPageGeometry(page, 60.0)) {
+                throw Py::RuntimeError("TechDrawGui.exportAllPages: timed out waiting for HLR geometry on page '"
+                                       + pageName + "' — refusing to export a blank page");
+            }
+            Gui::ViewProvider* vp = Gui::Application::Instance->getViewProvider(page);
+            TechDrawGui::ViewProviderPage* vpPage = dynamic_cast<TechDrawGui::ViewProviderPage*>(vp);
+            if (!vpPage) {
+                throw Py::TypeError("Page not available! Is it Hidden?");
+            }
+            std::string svgPath = directory + pageName + ".svg";
+            std::string pdfPath = directory + pageName + ".pdf";
+            PagePrinter::saveSVG(vpPage, svgPath);
+            PagePrinter::savePDF(vpPage, pdfPath);
+            Base::Console().message("TechDrawGui.exportAllPages: %s -> %s, %s\n",
+                                    pageName.c_str(), svgPath.c_str(), pdfPath.c_str());
+            written.append(Py::String(svgPath));
+            written.append(Py::String(pdfPath));
+        }
+        return written;
     }
 
         Py::Object addQGIToView(const Py::Tuple& args)
