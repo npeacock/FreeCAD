@@ -38,6 +38,7 @@
 #include "DrawViewBalloon.h"
 #include "DrawViewDimension.h"
 #include "DrawViewPart.h"
+#include "DrawSVGTemplate.h"
 #include "Preferences.h"
 #include "DrawUtil.h"
 
@@ -112,7 +113,16 @@ void DrawPage::onChanged(const App::Property* prop)
     }
     else if (prop == &Template) {
         if (!isRestoring() && !isUnsetting()) {
-            //nothing to page to do??
+            // Piece 6 (GD&T): the page was just attached to its
+            // template, so the template can now resolve its parent
+            // page — refresh its stored sheet autofill values.
+            // (When the template file itself was assigned, the page
+            // did not point at the template yet, so the extracted
+            // sheet value was "Sheet 0 of M".)
+            auto* tmpl = freecad_cast<TechDraw::DrawSVGTemplate*>(Template.getValue());
+            if (tmpl) {
+                tmpl->refreshSheetAutofill();
+            }
         }
     }
     else if (prop == &Scale) {
