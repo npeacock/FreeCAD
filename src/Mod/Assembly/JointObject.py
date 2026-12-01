@@ -129,6 +129,16 @@ JointUsingLimitAngle = [
     "Cylindrical",
 ]
 
+JointUsingPositionAngle = [
+    "Revolute",
+    "Cylindrical",
+]
+
+JointUsingPositionLength = [
+    "Slider",
+    "Cylindrical",
+]
+
 JointUsingPreSolve = [
     "Fixed",
     "Revolute",
@@ -357,6 +367,25 @@ class Joint:
         if not hasattr(joint, "AngleMax"):
             self.addAngleMaxProperty(joint)
 
+        if not hasattr(joint, "EnablePosition"):
+            joint.addProperty(
+                "App::PropertyBool",
+                "EnablePosition",
+                "Position",
+                QT_TRANSLATE_NOOP(
+                    "App::Property",
+                    "Enable the driven position of the joint",
+                ),
+                locked=True,
+            )
+            joint.EnablePosition = False
+
+        if not hasattr(joint, "PositionAngle"):
+            self.addPositionAngleProperty(joint)
+
+        if not hasattr(joint, "PositionLength"):
+            self.addPositionLengthProperty(joint)
+
         joint.setPropertyStatus("Distance", "AllowNegativeValues")
         joint.setPropertyStatus("Distance2", "AllowNegativeValues")
         joint.setPropertyStatus("LengthMin", "AllowNegativeValues")
@@ -460,6 +489,30 @@ class Joint:
             QT_TRANSLATE_NOOP(
                 "App::Property",
                 "This is the maximum limit for the angle between both coordinate systems (between their x-axis)",
+            ),
+            locked=True,
+        )
+
+    def addPositionAngleProperty(self, joint):
+        joint.addProperty(
+            "App::PropertyAngle",
+            "PositionAngle",
+            "Position",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "This is the driven angle of the joint (rotation about the joint axis). It is used only by Revolute and Cylindrical joints.",
+            ),
+            locked=True,
+        )
+
+    def addPositionLengthProperty(self, joint):
+        joint.addProperty(
+            "App::PropertyLength",
+            "PositionLength",
+            "Position",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "This is the driven distance of the joint (translation along the joint axis). It is used only by Slider and Cylindrical joints.",
             ),
             locked=True,
         )
@@ -813,6 +866,20 @@ class Joint:
                 self.preventParallel(joint)
             solveIfAllowed(self.getAssembly(joint))
 
+        if prop in ("PositionAngle", "PositionLength", "EnablePosition"):
+            if getattr(joint, "EnablePosition", False) and joint.JointType in (
+                JointUsingPositionAngle + JointUsingPositionLength
+            ):
+                self.applyDrivenPosition(joint)
+                assembly = self.getAssembly(joint)
+                if assembly is not None:
+                    solveIfAllowed(assembly)
+            elif getattr(joint, "EnablePosition", False):
+                App.Console.PrintWarning(
+                    "Assembly joint '%s' has no driven position for joint type '%s'\n"
+                    % (getContext(joint), joint.JointType)
+                )
+
     def execute(self, joint):
         errStr = joint.Label + ": " + QT_TRANSLATE_NOOP("Assembly", "Broken link in: ")
         if (
@@ -834,6 +901,9 @@ class Joint:
             raise Exception(errStr + "Reference2")
 
         self.updateJCSPlacements(joint)
+
+        if getattr(joint, "EnablePosition", False):
+            self.applyDrivenPosition(joint)
 
     def setJointConnectors(self, joint, refs):
         # current selection is a vector of strings like "Assembly.Assembly1.Assembly2.Body.Pad.Edge16" including both what selection return as obj_name and obj_sub
@@ -914,6 +984,145 @@ class Joint:
         # we actually don't want to match perfectly the JCS, it is best to match them
         # in the current closest direction, ie either matched or flipped.
         self.matchJCS(joint, savePlc)
+
+    def applyDrivenPosition(self, joint):
+        """Pose the moving part at the joint's driven position, if enabled.
+
+        Revolute/Cylindrical: PositionAngle rotates the moving part about
+        the joint axis (the fixed JCS's Z axis). Slider/Cylindrical:
+        PositionLength translates it along that axis. The pose is applied
+        as a delta from the joint's current measured angle/distance
+        (UtilsAssembly.getJointXYAngle / getJointDistance), so re-applying
+        it is a no-op once the part is at the driven position, and the
+        solver then preserves the posed angle/distance through solve()
+        (survey section 3a). The moving part is the one not connected to
+        ground through other joints, as in matchJCS; if both parts are
+        anchored, Reference2's part moves and solve() reconciles the rest.
+        Downstream parts move rigidly with it, as in matchJCS.
+        Returns True if a part was (or already is) at the driven position.
+        A driven value outside the enabled limits raises instead of
+        clamping (limit enforcement itself is piece 4; here it is an
+        error, never a silent clamp).
+        """
+        if not getattr(joint, "EnablePosition", False):
+            return False
+        jtype = joint.JointType
+        use_angle = jtype in JointUsingPositionAngle
+        use_length = jtype in JointUsingPositionLength
+        if not use_angle and not use_length:
+            return False
+        if (
+            not hasattr(joint, "Reference1")
+            or not hasattr(joint, "Reference2")
+            or not joint.Reference1
+            or not joint.Reference2
+        ):
+            return False
+
+        # Limits interplay: a driven position outside the enabled limits
+        # is an error, never a silent clamp.
+        if use_angle:
+            target_angle = joint.PositionAngle.Value  # degrees
+            if joint.EnableAngleMin and target_angle < joint.AngleMin.Value:
+                raise Exception(
+                    "Driven PositionAngle %s deg is below the "
+                    "joint angle limit AngleMin %s deg"
+                    % (target_angle, joint.AngleMin.Value)
+                )
+            if joint.EnableAngleMax and target_angle > joint.AngleMax.Value:
+                raise Exception(
+                    "Driven PositionAngle %s deg is above the "
+                    "joint angle limit AngleMax %s deg"
+                    % (target_angle, joint.AngleMax.Value)
+                )
+        if use_length:
+            target_length = joint.PositionLength.Value  # mm
+            if joint.EnableLengthMin and target_length < joint.LengthMin.Value:
+                raise Exception(
+                    "Driven PositionLength %s mm is below the "
+                    "joint length limit LengthMin %s mm"
+                    % (target_length, joint.LengthMin.Value)
+                )
+            if joint.EnableLengthMax and target_length > joint.LengthMax.Value:
+                raise Exception(
+                    "Driven PositionLength %s mm is above the "
+                    "joint length limit LengthMax %s mm"
+                    % (target_length, joint.LengthMax.Value)
+                )
+
+        part1 = UtilsAssembly.getMovingPart(joint.Reference1)
+        part2 = UtilsAssembly.getMovingPart(joint.Reference2)
+        if not part1 or not part2:
+            return False
+
+        assembly = self.getAssembly(joint)
+        if assembly is not None and assembly.Type == "Assembly":
+            part1_connected = assembly.isPartConnected(part1)
+            part2_connected = assembly.isPartConnected(part2)
+        else:
+            part1_connected = True
+            part2_connected = False
+
+        if not part1_connected:
+            moving_part = part1
+            fixed_ref = joint.Reference2
+            fixed_plc = joint.Placement2
+            moving_is_part2 = False
+        elif not part2_connected:
+            moving_part = part2
+            fixed_ref = joint.Reference1
+            fixed_plc = joint.Placement1
+            moving_is_part2 = True
+        else:
+            # Both parts are anchored to ground through other joints:
+            # drive Reference2's part and let solve() reconcile the rest.
+            moving_part = part2
+            fixed_ref = joint.Reference1
+            fixed_plc = joint.Placement1
+            moving_is_part2 = True
+
+        fixed_global_jcs = UtilsAssembly.getJcsGlobalPlc(fixed_plc, fixed_ref)
+        axis = fixed_global_jcs.Rotation.multVec(App.Vector(0, 0, 1))
+        pivot = fixed_global_jcs.Base
+        # Sign of the fixed axis against the joint's own Z (JCS1's Z):
+        # the measured angle/distance are relative to JCS1.
+        z1 = UtilsAssembly.getJcsGlobalPlc(
+            joint.Placement1, joint.Reference1
+        ).Rotation.multVec(App.Vector(0, 0, 1))
+        sign = axis.dot(z1)  # +1 normally, -1 if the JCS are flipped
+        factor = 1.0 if moving_is_part2 else -sign
+
+        parts_to_move = [moving_part]
+        if assembly is not None and assembly.Type == "Assembly":
+            parts_to_move = parts_to_move + assembly.getDownstreamParts(
+                moving_part, joint
+            )
+
+        if use_angle:
+            current = math.degrees(UtilsAssembly.getJointXYAngle(joint))
+            delta = target_angle - current
+            delta = (delta + 180.0) % 360.0 - 180.0
+            if abs(delta) > 1e-9:
+                rot = App.Rotation(axis, factor * delta)
+                about_pivot = (
+                    App.Placement(pivot, App.Rotation())
+                    * App.Placement(App.Vector(0, 0, 0), rot)
+                    * App.Placement(-pivot, App.Rotation())
+                )
+                for part in parts_to_move:
+                    part.Placement = about_pivot * part.Placement
+
+        if use_length:
+            current = UtilsAssembly.getJointDistance(joint)
+            delta = target_length - current
+            if abs(delta) > 1e-9:
+                shift = axis * (factor * delta)
+                for part in parts_to_move:
+                    plc = part.Placement
+                    plc.Base = plc.Base + shift
+                    part.Placement = plc
+
+        return True
 
     def matchJCS(self, joint, savePlc=True, reverse=False):
         assembly = self.getAssembly(joint)
