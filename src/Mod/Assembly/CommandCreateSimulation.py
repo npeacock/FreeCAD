@@ -30,6 +30,11 @@ from pivy import coin
 from Part import LineSegment, Compound
 
 from PySide.QtCore import QT_TRANSLATE_NOOP
+# QtCore is imported unconditionally (not only under App.GuiUp):
+# the Task* classes below subclass QtCore.QObject at module level,
+# so FreeCADCmd could not import these modules at all. QtCore is
+# non-GUI; the GuiUp block below still imports QtGui/QtWidgets.
+from PySide import QtCore
 
 if App.GuiUp:
     import FreeCADGui as Gui
