@@ -255,6 +255,10 @@ public:
     {
         return lastMalformedConstraints;
     }
+    inline const std::vector<int>& getLastLimitClamps() const
+    {
+        return lastLimitClamps;
+    }
     boost::signals2::signal<void()> signalSolverUpdate;
 
 private:
@@ -280,6 +284,7 @@ private:
     std::vector<int> lastRedundant;
     std::vector<int> lastPartiallyRedundant;
     std::vector<int> lastMalformedConstraints;
+    std::vector<int> lastLimitClamps;
 };
 
 }  // namespace Assembly

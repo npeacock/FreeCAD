@@ -144,6 +144,21 @@ class AssemblyObject(Part):
         is malformed. Empty unless the last solve returned -5."""
         ...
 
+    @constmethod
+    def getLastLimitClamps(self) -> list[int]:
+        """Indices of the joints clamped to their limits by the last solve.
+
+        getLastLimitClamps() -> list[int]
+
+        Each index is the joint's position in the assembly's own JointGroup
+        (-1 for a joint that lives in a sub-assembly). Only set when the
+        clamp pass moved a joint angle/distance back inside its enabled
+        limits (piece 4); cleared at the start of each solve(). Empty
+        unless the last solve clamped at least one joint. The clamp itself
+        is also reported on the console as a warning naming the joint and
+        the clamped value."""
+        ...
+
     def preDrag(self, drag_parts: list["App.DocumentObject"]) -> None:
         """Start a drag: solve, then register the parts to drag.
 

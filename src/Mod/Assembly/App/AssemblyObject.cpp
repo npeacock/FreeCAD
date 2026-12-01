@@ -226,6 +226,242 @@ int jointGroupIndex(Assembly::AssemblyObject* assembly, App::DocumentObject* joi
     return it == objects.end() ? -1 : static_cast<int>(it - objects.begin());
 }
 
+// Assembly piece 4 (limits enforced by solve): measurement + clamp
+// helpers. The solver enforces limits only while dragging — a LimitIJ
+// starts inactive and only PosICDragLimitNewtonRaphson (the drag-step
+// solver) activates violated limits — so a static solve() never clamps.
+// This pass runs after setNewPlacements() and clamps any solved joint
+// angle/distance back inside its enabled limits by moving the joint's
+// moving part (plus downstream parts) about/along the joint axis, the
+// same transform piece 3's applyDrivenPosition uses. Measurement
+// replicates UtilsAssembly.getJointXYAngle / getJointDistance: the angle
+// between the two JCS X axes about JCS1's Z, and the signed Z separation.
+
+// Global placement of one JCS: the reference object's global placement
+// times the joint's stored JCS placement (UtilsAssembly.getJcsGlobalPlc).
+Base::Placement getJointJcsGlobalPlc(
+    App::DocumentObject* joint,
+    const char* propPlcName,
+    const char* propRefName
+)
+{
+    App::DocumentObject* obj = getObjFromJointRef(joint, propRefName);
+    auto* ref = dynamic_cast<App::PropertyXLinkSub*>(joint->getPropertyByName(propRefName));
+    if (!obj || !ref) {
+        return Base::Placement();
+    }
+    return App::GeoFeature::getGlobalPlacement(obj, ref)
+        * App::GeoFeature::getPlacementFromProp(joint, propPlcName);
+}
+
+double getJointAngleDeg(App::DocumentObject* joint)
+{
+    Base::Placement plc1 = getJointJcsGlobalPlc(joint, "Placement1", "Reference1");
+    Base::Placement plc2 = getJointJcsGlobalPlc(joint, "Placement2", "Reference2");
+    Base::Placement plc3 = plc1.inverse() * plc2;  // plc2 relative to plc1
+    Base::Vector3d xAxis = plc3.getRotation().multVec(Base::Vector3d(1, 0, 0));
+    return Base::toDegrees(std::atan2(xAxis.y, xAxis.x));
+}
+
+double getJointDistanceMm(App::DocumentObject* joint)
+{
+    Base::Placement plc1 = getJointJcsGlobalPlc(joint, "Placement1", "Reference1");
+    Base::Placement plc2 = getJointJcsGlobalPlc(joint, "Placement2", "Reference2");
+    Base::Placement plc3 = plc1.inverse() * plc2;  // plc2 relative to plc1
+    double sign = plc3.getPosition().z < 0 ? -1.0 : 1.0;
+    return sign * (plc1.getPosition() - plc2.getPosition()).Length();
+}
+
+bool readLimitProp(
+    App::DocumentObject* joint,
+    const char* enableName,
+    const char* valueName,
+    bool& enabled,
+    double& value
+)
+{
+    auto* enableProp = dynamic_cast<App::PropertyBool*>(joint->getPropertyByName(enableName));
+    auto* valueProp = dynamic_cast<App::PropertyFloat*>(joint->getPropertyByName(valueName));
+    if (!enableProp || !valueProp) {
+        return false;
+    }
+    enabled = enableProp->getValue();
+    value = valueProp->getValue();
+    return true;
+}
+
+// Clamp one solved joint back inside its enabled limits, if it is
+// outside. Rotation limits apply to Revolute/Cylindrical, translation
+// limits to Slider/Cylindrical — the same gating makeMbdAssembly uses
+// when it builds the solver's limit objects. Joints with a driven
+// position (piece 3) are never clamped here: their pose is owned by
+// Joint.applyDrivenPosition, and a driven value outside the limits is
+// rejected by solve() before this pass runs. Returns the joint's
+// JointGroup index when it was clamped, else -1.
+int clampJointToLimits(Assembly::AssemblyObject* assembly, App::DocumentObject* joint)
+{
+    if (!assembly || !joint) {
+        return -1;
+    }
+    auto* suppressed = dynamic_cast<App::PropertyBool*>(joint->getPropertyByName("Suppressed"));
+    if (suppressed && suppressed->getValue()) {
+        return -1;
+    }
+    auto* positionEnabled
+        = dynamic_cast<App::PropertyBool*>(joint->getPropertyByName("EnablePosition"));
+    if (positionEnabled && positionEnabled->getValue()) {
+        return -1;
+    }
+    if (!joint->getPropertyByName("Placement1") || !joint->getPropertyByName("Placement2")) {
+        return -1;
+    }
+
+    JointType jointType = getJointType(joint);
+    bool useAngle = jointType == JointType::Revolute || jointType == JointType::Cylindrical;
+    bool useLength = jointType == JointType::Slider || jointType == JointType::Cylindrical;
+    if (!useAngle && !useLength) {
+        return -1;
+    }
+
+    App::DocumentObject* part1 = getMovingPartFromRef(joint, "Reference1");
+    App::DocumentObject* part2 = getMovingPartFromRef(joint, "Reference2");
+    if (!part1 || !part2) {
+        return -1;
+    }
+
+    // Moving part: the one not connected to ground through other joints,
+    // as in matchJCS / applyDrivenPosition; if both are anchored,
+    // Reference2's part moves and solve() reconciles the rest.
+    App::DocumentObject* movingPart = nullptr;
+    bool movingIsPart2 = true;
+    if (!assembly->isPartConnected(part1)) {
+        movingPart = part1;
+        movingIsPart2 = false;
+    }
+    else {
+        movingPart = part2;
+        movingIsPart2 = true;
+    }
+
+    Base::Placement jcs1 = getJointJcsGlobalPlc(joint, "Placement1", "Reference1");
+    Base::Placement jcs2 = getJointJcsGlobalPlc(joint, "Placement2", "Reference2");
+    Base::Placement fixedJcs = movingIsPart2 ? jcs1 : jcs2;
+    Base::Vector3d axis = fixedJcs.getRotation().multVec(Base::Vector3d(0, 0, 1));
+    Base::Vector3d pivot = fixedJcs.getPosition();
+    // Sign of the fixed axis against the joint's own Z (JCS1's Z): the
+    // measured angle/distance are relative to JCS1.
+    Base::Vector3d z1 = jcs1.getRotation().multVec(Base::Vector3d(0, 0, 1));
+    double sign = axis.Dot(z1);
+    if (std::fabs(sign) < 0.5) {
+        return -1;  // degenerate: axis not parallel to JCS1 Z
+    }
+    double factor = movingIsPart2 ? 1.0 : -sign;
+
+    std::vector<App::DocumentObject*> partsToMove;
+    partsToMove.push_back(movingPart);
+    for (auto& downstream : assembly->getDownstreamParts(movingPart, joint)) {
+        if (downstream.obj && downstream.obj != movingPart) {
+            partsToMove.push_back(downstream.obj);
+        }
+    }
+
+    // 1e-7 deg/mm: far below any physical meaning, above the
+    // re-measurement noise of a clamped pose, so a clamped joint does not
+    // re-clamp on the next recompute.
+    const double eps = 1e-7;
+    bool clamped = false;
+
+    if (useAngle) {
+        bool minEnabled = false, maxEnabled = false;
+        double minAngle = 0.0, maxAngle = 0.0;
+        bool haveProps = readLimitProp(joint, "EnableAngleMin", "AngleMin", minEnabled, minAngle)
+            && readLimitProp(joint, "EnableAngleMax", "AngleMax", maxEnabled, maxAngle);
+        if (haveProps && (minEnabled || maxEnabled)) {
+            double lo = minAngle, hi = maxAngle;
+            if (minEnabled && maxEnabled && lo > hi) {
+                double tmp = lo;
+                lo = hi;
+                hi = tmp;  // same normalisation as makeMbdAssembly
+            }
+            double current = getJointAngleDeg(joint);
+            double target = current;
+            if (minEnabled && current < lo - eps) {
+                target = lo;
+            }
+            else if (maxEnabled && current > hi + eps) {
+                target = hi;
+            }
+            if (target != current) {
+                double delta = std::remainder(target - current, 360.0);
+                if (std::fabs(delta) > eps) {
+                    Base::Rotation rot(axis, Base::toRadians(factor * delta));
+                    Base::Placement aboutPivot
+                        = Base::Placement(pivot, Base::Rotation())
+                        * Base::Placement(Base::Vector3d(0, 0, 0), rot)
+                        * Base::Placement(-pivot, Base::Rotation());
+                    for (auto* part : partsToMove) {
+                        auto* prop = dynamic_cast<App::PropertyPlacement*>(
+                            part->getPropertyByName("Placement"));
+                        if (prop) {
+                            prop->setValue(aboutPivot * prop->getValue());
+                        }
+                    }
+                    FC_WARN("Assembly: joint " << joint->getFullName() << " angle " << current
+                            << " deg is outside the limits; clamped to " << target << " deg");
+                    clamped = true;
+                }
+            }
+        }
+    }
+
+    if (useLength) {
+        bool minEnabled = false, maxEnabled = false;
+        double minLength = 0.0, maxLength = 0.0;
+        bool haveProps
+            = readLimitProp(joint, "EnableLengthMin", "LengthMin", minEnabled, minLength)
+            && readLimitProp(joint, "EnableLengthMax", "LengthMax", maxEnabled, maxLength);
+        if (haveProps && (minEnabled || maxEnabled)) {
+            double lo = minLength, hi = maxLength;
+            if (minEnabled && maxEnabled && lo > hi) {
+                double tmp = lo;
+                lo = hi;
+                hi = tmp;  // same normalisation as makeMbdAssembly
+            }
+            // Re-measure after any angle clamp: the rotation is about the
+            // joint axis so it preserves the axial distance, but measuring
+            // fresh costs nothing and stays correct if that ever changes.
+            double current = getJointDistanceMm(joint);
+            double target = current;
+            if (minEnabled && current < lo - eps) {
+                target = lo;
+            }
+            else if (maxEnabled && current > hi + eps) {
+                target = hi;
+            }
+            if (target != current) {
+                double delta = target - current;
+                if (std::fabs(delta) > eps) {
+                    Base::Vector3d shift = axis * (factor * delta);
+                    for (auto* part : partsToMove) {
+                        auto* prop = dynamic_cast<App::PropertyPlacement*>(
+                            part->getPropertyByName("Placement"));
+                        if (prop) {
+                            Base::Placement oldPlc = prop->getValue();
+                            prop->setValue(Base::Placement(
+                                oldPlc.getPosition() + shift, oldPlc.getRotation()));
+                        }
+                    }
+                    FC_WARN("Assembly: joint " << joint->getFullName() << " distance " << current
+                            << " mm is outside the limits; clamped to " << target << " mm");
+                    clamped = true;
+                }
+            }
+        }
+    }
+
+    return clamped ? jointGroupIndex(assembly, joint) : -1;
+}
+
 }  // namespace
 
 int AssemblyObject::solve(bool enableRedo, bool updateJCS)
@@ -250,6 +486,7 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
     lastRedundant.clear();
     lastPartiallyRedundant.clear();
     lastMalformedConstraints.clear();
+    lastLimitClamps.clear();
 
     ensureIdentityPlacements();
 
@@ -315,6 +552,86 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
                         lastSolverStatus = -5;
                         return -5;
                     }
+                }
+            }
+        }
+    }
+
+    // Assembly piece 4 (driven-position precedence): a driven position
+    // outside the enabled limits is an error, never a silent clamp
+    // (piece 3). The recompute path already fails this way — Joint.execute
+    // raises, the joint goes into error, and the piece-1 check above
+    // returns -5 — but a direct solve() call skips Joint.execute, so the
+    // same validation runs here before any solving or clamping: a driven
+    // value outside the limits makes the solve malformed (-5) and the
+    // clamp pass below never touches that joint's pose. Driven error wins
+    // over clamp.
+    if (auto* jointGroup = getJointGroup()) {
+        int jointIndex = -1;
+        for (auto* joint : jointGroup->getObjects()) {
+            ++jointIndex;
+            if (!joint) {
+                continue;
+            }
+            auto* positionEnabled
+                = dynamic_cast<App::PropertyBool*>(joint->getPropertyByName("EnablePosition"));
+            if (!positionEnabled || !positionEnabled->getValue()) {
+                continue;
+            }
+            auto* suppressed
+                = dynamic_cast<App::PropertyBool*>(joint->getPropertyByName("Suppressed"));
+            if (suppressed && suppressed->getValue()) {
+                continue;
+            }
+            JointType jointType = getJointType(joint);
+            bool useAngle = jointType == JointType::Revolute
+                || jointType == JointType::Cylindrical;
+            bool useLength = jointType == JointType::Slider
+                || jointType == JointType::Cylindrical;
+            if (useAngle) {
+                auto* target = dynamic_cast<App::PropertyFloat*>(
+                    joint->getPropertyByName("PositionAngle"));
+                auto* minEnabled = dynamic_cast<App::PropertyBool*>(
+                    joint->getPropertyByName("EnableAngleMin"));
+                auto* maxEnabled = dynamic_cast<App::PropertyBool*>(
+                    joint->getPropertyByName("EnableAngleMax"));
+                auto* minVal = dynamic_cast<App::PropertyFloat*>(
+                    joint->getPropertyByName("AngleMin"));
+                auto* maxVal = dynamic_cast<App::PropertyFloat*>(
+                    joint->getPropertyByName("AngleMax"));
+                if (target && minEnabled && maxEnabled && minVal && maxVal
+                    && ((minEnabled->getValue() && target->getValue() < minVal->getValue())
+                        || (maxEnabled->getValue() && target->getValue() > maxVal->getValue()))) {
+                    FC_ERR("Solve failed: joint " << joint->getFullName()
+                           << " driven PositionAngle " << target->getValue()
+                           << " deg is outside the enabled angle limits");
+                    lastHasMalformedConstraints = true;
+                    lastMalformedConstraints.push_back(jointIndex);
+                    lastSolverStatus = -5;
+                    return -5;
+                }
+            }
+            if (useLength) {
+                auto* target = dynamic_cast<App::PropertyFloat*>(
+                    joint->getPropertyByName("PositionLength"));
+                auto* minEnabled = dynamic_cast<App::PropertyBool*>(
+                    joint->getPropertyByName("EnableLengthMin"));
+                auto* maxEnabled = dynamic_cast<App::PropertyBool*>(
+                    joint->getPropertyByName("EnableLengthMax"));
+                auto* minVal = dynamic_cast<App::PropertyFloat*>(
+                    joint->getPropertyByName("LengthMin"));
+                auto* maxVal = dynamic_cast<App::PropertyFloat*>(
+                    joint->getPropertyByName("LengthMax"));
+                if (target && minEnabled && maxEnabled && minVal && maxVal
+                    && ((minEnabled->getValue() && target->getValue() < minVal->getValue())
+                        || (maxEnabled->getValue() && target->getValue() > maxVal->getValue()))) {
+                    FC_ERR("Solve failed: joint " << joint->getFullName()
+                           << " driven PositionLength " << target->getValue()
+                           << " mm is outside the enabled length limits");
+                    lastHasMalformedConstraints = true;
+                    lastMalformedConstraints.push_back(jointIndex);
+                    lastSolverStatus = -5;
+                    return -5;
                 }
             }
         }
@@ -414,6 +731,20 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
     }
 
     setNewPlacements();
+
+    // Assembly piece 4: limits enforced by solve. The solver enforces
+    // limits only while dragging (a LimitIJ starts inactive and only the
+    // drag-step solver activates violated limits), so a static solve
+    // leaves a joint outside its limits untouched. Clamp any solved joint
+    // back inside its enabled limits and report it; the clamped state is
+    // stable across recompute because the solver preserves the posed
+    // angle/distance of a free DoF.
+    for (auto* joint : joints) {
+        int clampedIndex = clampJointToLimits(this, joint);
+        if (clampedIndex >= 0) {
+            lastLimitClamps.push_back(clampedIndex);
+        }
+    }
 
     redrawJointPlacements(joints);
 
