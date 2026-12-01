@@ -511,14 +511,33 @@ void DrawPage::unsetupObject()
     std::string pageName = getNameInDocument();
 
     try {
-        for (auto& v : Views.getValues()) {
-            //NOTE: the order of objects in Page.Views does not reflect the object hierarchy
-            //      this means that a ProjGroup could be deleted before its child ProjGroupItems.
-            //      this causes problems when removing objects from document
-            if (v->isAttachedToDocument()) {
+        // NOTE: deleting a view also deletes its dimensions
+        // (DrawViewPart::unsetupObject removes dimensions which reference
+        // the view), and dimensions are also entries in Views. A snapshot
+        // of Views therefore goes stale after the first nested deletion:
+        // the next snapshot entry is a deleted object, and calling a
+        // virtual method on it segfaults (stock bug: removing a page that
+        // holds a dimensioned view crashes). Re-fetch the live list on
+        // every iteration and only ever touch entries from the fresh list.
+        // NOTE: the order of objects in Page.Views does not reflect the object hierarchy
+        //      this means that a ProjGroup could be deleted before its child ProjGroupItems.
+        //      this causes problems when removing objects from document
+        while (true) {
+            std::vector<App::DocumentObject*> views = Views.getValues();
+            if (views.empty()) {
+                break;
+            }
+            App::DocumentObject* v = views.front();
+            if (v && v->isAttachedToDocument()) {
                 std::string viewName = v->getNameInDocument();
                 Base::Interpreter().runStringArg("App.getDocument(\"%s\").removeObject(\"%s\")",
                                                  docName.c_str(), viewName.c_str());
+            }
+            else {
+                // Entry is no longer attached (already removed by a nested
+                // deletion) but still listed: drop it so the loop terminates.
+                views.erase(views.begin());
+                Views.setValues(views);
             }
         }
         std::vector<App::DocumentObject*> emptyViews;//probably superfluous
