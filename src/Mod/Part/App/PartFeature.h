@@ -222,6 +222,11 @@ public:
         double atol = 1e-10
     ) const override;
 
+    // Assembly piece 1: the cached pre-change sub-shape for an element
+    // name, or nullptr when nothing was cached for it. Used to confirm
+    // a re-resolved reference is geometrically the same element.
+    const TopoShape* getElementCacheShape(const std::string& element) const;
+
 protected:
     /// recompute only this object
     App::DocumentObjectExecReturn* recompute() override;

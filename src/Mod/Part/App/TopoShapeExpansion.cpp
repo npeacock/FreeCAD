@@ -6319,7 +6319,19 @@ static std::pair<int, bool> scoreHistoryChains(const std::vector<std::string>& s
             const std::string& s = storedStr[si];
             std::string sTag = historySegmentTag(s);
             HistoryLevelInfo sInfo = parseHistoryLevel(s);
-            bool tagMatch = !sTag.empty() && sTag == candTag;
+            // Assembly piece 1: a bare leading-token ("tag") match is
+            // not identity when both levels carry real history that
+            // disagrees. Every level of a cut face's chain starts with
+            // the parent face's indexed name ("Face1"), so tagMatch
+            // alone lets the parent plate face score 2 against the hole
+            // cylinder it was cut from (the stored chain is
+            // [CUT face, CUT intermediate, Face1] and the plate face's
+            // chain is [Face1, Face1] -- both levels tag-match). When
+            // both sides have history, only a history match counts;
+            // the tag is evidence only when at least one side has no
+            // history to compare.
+            bool tagMatch = !sTag.empty() && sTag == candTag
+                && !(candInfo.hasHist && sInfo.hasHist);
             // History match: same (sign-insensitive) hash and type; and
             // when both levels are flat (one production step each), the
             // same op codes -- see (4) above. Nested levels are paired

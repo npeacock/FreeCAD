@@ -155,6 +155,52 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
 
     std::vector<App::DocumentObject*> joints = getJoints(updateJCS);
 
+    // Assembly piece 1 (Approach B): a joint whose reference cannot be
+    // resolved is filtered out by getJoints() above (isError joints and
+    // joints with no moving part are dropped) and by
+    // removeUnconnectedJoints() below, so solve() used to return 0 for a
+    // dead joint. Fail loud: any joint in the JointGroup that is in error,
+    // or whose Reference subnames carry a '?' missing marker, makes the
+    // solve malformed (-5). Joints without Reference properties
+    // (GroundedJoint) and suppressed joints are skipped.
+    if (auto* jointGroup = getJointGroup()) {
+        for (auto* joint : jointGroup->getObjects()) {
+            if (!joint) {
+                continue;
+            }
+            auto* ref1Prop = dynamic_cast<App::PropertyXLink*>(
+                joint->getPropertyByName("Reference1"));
+            if (!ref1Prop) {
+                continue;
+            }
+            auto* suppressed
+                = dynamic_cast<App::PropertyBool*>(joint->getPropertyByName("Suppressed"));
+            if (suppressed && suppressed->getValue()) {
+                continue;
+            }
+            if (joint->isError()) {
+                FC_ERR("Solve failed: joint " << joint->getFullName()
+                                               << " is in error (broken reference)");
+                return -5;
+            }
+            for (const char* propName : {"Reference1", "Reference2"}) {
+                auto* prop = dynamic_cast<App::PropertyXLink*>(
+                    joint->getPropertyByName(propName));
+                if (!prop) {
+                    continue;
+                }
+                for (auto& sub : prop->getSubValues()) {
+                    if (sub.find('?') != std::string::npos) {
+                        FC_ERR("Solve failed: joint " << joint->getFullName() << " has missing "
+                                                      << "element reference " << propName << " "
+                                                      << sub);
+                        return -5;
+                    }
+                }
+            }
+        }
+    }
+
     removeUnconnectedJoints(joints, groundedObjs);
 
     jointParts(joints);
