@@ -1020,6 +1020,23 @@ void QGSPage::fixOrphans(bool force)
     // untouched; newly attached items get the X/Y remapping in
     // addItemToParent().
     setViewParents();
+
+    // Piece 6 (GD&T): attach the template item if it is missing. The
+    // template is normally attached by addChildrenToPage(), which only
+    // runs when the MDI page tab is shown -- the export path never shows
+    // it. Without this, PDF exports (which render the scene) have no
+    // title block at all, while SVG exports still work because saveSvg
+    // embeds the template from the App object directly. getTemplate()
+    // is null exactly when the item was never attached, so a page whose
+    // tab was shown is untouched.
+    if (!getTemplate()) {
+        App::DocumentObject* obj = thisPage->Template.getValue();
+        auto tmpl = dynamic_cast<TechDraw::DrawTemplate*>(obj);
+        if (tmpl) {
+            attachTemplate(tmpl);
+            matchSceneRectToTemplate();
+        }
+    }
 }
 
 bool QGSPage::orphanExists(const char* viewName, const std::vector<App::DocumentObject*>& list)
