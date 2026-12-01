@@ -62,6 +62,7 @@ enum class JointType
     Screw,
     Gears,
     Belt,
+    Tangent,
 };
 
 enum class GeometryType

@@ -60,6 +60,7 @@ TranslatedJointTypes = [
     translate("Assembly", "Screw"),
     translate("Assembly", "Gears"),
     translate("Assembly", "Belt"),
+    translate("Assembly", "Tangent"),
 ]
 
 JointTypes = [
@@ -76,6 +77,7 @@ JointTypes = [
     "Screw",
     "Gears",
     "Belt",
+    "Tangent",
 ]
 
 JointUsingAngle = [
@@ -151,6 +153,116 @@ JointParallelForbidden = [
     "Angle",
     "Perpendicular",
 ]
+
+# Tangent joint element rules (piece 6, #15871). A tangent joint constrains
+# two faces to touch; only face-face pairs with an MbD tangent class are
+# accepted (the C++ mapping in AssemblyObject::makeMbdJointTangent mirrors
+# this table). Anything else is rejected, never silently accepted.
+#   accepted: Plane+Cylinder, Plane+Sphere, Cylinder+Cylinder,
+#             Cylinder+Sphere, Sphere+Sphere (external tangency only)
+#   rejected: any Edge or Vertex ref (a straight edge has no surface to be
+#             tangent to -- and it never reaches the solver, so the
+#             Gears/Belt straight-edge crash #33405 cannot happen on this
+#             path); Plane+Plane (coincident/parallel, not tangency -- use
+#             Parallel/Distance); Cone/Torus faces (no MbD tangent class;
+#             the ASMT*ConeContact classes are contact sets, not joints);
+#             BSpline or any other surface (findPlacement cannot give it a
+#             real axis -- #34604 -- so its JCS rotation is meaningless);
+#             both refs on the same part (tangency within one solid is
+#             meaningless for an assembly).
+# Tangent is deliberately NOT in JointUsingPreSolve: preSolve would
+# coincide the two JCS, putting the cylinder axis ON the plane instead of
+# one radius away from it. Like Distance, the solver moves the part from
+# its displaced start. It is also in none of the driven-position or limit
+# lists: a tangent joint has no scalar DoF, so EnablePosition is a no-op
+# (with the usual console warning) and limits do not apply.
+TangentAcceptedPairs = frozenset(
+    [
+        ("Cylinder", "Plane"),
+        ("Plane", "Sphere"),
+        ("Cylinder", "Cylinder"),
+        ("Cylinder", "Sphere"),
+        ("Sphere", "Sphere"),
+    ]
+)
+
+_TangentSurfaceTypes = {
+    "Part::GeomPlane": "Plane",
+    "Part::GeomCylinder": "Cylinder",
+    "Part::GeomSphere": "Sphere",
+}
+
+
+def _tangentRefKind(ref):
+    """(kind, reason) for one Tangent joint reference.
+
+    kind is "Plane"/"Cylinder"/"Sphere" for an accepted face, or the raw
+    element/surface kind ("Edge", "Vertex", "Part::GeomCone", ...) for
+    anything else; reason is "" on success, else a human-readable reason.
+    Returns (None, reason) when the reference cannot be read at all.
+    """
+    obj = ref[0]
+    subs = ref[1] if len(ref) > 1 else []
+    if not subs or not subs[0]:
+        return None, "empty element reference"
+    elt = UtilsAssembly.getElementName(subs[0])
+    if not elt or "?" in elt:
+        return None, "unresolved element reference"
+    elt_type = elt.rstrip("0123456789")
+    if elt_type != "Face":
+        return elt_type, "%s reference, not a face" % elt_type
+    try:
+        face = obj.Shape.getElement(elt)
+    except Exception:
+        return None, "cannot read element %s" % elt
+    if face is None:
+        return None, "cannot read element %s" % elt
+    surf_type = face.Surface.TypeId
+    return _TangentSurfaceTypes.get(surf_type, surf_type), ""
+
+
+def tangentElementRule(joint):
+    """Check a Tangent joint's element pair against the rule table.
+
+    Returns (True, "") when the pair is accepted, else (False, reason).
+    A joint with incomplete refs (being created) is not judged -- it has
+    nothing to validate yet. Joint.execute raises the reason, so the joint
+    goes Invalid and solve() returns -5 (piece 1 fail-loud); the C++
+    mapping returns nullptr for the same pairs, so a direct solve() that
+    skips execute fails -5 the same way.
+    """
+    if joint.JointType != "Tangent":
+        return True, ""
+    ref1 = getattr(joint, "Reference1", None)
+    ref2 = getattr(joint, "Reference2", None)
+    if not ref1 or not ref2 or len(ref1) < 2 or len(ref2) < 2:
+        return True, ""
+    if not ref1[1] or not ref2[1]:
+        return True, ""
+    if ref1[0] is ref2[0] or ref1[0] == ref2[0]:
+        return False, "both references are on the same part"
+    kind1, reason1 = _tangentRefKind(ref1)
+    if kind1 is None:
+        return False, reason1
+    kind2, reason2 = _tangentRefKind(ref2)
+    if kind2 is None:
+        return False, reason2
+    for kind in (kind1, kind2):
+        if kind in ("Edge", "Vertex"):
+            return (
+                False,
+                "%s reference is not a face; a tangent joint needs two faces"
+                % kind,
+            )
+        if kind not in ("Plane", "Cylinder", "Sphere"):
+            return False, "%s face has no tangent mapping" % kind
+    if tuple(sorted((kind1, kind2))) not in TangentAcceptedPairs:
+        return (
+            False,
+            "%s to %s tangency is not supported (use Parallel/Distance instead)"
+            % (kind1, kind2),
+        )
+    return True, ""
 
 
 def solveIfAllowed(assembly, storePrev=False):
@@ -900,6 +1012,11 @@ class Joint:
         ):
             raise Exception(errStr + "Reference2")
 
+        if joint.JointType == "Tangent":
+            ok, reason = tangentElementRule(joint)
+            if not ok:
+                raise Exception(joint.Label + ": Tangent joint: " + reason)
+
         self.updateJCSPlacements(joint)
 
         if getattr(joint, "EnablePosition", False):
@@ -964,7 +1081,7 @@ class Joint:
     """
 
     def findPlacement(self, joint, ref, index=0):
-        ignoreVertex = joint.JointType == "Distance"
+        ignoreVertex = joint.JointType in ("Distance", "Tangent")
         plc = UtilsAssembly.findPlacement(ref, ignoreVertex)
 
         # We apply the attachment offsets.
@@ -1358,6 +1475,8 @@ class ViewProviderJoint:
             return ":/icons/Assembly_CreateJointGears.svg"
         elif self.app_obj.JointType == "Belt":
             return ":/icons/Assembly_CreateJointPulleys.svg"
+        elif self.app_obj.JointType == "Tangent":
+            return ":/icons/Assembly_CreateJointDistance.svg"
 
         return ":/icons/Assembly_CreateJoint.svg"
 

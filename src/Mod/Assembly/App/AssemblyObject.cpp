@@ -1077,7 +1077,19 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
         }
     }
 
-    jointParts(joints);
+    // Assembly piece 6: a joint that builds no MbD joint (a Tangent joint
+    // on an unsupported element pair, a Screw with no Slider on the pair,
+    // ...) must not vanish silently. It is malformed (-5), before
+    // runPreDrag moves anything.
+    for (auto* failedJoint : jointParts(joints)) {
+        FC_ERR("Solve failed: joint " << failedJoint->getFullName()
+               << " builds no solver joint for its element pair;"
+               << " the joint type does not support these elements");
+        lastHasMalformedConstraints = true;
+        lastMalformedConstraints.push_back(jointGroupIndex(this, failedJoint));
+        lastSolverStatus = -5;
+        return -5;
+    }
 
     if (enableRedo) {
         savePlacementsForUndo();
@@ -2003,18 +2015,29 @@ bool AssemblyObject::isPartConnected(App::DocumentObject* obj)
     return false;
 }
 
-void AssemblyObject::jointParts(std::vector<App::DocumentObject*> joints)
+// Assembly piece 6: returns the joints that produced no MbD joint at all.
+// A joint that builds no solver joint used to vanish silently and solve()
+// still returned 0. Callers that do not care (simulation, ASMT export)
+// ignore the return; solve() reports it as malformed (-5). A Fixed joint
+// is excluded: with bundleFixed it deliberately returns nullptr (its parts
+// are bundled into one MbD part instead).
+std::vector<App::DocumentObject*> AssemblyObject::jointParts(std::vector<App::DocumentObject*> joints)
 {
+    std::vector<App::DocumentObject*> failed;
     for (auto* joint : joints) {
         if (!joint) {
             continue;
         }
 
         std::vector<std::shared_ptr<MbD::ASMTJoint>> mbdJoints = makeMbdJoint(joint);
+        if (mbdJoints.empty() && getJointType(joint) != JointType::Fixed) {
+            failed.push_back(joint);
+        }
         for (auto& mbdJoint : mbdJoints) {
             mbdAssembly->addJoint(mbdJoint);
         }
     }
+    return failed;
 }
 
 void Assembly::AssemblyObject::create_mbdSimulationParameters(App::DocumentObject* sim)
@@ -2112,6 +2135,9 @@ std::shared_ptr<ASMTJoint> AssemblyObject::makeMbdJointOfType(App::DocumentObjec
             mbdJoint->radiusJ = -getJointDistance2(joint);
             return mbdJoint;
         }
+
+        case JointType::Tangent:
+            return makeMbdJointTangent(joint);
 
         default:
             return nullptr;
@@ -2274,6 +2300,64 @@ std::shared_ptr<ASMTJoint> AssemblyObject::makeMbdJointDistance(App::DocumentObj
             mbdJoint->offset = getJointDistance(joint);
             return mbdJoint;
         }
+    }
+}
+
+// Assembly piece 6 (tangent joint, #15871): a Tangent joint constrains two
+// faces to touch, i.e. the Distance-0 case of the matching Distance mapping,
+// with the radius baked in instead of a user distance. The MbD class
+// carrying tangency is the same one the Distance joint already uses for that
+// element pair (probe-verified: Distance PlaneCylinder 0 solves a roller
+// axis to exactly plane + r; CylinderCylinder 0 to r1 + r2; PlaneSphere 0 to
+// the sphere centre at plane + r). Only external tangency is mapped; an
+// inner tangency (distance |r1 - r2|) is not. Anything else (plane-plane,
+// cone/torus/BSpline faces, edges, vertices) has no MbD tangent class and
+// returns nullptr; solve() reports that as malformed (-5) instead of
+// silently dropping the joint.
+std::shared_ptr<ASMTJoint> AssemblyObject::makeMbdJointTangent(App::DocumentObject* joint)
+{
+    DistanceType type = getDistanceType(joint);
+
+    std::string elt1 = getElementFromProp(joint, "Reference1");
+    std::string elt2 = getElementFromProp(joint, "Reference2");
+    auto* obj1 = getLinkedObjFromRef(joint, "Reference1");
+    auto* obj2 = getLinkedObjFromRef(joint, "Reference2");
+
+    switch (type) {
+        case DistanceType::PlaneCylinder: {
+            // The cylinder axis line lies in a plane parallel to the
+            // reference plane, offset by the cylinder radius: tangency.
+            auto mbdJoint = CREATE<ASMTLineInPlaneJoint>::With();
+            mbdJoint->offset = getFaceRadius(obj2, elt2);
+            return mbdJoint;
+        }
+
+        case DistanceType::PlaneSphere: {
+            auto mbdJoint = CREATE<ASMTPointInPlaneJoint>::With();
+            mbdJoint->offset = getFaceRadius(obj2, elt2);
+            return mbdJoint;
+        }
+
+        case DistanceType::CylinderCylinder: {
+            auto mbdJoint = CREATE<ASMTRevCylJoint>::With();
+            mbdJoint->distanceIJ = getFaceRadius(obj1, elt1) + getFaceRadius(obj2, elt2);
+            return mbdJoint;
+        }
+
+        case DistanceType::CylinderSphere: {
+            auto mbdJoint = CREATE<ASMTCylSphJoint>::With();
+            mbdJoint->distanceIJ = getFaceRadius(obj1, elt1) + getFaceRadius(obj2, elt2);
+            return mbdJoint;
+        }
+
+        case DistanceType::SphereSphere: {
+            auto mbdJoint = CREATE<ASMTSphSphJoint>::With();
+            mbdJoint->distanceIJ = getFaceRadius(obj1, elt1) + getFaceRadius(obj2, elt2);
+            return mbdJoint;
+        }
+
+        default:
+            return nullptr;
     }
 }
 
