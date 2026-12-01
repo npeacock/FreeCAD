@@ -2704,7 +2704,8 @@ void Document::setPreRecomputeHook(const PreRecomputeHook& hook)
 int Document::recompute(const std::vector<DocumentObject*>& objs,
                         bool force,
                         bool* hasError,
-                        int options)
+                        int options,
+                        const std::vector<DocumentObject*>& exclude)
 {
     ZoneScoped;
 
@@ -2782,6 +2783,18 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
 
     FC_TIME_INIT(t2);
 
+    // Per-call exclusion set (generic App-owned mechanism; the caller
+    // decides membership -- App never learns what an excluded object
+    // means, e.g. a PartDesign Body's post-Tip features). Excluded
+    // objects are skipped in the topo walk below and left Touched,
+    // together with their recursive dependents.
+    std::set<DocumentObject*> excludeSet(exclude.begin(), exclude.end());
+    // Objects the caller explicitly asked to recompute: the exclusion
+    // filter never removes these (see the walk below). Empty when the
+    // caller asked for a full recompute, so the filter then applies
+    // to every dependent, as in the error path.
+    std::set<DocumentObject*> explicitSet(objs.begin(), objs.end());
+
     try {
         std::set<DocumentObject*> filter;
         size_t idx = 0;
@@ -2796,6 +2809,39 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
             for (; idx < topoSortedObjects.size(); ++idx) {
                 auto obj = topoSortedObjects[idx];
                 if (!obj->isAttachedToDocument() || filter.find(obj) != filter.end()) {
+                    continue;
+                }
+                if (excludeSet.find(obj) != excludeSet.end()) {
+                    // Skip this object and its recursive dependents
+                    // for this recompute, reusing the error-filter
+                    // pattern below: the object stays Touched (the
+                    // purgeTouched()/enforceRecompute() block is
+                    // never reached for it) and its dependents are
+                    // filtered out of the queue, so they stay Touched
+                    // too and never purge it either. Being in the
+                    // filter also keeps an excluded-but-still-touched
+                    // object from triggering a second pass.
+                    // One refinement on the error pattern: dependents
+                    // the caller EXPLICITLY listed for this recompute
+                    // are not filtered. An explicitly listed object
+                    // is a recompute root, not a closure pull-in --
+                    // the Body is the case that matters: its Group
+                    // link puts it in every post-Tip feature's
+                    // InList, although its execute only copies the
+                    // Tip shape, so filtering it would make the
+                    // Group-closure trap unfixable inside the walk.
+                    // (The excluded object itself is filtered even
+                    // when explicitly listed: exclusion wins for the
+                    // object itself, so a listed post-Tip feature
+                    // still does not execute.)
+                    std::set<DocumentObject*> dependents;
+                    obj->getInListEx(dependents, true);
+                    for (auto* dep : dependents) {
+                        if (explicitSet.find(dep) == explicitSet.end()) {
+                            filter.insert(dep);
+                        }
+                    }
+                    filter.insert(obj);
                     continue;
                 }
                 // ask the object if it should be recomputed

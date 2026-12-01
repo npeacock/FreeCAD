@@ -435,11 +435,23 @@ public:
      * @param force
      * @param hasError
      * @param options
+     * @param exclude: per-call exclusion set. Objects in this set are
+     * skipped in the recompute walk and left Touched, together with
+     * their recursive dependents (same filter as the recompute-error
+     * path) -- except objects explicitly listed in @a objs, which
+     * stay recompute roots: a caller that lists an object (e.g. the
+     * Body, whose Group link puts it in every post-Tip feature's
+     * InList) wants it recomputed, and the exclusion must not swallow
+     * it. The set is generic App-owned state: the caller decides
+     * membership (e.g. the features after a PartDesign Body's Tip),
+     * App never learns what the excluded objects mean. Empty by
+     * default: stock behaviour, bit-identical.
      */
     int recompute(const std::vector<DocumentObject*>& objs = {},
                   bool force = false,
                   bool* hasError = nullptr,
-                  int options = 0);
+                  int options = 0,
+                  const std::vector<DocumentObject*>& exclude = {});
     /// Recompute only one feature
     bool recomputeFeature(DocumentObject* Feat, bool recursive = false);
     /// get the text of the error of a specified object

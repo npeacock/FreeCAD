@@ -326,9 +326,15 @@ class Document(PropertyContainer):
         """
         ...
 
-    def recompute(self, objs: Sequence[DocumentObject] = None) -> int:
+    def recompute(
+        self,
+        objs: Sequence[DocumentObject] = None,
+        force: bool = False,
+        checkCycle: bool = False,
+        exclude: Sequence[DocumentObject] = None,
+    ) -> int:
         """
-        recompute(objs=None): Recompute the document and returns the amount of recomputed features
+        recompute(objs=None, force=False, checkCycle=False, exclude=None): Recompute the document and returns the amount of recomputed features. Objects in `exclude` are skipped for this call and left Touched, together with their recursive dependents.
         """
         ...
 
