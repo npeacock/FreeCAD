@@ -352,6 +352,18 @@ PyObject* AssemblyObjectPy::getLastLimitClamps(PyObject* args) const
     return Py::new_reference_to(ret);
 }
 
+PyObject* AssemblyObjectPy::getLastCouplingMoves(PyObject* args) const
+{
+    if (!PyArg_ParseTuple(args, "")) {
+        return nullptr;
+    }
+    Py::List ret;
+    for (int index : this->getAssemblyObjectPtr()->getLastCouplingMoves()) {
+        ret.append(Py::Long(index));
+    }
+    return Py::new_reference_to(ret);
+}
+
 PyObject* AssemblyObjectPy::preDrag(PyObject* args)
 {
     PyObject* pyParts;

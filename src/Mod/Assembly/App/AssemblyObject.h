@@ -27,6 +27,9 @@
 
 #include <boost/signals2.hpp>
 
+#include <map>
+#include <string>
+
 #include <Mod/Assembly/AssemblyGlobal.h>
 
 #include <App/FeaturePython.h>
@@ -259,6 +262,10 @@ public:
     {
         return lastLimitClamps;
     }
+    inline const std::vector<int>& getLastCouplingMoves() const
+    {
+        return lastCouplingMoves;
+    }
     boost::signals2::signal<void()> signalSolverUpdate;
 
 private:
@@ -285,6 +292,23 @@ private:
     std::vector<int> lastPartiallyRedundant;
     std::vector<int> lastMalformedConstraints;
     std::vector<int> lastLimitClamps;
+    std::vector<int> lastCouplingMoves;
+
+    // Assembly piece 5 (coupling joints in static solve): per-coupling-
+    // joint reference pose — (driver angle in degrees, follower angle in
+    // degrees or distance in mm) measured at the first solve where the
+    // joint appears. Keyed by the joint's internal name; never updated
+    // afterwards, so the pass enforces the ratio against a fixed phase
+    // (the same anchor semantics as the solver's Gear/RackPinion/Screw
+    // aConstant, which is set to the current pose at postInput). A
+    // document reload re-anchors at the saved (already coupled) pose.
+    std::map<std::string, std::pair<double, double>> couplingAnchors;
+
+    int applyCouplingJoint(
+        const std::vector<App::DocumentObject*>& joints,
+        App::DocumentObject* joint
+    );
+    void applyCouplingPass(const std::vector<App::DocumentObject*>& joints);
 };
 
 }  // namespace Assembly

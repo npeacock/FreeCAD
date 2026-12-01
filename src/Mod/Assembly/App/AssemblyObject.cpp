@@ -290,6 +290,181 @@ bool readLimitProp(
     return true;
 }
 
+
+// Moving part of a joint: the one not connected to ground through other
+// joints, as in matchJCS / applyDrivenPosition; if both are anchored,
+// Reference2's part moves.
+bool getJointMovingPart(
+    Assembly::AssemblyObject* assembly,
+    App::DocumentObject* joint,
+    App::DocumentObject*& movingPart,
+    bool& movingIsPart2
+)
+{
+    App::DocumentObject* part1 = getMovingPartFromRef(joint, "Reference1");
+    App::DocumentObject* part2 = getMovingPartFromRef(joint, "Reference2");
+    if (!part1 || !part2) {
+        return false;
+    }
+    if (!assembly->isPartConnected(part1)) {
+        movingPart = part1;
+        movingIsPart2 = false;
+    }
+    else {
+        movingPart = part2;
+        movingIsPart2 = true;
+    }
+    return true;
+}
+
+// Fixed JCS axis / pivot / sign factor for moving a joint's moving part,
+// in the getJointAngleDeg / getJointDistanceMm measurement sense (the
+// measured angle/distance are relative to JCS1). Returns false when the
+// fixed axis is not parallel to JCS1's Z (degenerate geometry).
+bool getJointMoveFrame(
+    App::DocumentObject* joint,
+    bool movingIsPart2,
+    Base::Vector3d& axis,
+    Base::Vector3d& pivot,
+    double& factor
+)
+{
+    Base::Placement jcs1 = getJointJcsGlobalPlc(joint, "Placement1", "Reference1");
+    Base::Placement jcs2 = getJointJcsGlobalPlc(joint, "Placement2", "Reference2");
+    Base::Placement fixedJcs = movingIsPart2 ? jcs1 : jcs2;
+    axis = fixedJcs.getRotation().multVec(Base::Vector3d(0, 0, 1));
+    pivot = fixedJcs.getPosition();
+    Base::Vector3d z1 = jcs1.getRotation().multVec(Base::Vector3d(0, 0, 1));
+    double sign = axis.Dot(z1);
+    if (std::fabs(sign) < 0.5) {
+        return false;
+    }
+    factor = movingIsPart2 ? 1.0 : -sign;
+    return true;
+}
+
+// Parts moved with `movingPart`: itself plus its downstream parts.
+std::vector<App::DocumentObject*> getJointPartsToMove(
+    Assembly::AssemblyObject* assembly,
+    App::DocumentObject* joint,
+    App::DocumentObject* movingPart
+)
+{
+    std::vector<App::DocumentObject*> partsToMove;
+    partsToMove.push_back(movingPart);
+    for (auto& downstream : assembly->getDownstreamParts(movingPart, joint)) {
+        if (downstream.obj && downstream.obj != movingPart) {
+            partsToMove.push_back(downstream.obj);
+        }
+    }
+    return partsToMove;
+}
+
+// Rotate a joint's moving part (+ downstream parts) about the fixed JCS's
+// Z axis through the fixed JCS origin, by `deltaDeg` in the
+// getJointAngleDeg sense: applying +delta increases the measured joint
+// angle by delta. Returns false when the move frame is degenerate.
+bool rotateJointMovingPart(
+    Assembly::AssemblyObject* assembly,
+    App::DocumentObject* joint,
+    double deltaDeg
+)
+{
+    App::DocumentObject* movingPart = nullptr;
+    bool movingIsPart2 = true;
+    if (!getJointMovingPart(assembly, joint, movingPart, movingIsPart2)) {
+        return false;
+    }
+    Base::Vector3d axis;
+    Base::Vector3d pivot;
+    double factor = 1.0;
+    if (!getJointMoveFrame(joint, movingIsPart2, axis, pivot, factor)) {
+        return false;
+    }
+    Base::Rotation rot(axis, Base::toRadians(factor * deltaDeg));
+    Base::Placement aboutPivot = Base::Placement(pivot, Base::Rotation())
+        * Base::Placement(Base::Vector3d(0, 0, 0), rot)
+        * Base::Placement(-pivot, Base::Rotation());
+    for (auto* part : getJointPartsToMove(assembly, joint, movingPart)) {
+        auto* prop = dynamic_cast<App::PropertyPlacement*>(part->getPropertyByName("Placement"));
+        if (prop) {
+            prop->setValue(aboutPivot * prop->getValue());
+        }
+    }
+    return true;
+}
+
+// Translate a joint's moving part (+ downstream parts) along the fixed
+// JCS's Z axis by `deltaMm` in the getJointDistanceMm sense. Returns
+// false when the move frame is degenerate.
+bool translateJointMovingPart(
+    Assembly::AssemblyObject* assembly,
+    App::DocumentObject* joint,
+    double deltaMm
+)
+{
+    App::DocumentObject* movingPart = nullptr;
+    bool movingIsPart2 = true;
+    if (!getJointMovingPart(assembly, joint, movingPart, movingIsPart2)) {
+        return false;
+    }
+    Base::Vector3d axis;
+    Base::Vector3d pivot;
+    double factor = 1.0;
+    if (!getJointMoveFrame(joint, movingIsPart2, axis, pivot, factor)) {
+        return false;
+    }
+    Base::Vector3d shift = axis * (factor * deltaMm);
+    for (auto* part : getJointPartsToMove(assembly, joint, movingPart)) {
+        auto* prop = dynamic_cast<App::PropertyPlacement*>(part->getPropertyByName("Placement"));
+        if (prop) {
+            Base::Placement oldPlc = prop->getValue();
+            prop->setValue(
+                Base::Placement(oldPlc.getPosition() + shift, oldPlc.getRotation()));
+        }
+    }
+    return true;
+}
+
+// Find the joint that controls `part`'s rotation (Revolute/Cylindrical)
+// or translation (Slider) among `joints`. The moving part of the joint
+// must be `part` itself (not the grounded side). Suppressed joints and
+// joints without JCS placements do not control anything.
+App::DocumentObject* findControllingJoint(
+    const std::vector<App::DocumentObject*>& joints,
+    App::DocumentObject* part,
+    bool wantRotation
+)
+{
+    for (auto* joint : joints) {
+        if (!joint) {
+            continue;
+        }
+        auto* suppressed = dynamic_cast<App::PropertyBool*>(joint->getPropertyByName("Suppressed"));
+        if (suppressed && suppressed->getValue()) {
+            continue;
+        }
+        if (!joint->getPropertyByName("Placement1")
+            || !joint->getPropertyByName("Placement2")) {
+            continue;
+        }
+        JointType type = getJointType(joint);
+        if (wantRotation) {
+            if (type != JointType::Revolute && type != JointType::Cylindrical) {
+                continue;
+            }
+        }
+        else if (type != JointType::Slider) {
+            continue;
+        }
+        if (getMovingPartFromRef(joint, "Reference1") == part
+            || getMovingPartFromRef(joint, "Reference2") == part) {
+            return joint;
+        }
+    }
+    return nullptr;
+}
+
 // Clamp one solved joint back inside its enabled limits, if it is
 // outside. Rotation limits apply to Revolute/Cylindrical, translation
 // limits to Slider/Cylindrical — the same gating makeMbdAssembly uses
@@ -323,48 +498,6 @@ int clampJointToLimits(Assembly::AssemblyObject* assembly, App::DocumentObject* 
         return -1;
     }
 
-    App::DocumentObject* part1 = getMovingPartFromRef(joint, "Reference1");
-    App::DocumentObject* part2 = getMovingPartFromRef(joint, "Reference2");
-    if (!part1 || !part2) {
-        return -1;
-    }
-
-    // Moving part: the one not connected to ground through other joints,
-    // as in matchJCS / applyDrivenPosition; if both are anchored,
-    // Reference2's part moves and solve() reconciles the rest.
-    App::DocumentObject* movingPart = nullptr;
-    bool movingIsPart2 = true;
-    if (!assembly->isPartConnected(part1)) {
-        movingPart = part1;
-        movingIsPart2 = false;
-    }
-    else {
-        movingPart = part2;
-        movingIsPart2 = true;
-    }
-
-    Base::Placement jcs1 = getJointJcsGlobalPlc(joint, "Placement1", "Reference1");
-    Base::Placement jcs2 = getJointJcsGlobalPlc(joint, "Placement2", "Reference2");
-    Base::Placement fixedJcs = movingIsPart2 ? jcs1 : jcs2;
-    Base::Vector3d axis = fixedJcs.getRotation().multVec(Base::Vector3d(0, 0, 1));
-    Base::Vector3d pivot = fixedJcs.getPosition();
-    // Sign of the fixed axis against the joint's own Z (JCS1's Z): the
-    // measured angle/distance are relative to JCS1.
-    Base::Vector3d z1 = jcs1.getRotation().multVec(Base::Vector3d(0, 0, 1));
-    double sign = axis.Dot(z1);
-    if (std::fabs(sign) < 0.5) {
-        return -1;  // degenerate: axis not parallel to JCS1 Z
-    }
-    double factor = movingIsPart2 ? 1.0 : -sign;
-
-    std::vector<App::DocumentObject*> partsToMove;
-    partsToMove.push_back(movingPart);
-    for (auto& downstream : assembly->getDownstreamParts(movingPart, joint)) {
-        if (downstream.obj && downstream.obj != movingPart) {
-            partsToMove.push_back(downstream.obj);
-        }
-    }
-
     // 1e-7 deg/mm: far below any physical meaning, above the
     // re-measurement noise of a clamped pose, so a clamped joint does not
     // re-clamp on the next recompute.
@@ -393,19 +526,7 @@ int clampJointToLimits(Assembly::AssemblyObject* assembly, App::DocumentObject* 
             }
             if (target != current) {
                 double delta = std::remainder(target - current, 360.0);
-                if (std::fabs(delta) > eps) {
-                    Base::Rotation rot(axis, Base::toRadians(factor * delta));
-                    Base::Placement aboutPivot
-                        = Base::Placement(pivot, Base::Rotation())
-                        * Base::Placement(Base::Vector3d(0, 0, 0), rot)
-                        * Base::Placement(-pivot, Base::Rotation());
-                    for (auto* part : partsToMove) {
-                        auto* prop = dynamic_cast<App::PropertyPlacement*>(
-                            part->getPropertyByName("Placement"));
-                        if (prop) {
-                            prop->setValue(aboutPivot * prop->getValue());
-                        }
-                    }
+                if (std::fabs(delta) > eps && rotateJointMovingPart(assembly, joint, delta)) {
                     FC_WARN("Assembly: joint " << joint->getFullName() << " angle " << current
                             << " deg is outside the limits; clamped to " << target << " deg");
                     clamped = true;
@@ -440,17 +561,7 @@ int clampJointToLimits(Assembly::AssemblyObject* assembly, App::DocumentObject* 
             }
             if (target != current) {
                 double delta = target - current;
-                if (std::fabs(delta) > eps) {
-                    Base::Vector3d shift = axis * (factor * delta);
-                    for (auto* part : partsToMove) {
-                        auto* prop = dynamic_cast<App::PropertyPlacement*>(
-                            part->getPropertyByName("Placement"));
-                        if (prop) {
-                            Base::Placement oldPlc = prop->getValue();
-                            prop->setValue(Base::Placement(
-                                oldPlc.getPosition() + shift, oldPlc.getRotation()));
-                        }
-                    }
+                if (std::fabs(delta) > eps && translateJointMovingPart(assembly, joint, delta)) {
                     FC_WARN("Assembly: joint " << joint->getFullName() << " distance " << current
                             << " mm is outside the limits; clamped to " << target << " mm");
                     clamped = true;
@@ -463,6 +574,261 @@ int clampJointToLimits(Assembly::AssemblyObject* assembly, App::DocumentObject* 
 }
 
 }  // namespace
+
+// Assembly piece 5 (coupling joints in static solve). The MbD gear /
+// rack-pinion / screw constraints are position-level in form (aG =
+// orbitJ + ratio * orbitI - aConstant; aG = x + pitchRadius * thez -
+// aConstant; aG = 2*pi*z - pitch * thez - aConstant) but solve()
+// rebuilds the MbD system on every call, and postInput() re-anchors
+// aConstant at the current pose — so the constraint is trivially
+// satisfied and a static solve never moves the coupled part. Verified
+// live: during a drag, where the MbD system persists across doDragStep,
+// the same constraint DOES couple the gears. A solver-side fix
+// (persisting aConstant across solve() calls) would still fail D6:
+// PosIC Newton distributes the correction across both gears' free DoFs
+// (measured drag split: a 30 deg drag becomes 15 deg / -15 deg), so
+// gear1 would end at 15 deg, not 30 deg. This App-layer pass therefore
+// enforces the ratio after setNewPlacements(), with the driving part's
+// angle as truth: the coupled part is posed from the ratio and a fixed
+// reference pose (the pose at the first solve where the joint appears —
+// the same anchor semantics as the solver's aConstant). It runs before
+// the piece-4 clamp pass, so limits still hold on a coupled part.
+int AssemblyObject::applyCouplingJoint(
+    const std::vector<App::DocumentObject*>& joints,
+    App::DocumentObject* joint
+)
+{
+    if (!joint) {
+        return -1;
+    }
+    auto* suppressed = dynamic_cast<App::PropertyBool*>(joint->getPropertyByName("Suppressed"));
+    if (suppressed && suppressed->getValue()) {
+        return -1;
+    }
+    JointType type = getJointType(joint);
+    bool isRotationFollower
+        = type == JointType::Gears || type == JointType::Belt;
+    if (!isRotationFollower && type != JointType::RackPinion && type != JointType::Screw) {
+        return -1;
+    }
+
+    App::DocumentObject* part1 = getMovingPartFromRef(joint, "Reference1");
+    App::DocumentObject* part2 = getMovingPartFromRef(joint, "Reference2");
+    if (!part1 || !part2 || part1 == part2) {
+        return -1;
+    }
+
+    // Driver / follower parts. Gears/Belt: Reference1 drives Reference2
+    // (the MbD I -> J direction; simulation prescribes motion on the I
+    // side). RackPinion/Screw: the rotating part (Revolute) drives the
+    // sliding part (Slider), whichever reference each is on.
+    App::DocumentObject* driverPart = nullptr;
+    App::DocumentObject* followerPart = nullptr;
+    if (isRotationFollower) {
+        driverPart = part1;
+        followerPart = part2;
+    }
+    else {
+        bool rev1 = findControllingJoint(joints, part1, true) != nullptr;
+        bool rev2 = findControllingJoint(joints, part2, true) != nullptr;
+        bool sli1 = findControllingJoint(joints, part1, false) != nullptr;
+        bool sli2 = findControllingJoint(joints, part2, false) != nullptr;
+        if (rev1 && sli2) {
+            driverPart = part1;
+            followerPart = part2;
+        }
+        else if (rev2 && sli1) {
+            driverPart = part2;
+            followerPart = part1;
+        }
+        else {
+            return -1;
+        }
+    }
+
+    App::DocumentObject* driverJoint = findControllingJoint(joints, driverPart, true);
+    App::DocumentObject* followerJoint
+        = findControllingJoint(joints, followerPart, isRotationFollower);
+    if (!driverJoint || !followerJoint) {
+        return -1;
+    }
+
+    // A driven follower is owned by its driven position (pieces 3/4):
+    // never move it here; the ratio is violated by explicit user choice,
+    // and the piece-4 driven-error-wins rule is untouched.
+    auto* followerDriven
+        = dynamic_cast<App::PropertyBool*>(followerJoint->getPropertyByName("EnablePosition"));
+    if (followerDriven && followerDriven->getValue()) {
+        return -1;
+    }
+
+    // Ratio inputs — the same properties makeMbdAssembly uses for the
+    // MbD joint. Sim-measured FreeCAD-side relations (driver angle via
+    // getJointXYAngle, follower distance via getJointDistance):
+    //   Gears:      dFollowerDeg = -(r1/r2) * dDriverDeg
+    //   Belt:       dFollowerDeg = +(r1/r2) * dDriverDeg
+    //   RackPinion: dFollowerMm  = +pitchRadius * dDriverRad
+    //   Screw:      dFollowerMm  = -(pitch / 2pi) * dDriverRad
+    double ratio = 0.0;  // follower deg per driver deg (Gears/Belt)
+    double coeff = 0.0;  // follower mm per driver radian (RackPinion/Screw)
+    if (isRotationFollower) {
+        double r1 = getJointDistance(joint);
+        double r2 = getJointDistance2(joint);
+        if (std::fabs(r2) < 1e-12) {
+            return -1;
+        }
+        ratio = r1 / r2;
+        if (type == JointType::Gears) {
+            ratio = -ratio;
+        }
+    }
+    else if (type == JointType::RackPinion) {
+        coeff = getJointDistance(joint);
+    }
+    else {  // Screw
+        coeff = -getJointDistance(joint) / (2.0 * std::numbers::pi);
+    }
+
+    const double eps = 1e-7;
+    double driverAngle = getJointAngleDeg(driverJoint);
+    double followerVal = isRotationFollower ? getJointAngleDeg(followerJoint)
+                                            : getJointDistanceMm(followerJoint);
+
+    std::string key = joint->getNameInDocument();
+    auto anchorIt = couplingAnchors.find(key);
+    if (anchorIt == couplingAnchors.end()) {
+        // First sight: record the current pose as the reference (phase).
+        // No move — the ratio is defined against this pose.
+        couplingAnchors.emplace(key, std::make_pair(driverAngle, followerVal));
+        return -1;
+    }
+    double driverRef = anchorIt->second.first;
+    double followerRef = anchorIt->second.second;
+    // Wrapped driver delta: a single-step move past +-180 deg must read
+    // as the short way round (same modulo-360 measurement limit as
+    // pieces 3/4 — a pose is only defined mod 360 deg here).
+    double dDriverDeg = std::remainder(driverAngle - driverRef, 360.0);
+    double target = 0.0;
+    if (isRotationFollower) {
+        target = std::remainder(followerRef + ratio * dDriverDeg, 360.0);
+    }
+    else {
+        target = followerRef + coeff * Base::toRadians(dDriverDeg);
+    }
+
+    // The coupled part's own limits still hold: clamp the target into
+    // them here, so the pass never poses the follower out of limits and
+    // the clamp pass below stays quiet (no per-recompute fight between
+    // the two passes).
+    bool targetClamped = false;
+    if (isRotationFollower) {
+        bool minEnabled = false, maxEnabled = false;
+        double minAngle = 0.0, maxAngle = 0.0;
+        if (readLimitProp(followerJoint, "EnableAngleMin", "AngleMin", minEnabled, minAngle)
+            && readLimitProp(followerJoint, "EnableAngleMax", "AngleMax", maxEnabled, maxAngle)
+            && (minEnabled || maxEnabled)) {
+            double lo = minAngle, hi = maxAngle;
+            if (minEnabled && maxEnabled && lo > hi) {
+                std::swap(lo, hi);
+            }
+            double clampedTarget = target;
+            if (minEnabled && clampedTarget < lo) {
+                clampedTarget = lo;
+            }
+            else if (maxEnabled && clampedTarget > hi) {
+                clampedTarget = hi;
+            }
+            targetClamped = clampedTarget != target;
+            target = clampedTarget;
+        }
+    }
+    else {
+        bool minEnabled = false, maxEnabled = false;
+        double minLength = 0.0, maxLength = 0.0;
+        if (readLimitProp(followerJoint, "EnableLengthMin", "LengthMin", minEnabled, minLength)
+            && readLimitProp(followerJoint, "EnableLengthMax", "LengthMax", maxEnabled, maxLength)
+            && (minEnabled || maxEnabled)) {
+            double lo = minLength, hi = maxLength;
+            if (minEnabled && maxEnabled && lo > hi) {
+                std::swap(lo, hi);
+            }
+            double clampedTarget = target;
+            if (minEnabled && clampedTarget < lo) {
+                clampedTarget = lo;
+            }
+            else if (maxEnabled && clampedTarget > hi) {
+                clampedTarget = hi;
+            }
+            targetClamped = clampedTarget != target;
+            target = clampedTarget;
+        }
+    }
+
+    double delta = 0.0;
+    if (isRotationFollower) {
+        delta = std::remainder(target - followerVal, 360.0);
+    }
+    else {
+        delta = target - followerVal;
+    }
+    if (std::fabs(delta) <= eps) {
+        return -1;
+    }
+    bool moved = isRotationFollower ? rotateJointMovingPart(this, followerJoint, delta)
+                                    : translateJointMovingPart(this, followerJoint, delta);
+    if (!moved) {
+        return -1;
+    }
+    FC_WARN("Assembly: coupling joint "
+            << joint->getFullName() << " moved " << followerPart->getFullName() << " by "
+            << delta << (isRotationFollower ? " deg" : " mm") << " (ratio"
+            << (targetClamped ? ", clamped to follower limits" : "") << ")");
+    return jointGroupIndex(this, joint);
+}
+
+void AssemblyObject::applyCouplingPass(const std::vector<App::DocumentObject*>& joints)
+{
+    // Drop anchors for joints that no longer exist (deleted / renamed
+    // joints re-anchor at their current pose on first sight).
+    if (auto* jointGroup = getJointGroup()) {
+        std::vector<std::string> live;
+        for (auto* obj : jointGroup->getObjects()) {
+            if (obj) {
+                live.push_back(obj->getNameInDocument());
+            }
+        }
+        for (auto it = couplingAnchors.begin(); it != couplingAnchors.end();) {
+            if (std::ranges::find(live, it->first) == live.end()) {
+                it = couplingAnchors.erase(it);
+            }
+            else {
+                ++it;
+            }
+        }
+    }
+    // Fixed-point loop so a chain (gear1 -> gear2 -> gear3) settles
+    // regardless of JointGroup order; bounded — a coupling cycle (two
+    // coupling joints constraining the same parts in a loop) is a
+    // malformed assembly and must not spin the solve.
+    for (int iter = 0; iter < 8; ++iter) {
+        bool movedAny = false;
+        for (auto* joint : joints) {
+            int movedIndex = applyCouplingJoint(joints, joint);
+            if (movedIndex >= 0) {
+                if (std::ranges::find(lastCouplingMoves, movedIndex) == lastCouplingMoves.end()) {
+                    lastCouplingMoves.push_back(movedIndex);
+                }
+                movedAny = true;
+            }
+        }
+        if (!movedAny) {
+            return;
+        }
+    }
+    FC_WARN("Assembly: coupling pass did not settle after 8 iterations; "
+            "check for a coupling cycle (two coupling joints constraining "
+            "the same parts in a loop)");
+}
 
 int AssemblyObject::solve(bool enableRedo, bool updateJCS)
 {
@@ -487,6 +853,7 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
     lastPartiallyRedundant.clear();
     lastMalformedConstraints.clear();
     lastLimitClamps.clear();
+    lastCouplingMoves.clear();
 
     ensureIdentityPlacements();
 
@@ -731,6 +1098,13 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
     }
 
     setNewPlacements();
+
+    // Assembly piece 5: coupling joints in static solve. The ratio pass
+    // poses each coupled part from its driving part's angle and the
+    // joint's fixed reference pose (see applyCouplingPass). It runs
+    // before the clamp pass so a coupled pose outside the follower's
+    // limits is still clamped by piece 4.
+    applyCouplingPass(joints);
 
     // Assembly piece 4: limits enforced by solve. The solver enforces
     // limits only while dragging (a LimitIJ starts inactive and only the

@@ -159,6 +159,21 @@ class AssemblyObject(Part):
         the clamped value."""
         ...
 
+    @constmethod
+    def getLastCouplingMoves(self) -> list[int]:
+        """Indices of the joints whose coupled part the last solve moved.
+
+        getLastCouplingMoves() -> list[int]
+
+        Each index is the joint's position in the assembly's own JointGroup
+        (-1 for a joint that lives in a sub-assembly). Only set when the
+        coupling pass moved a follower part to its ratio pose (piece 5);
+        cleared at the start of each solve(). Empty unless the last solve
+        moved at least one coupled part. The move itself is also reported
+        on the console as a warning naming the joint, the moved part and
+        the delta."""
+        ...
+
     def preDrag(self, drag_parts: list["App.DocumentObject"]) -> None:
         """Start a drag: solve, then register the parts to drag.
 
