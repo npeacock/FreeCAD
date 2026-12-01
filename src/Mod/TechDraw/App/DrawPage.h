@@ -52,6 +52,15 @@ public:
 
     App::PropertyInteger NextBalloonIndex;
 
+    /// Sheet number of this page (1-based, document order) and total
+    /// page count — auto-computed in execute() from the document's
+    /// page list (Piece 6, GD&T). Output properties: never set by
+    /// hand; a stale number is a wrong drawing, so they are
+    /// recomputed whenever the page list changes (see
+    /// updateSheetNumbers()).
+    App::PropertyInteger SheetNumber;
+    App::PropertyInteger SheetTotal;
+
     /** @name methods override Feature */
     //@{
     /// recalculate the Feature
@@ -95,6 +104,23 @@ public:
     std::vector<App::DocumentObject*> getAllViews() const;
 
     int getNextBalloonIndex();
+
+    /// All DrawPage objects of a document, in document order.
+    /// Document order IS the sheet order: there is no in-document
+    /// reorder API in 1.1.4 (Document::moveObject moves objects
+    /// between documents), so a page's sheet index is its position
+    /// in this list.
+    static std::vector<DrawPage*> getPages(App::Document* doc);
+    /// (sheet number, total) of this page in its document's page
+    /// list; (0, 0) when the page is not attached to a document.
+    static std::pair<int, int> sheetNumbersFor(const DrawPage* page);
+    /// Touch every page of a document so each page's execute()
+    /// re-heals its SheetNumber/SheetTotal. Call after a page is
+    /// added, removed or re-added, then recompute until the call
+    /// returns 0: a page touched after it was already processed in
+    /// a recompute heals on the next call (Document::recompute's
+    /// second pass does not revisit processed objects).
+    static void updateSheetNumbers(App::Document* doc);
 
     void updateAllViews();
     static bool GlobalUpdateDrawings();

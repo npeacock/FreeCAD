@@ -81,6 +81,14 @@ DrawPage::DrawPage(void)
     ADD_PROPERTY_TYPE(NextBalloonIndex, (1), group, (App::PropertyType)(App::Prop_None),
                       "Auto-numbering for Balloons");
 
+    // Piece 6 (GD&T sheet numbering): outputs, computed in execute()
+    // from the document's page list. Defaults 0/0 mean "not numbered
+    // yet" (e.g. a page created but never recomputed).
+    ADD_PROPERTY_TYPE(SheetNumber, (0), group, (App::PropertyType)(App::Prop_Output),
+                      "Sheet number of this page (1-based, document order)");
+    ADD_PROPERTY_TYPE(SheetTotal, (0), group, (App::PropertyType)(App::Prop_Output),
+                      "Total number of pages in the document");
+
     Scale.setConstraints(&scaleRange);
 }
 
@@ -136,8 +144,77 @@ void DrawPage::onChanged(const App::Property* prop)
     App::DocumentObject::onChanged(prop);
 }
 
-//Page is just a container. It doesn't "do" anything.
-App::DocumentObjectExecReturn* DrawPage::execute(void) { return App::DocumentObject::execute(); }
+//Page is just a container, except for one thing (Piece 6, GD&T): its
+//sheet number. execute() heals SheetNumber/SheetTotal from the
+//document's page list (document order) and touches any sibling page
+//whose stored numbers differ. A touched sibling heals on the next
+//doc.recompute() call if it was already processed in this one, so
+//callers that need settled numbers recompute until the call returns
+//0; execute() only touches pages whose numbers actually differ, so
+//the process converges and never re-touches a healed page.
+App::DocumentObjectExecReturn* DrawPage::execute(void)
+{
+    std::pair<int, int> numbers = sheetNumbersFor(this);
+    if (SheetNumber.getValue() != numbers.first) {
+        SheetNumber.setValue(numbers.first);
+    }
+    if (SheetTotal.getValue() != numbers.second) {
+        SheetTotal.setValue(numbers.second);
+    }
+    if (!isRestoring()) {
+        App::Document* doc = getDocument();
+        if (doc) {
+            for (DrawPage* other : getPages(doc)) {
+                if (other == this) {
+                    continue;
+                }
+                std::pair<int, int> otherNumbers = sheetNumbersFor(other);
+                if (other->SheetNumber.getValue() != otherNumbers.first
+                    || other->SheetTotal.getValue() != otherNumbers.second) {
+                    other->touch();
+                }
+            }
+        }
+    }
+    return App::DocumentObject::execute();
+}
+
+std::vector<DrawPage*> DrawPage::getPages(App::Document* doc)
+{
+    std::vector<DrawPage*> pages;
+    if (!doc) {
+        return pages;
+    }
+    for (App::DocumentObject* obj : doc->getObjectsOfType(DrawPage::getClassTypeId())) {
+        if (obj->isAttachedToDocument()
+            && !obj->testStatus(App::ObjectStatus::Remove)) {
+            pages.push_back(static_cast<DrawPage*>(obj));
+        }
+    }
+    return pages;
+}
+
+std::pair<int, int> DrawPage::sheetNumbersFor(const DrawPage* page)
+{
+    if (!page) {
+        return std::pair<int, int>(0, 0);
+    }
+    App::Document* doc = page->getDocument();
+    std::vector<DrawPage*> pages = getPages(doc);
+    for (size_t i = 0; i < pages.size(); ++i) {
+        if (pages[i] == page) {
+            return std::pair<int, int>(static_cast<int>(i) + 1, static_cast<int>(pages.size()));
+        }
+    }
+    return std::pair<int, int>(0, 0);
+}
+
+void DrawPage::updateSheetNumbers(App::Document* doc)
+{
+    for (DrawPage* page : getPages(doc)) {
+        page->touch();
+    }
+}
 
 // this is now irrelevant, b/c DP::execute doesn't do anything.
 short DrawPage::mustExecute() const

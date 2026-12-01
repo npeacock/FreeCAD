@@ -22,7 +22,6 @@
 
 
 # include <sstream>
-# include <QCollator>
 # include <QDateTime>
 
 
@@ -99,29 +98,37 @@ DrawPage* DrawTemplate::getParentPage() const
     return page;
 }
 
-// Return the counts related to pages, namely collated page index and total page count
+// Return the counts related to pages, namely the page index and total
+// page count. The index is the parent page's position in DOCUMENT
+// order (getObjectsOfType order), NOT label-sorted order: sorting by
+// label made the number depend on page names (two pages with the same
+// label, or a rename, silently renumbered the sheet) and could not
+// find the parent at all when labels collided. Document order is also
+// the order DrawPage::sheetNumbersFor() uses, so the autofill values
+// and the DrawPage SheetNumber/SheetTotal properties always agree.
+// (Piece 6, GD&T.)
 std::pair<int, int> DrawTemplate::getPageNumbers() const
 {
     std::vector<DocumentObject *> pages = getDocument()->getObjectsOfType(TechDraw::DrawPage::getClassTypeId());
-    std::vector<QString> pageNames;
+    std::vector<DocumentObject *> livePages;
     for (auto page : pages) {
         if (page->isAttachedToDocument() &&
             !page->testStatus(App::ObjectStatus::Remove)) {
-            pageNames.push_back(QString::fromUtf8(page->Label.getValue()));
+            livePages.push_back(page);
         }
     }
-    QCollator collator;
-    std::sort(pageNames.begin(), pageNames.end(), collator);
 
     int pos = 0;
     if (const DrawPage* page = getParentPage()) {
-        if (const auto it = std::ranges::find(pageNames, QString::fromUtf8(page->Label.getValue()));
-            it != pageNames.end()) {
-            pos = it - pageNames.begin() + 1;
+        for (size_t i = 0; i < livePages.size(); ++i) {
+            if (livePages[i] == page) {
+                pos = static_cast<int>(i) + 1;
+                break;
+            }
         }
     }
 
-    return std::pair<int, int>(pos, (int) pageNames.size());
+    return std::pair<int, int>(pos, (int) livePages.size());
 }
 
 //! get replacement values from document
@@ -169,9 +176,13 @@ QString DrawTemplate::getAutofillValue(const QString &id) const
         }
     }
     // sheet
+    // Piece 6 (GD&T): the title-block sheet field reads "Sheet N of M"
+    // in full, not the compact "N / M" this returned before — a bare
+    // "1 / 2" in a title block is ambiguous (scale? revision?), and
+    // the D6 gate requires the literal "Sheet 1 of 2" text.
     else if (id.compare(QString::fromUtf8(Autofill::Sheet)) == 0) {
         std::pair<int, int> pageNumbers = getPageNumbers();
-        return QString::asprintf("%d / %d", pageNumbers.first, pageNumbers.second);
+        return QString::asprintf("Sheet %d of %d", pageNumbers.first, pageNumbers.second);
     }
     // title
     else if (id.compare(QString::fromUtf8(Autofill::Title)) == 0) {
