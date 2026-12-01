@@ -939,6 +939,16 @@ Document::Document(const char* documentName)
                       0,
                       PropertyType(Prop_Hidden | Prop_ReadOnly),
                       "Link of the tip object of the document");
+    ADD_PROPERTY_TYPE(RollbackExcluded,
+                      (),
+                      0,
+                      PropertyType(Prop_Transient | Prop_Hidden),
+                      "Objects excluded from every recompute of this document");
+    ADD_PROPERTY_TYPE(RollbackExcludedNames,
+                      (),
+                      0,
+                      PropertyType(Prop_Hidden),
+                      "Names of the objects excluded from every recompute of this document");
     Uid.touch();
 
     // Deterministic save: observe explicit touch()/freeze() calls, which
@@ -1140,6 +1150,22 @@ void Document::Restore(Base::XMLReader& reader)
         // tip object handling. First the whole document has to be read, then we
         // can restore the Tip link out of the TipName Property:
         Tip.setValue(getObject(TipName.getValue()));
+        // Persistent exclusion set: the link list itself cannot be
+        // restored with the Document properties (the objects do not
+        // exist yet -- same reason Tip is restored from TipName
+        // above), so rebuild it from the persisted name list now
+        // that all objects exist. Names of objects that no longer
+        // exist are skipped; the caller re-derives the set from the
+        // Tip on open anyway.
+        {
+            std::vector<DocumentObject*> excluded;
+            for (const auto& name : RollbackExcludedNames.getValues()) {
+                if (auto* obj = getObject(name.c_str())) {
+                    excluded.push_back(obj);
+                }
+            }
+            RollbackExcluded.setValues(excluded);
+        }
     }
 
     reader.readEndElement("Document");
@@ -1787,6 +1813,19 @@ bool Document::save()
         // Save the name of the tip object in order to handle in Restore()
         if (Tip.getValue()) {
             TipName.setValue(Tip.getValue()->getNameInDocument());
+        }
+        // Save the names of the persistently excluded objects in
+        // order to handle in Restore() (same Tip/TipName pattern:
+        // the link list itself cannot be restored before the
+        // objects exist).
+        {
+            std::vector<std::string> names;
+            for (auto* obj : RollbackExcluded.getValues()) {
+                if (obj) {
+                    names.push_back(obj->getNameInDocument());
+                }
+            }
+            RollbackExcludedNames.setValues(names);
         }
 
         // In deterministic-save mode the date records the last real
@@ -2794,6 +2833,23 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
     // caller asked for a full recompute, so the filter then applies
     // to every dependent, as in the error path.
     std::set<DocumentObject*> explicitSet(objs.begin(), objs.end());
+    // Persistent exclusion set (Approach C, piece 5): the document's
+    // hidden RollbackExcluded property -- a generic PropertyLinkList
+    // the caller maintains from the rollback state (PartDesign/strip
+    // decide membership; App treats the entries as opaque objects).
+    // Unioned with the per-call exclude set above and consulted on
+    // EVERY recompute, so a stray full recompute while rolled back
+    // still skips the excluded objects. Entries are skipped in the
+    // topo walk below exactly like per-call exclusions (left Touched,
+    // dependents filtered via the error-filter pattern). The set is
+    // data, not behaviour: the caller re-derives it from the Tip on
+    // restore and clears it when the Tip moves forward, so a stale
+    // entry can never silently survive its Tip.
+    for (auto* obj : RollbackExcluded.getValues()) {
+        if (obj) {
+            excludeSet.insert(obj);
+        }
+    }
 
     try {
         std::set<DocumentObject*> filter;

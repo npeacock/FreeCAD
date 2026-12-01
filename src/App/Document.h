@@ -153,6 +153,23 @@ public:
     PropertyLink Tip;
     /// Tip object of the document (if any)
     PropertyString TipName;
+    /// Objects excluded from every recompute of this document.
+    /// Generic App-owned storage: the caller decides membership
+    /// (e.g. the features after a PartDesign Body's Tip); App treats
+    /// the entries as opaque objects and never learns what they mean.
+    /// Hidden and transient: maintained by the caller (the timeline
+    /// strip), not edited by hand. The link list itself cannot be
+    /// restored with the Document properties (the objects do not
+    /// exist yet when they are read -- same reason the Document Tip
+    /// is transient), so the names are persisted in
+    /// RollbackExcludedNames and the list is rebuilt from them in
+    /// Restore(); the caller re-derives the set from the Tip on
+    /// open anyway, never trusting it blindly.
+    PropertyLinkList RollbackExcluded;
+    /// Names of the objects in RollbackExcluded, persisted so the
+    /// set survives save/reload (same Tip/TipName pattern). Hidden:
+    /// written in save() from the live link list, read in Restore().
+    PropertyStringList RollbackExcludedNames;
     /// Whether to show hidden items in TreeView
     PropertyBool ShowHidden;
     /// Whether to use hasher on topological naming
@@ -446,6 +463,12 @@ public:
      * membership (e.g. the features after a PartDesign Body's Tip),
      * App never learns what the excluded objects mean. Empty by
      * default: stock behaviour, bit-identical.
+     * The document's hidden RollbackExcluded property (a generic
+     * PropertyLinkList with the same opaque-object semantics) is
+     * unioned with @a exclude on every call, so a persistent
+     * exclusion survives across recomputes until the caller clears
+     * it. The caller re-derives the set from the Tip on restore
+     * and clears it when the Tip moves forward.
      */
     int recompute(const std::vector<DocumentObject*>& objs = {},
                   bool force = false,
