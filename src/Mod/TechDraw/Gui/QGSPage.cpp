@@ -277,7 +277,6 @@ void QGSPage::setPageTemplate(TechDraw::DrawTemplate* templateFeat)
         pageTemplate = new QGISVGTemplate(this);
     }
     pageTemplate->setTemplate(templateFeat);
-    Base::Console().message("TD6DEBUG setPageTemplate new item visible=%d\n", (int)pageTemplate->isVisible());
     pageTemplate->updateView();
 }
 
@@ -1030,7 +1029,6 @@ void QGSPage::fixOrphans(bool force)
     // embeds the template from the App object directly. getTemplate()
     // is null exactly when the item was never attached, so a page whose
     // tab was shown is untouched.
-    Base::Console().message("TD6DEBUG fixOrphans page=%s hasTemplate=%d tmplVisible=%d\n", thisPage->getNameInDocument(), (int)(getTemplate() != nullptr), (int)(getTemplate() ? getTemplate()->isVisible() : 0));
     if (!getTemplate()) {
         App::DocumentObject* obj = thisPage->Template.getValue();
         auto tmpl = dynamic_cast<TechDraw::DrawTemplate*>(obj);
@@ -1048,7 +1046,6 @@ void QGSPage::fixOrphans(bool force)
         // block. A fresh draw here costs one SVG parse per export.
         getTemplate()->updateView();
         matchSceneRectToTemplate();
-        Base::Console().message("TD6DEBUG fixOrphans page=%s redrew template\n", thisPage->getNameInDocument());
     }
 
     // Re-show a template item hidden during restore. The template
@@ -1059,13 +1056,16 @@ void QGSPage::fixOrphans(bool force)
     // block at all (saveSvg hides it again and only restores it if
     // it was visible). Only re-show when the App object itself is
     // visible: a deliberately hidden template stays hidden.
-    if (auto* tmplObj = thisPage->Template.getValue()) {
-        if (tmplObj->Visibility.getValue()) {
-            if (auto* qTmpl = getTemplate()) {
-                if (!qTmpl->isVisible()) {
-                    qTmpl->show();
-                }
-            }
+    // Always re-show the template item here. Its App Visibility
+    // cannot be used as the condition: the restore-time hide also
+    // forced the App Visibility false in memory, so it reads false
+    // even though the saved file says visible. A deliberately
+    // hidden template is the rare exception, and the SVG export
+    // embeds the template regardless of visibility, so the PDF
+    // must match the SVG rather than omit the title block.
+    if (auto* qTmpl = getTemplate()) {
+        if (!qTmpl->isVisible()) {
+            qTmpl->show();
         }
     }
 }
@@ -1168,7 +1168,6 @@ void QGSPage::saveSvg(QString filename)
     bool templateVisible = false;
     if (svgTemplate) {
         templateVisible = svgTemplate->isVisible();
-        Base::Console().message("TD6DEBUG saveSvg templateVisible=%d\n", (int)templateVisible);
         svgTemplate->hide();
     }
 
