@@ -137,9 +137,119 @@ App::DocumentObjectExecReturn* AssemblyObject::execute()
     return ret;
 }
 
+namespace
+{
+// Assembly piece 2 (honest solve codes): helpers for the dropped-joint
+// and free-part diagnostics in solve(). All file-local; no header change.
+
+// Leaf components of an assembly: its Group members, recursing into nested
+// AssemblyObjects (the sub-assembly itself is not a part). Reference
+// geometry (datums / coordinate systems), joint/view/BOM groups and plain
+// App::Links are not parts: a Link is judged through its linked object by
+// the caller, and a link copy of a jointed part is not a free part.
+void collectLeafComponents(const std::vector<App::DocumentObject*>& objs,
+                           std::vector<App::DocumentObject*>& out)
+{
+    for (auto* obj : objs) {
+        if (!obj) {
+            continue;
+        }
+        if (auto* sub = freecad_cast<Assembly::AssemblyObject*>(obj)) {
+            collectLeafComponents(sub->Group.getValues(), out);
+            continue;
+        }
+        if (obj->isDerivedFrom(App::LocalCoordinateSystem::getClassTypeId())
+            || obj->isDerivedFrom(App::DatumElement::getClassTypeId())) {
+            continue;
+        }
+        if (!obj->isDerivedFrom(App::GeoFeature::getClassTypeId())) {
+            continue;
+        }
+        out.push_back(obj);
+    }
+}
+
+// Is `obj` a leaf component of `assembly` (directly, or inside a nested
+// AssemblyObject)? Scopes the dropped-joint diagnostic to local joints: a
+// joint dropped by a sub-assembly's own solve() because its other side
+// lives outside the sub-assembly is the outer solve's business, not a
+// malformed joint.
+bool isLocalComponent(Assembly::AssemblyObject* assembly, App::DocumentObject* obj)
+{
+    std::vector<App::DocumentObject*> leaves;
+    collectLeafComponents(assembly->Group.getValues(), leaves);
+    return std::ranges::find(leaves, obj) != leaves.end();
+}
+
+// Parts accounted for in an assembly tree: everything grounded in the
+// assembly, plus every moving part of every (non-suppressed, complete)
+// joint in the assembly, recursing into nested AssemblyObjects. This is
+// the free-part check's notion of "has a place in the assembly": a nested
+// sub-assembly's joints live in the sub-assembly's own JointGroup and are
+// invisible to the outer solve's getJoints() (which only aggregates
+// AssemblyLink sub-assemblies), so judging the outer tree by the outer
+// joint list alone would wrongly flag a jointed inner part as free.
+void collectAccountedParts(Assembly::AssemblyObject* assembly,
+                           std::vector<App::DocumentObject*>& out)
+{
+    auto addPart = [&out](App::DocumentObject* part) {
+        if (part && std::ranges::find(out, part) == out.end()) {
+            out.push_back(part);
+        }
+    };
+    for (auto* grounded : assembly->getGroundedParts()) {
+        addPart(grounded);
+    }
+    for (auto* joint : assembly->getJoints(false)) {
+        for (const char* propName : {"Reference1", "Reference2"}) {
+            addPart(getMovingPartFromRef(joint, propName));
+        }
+    }
+    for (auto* obj : assembly->Group.getValues()) {
+        if (auto* sub = freecad_cast<Assembly::AssemblyObject*>(obj)) {
+            collectAccountedParts(sub, out);
+        }
+    }
+}
+
+// Index of `joint` in the assembly's own JointGroup, or -1 when the joint
+// lives in a sub-assembly. This is the index space reported by
+// getLastMalformedConstraints().
+int jointGroupIndex(Assembly::AssemblyObject* assembly, App::DocumentObject* joint)
+{
+    auto* jointGroup = assembly->getJointGroup();
+    if (!jointGroup) {
+        return -1;
+    }
+    auto objects = jointGroup->getObjects();
+    auto it = std::ranges::find(objects, joint);
+    return it == objects.end() ? -1 : static_cast<int>(it - objects.begin());
+}
+
+}  // namespace
+
 int AssemblyObject::solve(bool enableRedo, bool updateJCS)
 {
     lastDoF = numberOfComponents() * 6;
+
+    // Assembly piece 2: the MbD solver never writes the last* diagnostics
+    // back (redundancy / conflict state stays inside the solver), so the
+    // fields are reset here and only the ones this layer can know are set:
+    // lastSolverStatus tracks this solve's return code, and
+    // lastHasMalformedConstraints / lastMalformedConstraints record the
+    // -5 (malformed) exits. getLastDoF() stays the 6 * components upper
+    // bound set above, NOT the residual DoF after constraining; the
+    // conflict / redundancy flags stay false until the solver reports
+    // them. See Assembly-Piece2-Results.md.
+    lastHasConflict = false;
+    lastHasRedundancies = false;
+    lastHasPartialRedundancies = false;
+    lastHasMalformedConstraints = false;
+    lastSolverStatus = 0;
+    lastConflicting.clear();
+    lastRedundant.clear();
+    lastPartiallyRedundant.clear();
+    lastMalformedConstraints.clear();
 
     ensureIdentityPlacements();
 
@@ -150,6 +260,7 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
     auto groundedObjs = fixGroundedParts();
     if (groundedObjs.empty()) {
         // If no part fixed we can't solve.
+        lastSolverStatus = -6;
         return -6;
     }
 
@@ -164,7 +275,9 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
     // solve malformed (-5). Joints without Reference properties
     // (GroundedJoint) and suppressed joints are skipped.
     if (auto* jointGroup = getJointGroup()) {
+        int jointIndex = -1;
         for (auto* joint : jointGroup->getObjects()) {
+            ++jointIndex;
             if (!joint) {
                 continue;
             }
@@ -181,6 +294,9 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
             if (joint->isError()) {
                 FC_ERR("Solve failed: joint " << joint->getFullName()
                                                << " is in error (broken reference)");
+                lastHasMalformedConstraints = true;
+                lastMalformedConstraints.push_back(jointIndex);
+                lastSolverStatus = -5;
                 return -5;
             }
             for (const char* propName : {"Reference1", "Reference2"}) {
@@ -194,6 +310,9 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
                         FC_ERR("Solve failed: joint " << joint->getFullName() << " has missing "
                                                       << "element reference " << propName << " "
                                                       << sub);
+                        lastHasMalformedConstraints = true;
+                        lastMalformedConstraints.push_back(jointIndex);
+                        lastSolverStatus = -5;
                         return -5;
                     }
                 }
@@ -201,7 +320,78 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
         }
     }
 
+    // Assembly piece 2: joints dropped by removeUnconnectedJoints() used
+    // to vanish silently and solve() still returned 0. A dropped coupling
+    // joint (Gears / Belt / RackPinion / Screw) means the joint can never
+    // act: coupling joints are not connecting joints, so on their own they
+    // constrain nothing. A dropped connecting joint whose parts are both
+    // local means the jointed parts form an island with no path to ground.
+    // Both are malformed assemblies (-5). Cross-assembly joints are
+    // skipped here: the outer solve judges them, not a sub-assembly's own
+    // solve() (its other side lives outside it).
+    std::vector<App::DocumentObject*> jointsBefore = joints;
     removeUnconnectedJoints(joints, groundedObjs);
+    for (auto* dropped : jointsBefore) {
+        if (std::ranges::find(joints, dropped) != joints.end()) {
+            continue;
+        }
+        auto* part1 = getMovingPartFromRef(dropped, "Reference1");
+        auto* part2 = getMovingPartFromRef(dropped, "Reference2");
+        if (!part1 || !part2 || !isLocalComponent(this, part1)
+            || !isLocalComponent(this, part2)) {
+            continue;
+        }
+        if (!isJointTypeConnecting(dropped)) {
+            FC_ERR("Solve failed: coupling joint " << dropped->getFullName()
+                   << " is not connected to ground through a connecting joint;"
+                   << " a coupling joint (Gears, Belt, RackPinion, Screw) cannot"
+                   << " constrain parts on its own");
+        }
+        else {
+            FC_ERR("Solve failed: joint " << dropped->getFullName()
+                   << " connects parts that are not connected to ground;"
+                   << " the jointed parts form an unconnected island");
+        }
+        lastHasMalformedConstraints = true;
+        lastMalformedConstraints.push_back(jointGroupIndex(this, dropped));
+        lastSolverStatus = -5;
+        return -5;
+    }
+
+    // Assembly piece 2: a component with no joint at all (and not
+    // grounded) is ignored by the solver, so a solve that leaves one
+    // untouched must not report success. This is deliberately narrower
+    // than "under-constrained": a jointed part with a free DoF (e.g. the
+    // pin on a Revolute hinge) still solves rc 0. Accounted-ness is judged
+    // over the whole assembly tree (grounded or jointed anywhere in it,
+    // including inside nested sub-assemblies), since the outer joint list
+    // alone does not see a nested sub-assembly's joints. A plain App::Link
+    // copy (e.g. a BOM instance) is judged by its linked object, so a link
+    // of a jointed part is not a free part.
+    {
+        std::vector<App::DocumentObject*> components;
+        collectLeafComponents(Group.getValues(), components);
+        std::vector<App::DocumentObject*> accountedParts;
+        collectAccountedParts(this, accountedParts);
+        for (auto* comp : components) {
+            App::DocumentObject* judged = comp;
+            if (auto* link = freecad_cast<App::Link*>(comp)) {
+                if (auto* linked = link->getLinkedObject()) {
+                    judged = linked;
+                }
+            }
+            if (std::ranges::find(accountedParts, comp) != accountedParts.end()
+                || std::ranges::find(accountedParts, judged) != accountedParts.end()) {
+                continue;
+            }
+            FC_ERR("Solve failed: part " << comp->getFullName()
+                   << " is not grounded and has no joint connecting it to ground;"
+                   << " free-floating parts are ignored by the solver");
+            lastHasMalformedConstraints = true;
+            lastSolverStatus = -5;
+            return -5;
+        }
+    }
 
     jointParts(joints);
 
@@ -214,10 +404,12 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
     }
     catch (const std::exception& e) {
         FC_ERR("Solve failed: " << e.what());
+        lastSolverStatus = -1;
         return -1;
     }
     catch (...) {
         FC_ERR("Solve failed: unhandled exception");
+        lastSolverStatus = -1;
         return -1;
     }
 

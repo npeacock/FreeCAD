@@ -31,9 +31,150 @@ class AssemblyObject(Part):
         -6 if no parts are fixed.
         -4 if over-constrained,
         -3 if conflicting constraints,
-        -5 if malformed constraints
+        -5 if malformed constraints, including a joint with a broken or
+        missing reference, a coupling joint (Gears, Belt, RackPinion,
+        Screw) with no connecting joint to ground, a jointed island of
+        parts with no path to ground, or a part that is neither grounded
+        nor jointed at all (a free-floating part),
         -1 if solver error,
         -2 if redundant constraints."""
+        ...
+
+    @constmethod
+    def getLastDoF(self) -> int:
+        """Degrees of freedom reported by the last solve().
+
+        getLastDoF() -> int
+
+        NOTE: this is the 6 * number-of-components upper bound set at the
+        start of solve(), not the residual DoF after constraining. The
+        solver does not report a residual DoF back to this layer, so a
+        Revolute bracket+pin assembly reports 12 here while its true
+        residual DoF is 1."""
+        ...
+
+    @constmethod
+    def getLastSolverStatus(self) -> int:
+        """Return code of the last solve() (0 ok, -5 malformed, -6 no parts
+        fixed, -1 solver error).
+
+        getLastSolverStatus() -> int
+
+        Set by solve() itself at every exit; 0 before the first solve and
+        after a successful solve."""
+        ...
+
+    @constmethod
+    def getLastHasConflicts(self) -> bool:
+        """True if the last solve reported conflicting constraints.
+
+        getLastHasConflicts() -> bool
+
+        NOTE: the solver never reports conflicts back to this layer, so
+        this is False today. It is exposed so scripts and the GUI can read
+        the field instead of assuming it."""
+        ...
+
+    @constmethod
+    def getLastHasRedundancies(self) -> bool:
+        """True if the last solve reported redundant constraints.
+
+        getLastHasRedundancies() -> bool
+
+        NOTE: same solver-reporting limitation as getLastHasConflicts()."""
+        ...
+
+    @constmethod
+    def getLastHasPartialRedundancies(self) -> bool:
+        """True if the last solve reported partially redundant constraints.
+
+        getLastHasPartialRedundancies() -> bool
+
+        NOTE: same solver-reporting limitation as getLastHasConflicts()."""
+        ...
+
+    @constmethod
+    def getLastHasMalformedConstraints(self) -> bool:
+        """True if the last solve returned -5 (malformed).
+
+        getLastHasMalformedConstraints() -> bool
+
+        Set by solve() itself on every -5 exit (broken joint reference,
+        dropped coupling / island joint, free-floating part); cleared at
+        the start of each solve()."""
+        ...
+
+    @constmethod
+    def getLastConflicting(self) -> list[int]:
+        """Indices of the joints reported as conflicting by the last solve.
+
+        getLastConflicting() -> list[int]
+
+        NOTE: empty today; the solver never reports conflicts back."""
+        ...
+
+    @constmethod
+    def getLastRedundant(self) -> list[int]:
+        """Indices of the joints reported as redundant by the last solve.
+
+        getLastRedundant() -> list[int]
+
+        NOTE: empty today; the solver never reports redundancies back."""
+        ...
+
+    @constmethod
+    def getLastPartiallyRedundant(self) -> list[int]:
+        """Indices of the joints reported as partially redundant by the last solve.
+
+        getLastPartiallyRedundant() -> list[int]
+
+        NOTE: empty today; the solver never reports redundancies back."""
+        ...
+
+    @constmethod
+    def getLastMalformedConstraints(self) -> list[int]:
+        """Indices of the joints flagged malformed by the last solve.
+
+        getLastMalformedConstraints() -> list[int]
+
+        Each index is the joint's position in the assembly's own JointGroup
+        (-1 for a joint that lives in a sub-assembly). Only set on -5 exits
+        caused by a joint; a free-part -5 sets
+        getLastHasMalformedConstraints() but adds no index, since no joint
+        is malformed. Empty unless the last solve returned -5."""
+        ...
+
+    def preDrag(self, drag_parts: list["App.DocumentObject"]) -> None:
+        """Start a drag: solve, then register the parts to drag.
+
+        preDrag(drag_parts) -> None
+
+        Args: drag_parts: parts to drag. Parts not connected to ground are
+        ignored. After moving a dragged part's Placement, call doDragStep();
+        call postDrag() when the drag ends."""
+        ...
+
+    def doDragStep(self) -> None:
+        """One drag step: re-solve with the dragged parts at their current
+        placements.
+
+        doDragStep() -> None
+
+        Only valid after preDrag()."""
+        ...
+
+    def postDrag(self) -> None:
+        """End a drag started by preDrag().
+
+        postDrag() -> None
+
+        Only valid after preDrag()."""
+        ...
+
+    def getSubAssemblies(self) -> list["App.DocumentObject"]:
+        """Sub-assemblies of this assembly (its AssemblyLink children).
+
+        getSubAssemblies() -> list"""
         ...
 
     @constmethod
