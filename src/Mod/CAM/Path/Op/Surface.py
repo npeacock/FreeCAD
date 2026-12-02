@@ -70,6 +70,19 @@ else:
 
 FLOAT_EPSILON = 1e-6  # Small value for floating point comparisons
 
+# Default rotary-axis max rate (deg/min) capping the per-segment
+# feed when no Machine is attached to the op's Job (piece 2).
+# Must agree with the Carvera Air CA1-4TH values in
+# Path/Tool/machine/definitions.py (max_speed_deg_min 2400.0) and
+# Path/Post/scripts/makera_post.py (A_MAX_DEG_MIN 2400.0). The
+# fallback lives here, in the op, rather than importing
+# makera_post: the post is loaded dynamically by the
+# post-processor factory (its directory is not on sys.path when
+# the op runs), so importing it from the op would fail at runtime
+# -- and an op -> post-script dependency would invert the op/post
+# layering (the post reads the op; the op must not read the post).
+ROTARY_MAX_DEG_MIN_DEFAULT = 2400.0
+
 
 class ObjectSurface(PathOp.ObjectOp):
     """Proxy object for Surfacing operation."""
@@ -2412,6 +2425,45 @@ class ObjectSurface(PathOp.ObjectOp):
 
         return output
 
+    def _rotaryMaxDegMin(self, obj):
+        """_rotaryMaxDegMin(obj) ... A-rate cap in deg/min for the
+        per-segment feed (piece 2).
+
+        Read from the attached Machine when the op's Job has one:
+        the Job sits two InList hops away (op -> Operations group ->
+        Job; the Job itself is not in the op's InList, probed
+        2026-12-01) and carries the machine as a string asset id in
+        Job.Machine. The id resolves through the Path.Tool.machine
+        registry (lazy import, same pattern makera_post uses) and the
+        cap comes from get_rotary_axis("A") -- the machine's single
+        rotary axis, whatever word the op emits for it (A about X,
+        B about Y). Anything missing or unknown -- no Job, no
+        Machine, unknown id, no A axis, no max speed -- falls back
+        to ROTARY_MAX_DEG_MIN_DEFAULT instead of failing the
+        recompute: the op must still produce a program, and the
+        Machine-aware enforcement that fails loudly on an unknown id
+        lives in the post (piece 4), not here.
+        """
+        for parent in list(getattr(obj, "InList", []) or []):
+            for grand in list(getattr(parent, "InList", []) or []):
+                machine_id = getattr(grand, "Machine", None)
+                if isinstance(machine_id, str) and machine_id:
+                    machine = None
+                    try:
+                        from Path.Tool.machine import machine_by_id
+
+                        machine = machine_by_id(machine_id)
+                    except Exception:
+                        machine = None
+                    if machine is not None:
+                        axis = machine.get_rotary_axis("A")
+                        if axis is not None:
+                            value = axis.get("max_speed_deg_min")
+                            if value is not None:
+                                return float(value)
+                    return ROTARY_MAX_DEG_MIN_DEFAULT
+        return ROTARY_MAX_DEG_MIN_DEFAULT
+
     def _rotarySegmentFeed(self, obj, pnt):
         """_rotarySegmentFeed(obj, pnt) ... per-segment rotary feed for one
         cutting point, in deg/s numerically (the unit convention of
@@ -2425,7 +2477,14 @@ class ObjectSurface(PathOp.ObjectOp):
         Returns the once-per-layer axialFeed when the feed mode is
         PerLayer, when the property is absent (pre-patch document),
         or when r is ~0 (no defined angular rate at the axis).
-        Piece 2 adds the machine-max clamp; this piece does not clamp.
+        Piece 2: omega is capped at the machine max
+        (self._rotaryCapDegMin, resolved per ring in
+        _rotationalScanToGcode). On a clamped segment the emitted F
+        is the capped A-rate, so the actual surface speed is BELOW
+        the commanded feed; the segment is counted (and its radius
+        tracked) in self._rotaryClampCount /
+        self._rotaryClampMinRadius so _rotationalScanToGcode can
+        record the actual speed in the program output.
         """
         if getattr(obj, "RotaryFeedMode", "PerSegment") != "PerSegment":
             return self.axialFeed
@@ -2435,12 +2494,29 @@ class ObjectSurface(PathOp.ObjectOp):
             radius = math.hypot(pnt.x, pnt.z)
         if radius <= 1e-9:
             return self.axialFeed
-        return math.degrees(self.horizFeed / radius)
+        omega = math.degrees(self.horizFeed / radius)
+        cap_deg_s = (
+            getattr(self, "_rotaryCapDegMin", ROTARY_MAX_DEG_MIN_DEFAULT)
+            / 60.0
+        )
+        if omega > cap_deg_s:
+            omega = cap_deg_s
+            self._rotaryClampCount = getattr(self, "_rotaryClampCount", 0) + 1
+            cur_min = getattr(self, "_rotaryClampMinRadius", None)
+            if cur_min is None or radius < cur_min:
+                self._rotaryClampMinRadius = radius
+        return omega
 
     def _rotationalScanToGcode(self, obj, RNG, rN, prvDep, layDep, advances):
         """_rotationalScanToGcode(obj, RNG, rN, prvDep, layDep, advances) ...
         Convert rotational scan data to gcode path commands."""
         output = []
+        # Piece 2: per-ring A-rate cap + clamp record. Resolved fresh
+        # each ring (two InList hops + a registry dict lookup) so a
+        # Job.Machine change is picked up on the next recompute.
+        self._rotaryCapDegMin = self._rotaryMaxDegMin(obj)
+        self._rotaryClampCount = 0
+        self._rotaryClampMinRadius = None
         nxtAng = 0
         zMax = 0.0
         nxt = FreeCAD.Vector(0.0, 0.0, 0.0)
@@ -2491,6 +2567,30 @@ class ObjectSurface(PathOp.ObjectOp):
             )
             pnt = nxt
             ang = nxtAng
+
+        # Piece 2: record clamped segments in the program output.
+        # The emitted F on a clamped segment is the capped A-rate, so the
+        # actual surface speed is below the commanded feed -- the program
+        # must say so, not just the log. One comment per clamped ring
+        # (a ring is one run of clamped segments), in a fixed format the
+        # parse-back verifier reads (feed_verifier.CLAMP_COMMENT_RE):
+        # capped A-rate, clamped segment count, min radius, actual
+        # surface speed at that radius, commanded feed.
+        if getattr(self, "_rotaryClampCount", 0):
+            cap = getattr(self, "_rotaryCapDegMin",
+                          ROTARY_MAX_DEG_MIN_DEFAULT)
+            r_min = self._rotaryClampMinRadius
+            actual = math.radians(cap / 60.0) * r_min * 60.0
+            output.append(
+                Path.Command(
+                    "N (Rotary feed clamped: A-rate capped at %.1f deg/min "
+                    "on %d segments, min r=%.3f mm, actual surface speed "
+                    "%.1f mm/min, commanded %.1f mm/min)"
+                    % (cap, self._rotaryClampCount, r_min, actual,
+                       self.horizFeed * 60.0),
+                    {},
+                )
+            )
 
         # Save layer end point for use in transitioning to next layer
         self.layerEndPnt = RNG[0]
