@@ -578,6 +578,26 @@ public:
         if (active && !active->getSplitter()->isVisible()) {
             active = nullptr;
         }
+        // A closed overlay keeps its full geometry, so the widget under
+        // the cursor can still resolve into its invisible splitter even
+        // though no dock is shown. Do not treat such a tab widget as
+        // active, or the auto-show below re-opens a panel the user just
+        // closed (#11680: the X button looked dead because the panel
+        // re-appeared within ~300 ms). The explicit open paths (tab
+        // click, edge hover, toggle action) are unaffected.
+        if (active) {
+            bool hasVisibleDock = false;
+            for (int i = 0, c = active->count(); i < c; ++i) {
+                auto dock = active->dockWidget(i);
+                if (dock && dock->isVisible()) {
+                    hasVisibleDock = true;
+                    break;
+                }
+            }
+            if (!hasVisibleDock) {
+                active = nullptr;
+            }
+        }
         OverlayTabWidget* reveal = nullptr;
 
         bool updateFocus = false;
