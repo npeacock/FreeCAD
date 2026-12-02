@@ -74,6 +74,15 @@ struct ObjRef
     App::PropertyXLinkSub* ref;
 };
 
+// Assembly piece 7 (interference check, report-only): one overlapping
+// pair — the two leaf components and their overlapping volume in mm^3.
+struct Interference
+{
+    App::DocumentObject* part1 = nullptr;
+    App::DocumentObject* part2 = nullptr;
+    double volume = 0.0;
+};
+
 class AssemblyExport AssemblyObject: public App::Part
 {
     PROPERTY_HEADER_WITH_OVERRIDE(Assembly::AssemblyObject);
@@ -110,6 +119,13 @@ public:
 
     Base::Placement getMbdPlacement(std::shared_ptr<MbD::ASMTPart> mbdPart);
     bool validateNewPlacements();
+
+    // Assembly piece 7 (interference check, report-only): run an OCCT
+    // boolean-common over the solved solids and report the overlapping
+    // pairs. Never blocks the solve, never moves parts. Called on demand
+    // from Python (checkInterference()) and from solve() when the
+    // CheckInterference property is true (default false).
+    std::vector<Interference> checkInterference();
     void setNewPlacements();
     static void redrawJointPlacements(std::vector<App::DocumentObject*> joints);
     static void redrawJointPlacement(App::DocumentObject* joint);
@@ -267,6 +283,17 @@ public:
     {
         return lastCouplingMoves;
     }
+    inline const std::vector<Interference>& getLastInterferences() const
+    {
+        return lastInterferences;
+    }
+    // Assembly piece 7: opt-in flag for the interference check. When
+    // true, solve() runs checkInterference() after the placements are
+    // set. Default false — the OCCT boolean check is expensive on large
+    // assemblies, so it is on-demand (checkInterference()) by default,
+    // never on every recompute.
+    App::PropertyBool CheckInterference;
+
     boost::signals2::signal<void()> signalSolverUpdate;
 
 private:
@@ -294,6 +321,7 @@ private:
     std::vector<int> lastMalformedConstraints;
     std::vector<int> lastLimitClamps;
     std::vector<int> lastCouplingMoves;
+    std::vector<Interference> lastInterferences;
 
     // Assembly piece 5 (coupling joints in static solve): per-coupling-
     // joint reference pose — (driver angle in degrees, follower angle in

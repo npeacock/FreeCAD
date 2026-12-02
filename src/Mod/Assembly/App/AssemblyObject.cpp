@@ -40,6 +40,13 @@
 #include <Base/Tools.h>
 #include <Base/Interpreter.h>
 
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <Standard_Failure.hxx>
+#include <TopExp_Explorer.hxx>
+
+#include <Mod/Part/App/PartFeature.h>
+
 #include <Mod/Part/App/TopoShape.h>
 #include <Mod/Part/App/AttachExtension.h>
 
@@ -107,6 +114,17 @@ AssemblyObject::AssemblyObject()
     , lastHasMalformedConstraints(false)
     , lastSolverStatus(0)
 {
+    ADD_PROPERTY_TYPE(
+        CheckInterference,
+        (false),
+        "General",
+        (App::PropertyType)(App::Prop_None),
+        "Run the interference check after each solve() and report "
+        "overlapping part pairs. Off by default: the OCCT boolean "
+        "check is expensive on large assemblies — call "
+        "checkInterference() on demand instead."
+    );
+
     mbdAssembly->externalSystem->freecadAssemblyObject = this;
 
     lastDoF = numberOfComponents() * 6;
@@ -573,6 +591,46 @@ int clampJointToLimits(Assembly::AssemblyObject* assembly, App::DocumentObject* 
     return clamped ? jointGroupIndex(assembly, joint) : -1;
 }
 
+// Assembly piece 7 (interference check, report-only): OCCT boolean-
+// common over the solved solids. Report-only by design — it never
+// blocks solve() and never moves parts, it only fills
+// lastInterferences. One BOP per part pair (bbox-rejected first), so it
+// runs on demand (checkInterference()) or from solve() only when the
+// CheckInterference property is true (default false).
+
+// Global shape of one leaf component, links resolved and the global
+// placement applied — the same shape the Python `Shape` property
+// returns. An empty shape when the component has no solid geometry.
+PartApp::TopoShape getComponentShape(App::DocumentObject* obj)
+{
+    try {
+        PartApp::TopoShape shape = PartApp::Feature::getTopoShape(
+            obj,
+            PartApp::ShapeOption::ResolveLink | PartApp::ShapeOption::Transform
+        );
+        if (shape.isNull() || shape.isEmpty()) {
+            return PartApp::TopoShape();
+        }
+        return shape;
+    }
+    catch (...) {
+        return PartApp::TopoShape();
+    }
+}
+
+// Volume of the solid part of `shape`; 0 when it holds no solids (two
+// solids merely touching share a face, not a volume).
+double solidVolume(const TopoDS_Shape& shape)
+{
+    TopExp_Explorer xp(shape, TopAbs_SOLID);
+    if (!xp.More()) {
+        return 0.0;
+    }
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(shape, props);
+    return props.Mass();
+}
+
 }  // namespace
 
 // Assembly piece 5 (coupling joints in static solve). The MbD gear /
@@ -830,6 +888,65 @@ void AssemblyObject::applyCouplingPass(const std::vector<App::DocumentObject*>& 
             "the same parts in a loop)");
 }
 
+std::vector<Assembly::Interference> AssemblyObject::checkInterference()
+{
+    lastInterferences.clear();
+
+    // Leaf components of the assembly tree (piece-2 helper, recursing
+    // into nested AssemblyObjects). A link leaf resolves through
+    // getComponentShape to its linked object's shape, so a rigid
+    // sub-assembly is checked as one compound against the other parts;
+    // interferences inside the sub-assembly itself are that
+    // sub-assembly's own check, not this one.
+    std::vector<App::DocumentObject*> leaves;
+    collectLeafComponents(Group.getValues(), leaves);
+
+    // Shapes once, pairs after: one BOP per pair, bbox-rejected first.
+    std::vector<PartApp::TopoShape> shapes;
+    std::vector<Base::BoundBox3d> boxes;
+    for (auto* leaf : leaves) {
+        PartApp::TopoShape shape = getComponentShape(leaf);
+        shapes.push_back(shape);
+        boxes.push_back(shape.isNull() ? Base::BoundBox3d() : shape.getBoundBox());
+    }
+    for (size_t i = 0; i < leaves.size(); ++i) {
+        if (shapes[i].isNull()) {
+            continue;
+        }
+        for (size_t j = i + 1; j < leaves.size(); ++j) {
+            if (shapes[j].isNull() || !boxes[i].Intersect(boxes[j])) {
+                continue;
+            }
+            double volume = 0.0;
+            try {
+                TopoDS_Shape overlap = shapes[i].common(shapes[j].getShape());
+                volume = solidVolume(overlap);
+            }
+            catch (const Standard_Failure& e) {
+                FC_WARN("Assembly: interference check skipped pair "
+                        << leaves[i]->getFullName() << " / "
+                        << leaves[j]->getFullName() << ": " << e.GetMessageString());
+                continue;
+            }
+            catch (...) {
+                FC_WARN("Assembly: interference check skipped pair "
+                        << leaves[i]->getFullName() << " / "
+                        << leaves[j]->getFullName() << ": unknown error");
+                continue;
+            }
+            // 1e-7 mm^3 floor: a genuine overlap is orders of magnitude
+            // larger; touching faces share no volume.
+            if (volume > 1e-7) {
+                lastInterferences.push_back({leaves[i], leaves[j], volume});
+                FC_WARN("Assembly: interference: "
+                        << leaves[i]->getFullName() << " overlaps "
+                        << leaves[j]->getFullName() << " by " << volume << " mm^3");
+            }
+        }
+    }
+    return lastInterferences;
+}
+
 int AssemblyObject::solve(bool enableRedo, bool updateJCS)
 {
     lastDoF = numberOfComponents() * 6;
@@ -854,6 +971,7 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
     lastMalformedConstraints.clear();
     lastLimitClamps.clear();
     lastCouplingMoves.clear();
+    lastInterferences.clear();
 
     ensureIdentityPlacements();
 
@@ -1130,6 +1248,13 @@ int AssemblyObject::solve(bool enableRedo, bool updateJCS)
         if (clampedIndex >= 0) {
             lastLimitClamps.push_back(clampedIndex);
         }
+    }
+
+    // Assembly piece 7: interference check, report-only, opt-in. Runs
+    // only when the CheckInterference property is true (default false);
+    // never blocks the solve and never moves parts.
+    if (CheckInterference.getValue()) {
+        checkInterference();
     }
 
     redrawJointPlacements(joints);

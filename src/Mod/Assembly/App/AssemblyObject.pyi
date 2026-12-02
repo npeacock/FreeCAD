@@ -159,6 +159,37 @@ class AssemblyObject(Part):
         the clamped value."""
         ...
 
+    def checkInterference(self) -> list[tuple[str, str, float]]:
+        """Run the interference check on demand and return the report.
+
+        checkInterference() -> list[tuple[str, str, float]]
+
+        Runs an OCCT boolean-common over the solved solids of the
+        assembly's leaf components (links resolved, global placements
+        applied) and returns the overlapping pairs as (part1 internal
+        name, part2 internal name, overlap volume in mm^3). Report-only:
+        never blocks the solve, never moves parts. The same report is
+        kept in getLastInterferences() until the next solve() or
+        checkInterference() call. A pair is reported only when the
+        overlap volume exceeds 1e-7 mm^3 (touching faces share no
+        volume). A boolean failure on one pair warns on the console and
+        skips that pair, never the whole check."""
+        ...
+
+    @constmethod
+    def getLastInterferences(self) -> list[tuple[str, str, float]]:
+        """Overlapping part pairs found by the last interference check.
+
+        getLastInterferences() -> list[tuple[str, str, float]]
+
+        Each item is (part1 internal name, part2 internal name, overlap
+        volume in mm^3). Set by checkInterference(), and by solve() only
+        when the CheckInterference property is true (default false — the
+        boolean check is expensive on large assemblies, so it does not
+        run on every recompute). Cleared at the start of each solve();
+        empty unless the last check found an overlap."""
+        ...
+
     @constmethod
     def getLastCouplingMoves(self) -> list[int]:
         """Indices of the joints whose coupled part the last solve moved.

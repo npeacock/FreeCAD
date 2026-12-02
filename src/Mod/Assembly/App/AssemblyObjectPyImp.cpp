@@ -364,6 +364,44 @@ PyObject* AssemblyObjectPy::getLastCouplingMoves(PyObject* args) const
     return Py::new_reference_to(ret);
 }
 
+namespace
+{
+// (part1 internal name, part2 internal name, overlap volume in mm^3)
+// per overlapping pair.
+Py::List interferencesToList(const std::vector<Assembly::Interference>& items)
+{
+    Py::List ret;
+    for (const auto& item : items) {
+        Py::Tuple tup(3);
+        tup.setItem(0, Py::String(item.part1 ? item.part1->getNameInDocument() : ""));
+        tup.setItem(1, Py::String(item.part2 ? item.part2->getNameInDocument() : ""));
+        tup.setItem(2, Py::Float(item.volume));
+        ret.append(tup);
+    }
+    return ret;
+}
+}  // namespace
+
+PyObject* AssemblyObjectPy::checkInterference(PyObject* args)
+{
+    if (!PyArg_ParseTuple(args, "")) {
+        return nullptr;
+    }
+    return Py::new_reference_to(
+        interferencesToList(this->getAssemblyObjectPtr()->checkInterference())
+    );
+}
+
+PyObject* AssemblyObjectPy::getLastInterferences(PyObject* args) const
+{
+    if (!PyArg_ParseTuple(args, "")) {
+        return nullptr;
+    }
+    return Py::new_reference_to(
+        interferencesToList(this->getAssemblyObjectPtr()->getLastInterferences())
+    );
+}
+
 PyObject* AssemblyObjectPy::preDrag(PyObject* args)
 {
     PyObject* pyParts;
