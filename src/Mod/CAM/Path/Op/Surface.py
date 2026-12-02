@@ -2218,7 +2218,12 @@ class ObjectSurface(PathOp.ObjectOp):
 
                 # Convert rotational scans into gcode
                 rings = linesToPointRings(scanLines)
-                rNum = 0
+                # Piece 3: rNum is NOT reset per layer -- it is
+                # the global ring index _rotationalScanToGcode
+                # uses for the monotonic-A start angle
+                # (+/-360*rNum), so the unwrap stays monotonic
+                # across layer boundaries too. (Single-pass,
+                # all gated cases: one layer, no change.)
                 for rng in rings:
                     rSTG = self._rotationalScanToGcode(obj, rng, rNum, prevDepth, layDep, advances)
                     commands.extend(rSTG)
@@ -2531,8 +2536,21 @@ class ObjectSurface(PathOp.ObjectOp):
         if obj.RotationAxis == "Y":
             axisOfRot = "B"
 
-        # Create first point
-        ang = 0.0 + obj.CutterTilt
+        # Piece 3: monotonic A (unwrap). Carry the running angle
+        # across rings instead of restarting at 0 every ring (the
+        # sawtooth's origin). Ring rN starts at +/-360*rN in the
+        # spiral direction -- sign of sum(advances): the caller
+        # inverts + reverses advances for CutClimb False, so the
+        # decreasing direction sums to -360 and the increasing
+        # direction to +360. Modulo 360 each ring cuts exactly
+        # where the sawtooth cut it; only the absolute A values
+        # are unwrapped. The per-ring G0 below then moves A by
+        # the ring gap only (3.5 deg decreasing / 0 deg
+        # increasing), never a reset; the retract between rings
+        # stays. layerEndPnt / layerEndzMax below are XYZ/Z only
+        # and are untouched by this change.
+        spiralDir = -1.0 if sum(advances) < 0.0 else 1.0
+        ang = obj.CutterTilt + spiralDir * 360.0 * rN
         pnt = RNG[0]
 
         # Adjust feed rate based on radius/circumference of cutter.
