@@ -40,6 +40,7 @@
 #include <Inventor/bundles/SoMaterialBundle.h>
 #include <Inventor/bundles/SoTextureCoordinateBundle.h>
 #include <Inventor/elements/SoLazyElement.h>
+#include <Inventor/elements/SoLightModelElement.h>
 #include <Inventor/elements/SoOverrideElement.h>
 #include <Inventor/elements/SoCoordinateElement.h>
 #include <Inventor/elements/SoGLCoordinateElement.h>
@@ -685,9 +686,13 @@ void SoBrepFaceSet::GLRender(SoGLRenderAction* action)
             return;
         }
 
-        if (!action->isRenderingDelayedPaths()) {
-            renderHighlight(action, ctx);
-        }
+        // Individual-face selection/highlight is NOT drawn here: it is
+        // drawn after the full shape render at the end of GLRender (see
+        // below). Drawing it first lets the shape render overwrite it at
+        // the same depth, so single-face selection was invisible, while
+        // whole-object selection (which returns early below) and the
+        // transparent path (drawn last as a delayed path) worked. #10614.
+        // The delayed-paths case keeps its existing order (tail draws it).
         if (ctx && !ctx->selectionIndex.empty()) {
             if (ctx->isSelectAll()) {
                 if (ctx2) {
@@ -701,9 +706,6 @@ void SoBrepFaceSet::GLRender(SoGLRenderAction* action)
                     renderHighlight(action, ctx);
                 }
                 return;
-            }
-            if (!action->isRenderingDelayedPaths()) {
-                renderSelection(action, ctx);
             }
         }
         if (ctx2) {
@@ -724,7 +726,8 @@ void SoBrepFaceSet::GLRender(SoGLRenderAction* action)
     // When setting transparency shouldGLRender() handles the rendering and returns false.
     // Therefore generatePrimitives() needs to be re-implemented to handle the materials
     // correctly.
-    if (this->shouldGLRender(action)) {
+    bool shapeRendered = this->shouldGLRender(action);
+    if (shapeRendered) {
         Binding mbind = this->findMaterialBinding(state);
         Binding nbind = this->findNormalBinding(state);
 
@@ -802,6 +805,23 @@ void SoBrepFaceSet::GLRender(SoGLRenderAction* action)
     else if (action->isRenderingDelayedPaths()) {
         renderSelection(action, ctx);
         renderHighlight(action, ctx);
+    }
+    else if (shapeRendered && ctx
+             && (!ctx->selectionIndex.empty() || ctx->highlightIndex >= 0)) {
+        // #10614: draw single-face selection/highlight last, after the
+        // full shape render above, at the same depth (GL_LEQUAL, as in
+        // SoFCSelection::preRender) so the shape render cannot overwrite
+        // it. Highlight is drawn last so it stays the top layer.
+        GLint oldDepthFunc = GL_LESS;
+        glGetIntegerv(GL_DEPTH_FUNC, &oldDepthFunc);
+        if (oldDepthFunc != GL_LEQUAL) {
+            glDepthFunc(GL_LEQUAL);
+        }
+        renderSelection(action, ctx);
+        renderHighlight(action, ctx);
+        if (oldDepthFunc != GL_LEQUAL) {
+            glDepthFunc(oldDepthFunc);
+        }
     }
 }
 #endif
@@ -1391,11 +1411,13 @@ void SoBrepFaceSet::renderHighlight(SoGLRenderAction* action, SelContextPtr ctx)
     state->push();
 
     SoLazyElement::setEmissive(state, &ctx->highlightColor);
-    // if shading is disabled then set also the diffuse color
-    if (SoLazyElement::getLightModel(state) == SoLazyElement::BASE_COLOR) {
-        packedColor = ctx->highlightColor.getPackedValue(0.0);
-        SoLazyElement::setPacked(state, this, 1, &packedColor, false);
-    }
+    // Show the highlight in the highlight colour itself, not shaded with
+    // the face colour: render the face flat (unlit diffuse = highlight
+    // colour). #10614 / #32923.
+    packedColor = ctx->highlightColor.getPackedValue(0.0);
+    SoLazyElement::setPacked(state, this, 1, &packedColor, false);
+    SoLightModelElement::set(state, this, SoLightModelElement::BASE_COLOR);
+    SoOverrideElement::setLightModelOverride(state, this, true);
     SoTextureEnabledElement::set(state, this, false);
 
     Binding mbind = this->findMaterialBinding(state);
@@ -1514,11 +1536,13 @@ void SoBrepFaceSet::renderSelection(SoGLRenderAction* action, SelContextPtr ctx,
         state->push();
 
         SoLazyElement::setEmissive(state, &ctx->selectionColor);
-        // if shading is disabled then set also the diffuse color
-        if (SoLazyElement::getLightModel(state) == SoLazyElement::BASE_COLOR) {
-            packedColor = ctx->selectionColor.getPackedValue(0.0);
-            SoLazyElement::setPacked(state, this, 1, &packedColor, false);
-        }
+        // Show the selection in the selection colour itself, not shaded
+        // with the face colour: render the face flat (unlit diffuse =
+        // selection colour). #10614.
+        packedColor = ctx->selectionColor.getPackedValue(0.0);
+        SoLazyElement::setPacked(state, this, 1, &packedColor, false);
+        SoLightModelElement::set(state, this, SoLightModelElement::BASE_COLOR);
+        SoOverrideElement::setLightModelOverride(state, this, true);
         SoTextureEnabledElement::set(state, this, false);
     }
 
