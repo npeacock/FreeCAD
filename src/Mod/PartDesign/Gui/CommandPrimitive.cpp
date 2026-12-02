@@ -22,8 +22,12 @@
 
 
 #include <QApplication>
+#include <QDialogButtonBox>
+#include <QListWidget>
 #include <QMessageBox>
+#include <QTimer>
 
+#include <functional>
 
 #include <App/Document.h>
 #include <Gui/Action.h>
@@ -32,6 +36,7 @@
 #include <Gui/Command.h>
 #include <Gui/Control.h>
 #include <Gui/MainWindow.h>
+#include <Gui/TaskView/TaskDialog.h>
 #include <Mod/PartDesign/App/Body.h>
 #include <Mod/PartDesign/App/FeaturePrimitive.h>
 
@@ -79,6 +84,64 @@ CmdPrimtiveCompAdditive::CmdPrimtiveCompAdditive()
     eType = ForEdit;
 }
 
+// Task panel replacing the modal DlgActiveBody used by
+// CmdPrimtiveCompAdditive::activated (UIUX A5b.1). The DlgActiveBody
+// widget is embedded as a headerless task box; its own button box is
+// hidden and the TaskDialog's Ok/Cancel drive it. accept() runs the
+// dialog's accept() (pick a body, or create and activate a new one)
+// and, on success, invokes the continuation supplied by the command.
+// Returning false keeps the panel open, matching the modal dialog
+// staying open when OK is pressed with nothing selected.
+class TaskDlgActiveBody: public Gui::TaskView::TaskDialog
+{
+public:
+    TaskDlgActiveBody(App::Document* doc, std::function<void(PartDesign::Body*)> onChosen)
+        : _doc(doc)
+        , _onChosen(std::move(onChosen))
+    {
+        auto* dia = new PartDesignGui::DlgActiveBody(nullptr, _doc);
+        dia->setWindowFlags(Qt::Widget);
+        if (auto* box = dia->findChild<QDialogButtonBox*>()) {
+            box->hide();
+        }
+        // Double-click used to accept the modal dialog; accept the task
+        // panel instead — accepting the embedded widget alone would only
+        // hide it and leave an empty panel behind.
+        if (auto* list = dia->findChild<QListWidget*>("bodySelect")) {
+            QObject::disconnect(
+                list, &QListWidget::itemDoubleClicked, dia, &PartDesignGui::DlgActiveBody::accept
+            );
+            QObject::connect(list, &QListWidget::itemDoubleClicked, this, [](QListWidgetItem*) {
+                Gui::Control().accept();
+            });
+        }
+        _dia = dia;
+        addTaskBoxWithoutHeader(dia);
+    }
+
+    bool accept() override
+    {
+        _dia->accept();
+        PartDesign::Body* body = _dia->getActiveBody();
+        if (!body) {
+            return false;
+        }
+        _onChosen(body);
+        return true;
+    }
+
+    bool isAllowedAlterDocument() const override
+    {
+        // accept() may create a body (makeBody runs its own transaction).
+        return true;
+    }
+
+private:
+    App::Document* _doc;
+    PartDesignGui::DlgActiveBody* _dia = nullptr;
+    std::function<void(PartDesign::Body*)> _onChosen;
+};
+
 void CmdPrimtiveCompAdditive::activated(int iMsg)
 {
     App::Document* doc = getDocument();
@@ -88,66 +151,93 @@ void CmdPrimtiveCompAdditive::activated(int iMsg)
 
     PartDesign::Body* pcActiveBody = PartDesignGui::getBody(/* messageIfNot = */ false);
 
+    // The work after the body is known, as a continuation: in the dialog
+    // path it runs from the task panel's accept(); in the direct path it
+    // runs here. setEdit() opens the new primitive's task panel, which
+    // cannot run while the body dialog is still the active task dialog
+    // (Control refuses a second showDialog), so the dialog path defers
+    // it one event turn.
+    auto makePrimitive = [this, doc, iMsg](PartDesign::Body* body, bool makeBody, bool deferEdit) {
+        Gui::ActionGroup* pcAction = qobject_cast<Gui::ActionGroup*>(_pcAction);
+        pcAction->setIcon(pcAction->actions().at(iMsg)->icon());
+
+        auto shapeType(primitiveIntToName(iMsg));
+
+        Gui::Command::openCommand((std::string("Make additive ") + shapeType).c_str());
+        if (makeBody) {
+            body = PartDesignGui::makeBody(doc);
+        }
+
+        if (!body) {
+            return;
+        }
+
+        auto FeatName(getUniqueObjectName(shapeType, body));
+
+        FCMD_OBJ_DOC_CMD(
+            body,
+            "addObject('PartDesign::Additive" << shapeType << "','" << FeatName << "')"
+        );
+
+        auto* prm = static_cast<PartDesign::FeaturePrimitive*>(
+            body->getDocument()->getObject(FeatName.c_str())
+        );
+
+        if (!prm) {
+            return;
+        }
+        FCMD_OBJ_CMD(body, "addObject(" << getObjectCmd(prm) << ")");
+        Gui::Command::updateActive();
+
+        auto base = prm->BaseFeature.getValue();
+        FCMD_OBJ_HIDE(base);
+
+        if (!base) {
+            base = body;
+        }
+        copyVisual(prm, "ShapeAppearance", base);
+        copyVisual(prm, "LineColor", base);
+        copyVisual(prm, "PointColor", base);
+        copyVisual(prm, "Transparency", base);
+        copyVisual(prm, "DisplayMode", base);
+
+        if (deferEdit) {
+            QTimer::singleShot(0, [prm, body]() { PartDesignGui::setEdit(prm, body); });
+        }
+        else {
+            PartDesignGui::setEdit(prm, body);
+        }
+    };
+
     auto shouldMakeBody(false);
     if (!pcActiveBody) {
         if (doc->getObjectsOfType(PartDesign::Body::getClassTypeId()).empty()) {
             shouldMakeBody = true;
         }
         else {
-            PartDesignGui::DlgActiveBody dia(Gui::getMainWindow(), doc);
-            if (dia.exec() == QDialog::DialogCode::Accepted) {
-                pcActiveBody = dia.getActiveBody();
+            // A task panel is already open: ask before closing it, as
+            // prepareProfileBased does (Control refuses a second dialog).
+            if (Gui::Control().activeDialog()) {
+                QMessageBox msgBox(Gui::getMainWindow());
+                msgBox.setText(QObject::tr("A dialog is already open in the task panel"));
+                msgBox.setInformativeText(QObject::tr("Close this dialog?"));
+                msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+                msgBox.setDefaultButton(QMessageBox::Yes);
+                if (msgBox.exec() == QMessageBox::Yes) {
+                    Gui::Control().closeDialog();
+                }
+                else {
+                    return;
+                }
             }
-            if (!pcActiveBody) {
-                return;
-            }
+            Gui::Control().showDialog(new TaskDlgActiveBody(doc, [makePrimitive](PartDesign::Body* body) {
+                makePrimitive(body, false, true);
+            }));
+            return;
         }
     }
 
-    Gui::ActionGroup* pcAction = qobject_cast<Gui::ActionGroup*>(_pcAction);
-    pcAction->setIcon(pcAction->actions().at(iMsg)->icon());
-
-    auto shapeType(primitiveIntToName(iMsg));
-
-    Gui::Command::openCommand((std::string("Make additive ") + shapeType).c_str());
-    if (shouldMakeBody) {
-        pcActiveBody = PartDesignGui::makeBody(doc);
-    }
-
-    if (!pcActiveBody) {
-        return;
-    }
-
-    auto FeatName(getUniqueObjectName(shapeType, pcActiveBody));
-
-    FCMD_OBJ_DOC_CMD(
-        pcActiveBody,
-        "addObject('PartDesign::Additive" << shapeType << "','" << FeatName << "')"
-    );
-
-    auto* prm = static_cast<PartDesign::FeaturePrimitive*>(
-        pcActiveBody->getDocument()->getObject(FeatName.c_str())
-    );
-
-    if (!prm) {
-        return;
-    }
-    FCMD_OBJ_CMD(pcActiveBody, "addObject(" << getObjectCmd(prm) << ")");
-    Gui::Command::updateActive();
-
-    auto base = prm->BaseFeature.getValue();
-    FCMD_OBJ_HIDE(base);
-
-    if (!base) {
-        base = pcActiveBody;
-    }
-    copyVisual(prm, "ShapeAppearance", base);
-    copyVisual(prm, "LineColor", base);
-    copyVisual(prm, "PointColor", base);
-    copyVisual(prm, "Transparency", base);
-    copyVisual(prm, "DisplayMode", base);
-
-    PartDesignGui::setEdit(prm, pcActiveBody);
+    makePrimitive(pcActiveBody, shouldMakeBody, false);
 }
 
 Gui::Action* CmdPrimtiveCompAdditive::createAction()
