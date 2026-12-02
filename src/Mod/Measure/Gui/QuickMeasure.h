@@ -26,6 +26,13 @@
 #ifndef MEASUREGUI_QUICKMEASURE_H
 #define MEASUREGUI_QUICKMEASURE_H
 
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+class TopoDS_Shape;
+
 #include <QObject>
 
 #include <Mod/Measure/MeasureGlobal.h>
@@ -59,6 +66,19 @@ private:
     void addSelectionToMeasurement();
     bool isObjAcceptable(App::DocumentObject* obj);
     void printResult();
+
+    // A3 (UIUX-Parity-Plan §3): solid volume/area, perf-guarded. Volumes are
+    // computed only when the referenced shapes stay below MaxVolumeFaces
+    // (B0 measured vol+area ≈168 ms at 5,000 faces on this debug build, vs
+    // the 250 ms readout gate); above that the label says so instead of
+    // stalling the event loop. Results are cached by shape hash so repeated
+    // selections of the same shape do not recompute.
+    static constexpr int MaxVolumeFaces = 5000;
+    static constexpr std::size_t MaxVolumeCacheEntries = 8;
+    std::vector<TopoDS_Shape> referencedShapes() const;
+    int countReferencedFaces() const;
+    std::string volumeCacheKey(int faceCount) const;
+    std::map<std::string, std::pair<double, double>> volumeCache;
 
     void processSelection();
 
