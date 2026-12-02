@@ -319,6 +319,18 @@ bool ShortcutManager::eventFilter(QObject* o, QEvent* ev)
                     ev->accept();
                     return true;
                 }
+                // A focused combo box uses unmodified keys for type-ahead
+                // (jump to the item starting with the typed letter), just
+                // like a line edit uses them for text input. Let those keys
+                // reach the combo instead of starting a global shortcut
+                // sequence (e.g. T starting "T, T"), which would swallow
+                // the keystroke. Modifier keys (Ctrl/Alt/Meta) are not
+                // type-ahead, so shortcuts using them still fire. See #27018.
+                if (focusOrProxy->inherits("QComboBox")
+                    && !(kev->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+                    ev->accept();
+                    return true;
+                }
             }
             break;
         }
