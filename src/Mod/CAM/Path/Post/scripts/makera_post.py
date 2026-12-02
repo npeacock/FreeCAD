@@ -119,6 +119,18 @@ envelope is refused, not posted). Precedence: CLI arg > machine >
 module default, so a program posted with no machine attached is
 byte-identical to Piece 5. Only builtin machine ids resolve; an
 unknown id fails loudly.
+
+SURFACE (Sim4th Piece 4): a rotational Surface op (ScanType
+Rotational) is posted by a separate pass-through path: its
+commands are already mill XYZ+A moves, so they are kept as
+emitted -- only the F units are converted (the op emits F in
+FreeCAD per-second units, numerically deg/s on rotary lines;
+the post x60s it to deg/min), the A-rate is clamped to the
+machine max, and a sawtooth (single-step |dA| > 180 deg on a
+cutting line) is refused loudly instead of re-wrapped.  The
+stock envelope is validated from the Job stock's swept
+diameter and length.  The Turning path is untouched by this
+addition.
 """
 
 import argparse
@@ -128,8 +140,9 @@ import math
 import FreeCAD
 
 TOOLTIP = """
-Generate rotary-turning G-code for a Makera Carvera / Carvera Air
-with the 4th Axis Module from a Turning operation.
+Generate rotary G-code for a Makera Carvera / Carvera Air
+with the 4th Axis Module from a Turning operation or a
+rotational Surface operation.
 import makera_post
 makera_post.export(object, "/path/to/file.nc")
 """
@@ -720,6 +733,203 @@ class Translator:
         return ("radial", self._radial_leg(z0, rc0, rc1))
 
 
+class SurfaceTranslator:
+    """Pass-through translator for one Surface rotational op.
+
+    A Surface op's commands are already mill XYZ+A moves -- there is
+    no lathe geometry to translate, so unlike Translator this class
+    keeps the emitted positions and only converts the units and
+    enforces the machine limits:
+    * F is converted from the op's per-second convention to per-minute
+      (x60) on every G1 that carries F.  The op emits F in FreeCAD
+      internal velocity units; on a line carrying the rotary word the
+      value is numerically a deg/s rate, on a line without it a mm/s
+      linear rate -- x60 converts both to per-minute, exactly the step
+      the stock posts do and this post never does for Turning (Turning
+      F is already mm/min).
+    * G0 lines are emitted without F: they are rapids, and the F the
+      op attaches to them is its own feed bookkeeping, not a rapid
+      rate.
+    * Sawtooth defence-in-depth: the op already emits monotonic A
+      (Sim4th piece 3), but if a cutting G1 ever steps A by more than
+      180 deg this raises instead of silently re-wrapping.  Only
+      cutting (G1) lines are checked: G0 A-moves are positioning in
+      air, and degenerate multi-pass rings legitimately step a full
+      turn on a G0 (piece-3 results section 7).
+    * The resulting A-rate on cutting lines is clamped to
+      ``a_rate_cap`` (the CLI > machine > module-default A speed
+      resolved in export()); clamped lines are counted and reported
+      in the stats.
+    * The rotary word must be "A": the Carvera rotary axis is A about
+      X.  A B/C word (RotationAxis Y/Z) is refused loudly -- there is
+      no second rotary axis to map it onto.
+    The op's own air moves are trusted as emitted: unlike Translator
+    this class does not re-validate rapids against a stock model (the
+    pass-through has no stock model of its own; the envelope is
+    checked once per op in export()).
+    Lines are G-code text without header/postamble; stats carries the
+    totals the gate asserts on (cutting lines, total A rotation,
+    estimated cutting minutes, clamped lines, max A-rate).
+    """
+
+    EPS = 1e-9
+    SAWTOOTH_MAX_STEP_DEG = 180.0
+
+    def __init__(self, a_rate_cap=A_MAX_DEG_MIN,
+                 a_speed_max=A_MAX_DEG_MIN,
+                 x_origin=DEF_X_ORIGIN, z_centre=DEF_Z_CENTRE):
+        self.a_rate_cap = float(a_rate_cap)
+        self.a_speed_max = float(a_speed_max)
+        self.x_origin = float(x_origin)
+        self.z_centre = float(z_centre)
+        if self.a_rate_cap <= 0 or self.a_rate_cap > self.a_speed_max:
+            raise ValueError(
+                "Makera post: A speed %.1f deg/min is outside 0-%.0f"
+                % (self.a_rate_cap, self.a_speed_max))
+        # Last emitted position (machine coords); None = not placed.
+        self.x = None
+        self.y = None
+        self.z = None
+        # Last A on a cutting G1: the sawtooth check and the rotary
+        # time run over the cutting sequence only, not the G0
+        # positions (a G0 A-move sits between two cutting lines and
+        # would hide a reset step if it reset the tracker).
+        self.prev_cut_a = None
+        self.lines = []
+        self.cut_lines = 0
+        self.clamped_lines = 0
+        self.total_a_deg = 0.0
+        self.est_minutes = 0.0
+        self.max_a_rate = 0.0
+
+    # -- formatting ------------------------------------------------------
+    def _f(self, v):
+        s = format(float(v), ".%df" % PRECISION)
+        return "0" if s in ("-0.000", "-0.00", "-0.0") else s
+
+    def _fa(self, v):
+        s = format(float(v), ".%df" % PRECISION_A)
+        return "0" if s in ("-0.00", "-0.0") else s
+
+    def _ff(self, v):
+        # F in deg/min (or mm/min on linear lines): 3 decimals, the
+        # stock posts' precision -- an integer F would quantise the
+        # per-segment rotary rate by up to 0.5 deg/min.
+        s = format(float(v), ".3f")
+        return "0" if s == "-0.000" else s
+
+    def _motion_words(self, words):
+        """X/Y/Z/A words for one move, in canonical order."""
+        out = ""
+        if "X" in words:
+            out += " X%s" % self._f(float(words["X"]) + self.x_origin)
+        if "Y" in words:
+            out += " Y%s" % self._f(float(words["Y"]))
+        if "Z" in words:
+            out += " Z%s" % self._f(float(words["Z"]) + self.z_centre)
+        if "A" in words:
+            out += " A%s" % self._fa(float(words["A"]))
+        return out
+
+    def _emit_g0(self, words):
+        """G0 pass-through, without F (rapids run at the rapid rate)."""
+        self.lines.append("G0" + self._motion_words(words))
+        if "X" in words:
+            self.x = float(words["X"]) + self.x_origin
+        if "Y" in words:
+            self.y = float(words["Y"])
+        if "Z" in words:
+            self.z = float(words["Z"]) + self.z_centre
+
+    def _emit_g1(self, words, op_name):
+        """G1 pass-through with the F conversion, sawtooth check, clamp."""
+        f_min = None
+        if "F" in words:
+            f_min = float(words["F"]) * 60.0
+        if "A" in words:
+            a = float(words["A"])
+            da = 0.0
+            if self.prev_cut_a is not None:
+                da = a - self.prev_cut_a
+                if abs(da) > self.SAWTOOTH_MAX_STEP_DEG:
+                    raise ValueError(
+                        "Makera post: Surface op %r: A jumps %.2f -> "
+                        "%.2f deg on a cutting line (single-step |dA| "
+                        "%.2f deg > 180 deg) -- the program is a "
+                        "sawtooth, not a helix; refusing to re-wrap"
+                        % (op_name, self.prev_cut_a, a, abs(da)))
+            if f_min is not None:
+                if f_min > self.a_rate_cap:
+                    f_min = self.a_rate_cap
+                    self.clamped_lines += 1
+                if f_min > self.max_a_rate:
+                    self.max_a_rate = f_min
+            self.total_a_deg += abs(da)
+            if f_min is not None and f_min > 0:
+                self.est_minutes += abs(da) / f_min
+            self.prev_cut_a = a
+        elif f_min is not None and f_min > 0:
+            # Pure-linear cutting line (lead-in / retract): block time
+            # is the linear distance over the converted linear feed.
+            nx = (float(words["X"]) + self.x_origin
+                  if "X" in words else self.x)
+            ny = float(words["Y"]) if "Y" in words else self.y
+            nz = (float(words["Z"]) + self.z_centre
+                  if "Z" in words else self.z)
+            if None not in (self.x, self.y, self.z, nx, ny, nz):
+                dist = math.sqrt((nx - self.x) ** 2 + (ny - self.y) ** 2
+                                 + (nz - self.z) ** 2)
+                self.est_minutes += dist / f_min
+        line = "G1" + self._motion_words(words)
+        if f_min is not None:
+            line += " F%s" % self._ff(f_min)
+        self.lines.append(line)
+        self.cut_lines += 1
+        if "X" in words:
+            self.x = float(words["X"]) + self.x_origin
+        if "Y" in words:
+            self.y = float(words["Y"])
+        if "Z" in words:
+            self.z = float(words["Z"]) + self.z_centre
+
+    def translate(self, items, op_name="?"):
+        """Translate Surface command items to Makera G-code lines.
+
+        ``items``: list of (name, params-or-text) with name "G0"/"G1"
+        and params {"X"/"Y"/"Z"/"A"/"F"} or ("comment", text), as read
+        by _surface_op_commands.  Comments pass through verbatim
+        (including the piece-2 clamp records).  Returns (lines, stats).
+        """
+        for item in items:
+            name, params = item
+            if name == "comment":
+                self.lines.append("(%s)" % _sanitize_comment(params))
+                continue
+            if name not in ("G0", "G1"):
+                raise ValueError(
+                    "Makera post: unsupported Surface command %r in op "
+                    "%r -- this post only passes through G0/G1 surface "
+                    "paths" % (name, op_name))
+            if "B" in params or "C" in params:
+                bad = "B" if "B" in params else "C"
+                raise ValueError(
+                    "Makera post: Surface op %r carries a %s word -- "
+                    "the Carvera rotary axis is A about X; RotationAxis "
+                    "Y/Z is not posted yet" % (op_name, bad))
+            if name == "G0":
+                self._emit_g0(params)
+            else:
+                self._emit_g1(params, op_name)
+        stats = {
+            "cut_lines": self.cut_lines,
+            "clamped_lines": self.clamped_lines,
+            "total_a_deg": self.total_a_deg,
+            "est_minutes": self.est_minutes,
+            "max_a_rate_deg_min": self.max_a_rate,
+        }
+        return self.lines, stats
+
+
 # ---------------------------------------------------------------------------
 # Op reading (FreeCAD document objects -- mirrors Turning._resolve_tool)
 # ---------------------------------------------------------------------------
@@ -738,6 +948,30 @@ def _iter_turning_ops(objectslist):
         elif hasattr(obj, "Group"):
             for child in obj.Group:
                 ops.extend(_iter_turning_ops([child]))
+    return ops
+
+
+def _is_surface_op(obj):
+    """A rotational Surface op, recognised by op type.
+
+    Path + ScanType Rotational + RotationAxis: the op's own
+    type-level declaration, not a sniff of its command
+    content.  (A planar Surface op has no RotationAxis and a
+    Turning op has no ScanType, so neither qualifies.)
+    """
+    return (hasattr(obj, "Path")
+            and getattr(obj, "ScanType", None) == "Rotational"
+            and hasattr(obj, "RotationAxis"))
+
+
+def _iter_surface_ops(objectslist):
+    ops = []
+    for obj in objectslist:
+        if _is_surface_op(obj):
+            ops.append(obj)
+        elif hasattr(obj, "Group"):
+            for child in obj.Group:
+                ops.extend(_iter_surface_ops([child]))
     return ops
 
 
@@ -910,6 +1144,24 @@ def _read_tool_and_spindle(op):
     return rn, tnum, rpm, feed_note
 
 
+def _read_surface_tool_and_spindle(op):
+    """Tool number + spindle RPM for a Surface op.
+
+    Reuses _read_spindle's loud failures (CSS mode, reverse
+    direction, tool outside the ATC slots).  The feed note
+    _read_spindle returns is Turning-specific (feed-per-rev)
+    and is dropped here: a Surface op's F is used, converted
+    x60 by the translator.  Returns (tool_number, spindle_rpm).
+    """
+    tc = getattr(op, "ToolController", None)
+    if tc is None or getattr(tc, "ToolNumber", 0) == 0:
+        raise ValueError(
+            "Makera post: Surface op %r has no ToolController -- "
+            "nothing to post" % (getattr(op, "Name", "?"),))
+    tnum, rpm, _feed_note = _read_spindle(tc, "ToolController")
+    return tnum, rpm
+
+
 def _read_stock(op, commands):
     """Stock radius + end for the op.
 
@@ -966,6 +1218,73 @@ def _read_stock(op, commands):
     return prop_radius, prop_end
 
 
+def _surface_stock(op, job, rotation_axis):
+    """Stock diameter + length for a Surface op, for the envelope check.
+
+    The stock is the Job's Stock shape (a box): the diameter is
+    the diameter the stock SWEEPS as it rotates -- twice the
+    largest distance from the rotation axis over the stock
+    bounding-box corners in the plane perpendicular to the
+    axis -- and the length is the stock extent along the axis.
+    That is conservative for a cylindrical bar (its
+    bounding-box corners sweep wider than the bar), which is
+    the safe direction for an envelope check.  Falls back to
+    the op's Base part bounding box when the Job carries no
+    stock; refuses loudly when neither is available (the
+    envelope cannot be validated).  Returns (diameter, length)
+    in mm.
+    """
+    axis = str(rotation_axis or "X").upper()
+    if axis == "X":
+        perp = ("Y", "Z")
+        along = "X"
+    elif axis == "Y":
+        perp = ("X", "Z")
+        along = "Y"
+    elif axis == "Z":
+        perp = ("X", "Y")
+        along = "Z"
+    else:
+        raise ValueError(
+            "Makera post: Surface op %r has unknown RotationAxis %r"
+            % (getattr(op, "Name", "?"), rotation_axis))
+    shape = None
+    if job is not None:
+        stock = getattr(job, "Stock", None)
+        if stock is not None:
+            shape = getattr(stock, "Shape", None)
+    if shape is None:
+        base = getattr(op, "Base", None) or []
+        if base:
+            try:
+                shape = base[0][0].Shape
+            except Exception:
+                shape = None
+    if shape is None:
+        raise ValueError(
+            "Makera post: Surface op %r has no Job stock and no "
+            "Base part -- cannot validate the stock envelope"
+            % (getattr(op, "Name", "?"),))
+    bb = shape.BoundBox
+    c1_lo = getattr(bb, perp[0] + "Min")
+    c1_hi = getattr(bb, perp[0] + "Max")
+    c2_lo = getattr(bb, perp[1] + "Min")
+    c2_hi = getattr(bb, perp[1] + "Max")
+    radius = 0.0
+    for u in (c1_lo, c1_hi):
+        for v in (c2_lo, c2_hi):
+            radius = max(radius, math.hypot(float(u), float(v)))
+    length = float(getattr(bb, along + "Max")
+                   - getattr(bb, along + "Min"))
+    if radius <= 0 or length <= 0:
+        raise ValueError(
+            "Makera post: Surface op %r has a degenerate stock "
+            "envelope (diameter %.3f, length %.3f) -- cannot "
+            "validate it" % (getattr(op, "Name", "?"),
+                              2.0 * radius, length))
+    return 2.0 * radius, length
+
+
 def _op_commands(op):
     """The op's Path as (name, params-or-text) items, in order."""
     items = []
@@ -983,6 +1302,35 @@ def _op_commands(op):
         raise ValueError(
             "Makera post: op %r has no cutting moves -- nothing to "
             "post" % (getattr(op, "Name", "?"),))
+    return items
+
+
+def _surface_op_commands(op):
+    """The Surface op's Path as (name, params-or-text) items, in order.
+
+    Unlike _op_commands, a Surface program carries no Turning
+    section-comment markers and its commands are already mill
+    XYZ+A moves, so they are read verbatim: G0/G1 with their
+    parameters (including F in the op's per-second convention),
+    and every comment command (including the piece-2 clamp
+    records) as text.
+    """
+    items = []
+    for cmd in op.Path.Commands:
+        if cmd.Name in ("G0", "G1"):
+            items.append((cmd.Name, dict(cmd.Parameters)))
+        elif cmd.Name.startswith("("):
+            items.append(("comment", cmd.toGCode()))
+        else:
+            raise ValueError(
+                "Makera post: unsupported Path command %r in Surface "
+                "op %r -- this post only passes through G0/G1 "
+                "surface paths"
+                % (cmd.Name, getattr(op, "Name", "?")))
+    if not any(name == "G1" for name, _p in items):
+        raise ValueError(
+            "Makera post: Surface op %r has no cutting moves -- "
+            "nothing to post" % (getattr(op, "Name", "?"),))
     return items
 
 
@@ -1075,6 +1423,114 @@ def _machine_rotary_max_deg_min(machine, name="A"):
     return float(value) if value is not None else None
 
 
+def _export_surface_ops(surface_ops, objectslist, machine, machine_id,
+                        opts, a_speed, a_speed_max, spindle_max,
+                        z_centre, x_origin):
+    """Post rotational Surface ops: the Surface path of export().
+
+    One tool + one spindle setting per program (the same rule as the
+    Turning path).  Each op is read by _surface_op_commands (its
+    commands are already mill XYZ+A moves) and translated by
+    SurfaceTranslator (F deg/s -> deg/min, sawtooth refusal, A-rate
+    clamp).  The stock envelope is validated against the attached
+    machine, if any, from the Job stock's swept diameter and length;
+    with no machine attached the envelope is unchecked, exactly like
+    the Turning legacy behaviour.  Returns the full G-code text
+    (header + preamble + ops + postamble).
+    """
+    job = _find_job(objectslist)
+    tool_number = None
+    spindle_rpm = None
+    per_op = []  # (op, items)
+    for op in surface_ops:
+        items = _surface_op_commands(op)
+        axis = str(getattr(op, "RotationAxis", "X"))
+        tnum, rpm = _read_surface_tool_and_spindle(op)
+        if tool_number is None:
+            tool_number = tnum
+        elif tnum != tool_number:
+            raise ValueError(
+                "Makera post: ops use different tools (T%d vs T%d) -- "
+                "one tool per program" % (tool_number, tnum))
+        if opts.spindle is not None:
+            rpm = float(opts.spindle)
+        if rpm <= 0:
+            rpm = DEF_SPINDLE
+        if rpm > spindle_max:
+            raise ValueError(
+                "Makera post: spindle %.0f RPM exceeds the --spindle-max "
+                "ceiling %.0f RPM" % (rpm, spindle_max))
+        if spindle_rpm is None:
+            spindle_rpm = rpm
+        elif abs(rpm - spindle_rpm) > 1e-9:
+            raise ValueError(
+                "Makera post: ops use different spindle speeds (%.0f vs "
+                "%.0f RPM) -- one spindle setting per program"
+                % (spindle_rpm, rpm))
+        if machine is not None:
+            stock_diameter, stock_length = _surface_stock(op, job, axis)
+            ok, messages = machine.validate_stock(stock_diameter,
+                                                  stock_length)
+            if not ok:
+                raise ValueError(
+                    "Makera post: Surface stock (diameter %.3f, length "
+                    "%.3f) does not fit the attached machine %r: %s"
+                    % (stock_diameter, stock_length, machine_id,
+                       "; ".join(messages)))
+        per_op.append((op, items))
+
+    gcode = ""
+    if OUTPUT_HEADER:
+        gcode += "(Exported by FreeCAD)\n"
+        gcode += ("(Post Processor: makera_post -- Makera rotary "
+                  "surface)\n")
+        gcode += "(Output Time: %s)\n" % datetime.datetime.now()
+        gcode += ("(Surface: XYZ+A pass-through, F deg/s -> deg/min, "
+                  "A cap %.0f deg/min)\n" % a_speed)
+    if OUTPUT_COMMENTS:
+        gcode += "(Begin preamble)\n"
+    gcode += PREAMBLE
+    gcode += "M6 T%d\n" % tool_number
+    gcode += "M3 S%.0f\n" % spindle_rpm
+    gcode += "M7\n"
+
+    total_minutes = 0.0
+    total_lines = 0
+    total_a = 0.0
+    for (op, items) in per_op:
+        if OUTPUT_COMMENTS:
+            gcode += "(Begin operation: %s)\n" % _sanitize_comment(
+                getattr(op, "Label", getattr(op, "Name", "?")))
+        tr = SurfaceTranslator(a_rate_cap=a_speed,
+                               a_speed_max=a_speed_max,
+                               x_origin=x_origin, z_centre=z_centre)
+        lines, stats = tr.translate(
+            items, op_name=getattr(op, "Name", "?"))
+        for line in lines:
+            if line.startswith("(") and not OUTPUT_COMMENTS:
+                continue
+            gcode += line + "\n"
+        total_lines += stats["cut_lines"]
+        total_minutes += stats["est_minutes"]
+        total_a += stats["total_a_deg"]
+        if OUTPUT_COMMENTS:
+            if stats["clamped_lines"]:
+                gcode += ("(Surface feed clamped: %d cutting lines "
+                          "capped at %.0f deg/min -- actual surface "
+                          "speed below commanded on those lines)\n"
+                          % (stats["clamped_lines"], a_speed))
+            gcode += "(Finish operation: %s)\n" % _sanitize_comment(
+                getattr(op, "Label", getattr(op, "Name", "?")))
+
+    if OUTPUT_COMMENTS:
+        gcode += "(Begin postamble)\n"
+        gcode += ("(Cutting lines: %d, total A rotation: %.0f deg, "
+                  "estimated cutting time: %.1f min)\n"
+                  % (total_lines, total_a, total_minutes))
+    gcode += POSTAMBLE
+    return gcode
+
+
 # ---------------------------------------------------------------------------
 # export() -- the WrapperPost entry point (grbl_post shape)
 # ---------------------------------------------------------------------------
@@ -1117,18 +1573,32 @@ def export(objectslist, filename, argstring):
             "machine %r ceiling %.0f RPM"
             % (spindle_max, machine_id, machine_spindle_max))
 
-    ops = _iter_turning_ops(objectslist)
-    if not ops:
+    turning_ops = _iter_turning_ops(objectslist)
+    surface_ops = _iter_surface_ops(objectslist)
+    if not turning_ops and not surface_ops:
         raise ValueError(
-            "Makera post: no Turning operation found -- this post "
-            "only posts Turning ops (Path::FeaturePython with "
-            "ProfileData/StockDiameter)")
+            "Makera post: no Turning or Surface operation found -- "
+            "this post only posts Turning ops (Path::FeaturePython "
+            "with ProfileData/StockDiameter) and rotational "
+            "Surface ops (ScanType Rotational)")
+    if turning_ops and surface_ops:
+        raise ValueError(
+            "Makera post: cannot post Turning and Surface ops "
+            "together -- one op type per program")
+    if surface_ops:
+        # Piece 4 (Sim4th): the Surface path -- pass-through
+        # XYZ+A, F deg/s -> deg/min, A-rate clamp, envelope
+        # check.  The Turning flow below is untouched by this
+        # branch.
+        return _export_surface_ops(
+            surface_ops, objectslist, machine, machine_id, opts,
+            a_speed, a_speed_max, spindle_max, z_centre, x_origin)
     # One tool + one spindle setting per program.
     tool_number = None
     spindle_rpm = None
     feed_notes = []
     per_op = []
-    for op in ops:
+    for op in turning_ops:
         items = _op_commands(op)
         sections = _op_sections(items)
         thread = _read_threading(op)
