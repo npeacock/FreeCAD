@@ -175,6 +175,15 @@ class ObjectSurface(PathOp.ObjectOp):
                 QT_TRANSLATE_NOOP("App::Property", "The model will be rotated around this axis."),
             ),
             (
+                "App::PropertyEnumeration",
+                "RotaryFeedMode",
+                "Rotation",
+                QT_TRANSLATE_NOOP(
+                    "App::Property",
+                    "Rotary feed mode for rotational scans: PerSegment recomputes F per cutting segment from the radius at that point; PerLayer uses the once-per-layer axialFeed.",
+                ),
+            ),
+            (
                 "App::PropertyFloat",
                 "StartIndex",
                 "Rotation",
@@ -476,6 +485,10 @@ class ObjectSurface(PathOp.ObjectOp):
                 (translate("CAM_Surface", "X"), "X"),
                 (translate("CAM_Surface", "Y"), "Y"),
             ],
+            "RotaryFeedMode": [
+                (translate("CAM_Surface", "PerSegment"), "PerSegment"),
+                (translate("CAM_Surface", "PerLayer"), "PerLayer"),
+            ],
             "ScanType": [
                 (translate("CAM_Surface", "Planar"), "Planar"),
                 (translate("CAM_Surface", "Rotational"), "Rotational"),
@@ -510,6 +523,7 @@ class ObjectSurface(PathOp.ObjectOp):
             "LayerMode": "Single-pass",
             "ScanType": "Planar",
             "RotationAxis": "X",
+            "RotaryFeedMode": "PerSegment",
             "CutMode": "Conventional",
             "CutPattern": "Line",
             "HandleMultipleFeatures": "Collectively",
@@ -567,6 +581,7 @@ class ObjectSurface(PathOp.ObjectOp):
         obj.setEditorMode("DropCutterDir", R0)
         obj.setEditorMode("DropCutterExtraOffset", R0)
         obj.setEditorMode("RotationAxis", R0)
+        obj.setEditorMode("RotaryFeedMode", R0)
         obj.setEditorMode("StartIndex", R0)
         obj.setEditorMode("StopIndex", R0)
         obj.setEditorMode("CutterTilt", R0)
@@ -2397,6 +2412,31 @@ class ObjectSurface(PathOp.ObjectOp):
 
         return output
 
+    def _rotarySegmentFeed(self, obj, pnt):
+        """_rotarySegmentFeed(obj, pnt) ... per-segment rotary feed for one
+        cutting point, in deg/s numerically (the unit convention of
+        self.axialFeed: stock posts x60 it to deg/min).
+
+        omega = horizFeed / r, where r is the radius of the emitted
+        point in the plane perpendicular to the rotation axis
+        (sqrt(y^2+z^2) for RotationAxis X, sqrt(x^2+z^2) for Y) -- the
+        ring point is the drop-cutter point, so its radius is the
+        contact radius (plan section 1.2.4, no tool-radius subtraction).
+        Returns the once-per-layer axialFeed when the feed mode is
+        PerLayer, when the property is absent (pre-patch document),
+        or when r is ~0 (no defined angular rate at the axis).
+        Piece 2 adds the machine-max clamp; this piece does not clamp.
+        """
+        if getattr(obj, "RotaryFeedMode", "PerSegment") != "PerSegment":
+            return self.axialFeed
+        if obj.RotationAxis == "X":
+            radius = math.hypot(pnt.y, pnt.z)
+        else:
+            radius = math.hypot(pnt.x, pnt.z)
+        if radius <= 1e-9:
+            return self.axialFeed
+        return math.degrees(self.horizFeed / radius)
+
     def _rotationalScanToGcode(self, obj, RNG, rN, prvDep, layDep, advances):
         """_rotationalScanToGcode(obj, RNG, rN, prvDep, layDep, advances) ...
         Convert rotational scan data to gcode path commands."""
@@ -2445,7 +2485,7 @@ class ObjectSurface(PathOp.ObjectOp):
                         "Y": pnt.y,
                         "Z": pnt.z,
                         axisOfRot: ang,
-                        "F": self.axialFeed,
+                        "F": self._rotarySegmentFeed(obj, pnt),
                     },
                 )
             )
