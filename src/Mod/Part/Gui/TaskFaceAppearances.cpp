@@ -103,6 +103,8 @@ public:
     Gui::Document* doc;
     std::vector<App::Material> perface;
     QSet<int> index;
+    QSet<int> pendingIndex;
+    QPointer<Gui::Dialog::DlgMaterialPropertiesImp> customDlg;
     bool boxSelection;
     Connection connectDelDoc;
     Connection connectDelObj;
@@ -465,22 +467,49 @@ int FaceAppearances::getFirstIndex() const
  */
 void FaceAppearances::onButtonCustomAppearanceClicked()
 {
-    Gui::Dialog::DlgMaterialPropertiesImp dlg(this);
+    // Modeless now (was modal dlg.exec()): the material picker stays open
+    // while the user keeps working, and the choice is applied when the
+    // picker closes. The face selection is snapshotted here so the apply uses
+    // the faces selected when the button was clicked, as the modal did.
+    // A second click while the picker is open just raises it.
+    if (d->customDlg) {
+        d->customDlg->raise();
+        d->customDlg->activateWindow();
+        return;
+    }
+
+    auto* dlg = new Gui::Dialog::DlgMaterialPropertiesImp(this);
     App::Material mat = d->perface[getFirstIndex()];
-    dlg.setCustomMaterial(mat);
-    dlg.setDefaultMaterial(mat);
-    dlg.exec();
+    dlg->setCustomMaterial(mat);
+    dlg->setDefaultMaterial(mat);
+    // The .ui marks the dialog modal; clear it here so the picker is
+    // modeless (the .ui is shared with modal call sites, so it stays).
+    dlg->setModal(false);
+    d->pendingIndex = d->index;
+    d->customDlg = dlg;
+    // The picker has only a Close button (buttonBox rejected -> reject()),
+    // and the modal code applied the material on every close, ignoring
+    // exec()'s return value, so the apply runs on finished() either way.
+    connect(dlg, &QDialog::finished, this, &FaceAppearances::onCustomAppearanceFinished);
+    connect(dlg, &QDialog::finished, dlg, &QObject::deleteLater);
+    dlg->show();
+}
+
+void FaceAppearances::onCustomAppearanceFinished()
+{
+    auto* dlg = qobject_cast<Gui::Dialog::DlgMaterialPropertiesImp*>(sender());
+    if (!dlg || d->pendingIndex.isEmpty()) {
+        return;
+    }
 
     // Set the face appearance
-    if (!d->index.isEmpty()) {
-        for (int it : d->index) {
-            d->perface[it] = dlg.getCustomMaterial();
-        }
-        d->vp->ShapeAppearance.setValues(d->perface);
-        // new color has been applied, unselect so that users can see this
-        onSelectionChanged(Gui::SelectionChanges::ClrSelection);
-        Gui::Selection().clearSelection();
+    for (int it : d->pendingIndex) {
+        d->perface[it] = dlg->getCustomMaterial();
     }
+    d->vp->ShapeAppearance.setValues(d->perface);
+    // new color has been applied, unselect so that users can see this
+    onSelectionChanged(Gui::SelectionChanges::ClrSelection);
+    Gui::Selection().clearSelection();
 }
 
 void FaceAppearances::open()
