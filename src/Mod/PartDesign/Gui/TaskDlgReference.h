@@ -47,8 +47,12 @@ namespace PartDesignGui
 class TaskDlgReference: public Gui::TaskView::TaskDialog
 {
 public:
-    explicit TaskDlgReference(std::function<void(bool, bool)> onAccepted)
+    explicit TaskDlgReference(
+        std::function<void(bool, bool)> onAccepted,
+        std::function<void()> onRejected = {}
+    )
         : _onAccepted(std::move(onAccepted))
+        , _onRejected(std::move(onRejected))
     {
         auto* dia = new QDialog(nullptr, Qt::Widget);
         _ui.setupUi(dia);
@@ -57,6 +61,18 @@ public:
         }
         _dia = dia;
         addTaskBoxWithoutHeader(dia);
+    }
+
+    // Optional: run when the panel is cancelled (rejected). Like the
+    // accept continuation it is deferred past the panel close, so it may
+    // open another task panel (e.g. reopen the editor that asked).
+    bool reject() override
+    {
+        if (_onRejected) {
+            auto onRejected = _onRejected;
+            QTimer::singleShot(0, [onRejected] { onRejected(); });
+        }
+        return true;
     }
 
     bool accept() override
@@ -85,6 +101,7 @@ private:
     QDialog* _dia = nullptr;
     Ui_DlgReference _ui;
     std::function<void(bool, bool)> _onAccepted;
+    std::function<void()> _onRejected;
 };
 
 }  // namespace PartDesignGui

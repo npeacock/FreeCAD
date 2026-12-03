@@ -113,7 +113,6 @@ private:
     void updateUI();
     void clearButtons();
     void exitSelectionMode();
-    void setVisibilityOfSpineAndProfile();
 
     bool spineShow = false;
     bool profileShow = false;

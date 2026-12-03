@@ -23,6 +23,7 @@
 
 #include <QAction>
 #include <QMessageBox>
+#include <QTimer>
 #include <QMetaObject>
 
 
@@ -30,6 +31,7 @@
 #include <App/DocumentObject.h>
 #include <App/Origin.h>
 #include <Gui/CommandT.h>
+#include <Gui/Control.h>
 #include <Gui/Document.h>
 #include <Gui/MainWindow.h>
 #include <Gui/Selection/Selection.h>
@@ -42,9 +44,9 @@
 #include "ui_TaskPipeParameters.h"
 #include "ui_TaskPipeOrientation.h"
 #include "ui_TaskPipeScaling.h"
-#include <ui_DlgReference.h>
 
 #include "TaskPipeParameters.h"
+#include "TaskDlgReference.h"
 #include "TaskFeaturePick.h"
 #include "TaskSketchBasedParameters.h"
 #include "Utils.h"
@@ -406,33 +408,130 @@ void TaskPipeParameters::exitSelectionMode()
     Gui::Selection().clearSelection();
 }
 
-void TaskPipeParameters::setVisibilityOfSpineAndProfile()
+namespace {
+// Visibility restore, formerly TaskPipeParameters::setVisibilityOfSpineAndProfile().
+// Its members are passed by value: the dialog is gone when this runs.
+void restoreSpineAndProfileVisibility(
+    PartDesign::Pipe* pipe,
+    Gui::Document* guidoc,
+    bool profileShow,
+    bool spineShow,
+    bool auxSpineShow
+)
 {
-    if (auto pipe = getObject<PartDesign::Pipe>()) {
-        Gui::Document* doc = getGuiDocument();
+    if (!pipe) {
+        return;
+    }
 
-        // set visibility to the state when the pipe was opened
-        for (auto obj : pipe->Sections.getValues()) {
-            auto* sectionVP = doc->getViewProvider(obj);
-            sectionVP->setVisible(profileShow);
-        }
-        if (pipe->Spine.getValue()) {
-            auto* spineVP = doc->getViewProvider(pipe->Spine.getValue());
-            spineVP->setVisible(spineShow);
-            spineShow = false;
-        }
-        if (pipe->Profile.getValue()) {
-            auto* profileVP = doc->getViewProvider(pipe->Profile.getValue());
-            profileVP->setVisible(profileShow);
-            profileShow = false;
-        }
-        if (pipe->AuxiliarySpine.getValue()) {
-            auto* svp = doc->getViewProvider(pipe->AuxiliarySpine.getValue());
-            svp->setVisible(auxSpineShow);
-            auxSpineShow = false;
-        }
+    // set visibility to the state when the pipe was opened
+    for (auto obj : pipe->Sections.getValues()) {
+        auto* sectionVP = guidoc->getViewProvider(obj);
+        sectionVP->setVisible(profileShow);
+    }
+    if (pipe->Spine.getValue()) {
+        auto* spineVP = guidoc->getViewProvider(pipe->Spine.getValue());
+        spineVP->setVisible(spineShow);
+    }
+    if (pipe->Profile.getValue()) {
+        auto* profileVP = guidoc->getViewProvider(pipe->Profile.getValue());
+        profileVP->setVisible(profileShow);
+    }
+    if (pipe->AuxiliarySpine.getValue()) {
+        auto* svp = guidoc->getViewProvider(pipe->AuxiliarySpine.getValue());
+        svp->setVisible(auxSpineShow);
     }
 }
+
+// The tail of TaskPipeParameters::accept(): make the copies (if asked) and
+// commit. Runs synchronously when there is no external reference, and from
+// the reference panel's continuation otherwise (the dialog is gone by then,
+// so everything it needs is passed by value).
+bool finishPipeAccept(
+    PartDesign::Pipe* pipe,
+    PartDesign::Body* pcActiveBody,
+    Gui::Document* guidoc,
+    bool profileShow,
+    bool spineShow,
+    bool auxSpineShow,
+    bool useCopy,
+    bool independent
+)
+{
+    std::vector<App::DocumentObject*> copies;
+
+    if (useCopy) {
+        App::DocumentObject* spine = pipe->Spine.getValue();
+        App::DocumentObject* auxSpine = pipe->AuxiliarySpine.getValue();
+
+        if (spine && !pcActiveBody->hasObject(spine)
+            && !pcActiveBody->getOrigin()->hasObject(spine)) {
+            pipe->Spine.setValue(
+                PartDesignGui::TaskFeaturePick::makeCopy(spine, "", independent),
+                pipe->Spine.getSubValues()
+            );
+            copies.push_back(pipe->Spine.getValue());
+        }
+        else if (auxSpine && !pcActiveBody->hasObject(auxSpine)
+                 && !pcActiveBody->getOrigin()->hasObject(auxSpine)) {
+            pipe->AuxiliarySpine.setValue(
+                PartDesignGui::TaskFeaturePick::makeCopy(auxSpine, "", independent),
+                pipe->AuxiliarySpine.getSubValues()
+            );
+            copies.push_back(pipe->AuxiliarySpine.getValue());
+        }
+
+        std::vector<App::PropertyLinkSubList::SubSet> subSets;
+        for (auto& subSet : pipe->Sections.getSubListValues()) {
+            if (!pcActiveBody->hasObject(subSet.first)
+                && !pcActiveBody->getOrigin()->hasObject(subSet.first)) {
+                subSets.emplace_back(
+                    PartDesignGui::TaskFeaturePick::makeCopy(subSet.first, "", independent),
+                    subSet.second
+                );
+                copies.push_back(subSets.back().first);
+            }
+            else {
+                subSets.push_back(subSet);
+            }
+        }
+
+        pipe->Sections.setSubListValues(subSets);
+    }
+
+    try {
+        restoreSpineAndProfileVisibility(pipe, guidoc, profileShow, spineShow, auxSpineShow);
+
+        App::DocumentObject* spine = pipe->Spine.getValue();
+        std::vector<std::string> subNames = pipe->Spine.getSubValues();
+        App::PropertyLinkT propT(spine, subNames);
+        Gui::cmdAppObjectArgs(pipe, "Spine = %s", propT.getPropertyPython());
+
+        Gui::cmdAppDocument(pipe, "recompute()");
+        if (!pipe->isValid()) {
+            throw Base::RuntimeError(pipe->getStatusString());
+        }
+        Gui::cmdGuiDocument(pipe, "resetEdit()");
+        Gui::Command::commitCommand();
+
+        // we need to add the copied features to the body after the command action, as otherwise
+        // FreeCAD crashes unexplainably
+        for (auto obj : copies) {
+            pcActiveBody->addObject(obj);
+        }
+    }
+    catch (const Base::Exception& e) {
+        QMessageBox::warning(
+            Gui::getMainWindow(),
+            QObject::tr("Input error"),
+            QApplication::translate("Exception", e.what())
+        );
+        return false;
+    }
+
+    return true;
+}
+
+}  // namespace
 
 bool TaskPipeParameters::accept()
 {
@@ -446,7 +545,6 @@ bool TaskPipeParameters::accept()
         return false;
     }
     // auto pcActivePart = PartDesignGui::getPartFor (pcActiveBody, false);
-    std::vector<App::DocumentObject*> copies;
 
     bool extReference = false;
     App::DocumentObject* spine = pipe->Spine.getValue();
@@ -484,86 +582,37 @@ bool TaskPipeParameters::accept()
     }
 
     if (extReference) {
-        QDialog dia(Gui::getMainWindow());
-        Ui_DlgReference dlg;
-        dlg.setupUi(&dia);
-        dia.setModal(true);
-        int result = dia.exec();
-        if (result == QDialog::DialogCode::Rejected) {
-            return false;
-        }
-
-        if (!dlg.radioXRef->isChecked()) {
-            if (!pcActiveBody->hasObject(spine) && !pcActiveBody->getOrigin()->hasObject(spine)) {
-                pipe->Spine.setValue(
-                    PartDesignGui::TaskFeaturePick::makeCopy(spine, "", dlg.radioIndependent->isChecked()),
-                    pipe->Spine.getSubValues()
-                );
-                copies.push_back(pipe->Spine.getValue());
-            }
-            else if (!pcActiveBody->hasObject(auxSpine)
-                     && !pcActiveBody->getOrigin()->hasObject(auxSpine)) {
-                pipe->AuxiliarySpine.setValue(
-                    PartDesignGui::TaskFeaturePick::makeCopy(
-                        auxSpine,
-                        "",
-                        dlg.radioIndependent->isChecked()
-                    ),
-                    pipe->AuxiliarySpine.getSubValues()
-                );
-                copies.push_back(pipe->AuxiliarySpine.getValue());
-            }
-
-            std::vector<App::PropertyLinkSubList::SubSet> subSets;
-            for (auto& subSet : pipe->Sections.getSubListValues()) {
-                if (!pcActiveBody->hasObject(subSet.first)
-                    && !pcActiveBody->getOrigin()->hasObject(subSet.first)) {
-                    subSets.emplace_back(
-                        PartDesignGui::TaskFeaturePick::makeCopy(
-                            subSet.first,
-                            "",
-                            dlg.radioIndependent->isChecked()
-                        ),
-                        subSet.second
+        // The choice is a task panel now (was modal Ui_DlgReference).
+        // This dialog closes when accept() returns true, so the panel is
+        // shown deferred, after the TaskView removes this dialog; its
+        // continuation finishes the accept (copies + commit). On cancel
+        // the editor reopens: the command is still open and the feature
+        // keeps its live edits, matching the modal Cancel returning to
+        // the dialog.
+        Gui::Document* guidoc = getGuiDocument();
+        bool profileShow_ = profileShow;
+        bool spineShow_ = spineShow;
+        bool auxSpineShow_ = auxSpineShow;
+        QTimer::singleShot(0, [pipe, pcActiveBody, guidoc, profileShow_, spineShow_, auxSpineShow_] {
+            Gui::Control().showDialog(new PartDesignGui::TaskDlgReference(
+                [pipe, pcActiveBody, guidoc, profileShow_, spineShow_, auxSpineShow_](
+                    bool useCopy, bool independent) {
+                    finishPipeAccept(
+                        pipe, pcActiveBody, guidoc, profileShow_, spineShow_, auxSpineShow_,
+                        useCopy, independent
                     );
-                    copies.push_back(subSets.back().first);
+                },
+                [pipe, pcActiveBody] {
+                    PartDesignGui::setEdit(pipe, pcActiveBody);
                 }
-                else {
-                    subSets.push_back(subSet);
-                }
-            }
-
-            pipe->Sections.setSubListValues(subSets);
-        }
+            ));
+        });
+        return true;
     }
 
-    try {
-        setVisibilityOfSpineAndProfile();
-
-        App::DocumentObject* spine = pipe->Spine.getValue();
-        std::vector<std::string> subNames = pipe->Spine.getSubValues();
-        App::PropertyLinkT propT(spine, subNames);
-        Gui::cmdAppObjectArgs(pipe, "Spine = %s", propT.getPropertyPython());
-
-        Gui::cmdAppDocument(pipe, "recompute()");
-        if (!getObject()->isValid()) {
-            throw Base::RuntimeError(getObject()->getStatusString());
-        }
-        Gui::cmdGuiDocument(pipe, "resetEdit()");
-        Gui::Command::commitCommand();
-
-        // we need to add the copied features to the body after the command action, as otherwise
-        // FreeCAD crashes unexplainably
-        for (auto obj : copies) {
-            pcActiveBody->addObject(obj);
-        }
-    }
-    catch (const Base::Exception& e) {
-        QMessageBox::warning(this, tr("Input error"), QApplication::translate("Exception", e.what()));
-        return false;
-    }
-
-    return true;
+    return finishPipeAccept(
+        pipe, pcActiveBody, getGuiDocument(), profileShow, spineShow, auxSpineShow, false, false
+    );
 }
 
 
