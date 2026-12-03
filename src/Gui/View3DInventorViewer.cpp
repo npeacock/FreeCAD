@@ -194,7 +194,13 @@ private:
 
         // check edit mode and view provider editing (for example transform manipulator)
         if (viewer->isEditing() || viewer->isEditingViewProvider()) {
-            return false;
+            // A selection gate means the editor is in a reference-pick
+            // mode (e.g. a DressUp dialog choosing edges): the pick list
+            // is the point there, so allow Clarify. Otherwise (Sketcher,
+            // dragger) keep it off.
+            if (!Gui::Selection().hasSelectionGate()) {
+                return false;
+            }
         }
 
         if (auto* navStyle = viewer->navigationStyle()) {
