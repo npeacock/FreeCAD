@@ -32,6 +32,9 @@
 
 
 #include <App/Document.h>
+#include <App/GeoFeatureGroupExtension.h>
+#include <App/GroupExtension.h>
+#include <App/Link.h>
 #include <App/Origin.h>
 #include <Base/Tools.h>
 
@@ -685,6 +688,54 @@ bool ViewProviderDocumentObject::getElementPicked(const SoPickedPoint* pp, std::
     str << obj->getNameInDocument() << '.';
     if (vp->getElementPicked(pp, subname)) {
         str << subname;
+    }
+    // #15824: the scenegraph flattens intermediate plain groups (a
+    // DocumentObjectGroup has no node of its own), so the element path
+    // above skips them: Part > Group > Box picked as "Box.Face6" while
+    // the tree's canonical subname is "Group.Box.Face6". Walk the
+    // document group hierarchy from the picked child up to this object
+    // and prepend any intermediate group names. Links are left alone:
+    // their subnames redirect (DocumentObject::redirectSubName) and a
+    // plain prepend would not resolve.
+    auto* thisObj = getObject();
+    if (thisObj && obj != thisObj
+        && !obj->isDerivedFrom(App::Link::getClassTypeId())) {
+        std::vector<std::string> groups;
+        auto* cur = obj;
+        bool reached = false;
+        bool isLink = false;
+        for (int guard = 0; guard < 32; ++guard) {
+            // Plain group first: it is the immediate parent. The
+            // GeoFeatureGroup is the outer parent, and adding an
+            // object to a plain group inside a Part also adds it to
+            // the Part, so GeoFeature-first would jump straight to
+            // the Part and skip the plain group.
+            auto* grp = App::GroupExtension::getGroupOfObject(cur);
+            if (!grp) {
+                grp = App::GeoFeatureGroupExtension::getGroupOfObject(cur);
+            }
+            if (!grp) {
+                    break;
+            }
+            if (grp->isDerivedFrom(App::Link::getClassTypeId())) {
+                isLink = true;
+                break;
+            }
+            if (grp == thisObj) {
+                reached = true;
+                break;
+            }
+            groups.push_back(grp->getNameInDocument());
+            cur = grp;
+        }
+        if (reached && !isLink && !groups.empty()) {
+            std::ostringstream prefix;
+            for (auto it = groups.rbegin(); it != groups.rend(); ++it) {
+                prefix << *it << '.';
+            }
+            subname = prefix.str() + str.str();
+            return true;
+        }
     }
     subname = str.str();
     return true;
