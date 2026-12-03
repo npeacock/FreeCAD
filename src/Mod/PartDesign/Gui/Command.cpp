@@ -1993,6 +1993,9 @@ CmdPartDesignFillet::CmdPartDesignFillet()
     sWhatsThis = "PartDesign_Fillet";
     sStatusTip = sToolTipText;
     sPixmap = "PartDesign_Fillet";
+    // Default shortcut: bare F is ambiguous with the Part_FaceSelection
+    // "F, S" chord and Shift+F is Std_FreezeViews, so Alt+F it is.
+    sAccel = "Alt+F";
 }
 
 void CmdPartDesignFillet::activated(int iMsg)
@@ -2021,6 +2024,9 @@ CmdPartDesignChamfer::CmdPartDesignChamfer()
     sWhatsThis = "PartDesign_Chamfer";
     sStatusTip = sToolTipText;
     sPixmap = "PartDesign_Chamfer";
+    // Default shortcut: bare C is ambiguous with the
+    // Part_RemoveSelectionGate "C, S" chord, so Alt+C it is.
+    sAccel = "Alt+C";
 }
 
 void CmdPartDesignChamfer::activated(int iMsg)
