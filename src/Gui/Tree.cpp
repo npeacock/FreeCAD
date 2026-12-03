@@ -47,7 +47,11 @@
 #include <Base/Writer.h>
 
 #include <Base/Color.h>
+#include <set>
 #include <App/Document.h>
+#include <App/GeoFeature.h>
+#include <App/MappedName.h>
+#include <App/PropertyGeo.h>
 #include <App/DocumentObjectGroup.h>
 #include <App/AutoTransaction.h>
 #include <App/GeoFeatureGroupExtension.h>
@@ -5769,6 +5773,117 @@ DocumentObjectItem* DocumentItem::findItem(
     return res;
 }
 
+// #16164: when a 3D subelement selection lands on a face/edge created by a
+// DressUp feature (Fillet/Chamfer/...), the tree should highlight that
+// feature, not the Tip/last feature. The picked element's history traces
+// it back to the feature that created it. App-level only: the GeoFeature
+// shape gives the ComplexGeoData element history, the Tag in each history
+// entry resolves to the feature via Document::getObjectByID, and the
+// DressUp type is looked up by name so Gui never includes a Mod header.
+static App::DocumentObject* dressUpOriginator(App::DocumentObject* obj, std::string subname)
+{
+    if (!obj || subname.empty()) {
+        return nullptr;
+    }
+    // The raw selection for a Body feature arrives as (Body,
+    // "Pocket.Face2"); resolve it to the feature + element first.
+    App::ElementNamePair elementName;
+    App::DocumentObject* sobj = App::GeoFeature::resolveElement(obj, subname.c_str(), elementName);
+    if (!sobj) {
+        return nullptr;
+    }
+    std::string elementStr = !elementName.newName.empty() ? elementName.newName : elementName.oldName;
+    if (elementStr.empty()) {
+        return nullptr;
+    }
+    obj = sobj;
+    // elementStr is a combined name (mapped + "." + indexed, e.g.
+    // ";#2b:2;:H3d2,F.Face2"); IndexedName only accepts the indexed
+    // part after the last '.'.
+    auto dotPos = elementStr.find_last_of('.');
+    subname = (dotPos == std::string::npos) ? elementStr : elementStr.substr(dotPos + 1);
+    Data::IndexedName idx(subname.c_str());
+    if (!idx) {
+        return nullptr;
+    }
+    auto* geo = freecad_cast<App::GeoFeature*>(obj);
+    if (!geo) {
+        return nullptr;
+    }
+    const auto* prop = geo->getPropertyOfGeometry();
+    if (!prop) {
+        return nullptr;
+    }
+    const auto* shape = prop->getComplexData();
+    if (!shape) {
+        return nullptr;
+    }
+    char type = shape->elementType(subname.c_str());
+    if (!type) {
+        return nullptr;
+    }
+    Data::MappedName element = shape->getMappedName(idx, true);
+    if (element.empty()) {
+        return nullptr;
+    }
+    static const Base::Type dressUpType = Base::Type::fromName("PartDesign::DressUp");
+    if (dressUpType.isBad()) {
+        return nullptr;
+    }
+    App::Document* doc = obj->getDocument();
+    if (!doc) {
+        return nullptr;
+    }
+    // Walk the history across shapes (mirrors
+    // Part::Feature::getElementHistory): each getElementHistory call
+    // on a feature's shape returns the tag of the feature that
+    // produced the element, plus the element's name in that feature's
+    // shape (original). The first DressUp of the same element type
+    // newest-first is the feature that created the picked element.
+    App::DocumentObject* curObj = obj;
+    Data::MappedName curElement = element;
+    const Data::ComplexGeoData* curShape = shape;
+    std::set<std::pair<App::Document*, long>> seenTags;
+    for (int guard = 0; guard < 32; ++guard) {
+        Data::MappedName original;
+        std::vector<Data::MappedName> history;
+        long nextTag = curShape->getElementHistory(curElement, &original, &history);
+        if (!nextTag) {
+            break;
+        }
+        if (!seenTags.insert(std::make_pair(doc, nextTag)).second) {
+            break;
+        }
+        App::DocumentObject* nextObj = doc->getObjectByID(nextTag < 0 ? -nextTag : nextTag);
+        if (!nextObj || nextObj == curObj) {
+            break;
+        }
+        if (nextObj->isDerivedFrom(dressUpType)) {
+            return nextObj;
+        }
+        auto* nextGeo = freecad_cast<App::GeoFeature*>(nextObj);
+        if (!nextGeo) {
+            break;
+        }
+        const auto* nextProp = nextGeo->getPropertyOfGeometry();
+        if (!nextProp) {
+            break;
+        }
+        const auto* nextShape = nextProp->getComplexData();
+        if (!nextShape || original.empty()) {
+            break;
+        }
+        char t = nextShape->elementType(original);
+        if (t && t != type) {
+            break;
+        }
+        curObj = nextObj;
+        curElement = original;
+        curShape = nextShape;
+    }
+    return nullptr;
+}
+
 void DocumentItem::selectItems(SelectionReason reason)
 {
     const auto& sels
@@ -5777,7 +5892,14 @@ void DocumentItem::selectItems(SelectionReason reason)
     bool sync = (sels.size() > 50 || reason == SR_SELECT) ? false : true;
 
     for (const auto& sel : sels) {
-        findItemByObject(sync, sel.pObject, sel.SubName, true);
+        App::DocumentObject* itemObj = sel.pObject;
+        std::string itemSub = sel.SubName;
+        if (auto* originator = dressUpOriginator(itemObj, itemSub)) {
+            // Highlight the feature that created the picked element.
+            itemObj = originator;
+            itemSub.clear();
+        }
+        findItemByObject(sync, itemObj, itemSub.c_str(), true);
     }
 
     DocumentObjectItem* newSelect = nullptr;
