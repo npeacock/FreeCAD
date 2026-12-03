@@ -41,6 +41,7 @@
 #include <Mod/PartDesign/App/FeaturePrimitive.h>
 
 #include "DlgActiveBody.h"
+#include "TaskDlgActiveBody.h"
 #include "Utils.h"
 #include "WorkflowManager.h"
 
@@ -84,63 +85,6 @@ CmdPrimtiveCompAdditive::CmdPrimtiveCompAdditive()
     eType = ForEdit;
 }
 
-// Task panel replacing the modal DlgActiveBody used by
-// CmdPrimtiveCompAdditive::activated (UIUX A5b.1). The DlgActiveBody
-// widget is embedded as a headerless task box; its own button box is
-// hidden and the TaskDialog's Ok/Cancel drive it. accept() runs the
-// dialog's accept() (pick a body, or create and activate a new one)
-// and, on success, invokes the continuation supplied by the command.
-// Returning false keeps the panel open, matching the modal dialog
-// staying open when OK is pressed with nothing selected.
-class TaskDlgActiveBody: public Gui::TaskView::TaskDialog
-{
-public:
-    TaskDlgActiveBody(App::Document* doc, std::function<void(PartDesign::Body*)> onChosen)
-        : _doc(doc)
-        , _onChosen(std::move(onChosen))
-    {
-        auto* dia = new PartDesignGui::DlgActiveBody(nullptr, _doc);
-        dia->setWindowFlags(Qt::Widget);
-        if (auto* box = dia->findChild<QDialogButtonBox*>()) {
-            box->hide();
-        }
-        // Double-click used to accept the modal dialog; accept the task
-        // panel instead — accepting the embedded widget alone would only
-        // hide it and leave an empty panel behind.
-        if (auto* list = dia->findChild<QListWidget*>("bodySelect")) {
-            QObject::disconnect(
-                list, &QListWidget::itemDoubleClicked, dia, &PartDesignGui::DlgActiveBody::accept
-            );
-            QObject::connect(list, &QListWidget::itemDoubleClicked, this, [](QListWidgetItem*) {
-                Gui::Control().accept();
-            });
-        }
-        _dia = dia;
-        addTaskBoxWithoutHeader(dia);
-    }
-
-    bool accept() override
-    {
-        _dia->accept();
-        PartDesign::Body* body = _dia->getActiveBody();
-        if (!body) {
-            return false;
-        }
-        _onChosen(body);
-        return true;
-    }
-
-    bool isAllowedAlterDocument() const override
-    {
-        // accept() may create a body (makeBody runs its own transaction).
-        return true;
-    }
-
-private:
-    App::Document* _doc;
-    PartDesignGui::DlgActiveBody* _dia = nullptr;
-    std::function<void(PartDesign::Body*)> _onChosen;
-};
 
 void CmdPrimtiveCompAdditive::activated(int iMsg)
 {
@@ -230,7 +174,7 @@ void CmdPrimtiveCompAdditive::activated(int iMsg)
                     return;
                 }
             }
-            Gui::Control().showDialog(new TaskDlgActiveBody(doc, [makePrimitive](PartDesign::Body* body) {
+            Gui::Control().showDialog(new PartDesignGui::TaskDlgActiveBody(doc, [makePrimitive](PartDesign::Body* body) {
                 makePrimitive(body, false, true);
             }));
             return;

@@ -193,6 +193,8 @@ SET(PartDesignGuiTaskDlgs_SRCS
     TaskHelixParameters.cpp
     DlgActiveBody.h
     DlgActiveBody.cpp
+    TaskDlgActiveBody.h
+    TaskDlgReference.h
 )
 SOURCE_GROUP("TaskDialogs" FILES ${PartDesignGuiTaskDlgs_SRCS})
 

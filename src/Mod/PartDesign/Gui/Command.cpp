@@ -71,6 +71,7 @@
 
 // TODO Remove this header after fixing code so it won;t be needed here (2015-10-20, Fat-Zer)
 #include "ui_DlgReference.h"
+#include "TaskDlgReference.h"
 
 FC_LOG_LEVEL_INIT("PartDesign", true, true)
 
@@ -853,45 +854,6 @@ bool importExternalElements(App::PropertyLinkSub& prop, std::vector<App::SubObje
 }
 
 
-// Task panel replacing the modal Ui_DlgReference dialog in
-// prepareProfileBased (UIUX A5b.3). The reference choice (independent
-// copy / dependent copy / cross-reference) is embedded as a headerless
-// task box; its own button box is hidden and the TaskDialog's Ok/Cancel
-// drive it. accept() invokes the continuation with the user's choice:
-// (useCopy, independent) — useCopy is false when the cross-reference
-// radio is checked.
-class TaskDlgReference: public Gui::TaskView::TaskDialog
-{
-public:
-    explicit TaskDlgReference(std::function<void(bool, bool)> onAccepted)
-        : _onAccepted(std::move(onAccepted))
-    {
-        auto* dia = new QDialog(nullptr, Qt::Widget);
-        _ui.setupUi(dia);
-        if (auto* box = dia->findChild<QDialogButtonBox*>()) {
-            box->hide();
-        }
-        _dia = dia;
-        addTaskBoxWithoutHeader(dia);
-    }
-
-    bool accept() override
-    {
-        _onAccepted(!_ui.radioXRef->isChecked(), _ui.radioIndependent->isChecked());
-        return true;
-    }
-
-    bool isAllowedAlterDocument() const override
-    {
-        // accept() may create a copy of the sketch.
-        return true;
-    }
-
-private:
-    QDialog* _dia = nullptr;
-    PartDesignGui::Ui_DlgReference _ui;
-    std::function<void(bool, bool)> _onAccepted;
-};
 
 
 void prepareProfileBased(
@@ -1191,7 +1153,7 @@ void prepareProfileBased(
                 return;
             }
         }
-        Gui::Control().showDialog(new TaskDlgReference(onReferenceChosen));
+        Gui::Control().showDialog(new PartDesignGui::TaskDlgReference(onReferenceChosen));
         return;
     }
 
