@@ -44,7 +44,6 @@ class ModernDisplayWorkbench(Gui.Workbench):
         # Icon path from the logic module's file location (no os import:
         # keep this file free of module-level helpers, see note above).
         import ModernDisplayCmd
-        import ModernDisplayGuided
 
         mod_file = ModernDisplayCmd.__file__
         addon_dir = mod_file.rsplit("/", 1)[0]
