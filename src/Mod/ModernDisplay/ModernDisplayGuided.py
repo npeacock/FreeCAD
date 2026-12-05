@@ -18,10 +18,12 @@ which OVERRIDES the original plan wording where they conflict:
   clicks accumulate ("N selected"). Never the whole sketch, never
   from a list, never pre-selected beforehand.
 * Operation is AUTO-DETECTED from intersection: New Body when the new
-  volume touches nothing, Cut when it intersects. The preview shows
-  it: RED translucent = Cut, solid colour = Join / New Body, so a
-  wrong default is obvious instantly. The Operation dropdown offers a
-  manual override (Automatic / Join / Cut / New Body).
+  volume touches nothing, Join when it touches without overlapping
+  (shared face / edge — QA SF-2, Modern's three-way rule), Cut when it
+  intersects. The preview shows it: RED translucent = Cut, solid
+  colour = Join / New Body, so a wrong default is obvious instantly.
+  The Operation dropdown offers a manual override (Automatic / Join /
+  Cut / New Body).
 * Speed bar: Extrude ≤ ~7 s / ≤ 4 clicks (open dialog, region click,
   type distance, OK), zero stalls, zero modals, zero workbench
   switches.
@@ -144,6 +146,25 @@ def sketch_is_closed(sketch):
         return False
     wires = shape.Wires
     return any(w.isClosed() for w in wires)
+
+
+def sketch_fully_closed(sketch):
+    """True if the sketch has at least one wire and EVERY wire is closed.
+
+    A whole-sketch Pad needs this: one open regular line anywhere
+    breaks it ("Wire is not closed").  Construction geometry is not in
+    the Shape, so it never counts here.  (Architect SF-2 / note 6:
+    ``sketch_is_closed`` is true when ANY wire is closed, which lets a
+    mixed sketch past validation and fail only at accept().)
+    """
+    try:
+        shape = sketch.Shape
+    except Exception:
+        return False
+    if shape.isNull():
+        return False
+    wires = shape.Wires
+    return bool(wires) and all(w.isClosed() for w in wires)
 
 
 def open_endpoints(sketch):
@@ -385,9 +406,12 @@ def _base_shape(body, feature):
 def detect_operation(body, sketch, subs, length, length2=0.0,
                      type_="Length", reversed_=False, midplane=False,
                      feature=None):
-    """Auto-detected operation (recording §4 C-4): "NewBody" when the
-    new volume touches nothing, "Cut" when it volumetrically intersects
-    the Body's existing solid.  Returns "NewBody" when there is no
+    """Auto-detected operation (recording §4 C-4, three-way — QA SF-2):
+    "NewBody" when the new volume touches nothing, "Join" when it
+    touches the Body's existing solid without overlapping (zero-volume
+    contact: a shared face, edge or vertex — the common case is a boss
+    extruded from a sketch on an existing face), "Cut" when it
+    volumetrically intersects.  Returns "NewBody" when there is no
     solid yet, when the tool cannot be built, or when the extent type
     has no bounded tool (UpToLast and friends).
 
@@ -406,11 +430,25 @@ def detect_operation(body, sketch, subs, length, length2=0.0,
     base_shape = _base_shape(body, feature)
     if base_shape is None:
         return "NewBody"
+    # Distance first: it is the only test that separates "touching"
+    # from "disjoint".  OCC's common() returns an EMPTY compound for
+    # both a face/edge contact and for disjoint solids, so the common
+    # alone cannot tell Join from New Body (measured Dec 5).
+    try:
+        dist = tool.distToShape(base_shape)[0]
+    except Exception:
+        dist = None
+    if dist is not None and dist > 1e-6:
+        return "NewBody"
     try:
         common = tool.common(base_shape)
         if common is None or common.isNull():
             return "NewBody"
-        return "Cut" if common.Volume > 1e-6 else "NewBody"
+        if common.Volume > 1e-6:
+            return "Cut"
+        # Zero-volume common at zero distance: face/edge/vertex
+        # contact — Join, not New Body.
+        return "Join"
     except Exception:
         return "NewBody"
 
@@ -1373,7 +1411,12 @@ if Gui is not None and QtWidgets is not None:
                 return False
             if self._subs:
                 return True
-            if not sketch_is_closed(self.sketch):
+            # Whole-sketch profile: EVERY wire must be closed (arch
+            # SF-2 / note 6).  sketch_is_closed is true when ANY wire
+            # is closed, so a mixed sketch used to pass validation and
+            # fail only at accept() — the S15 pattern.  OK stays greyed
+            # until the profile can actually build.
+            if not sketch_fully_closed(self.sketch):
                 return False
             type_ = self._pad_type()
             if type_ in ("Length", "TwoLengths"):
@@ -1400,12 +1443,13 @@ if Gui is not None and QtWidgets is not None:
                             "press “New sketch”, or draw a sketch first."]
                 self.operation_label.setText("Operation: —")
             else:
-                if not self._subs and not sketch_is_closed(self.sketch):
+                if not self._subs and not sketch_fully_closed(self.sketch):
                     pts = open_endpoints(self.sketch)
-                    msgs = ["Sketch “%s” has no closed wire, so the "
+                    msgs = ["Sketch “%s” is not fully closed, so the "
                             "feature cannot build yet. Open ends at %s. "
-                            "Draw a closed profile (Edit sketch…), or "
-                            "pick another region."
+                            "Draw a closed profile (Edit sketch…), mark "
+                            "the open lines construction, or pick "
+                            "another region."
                             % (self.sketch.Label,
                                pts if pts else "unknown positions")]
                 else:
@@ -1420,6 +1464,10 @@ if Gui is not None and QtWidgets is not None:
                         self.operation_label.setText(
                             "Operation: Cut (auto — intersects the "
                             "existing solid; preview is red)")
+                    elif op == "Join":
+                        self.operation_label.setText(
+                            "Operation: Join (auto — touches the "
+                            "existing solid without overlapping)")
                     else:
                         self.operation_label.setText(
                             "Operation: New Body (auto — the new volume "
