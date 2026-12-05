@@ -454,6 +454,8 @@ public:
     void addSelectionGate(Gui::SelectionGate* gate, ResolveMode resolve = ResolveMode::OldStyleElement);
     /// remove the active SelectionGate
     void rmvSelectionGate();
+    /// whether a SelectionGate is currently active (e.g. a dialog is picking references)
+    bool hasSelectionGate() const;
 
     /** @brief get the pointer to the selection gate
      * It will be nullptr when no selection filter active

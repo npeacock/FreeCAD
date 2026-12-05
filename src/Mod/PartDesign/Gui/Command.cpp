@@ -26,12 +26,15 @@
 #include <BRep_Tool.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <GeomLib_IsPlanarSurface.hxx>
+#include <QDialogButtonBox>
 #include <QMessageBox>
+#include <QTimer>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 
+#include <functional>
 
 #include <App/DocumentObserver.h>
 #include <App/Expression.h>
@@ -43,6 +46,7 @@
 #include <Gui/Command.h>
 #include <Gui/CommandT.h>
 #include <Gui/Control.h>
+#include <Gui/TaskView/TaskDialog.h>
 #include <Gui/Document.h>
 #include <Gui/MainWindow.h>
 #include <Gui/Selection/Selection.h>
@@ -74,6 +78,7 @@
 
 // TODO Remove this header after fixing code so it won;t be needed here (2015-10-20, Fat-Zer)
 #include "ui_DlgReference.h"
+#include "TaskDlgReference.h"
 
 FC_LOG_LEVEL_INIT("PartDesign", true, true)
 
@@ -906,6 +911,8 @@ bool importExternalElements(App::PropertyLinkSub& prop, std::vector<App::SubObje
 }
 
 
+
+
 void prepareProfileBased(
     PartDesign::Body* pcActiveBody,
     Gui::Command* cmd,
@@ -1163,33 +1170,57 @@ void prepareProfileBased(
         // and it now directly invokes the 'makeCopy' dialog.
         auto* pcActivePart = PartDesignGui::getPartFor(pcActiveBody, false);
 
-        QDialog dia(Gui::getMainWindow());
-        PartDesignGui::Ui_DlgReference dlg;
-        dlg.setupUi(&dia);
-        dia.setModal(true);
-        int result = dia.exec();
-        if (result == QDialog::DialogCode::Rejected) {
-            return;
-        }
+        // The copy choice as a task panel: the continuation runs the
+        // "Make Copy" branch from the panel accept() and defers the tail
+        // (sketch_worker -> ... -> setEdit) one event turn, since setEdit
+        // cannot open its panel while this dialog is still active. State
+        // the continuation needs is copied by value: the tail only uses
+        // sketches[0] (bNoSketchWasSelected is false here), so the
+        // firstFreeSketch iterator never has to cross the deferral.
+        auto sketchesCopy = sketches;
+        auto base = base_worker;
+        auto onReferenceChosen = [sketchesCopy, base, pcActiveBody, pcActivePart, cmd](
+                                     bool useCopy, bool independent) mutable {
+            if (useCopy) {
+                cmd->openCommand(QT_TRANSLATE_NOOP("Command", "Make Copy"));
+                auto copy = PartDesignGui::TaskFeaturePick::makeCopy(
+                    sketchesCopy[0],
+                    "",
+                    independent
+                );
+                auto oBody = PartDesignGui::getBodyFor(sketchesCopy[0], false);
+                if (oBody) {
+                    pcActiveBody->addObject(copy);
+                }
+                else if (pcActivePart) {
+                    pcActivePart->addObject(copy);
+                }
 
-        if (!dlg.radioXRef->isChecked()) {
-            cmd->openCommand(QT_TRANSLATE_NOOP("Command", "Make Copy"));
-            auto copy = PartDesignGui::TaskFeaturePick::makeCopy(
-                sketches[0],
-                "",
-                dlg.radioIndependent->isChecked()
-            );
-            auto oBody = PartDesignGui::getBodyFor(sketches[0], false);
-            if (oBody) {
-                pcActiveBody->addObject(copy);
-            }
-            else if (pcActivePart) {
-                pcActivePart->addObject(copy);
+                sketchesCopy[0] = copy;
             }
 
-            sketches[0] = copy;
-            firstFreeSketch = sketches.begin();
+            QTimer::singleShot(0, [base, sketchesCopy]() {
+                base(sketchesCopy.front(), {});
+            });
+        };
+
+        // A task panel is already open: ask before closing it, as the
+        // sketch-choose tail below does (Control refuses a second dialog).
+        if (Gui::Control().activeDialog()) {
+            QMessageBox msgBox(Gui::getMainWindow());
+            msgBox.setText(QObject::tr("A dialog is already open in the task panel"));
+            msgBox.setInformativeText(QObject::tr("Close this dialog?"));
+            msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+            msgBox.setDefaultButton(QMessageBox::Yes);
+            if (msgBox.exec() == QMessageBox::Yes) {
+                Gui::Control().closeDialog();
+            }
+            else {
+                return;
+            }
         }
+        Gui::Control().showDialog(new PartDesignGui::TaskDlgReference(onReferenceChosen));
+        return;
     }
 
     // Show sketch choose dialog and let user pick sketch if no sketch was selected and no free one
@@ -2028,6 +2059,9 @@ CmdPartDesignFillet::CmdPartDesignFillet()
     sWhatsThis = "PartDesign_Fillet";
     sStatusTip = sToolTipText;
     sPixmap = "PartDesign_Fillet";
+    // Default shortcut: bare F is ambiguous with the Part_FaceSelection
+    // "F, S" chord and Shift+F is Std_FreezeViews, so Alt+F it is.
+    sAccel = "Alt+F";
 }
 
 void CmdPartDesignFillet::activated(int iMsg)
@@ -2056,6 +2090,9 @@ CmdPartDesignChamfer::CmdPartDesignChamfer()
     sWhatsThis = "PartDesign_Chamfer";
     sStatusTip = sToolTipText;
     sPixmap = "PartDesign_Chamfer";
+    // Default shortcut: bare C is ambiguous with the
+    // Part_RemoveSelectionGate "C, S" chord, so Alt+C it is.
+    sAccel = "Alt+C";
 }
 
 void CmdPartDesignChamfer::activated(int iMsg)

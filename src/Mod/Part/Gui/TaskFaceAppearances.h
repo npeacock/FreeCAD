@@ -62,6 +62,7 @@ private:
     void onDefaultButtonClicked();
     void onBoxSelectionToggled(bool checked);
     void onButtonCustomAppearanceClicked();
+    void onCustomAppearanceFinished();
 
 protected:
     void onSelectionChanged(const Gui::SelectionChanges& msg) override;

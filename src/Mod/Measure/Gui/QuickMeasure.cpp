@@ -24,8 +24,14 @@
 
 
 #include <cmath>
+#include <cstdint>
+#include <sstream>
 #include <vector>
 #include <QTimer>
+
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+
 
 
 #include <App/Document.h>
@@ -205,20 +211,67 @@ static QString angleStr(double value)
     return QString::fromStdString(dist.getUserString());
 }
 
+namespace {
+// True when the two shape lists hold the same TShapes in order. The
+// cache key already carries the TShape pointers; this is the explicit
+// check that the stored shapes are the ones the key names, so a future
+// key change cannot silently reintroduce aliasing.
+bool sameTShapeSet(const std::vector<TopoDS_Shape>& a, const std::vector<TopoDS_Shape>& b)
+{
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].TShape().get() != b[i].TShape().get()) {
+            return false;
+        }
+    }
+    return true;
+}
+}  // namespace
+
 void QuickMeasure::printResult()
 {
     MeasureType mtype = measurement->getType();
     if (mtype == MeasureType::Surfaces) {
         print(tr("Total area: %1").arg(areaStr(measurement->area())));
     }
-    /* deactivated because computing the volumes/area of solids makes a significant
-    slow down in selection of complex solids.
+    // A3: volumes re-enabled behind the perf guard below. The branch was
+    // commented out because computing the volumes/area of solids makes a
+    // significant slow down in selection of complex solids; the guard keeps
+    // that cost bounded (MaxVolumeFaces) and the cache keeps repeated
+    // selections free. Single-line format: the status-bar label is one line,
+    // and the FusionDisplay selection observer composes on this text.
     else if (mtype == MeasureType::Volumes) {
-        Base::Quantity area(measurement->area(), Base::Unit::Area);
-        Base::Quantity vol(measurement->volume(), Base::Unit::Volume);
-        print(tr("Volume: %1, Area:
-    %2").arg(vol.getSafeUserString()).arg(area.getSafeUserString()));
-    }*/
+        int faces = countReferencedFaces();
+        if (faces > MaxVolumeFaces) {
+            print(tr("Volume: too complex (%1 faces)").arg(faces));
+        }
+        else {
+            std::vector<TopoDS_Shape> shapes;
+            std::string key = volumeCacheKey(faces, shapes);
+            double vol;
+            double area;
+            auto it = volumeCache.find(key);
+            if (it != volumeCache.end() && sameTShapeSet(it->second.shapes, shapes)) {
+                vol = it->second.volume;
+                area = it->second.area;
+            }
+            else {
+                vol = measurement->volume();
+                area = measurement->area();
+                if (volumeCache.size() >= MaxVolumeCacheEntries) {
+                    volumeCache.clear();
+                }
+                volumeCache.emplace(key, VolumeCacheEntry{shapes, vol, area});
+            }
+            Base::Quantity volQ(vol, Base::Unit::Volume);
+            Base::Quantity areaQ(area, Base::Unit::Area);
+            print(tr("Volume: %1, Area: %2")
+                      .arg(QString::fromStdString(volQ.getSafeUserString()))
+                      .arg(QString::fromStdString(areaQ.getSafeUserString())));
+        }
+    }
     else if (mtype == MeasureType::TwoPlanes) {
         print(tr("Nominal distance: %1").arg(lengthStr(measurement->planePlaneDistance())));
     }
@@ -339,6 +392,81 @@ void QuickMeasure::printResult()
     else {
         print(QStringLiteral(""));
     }
+}
+
+std::vector<TopoDS_Shape> QuickMeasure::referencedShapes() const
+{
+    std::vector<TopoDS_Shape> shapes;
+    const std::vector<App::DocumentObject*>& objects = measurement->References3D.getValues();
+    const std::vector<std::string>& subElements = measurement->References3D.getSubValues();
+    for (size_t i = 0; i < objects.size(); ++i) {
+        TopoDS_Shape shape = Part::Feature::getShape(
+            objects[i],
+            Part::ShapeOption::NeedSubElement | Part::ShapeOption::ResolveLink
+                | Part::ShapeOption::Transform,
+            subElements[i].c_str()
+        );
+        if (!shape.IsNull() && !shape.Infinite()) {
+            shapes.push_back(shape);
+        }
+    }
+    return shapes;
+}
+
+int QuickMeasure::countReferencedFaces() const
+{
+    int faces = 0;
+    for (const auto& shape : referencedShapes()) {
+        TopTools_IndexedMapOfShape faceMap;
+        TopExp::MapShapes(shape, TopAbs_FACE, faceMap);
+        faces += static_cast<int>(faceMap.Extent());
+    }
+    return faces;
+}
+
+std::string QuickMeasure::volumeCacheKey(int faceCount, std::vector<TopoDS_Shape>& shapesOut) const
+{
+    // Volume and area are invariant under rigid motion, so the cache
+    // identity is the underlying TShape, not the located shape:
+    // std::hash<TopoDS_Shape> mixes in the TopLoc_Location datum, and
+    // Part::Feature::getShape materialises a fresh location datum on
+    // every call, so that hash differs between two selections of the
+    // same object (measured: consecutive keys differed) and the cache
+    // never hit. The key therefore carries the TShape pointer itself,
+    // plus the owning DocumentObject* (same-named objects in different
+    // documents must not collide), the location scale factor, and the
+    // subelement.
+    //
+    // A raw TShape pointer alone is NOT a sound key: a recompute frees
+    // the old TShape, and the new one can be allocated at the same
+    // address, which would return a stale volume. That is why the
+    // shapes derived here are returned in shapesOut and stored in the
+    // cache entry — while an entry lives, its TShapes stay alive and
+    // their addresses cannot be reused. The pointer in the key is then
+    // exact identity, and the lookup additionally verifies the stored
+    // shapes match (sameTShapeSet).
+    shapesOut.clear();
+    std::ostringstream key;
+    key << faceCount << ':';
+    const std::vector<App::DocumentObject*>& objects = measurement->References3D.getValues();
+    const std::vector<std::string>& subElements = measurement->References3D.getSubValues();
+    for (size_t i = 0; i < objects.size(); ++i) {
+        TopoDS_Shape shape = Part::Feature::getShape(
+            objects[i],
+            Part::ShapeOption::NeedSubElement | Part::ShapeOption::ResolveLink
+                | Part::ShapeOption::Transform,
+            subElements[i].c_str()
+        );
+        if (shape.IsNull() || shape.Infinite()) {
+            continue;
+        }
+        shapesOut.push_back(shape);
+        key << reinterpret_cast<std::uintptr_t>(objects[i]) << ':';
+        key << reinterpret_cast<std::uintptr_t>(shape.TShape().get()) << ':';
+        key << shape.Location().Transformation().ScaleFactor() << ':';
+        key << subElements[i] << ';';
+    }
+    return key.str();
 }
 
 void QuickMeasure::print(const QString& message)

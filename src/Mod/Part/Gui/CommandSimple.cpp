@@ -23,8 +23,11 @@
  ***************************************************************************/
 
 
+#include <QDialogButtonBox>
 #include <QInputDialog>
+#include <QMessageBox>
 
+#include <functional>
 
 #include <App/Document.h>
 #include <App/DocumentObject.h>
@@ -33,15 +36,86 @@
 #include <Base/Interpreter.h>
 #include <Gui/Application.h>
 #include <Gui/CommandT.h>
+#include <Gui/Control.h>
 #include <Gui/MainWindow.h>
 #include <Gui/Selection/Selection.h>
 #include <Gui/Selection/SelectionObject.h>
+#include <Gui/TaskView/TaskDialog.h>
 #include <Gui/WaitCursor.h>
 
 #include "DlgPartCylinderImp.h"
 #include "ShapeFromMesh.h"
 #include <Mod/Part/App/PartFeature.h>
 
+
+// Task panel replacing the modal DlgPartCylinderImp used by
+// CmdPartSimpleCylinder::activated (UIUX A5b.2). The dialog widget is
+// embedded as a headerless task box; its own button box is hidden and
+// the TaskDialog's Ok/Cancel drive it. accept() reads the parameters
+// and invokes the continuation supplied by the command.
+class TaskDlgPartCylinder: public Gui::TaskView::TaskDialog
+{
+public:
+    TaskDlgPartCylinder(
+        std::function<void(Base::Vector3d, Base::Vector3d, double, double)> onAccepted)
+        : _onAccepted(std::move(onAccepted))
+    {
+        auto* dia = new PartGui::DlgPartCylinderImp(nullptr, Qt::Widget);
+        if (auto* box = dia->findChild<QDialogButtonBox*>()) {
+            box->hide();
+        }
+        _dia = dia;
+        addTaskBoxWithoutHeader(dia);
+    }
+
+    bool accept() override
+    {
+        _onAccepted(_dia->getDirection(), _dia->getPosition(), _dia->getRadius(), _dia->getLength());
+        return true;
+    }
+
+    bool isAllowedAlterDocument() const override
+    {
+        // accept() creates the cylinder feature.
+        return true;
+    }
+
+private:
+    PartGui::DlgPartCylinderImp* _dia = nullptr;
+    std::function<void(Base::Vector3d, Base::Vector3d, double, double)> _onAccepted;
+};
+
+// Task panel replacing the modal ShapeFromMesh dialog used by
+// CmdPartShapeFromMesh::activated (UIUX A5b.2). accept() runs the
+// dialog's accept(), which performs the conversion.
+class TaskDlgShapeFromMesh: public Gui::TaskView::TaskDialog
+{
+public:
+    TaskDlgShapeFromMesh()
+    {
+        auto* dia = new PartGui::ShapeFromMesh(nullptr, Qt::Widget);
+        if (auto* box = dia->findChild<QDialogButtonBox*>()) {
+            box->hide();
+        }
+        _dia = dia;
+        addTaskBoxWithoutHeader(dia);
+    }
+
+    bool accept() override
+    {
+        _dia->accept();
+        return true;
+    }
+
+    bool isAllowedAlterDocument() const override
+    {
+        // accept() creates the converted shape.
+        return true;
+    }
+
+private:
+    PartGui::ShapeFromMesh* _dia = nullptr;
+};
 
 //===========================================================================
 // Part_SimpleCylinder
@@ -63,10 +137,9 @@ CmdPartSimpleCylinder::CmdPartSimpleCylinder()
 void CmdPartSimpleCylinder::activated(int iMsg)
 {
     Q_UNUSED(iMsg);
-    PartGui::DlgPartCylinderImp dlg(Gui::getMainWindow());
-    if (dlg.exec() == QDialog::Accepted) {
-        Base::Vector3d dir = dlg.getDirection();
-        Base::Vector3d pos = dlg.getPosition();
+    // The creation, as a continuation run from the task panel's
+    // accept() with the parameters the user entered there.
+    auto create = [this](Base::Vector3d dir, Base::Vector3d pos, double radius, double length) {
         openCommand(QT_TRANSLATE_NOOP("Command", "Create Cylinder"));
         doCommand(Doc, "from FreeCAD import Base");
         doCommand(Doc, "import Part");
@@ -76,8 +149,8 @@ void CmdPartSimpleCylinder::activated(int iMsg)
             ".Shape=Part.makeCylinder(%f,%f,"
             "Base.Vector(%f,%f,%f),"
             "Base.Vector(%f,%f,%f))",
-            dlg.getRadius(),
-            dlg.getLength(),
+            radius,
+            length,
             pos.x,
             pos.y,
             pos.z,
@@ -88,7 +161,23 @@ void CmdPartSimpleCylinder::activated(int iMsg)
         commitCommand();
         updateActive();
         doCommand(Gui, "Gui.ActiveDocument.ActiveView.sendMessage(\"ViewFit\")");
+    };
+    // A task panel is already open: ask before closing it, as
+    // prepareProfileBased does (Control refuses a second dialog).
+    if (Gui::Control().activeDialog()) {
+        QMessageBox msgBox(Gui::getMainWindow());
+        msgBox.setText(QObject::tr("A dialog is already open in the task panel"));
+        msgBox.setInformativeText(QObject::tr("Close this dialog?"));
+        msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+        msgBox.setDefaultButton(QMessageBox::Yes);
+        if (msgBox.exec() == QMessageBox::Yes) {
+            Gui::Control().closeDialog();
+        }
+        else {
+            return;
+        }
     }
+    Gui::Control().showDialog(new TaskDlgPartCylinder(create));
 }
 
 bool CmdPartSimpleCylinder::isActive()
@@ -122,8 +211,22 @@ CmdPartShapeFromMesh::CmdPartShapeFromMesh()
 void CmdPartShapeFromMesh::activated(int iMsg)
 {
     Q_UNUSED(iMsg);
-    PartGui::ShapeFromMesh dlg(Gui::getMainWindow());
-    dlg.exec();
+    // A task panel is already open: ask before closing it, as
+    // prepareProfileBased does (Control refuses a second dialog).
+    if (Gui::Control().activeDialog()) {
+        QMessageBox msgBox(Gui::getMainWindow());
+        msgBox.setText(QObject::tr("A dialog is already open in the task panel"));
+        msgBox.setInformativeText(QObject::tr("Close this dialog?"));
+        msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+        msgBox.setDefaultButton(QMessageBox::Yes);
+        if (msgBox.exec() == QMessageBox::Yes) {
+            Gui::Control().closeDialog();
+        }
+        else {
+            return;
+        }
+    }
+    Gui::Control().showDialog(new TaskDlgShapeFromMesh());
 }
 
 bool CmdPartShapeFromMesh::isActive()

@@ -53,14 +53,18 @@ public:
 
 private:
     void tryCreateSketch();
-    std::tuple<bool, PartDesign::Body*> shouldCreateBody();
-    bool shouldAbort(bool) const;
-    std::tuple<Gui::SelectionFilter, Gui::SelectionFilter, Gui::SelectionFilter> getFilters() const;
+    // Post-body part of the flow. Static because the body picker and
+    // reference-choice panels resume it asynchronously, after this
+    // SketchWorkflow (a stack object in the command) is gone; only the
+    // Gui document (app-owned) is captured.
+    static void continueCreateSketch(Gui::Document* guidocument, PartDesign::Body* body, bool shouldMakeBody);
+    static std::tuple<Gui::SelectionFilter, Gui::SelectionFilter, Gui::SelectionFilter> getFilters(
+        PartDesign::Body* body
+    );
 
 private:
     Gui::Document* guidocument;
     App::Document* appdocument;
-    PartDesign::Body* activeBody {nullptr};
 };
 
 }  // namespace PartDesignGui

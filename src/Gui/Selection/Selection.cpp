@@ -1212,6 +1212,12 @@ void SelectionSingleton::rmvSelectionGate()
     }
 }
 
+bool SelectionSingleton::hasSelectionGate() const
+{
+    return ActiveGate != nullptr;
+}
+
+
 App::Document* SelectionSingleton::getDocument(const char* pDocName) const
 {
     if (!Base::Tools::isNullOrEmpty(pDocName)) {

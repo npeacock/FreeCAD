@@ -33,6 +33,8 @@
 
 
 #include "SketchWorkflow.h"
+#include "TaskDlgActiveBody.h"
+#include "TaskDlgReference.h"
 #include "DlgActiveBody.h"
 #include "TaskFeaturePick.h"
 #include "Utils.h"
@@ -196,6 +198,78 @@ private:
     mutable Gui::SelectionObject faceSelection;
 };
 
+// Static helpers for the async task-panel paths. SketchPreselection
+// is a stack object in the workflow, so the panel continuations capture
+// state by value and call these instead of its methods.
+namespace {
+
+void createSketchOnSupportStatic(
+    Gui::Document* guidocument,
+    PartDesign::Body* activeBody,
+    const std::string& supportString,
+    bool isSketch
+)
+{
+    // create Sketch on Face or Plane
+    App::Document* appdocument = guidocument->getDocument();
+    std::string FeatName = appdocument->getUniqueObjectName("Sketch");
+
+    guidocument->openCommand(QT_TRANSLATE_NOOP("Command", "Sketch on Face"));
+    FCMD_OBJ_CMD(activeBody, "newObject('Sketcher::SketchObject','" << FeatName << "')");
+    auto Feat = activeBody->getDocument()->getObject(FeatName.c_str());
+    FCMD_OBJ_CMD(Feat, "Label = 'Sketch'");
+    FCMD_OBJ_CMD(Feat, "AttachmentSupport = " << supportString);
+    if (isSketch) {
+        FCMD_OBJ_CMD(
+            Feat,
+            "MapMode = '" << Attacher::AttachEngine::getModeName(Attacher::mmObjectXY) << "'"
+        );
+    }
+    else {  // For Face or Plane
+        FCMD_OBJ_CMD(
+            Feat,
+            "MapMode = '" << Attacher::AttachEngine::getModeName(Attacher::mmFlatFace) << "'"
+        );
+    }
+    Gui::Command::updateActive();
+    PartDesignGui::setEdit(Feat, activeBody);
+}
+
+void addToBodyOrPartStatic(PartDesign::Body* activeBody, App::DocumentObject* object)
+{
+    auto activePart = PartDesignGui::getPartFor(activeBody, false);
+    if (activeBody) {
+        activeBody->addObject(object);
+    }
+    else if (activePart) {
+        activePart->addObject(object);
+    }
+}
+
+App::DocumentObject* makeCopyStatic(
+    PartDesign::Body* activeBody,
+    App::DocumentObject* selectedObject,
+    const std::string& faceSub,
+    bool independent
+)
+{
+    auto copy = PartDesignGui::TaskFeaturePick::makeCopy(selectedObject, faceSub, independent);
+    addToBodyOrPartStatic(activeBody, copy);
+    return copy;
+}
+
+std::string supportFromCopyStatic(App::DocumentObject* copy, bool isPlane)
+{
+    if (isPlane) {
+        return Gui::Command::getObjectCmd(copy, "(", ",'')");
+    }
+    // it is ensured that only a single face is selected, hence it must always be Face1 of
+    // the shapebinder
+    return Gui::Command::getObjectCmd(copy, "(", ",'Face1')");
+}
+
+}  // namespace
+
 class SketchPreselection
 {
 public:
@@ -228,7 +302,9 @@ public:
         return supportString;
     }
 
-    void createSupport()
+    // Returns false when the reference-choice panel took over the
+    // rest of the flow (async); the caller must not continue then.
+    bool createSupport()
     {
         createBodyOrThrow();
 
@@ -277,34 +353,12 @@ public:
             supportString = sketchSelObject.getAsPropertyLinkSubString();
         }
 
-        handleIfSupportOutOfBody(selectedObject);
+        return handleIfSupportOutOfBody(selectedObject);
     }
 
     void createSketchOnSupport(const std::string& supportString)
     {
-        // create Sketch on Face or Plane
-        App::Document* appdocument = guidocument->getDocument();
-        std::string FeatName = appdocument->getUniqueObjectName("Sketch");
-
-        guidocument->openCommand(QT_TRANSLATE_NOOP("Command", "Sketch on Face"));
-        FCMD_OBJ_CMD(activeBody, "newObject('Sketcher::SketchObject','" << FeatName << "')");
-        auto Feat = activeBody->getDocument()->getObject(FeatName.c_str());
-        FCMD_OBJ_CMD(Feat, "Label = 'Sketch'");
-        FCMD_OBJ_CMD(Feat, "AttachmentSupport = " << supportString);
-        if (sketchFilter.match()) {
-            FCMD_OBJ_CMD(
-                Feat,
-                "MapMode = '" << Attacher::AttachEngine::getModeName(Attacher::mmObjectXY) << "'"
-            );
-        }
-        else {  // For Face or Plane
-            FCMD_OBJ_CMD(
-                Feat,
-                "MapMode = '" << Attacher::AttachEngine::getModeName(Attacher::mmFlatFace) << "'"
-            );
-        }
-        Gui::Command::updateActive();
-        PartDesignGui::setEdit(Feat, activeBody);
+        createSketchOnSupportStatic(guidocument, activeBody, supportString, sketchFilter.match());
     }
 
 private:
@@ -329,7 +383,9 @@ private:
         }
     }
 
-    void handleIfSupportOutOfBody(App::DocumentObject* selectedObject)
+    // Returns false when the reference-choice panel took over the rest
+    // of the flow (async); the caller must not continue then.
+    bool handleIfSupportOutOfBody(App::DocumentObject* selectedObject)
     {
         if (!activeBody->hasObject(selectedObject)) {
             if (!selectedObject->isDerivedFrom(App::Plane::getClassTypeId())) {
@@ -338,23 +394,37 @@ private:
                 // check the prerequisites for the selected objects
                 // the user has to decide which option we should take if external references are used
                 //  TODO share this with UnifiedDatumCommand() (2015-10-20, Fat-Zer)
-                QDialog dia(Gui::getMainWindow());
-                PartDesignGui::Ui_DlgReference dlg;
-                dlg.setupUi(&dia);
-                dia.setModal(true);
-                int result = dia.exec();
-                if (result == QDialog::Rejected) {
-                    throw RejectException();
+                // The choice is a task panel now (was modal Ui_DlgReference);
+                // its accept() finishes the sketch creation. State is
+                // captured by value: this SketchPreselection is a stack
+                // object. Cancel just closes the panel (no sketch),
+                // matching the modal's Rejected path.
+                Gui::Document* doc = guidocument;
+                PartDesign::Body* body = activeBody;
+                std::string faceSub;
+                if (faceFilter.match()) {
+                    faceSub = faceFilter.Result[0][0].getSubNames()[0];
                 }
-
-                if (!dlg.radioXRef->isChecked()) {
-                    guidocument->openCommand(QT_TRANSLATE_NOOP("Command", "Make copy"));
-                    auto copy = makeCopy(selectedObject, dlg.radioIndependent->isChecked());
-                    supportString = supportFromCopy(copy);
-                    guidocument->commitCommand();
-                }
+                bool isPlane = planeFilter.match();
+                bool isSketch = sketchFilter.match();
+                std::string support = supportString;
+                Gui::Control().showDialog(new PartDesignGui::TaskDlgReference(
+                    [doc, body, selectedObject, faceSub, isPlane, isSketch, support](
+                        bool useCopy, bool independent) {
+                        std::string supportString = support;
+                        if (useCopy) {
+                            doc->openCommand(QT_TRANSLATE_NOOP("Command", "Make copy"));
+                            auto* copy = makeCopyStatic(body, selectedObject, faceSub, independent);
+                            supportString = supportFromCopyStatic(copy, isPlane);
+                            doc->commitCommand();
+                        }
+                        createSketchOnSupportStatic(doc, body, supportString, isSketch);
+                    }
+                ));
+                return false;
             }
         }
+        return true;
     }
 
     App::DocumentObject* makeCopy(App::DocumentObject* selectedObject, bool independent)
@@ -363,36 +433,17 @@ private:
         if (faceFilter.match()) {
             sub = faceFilter.Result[0][0].getSubNames()[0];
         }
-        auto copy = PartDesignGui::TaskFeaturePick::makeCopy(selectedObject, sub, independent);
-
-        addToBodyOrPart(copy);
-
-        return copy;
+        return makeCopyStatic(activeBody, selectedObject, sub, independent);
     }
 
     std::string supportFromCopy(App::DocumentObject* copy)
     {
-        std::string supportString;
-        if (planeFilter.match()) {
-            supportString = Gui::Command::getObjectCmd(copy, "(", ",'')");
-        }
-        else {
-            // it is ensured that only a single face is selected, hence it must always be Face1 of
-            // the shapebinder
-            supportString = Gui::Command::getObjectCmd(copy, "(", ",'Face1')");
-        }
-        return supportString;
+        return supportFromCopyStatic(copy, planeFilter.match());
     }
 
     void addToBodyOrPart(App::DocumentObject* object)
     {
-        auto activePart = PartDesignGui::getPartFor(activeBody, false);
-        if (activeBody) {
-            activeBody->addObject(object);
-        }
-        else if (activePart) {
-            activePart->addObject(object);
-        }
+        addToBodyOrPartStatic(activeBody, object);
     }
 
 private:
@@ -877,85 +928,123 @@ void SketchWorkflow::createSketch()
 
 void SketchWorkflow::tryCreateSketch()
 {
-    auto result = shouldCreateBody();
-    auto shouldMakeBody = std::get<0>(result);
-    activeBody = std::get<1>(result);
-    if (shouldAbort(shouldMakeBody)) {
+    // We need either an active Body, or for there to be no Body
+    // objects (in which case, just make one) to make a new sketch.
+    // If we are inside a link, we need to use its placement.
+    App::DocumentObject* topParent = nullptr;
+    PartDesign::Body* pdBody
+        = PartDesignGui::getBody(/* messageIfNot = */ false, true, true, &topParent);
+    if (pdBody && topParent && topParent->isLink()) {
+        auto* xLink = dynamic_cast<App::Link*>(topParent);
+        pdBody->Placement.setValue(xLink->Placement.getValue());
+    }
+    if (pdBody) {
+        continueCreateSketch(guidocument, pdBody, false);
         return;
     }
+    if (appdocument->countObjectsOfType<PartDesign::Body>() == 0) {
+        continueCreateSketch(guidocument, nullptr, true);
+        return;
+    }
+    // Bodies exist but none is active: ask via a task panel (was modal
+    // DlgActiveBody). The panel's accept() resumes the flow; this
+    // SketchWorkflow is a stack object in the command, so the
+    // continuation captures only the Gui document (app-owned).
+    Gui::Document* doc = guidocument;
+    Gui::Control().showDialog(new PartDesignGui::TaskDlgActiveBody(
+        appdocument,
+        [doc](PartDesign::Body* body) { SketchWorkflow::continueCreateSketch(doc, body, false); }
+    ));
+}
+void SketchWorkflow::continueCreateSketch(Gui::Document* guidocument, PartDesign::Body* body, bool shouldMakeBody)
+{
+    // The async paths (body picker / reference-choice panels) resume
+    // here outside createSketch()'s try/catch, so the workflow
+    // exceptions are caught here, mirroring createSketch(). The
+    // synchronous path from tryCreateSketch() funnels through here too,
+    // so the fast-path logic (26.3's tryCreateSketch remainder) lives
+    // in one place. 26.3's tuple-returning body-decision helper
+    // cannot express the async body picker (a panel cannot return the
+    // body synchronously), so the body decision stays in
+    // tryCreateSketch() as in 1.1.4 and that helper is not carried.
+    try {
+        if (!shouldMakeBody && !body) {
+            return;
+        }
 
-    bool useAttachment = App::GetApplication()
+        bool useAttachment = App::GetApplication()
                              .GetParameterGroupByPath(
                                  "User parameter:BaseApp/Preferences/Mod/PartDesign"
                              )
                              ->GetBool("NewSketchUseAttachmentDialog", false);
 
-    bool shiftHeld = QApplication::queryKeyboardModifiers() & Qt::ShiftModifier;
+        bool shiftHeld = QApplication::queryKeyboardModifiers() & Qt::ShiftModifier;
 
-    auto filters = getFilters();
-    SketchPreselection sketchOnFace {guidocument, activeBody, filters};
+        auto filters = getFilters(body);
+        SketchPreselection sketchOnFace {guidocument, body, filters};
 
-    // Fast path: single face or datum plane, preference off, Shift not held.
-    // If the face turns out to be non-planar or otherwise invalid, fall through
-    // to the attachment dialog instead of showing an error.
-    // A selected sketch, multiple references, no selection, Shift, or preference on
-    // all go through the attachment dialog.
-    if (!useAttachment && !shiftHeld && sketchOnFace.isSingleFaceOrPlane()) {
-        try {
-            sketchOnFace.createSupport();
-            sketchOnFace.createSketchOnSupport(sketchOnFace.getSupport());
-            return;
-        }
-        catch (const WrongSupportException&) {
-            // Fall through to attachment dialog
-        }
-        catch (const WrongSelectionException&) {
-            // Fall through to attachment dialog
-        }
-        catch (const SupportNotPlanarException&) {
-            // Fall through to attachment dialog
-        }
-    }
-
-    SketchRequestSelection requestSelection {guidocument, activeBody};
-    requestSelection.findSupport();
-}
-
-std::tuple<bool, PartDesign::Body*> SketchWorkflow::shouldCreateBody()
-{
-    auto shouldMakeBody {false};
-
-    // We need either an active Body, or for there to be no Body
-    // objects (in which case, just make one) to make a new sketch.
-    // If we are inside a link, we need to use its placement.
-    App::DocumentObject* topParent;
-    PartDesign::Body* pdBody
-        = PartDesignGui::getBody(/* messageIfNot = */ false, true, true, &topParent);
-    if (pdBody && topParent->isLink()) {
-        auto* xLink = dynamic_cast<App::Link*>(topParent);
-        pdBody->Placement.setValue(xLink->Placement.getValue());
-    }
-    if (!pdBody) {
-        if (appdocument->countObjectsOfType<PartDesign::Body>() == 0) {
-            shouldMakeBody = true;
-        }
-        else {
-            PartDesignGui::DlgActiveBody dia(Gui::getMainWindow(), appdocument);
-            if (dia.exec() == QDialog::Accepted) {
-                pdBody = dia.getActiveBody();
+        // Fast path: single face or datum plane, preference off, Shift not held.
+        // If the face turns out to be non-planar or otherwise invalid, fall through
+        // to the attachment dialog instead of showing an error.
+        // A selected sketch, multiple references, no selection, Shift, or preference on
+        // all go through the attachment dialog.
+        if (!useAttachment && !shiftHeld && sketchOnFace.isSingleFaceOrPlane()) {
+            try {
+                if (sketchOnFace.createSupport()) {
+                    sketchOnFace.createSketchOnSupport(sketchOnFace.getSupport());
+                }
+                // else: the reference-choice panel took over and finishes it.
+                return;
+            }
+            catch (const WrongSupportException&) {
+                // Fall through to attachment dialog
+            }
+            catch (const WrongSelectionException&) {
+                // Fall through to attachment dialog
+            }
+            catch (const SupportNotPlanarException&) {
+                // Fall through to attachment dialog
             }
         }
+
+        SketchRequestSelection requestSelection {guidocument, body};
+        requestSelection.findSupport();
     }
-
-    return std::make_tuple(shouldMakeBody, pdBody);
+    catch (const RejectException&) {
+    }
+    catch (const WrongSelectionException&) {
+        QMessageBox::warning(
+            Gui::getMainWindow(),
+            QObject::tr("Several sub-elements selected"),
+            QObject::tr("Select a single face as support for a sketch!")
+        );
+    }
+    catch (const WrongSupportException&) {
+        QMessageBox::warning(
+            Gui::getMainWindow(),
+            QObject::tr("No support face selected"),
+            QObject::tr("Select a face as support for a sketch!")
+        );
+    }
+    catch (const SupportNotPlanarException&) {
+        QMessageBox::warning(
+            Gui::getMainWindow(),
+            QObject::tr("No planar support"),
+            QObject::tr("Need a planar face as support for a sketch!")
+        );
+    }
+    catch (const MissingPlanesException&) {
+        QMessageBox::warning(
+            Gui::getMainWindow(),
+            QObject::tr("No valid planes in this document"),
+            QObject::tr("Create a plane first or select a face to sketch on")
+        );
+    }
 }
 
-bool SketchWorkflow::shouldAbort(bool shouldMakeBody) const
-{
-    return !shouldMakeBody && !activeBody;
-}
-
-std::tuple<Gui::SelectionFilter, Gui::SelectionFilter, Gui::SelectionFilter> SketchWorkflow::getFilters() const
+std::tuple<Gui::SelectionFilter, Gui::SelectionFilter, Gui::SelectionFilter> SketchWorkflow::getFilters(
+    PartDesign::Body* activeBody
+)
 {
     // Hint:
     // The behaviour of this command has changed with respect to a selected sketch:
