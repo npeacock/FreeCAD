@@ -11,6 +11,7 @@ from .models.custom import ToolBitCustom
 from .models.dovetail import ToolBitDovetail
 from .models.drill import ToolBitDrill
 from .models.endmill import ToolBitEndmill
+from .models.groovinginsert import ToolBitGroovingInsert
 from .models.radius import ToolBitRadius
 from .models.probe import ToolBitProbe
 from .models.reamer import ToolBitReamer
@@ -18,6 +19,7 @@ from .models.slittingsaw import ToolBitSlittingSaw
 from .models.taperedballnose import ToolBitTaperedBallNose
 from .models.tap import ToolBitTap
 from .models.threadmill import ToolBitThreadMill
+from .models.turninginsert import ToolBitTurningInsert
 from .models.vbit import ToolBitVBit
 
 # Define __all__ for explicit public interface
@@ -30,6 +32,7 @@ __all__ = [
     "ToolBitDovetail",
     "ToolBitDrill",
     "ToolBitEndmill",
+    "ToolBitGroovingInsert",
     "ToolBitRadius",
     "ToolBitProbe",
     "ToolBitReamer",
@@ -37,5 +40,6 @@ __all__ = [
     "ToolBitTaperedBallNose",
     "ToolBitTap",
     "ToolBitThreadMill",
+    "ToolBitTurningInsert",
     "ToolBitVBit",
 ]

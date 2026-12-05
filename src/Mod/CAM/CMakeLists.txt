@@ -219,6 +219,7 @@ SET(PathPythonToolsToolBitMixins_SRCS
     Path/Tool/toolbit/mixins/__init__.py
     Path/Tool/toolbit/mixins/rotary.py
     Path/Tool/toolbit/mixins/cutting.py
+    Path/Tool/toolbit/mixins/turning.py
 )
 
 SET(PathPythonToolsToolBitModels_SRCS
@@ -231,6 +232,7 @@ SET(PathPythonToolsToolBitModels_SRCS
     Path/Tool/toolbit/models/dovetail.py
     Path/Tool/toolbit/models/drill.py
     Path/Tool/toolbit/models/endmill.py
+    Path/Tool/toolbit/models/groovinginsert.py
     Path/Tool/toolbit/models/radius.py
     Path/Tool/toolbit/models/probe.py
     Path/Tool/toolbit/models/reamer.py
@@ -238,6 +240,7 @@ SET(PathPythonToolsToolBitModels_SRCS
     Path/Tool/toolbit/models/tap.py
     Path/Tool/toolbit/models/taperedballnose.py
     Path/Tool/toolbit/models/threadmill.py
+    Path/Tool/toolbit/models/turninginsert.py
     Path/Tool/toolbit/models/vbit.py
 )
 
@@ -305,6 +308,7 @@ SET(PathPythonToolsShapeModels_SRCS
     Path/Tool/shape/models/dovetail.py
     Path/Tool/shape/models/drill.py
     Path/Tool/shape/models/endmill.py
+    Path/Tool/shape/models/groovinginsert.py
     Path/Tool/shape/models/radius.py
     Path/Tool/shape/models/icon.py
     Path/Tool/shape/models/probe.py
@@ -313,6 +317,7 @@ SET(PathPythonToolsShapeModels_SRCS
     Path/Tool/shape/models/tap.py
     Path/Tool/shape/models/taperedballnose.py
     Path/Tool/shape/models/threadmill.py
+    Path/Tool/shape/models/turninginsert.py
     Path/Tool/shape/models/vbit.py
 )
 
@@ -376,6 +381,7 @@ SET(PathPythonPostScripts_SRCS
     Path/Post/scripts/mach3_mach4_post.py
     Path/Post/scripts/masso_g3_post.py
     Path/Post/scripts/marlin_legacy_post.py
+    Path/Post/scripts/makera_post.py
     Path/Post/scripts/marlin_post.py
     Path/Post/scripts/nccad_legacy_post.py
     Path/Post/scripts/opensbp_legacy_post.py
@@ -421,6 +427,7 @@ SET(PathPythonOp_SRCS
     Path/Op/SurfaceSupport.py
     Path/Op/Tapping.py
     Path/Op/ThreadMilling.py
+    Path/Op/Turning.py
     Path/Op/Util.py
     Path/Op/Vcarve.py
     Path/Op/Waterline.py
@@ -458,6 +465,7 @@ SET(PathPythonOpGui_SRCS
     Path/Op/Gui/PlanarSurface.py
     Path/Op/Gui/Tapping.py
     Path/Op/Gui/ThreadMilling.py
+    Path/Op/Gui/Turning.py
     Path/Op/Gui/Vcarve.py
     Path/Op/Gui/Waterline.py
 )
@@ -526,12 +534,19 @@ SET(Tools_Bit_SRCS
     Tools/Bit/6mm_Bullnose.fctb
     Tools/Bit/90degree_Vbit.fctb
     Tools/Bit/M8x1.25_Tap.fctb
+    Tools/Bit/DCMT070204_Finishing.fctb
+    Tools/Bit/DCMT070208_Roughing.fctb
+    Tools/Bit/Grooving_3mm.fctb
     Tools/Bit/probe.fctb
     Tools/Bit/slittingsaw.fctb
 )
 
 SET(Tools_Library_SRCS
     Tools/Library/Default.fctl
+)
+
+SET(Tools_Machine_SRCS
+    Tools/Machine/makera-carvera-air.fcm
 )
 
 SET(Tools_Shape_SRCS
@@ -547,6 +562,8 @@ SET(Tools_Shape_SRCS
     Tools/Shape/drill.svg
     Tools/Shape/endmill.fcstd
     Tools/Shape/endmill.svg
+    Tools/Shape/groovinginsert.fcstd
+    Tools/Shape/groovinginsert.svg
     Tools/Shape/radius.fcstd
     Tools/Shape/radius.svg
     Tools/Shape/probe.fcstd
@@ -561,6 +578,8 @@ SET(Tools_Shape_SRCS
     Tools/Shape/taperedballnose.svg
     Tools/Shape/thread-mill.fcstd
     Tools/Shape/thread-mill.svg
+    Tools/Shape/turninginsert.fcstd
+    Tools/Shape/turninginsert.svg
     Tools/Shape/v-bit.fcstd
     Tools/Shape/v-bit.svg
     Tools/Shape/shape_aliases.json
@@ -608,6 +627,7 @@ SET(Tests_SRCS
     CAMTests/TestMassoG3Post.py
     CAMTests/TestMarlinPost.py
     CAMTests/TestOpenSBPPost.py
+    CAMTests/TestMakeraPost.py
     CAMTests/TestPathAdaptive.py
     CAMTests/TestPathCommandAnnotations.py
     CAMTests/TestPathCore.py
@@ -680,6 +700,8 @@ SET(Tests_SRCS
     CAMTests/TestPathToolLibrary.py
     CAMTests/TestPathToolLibrarySerializer.py
     CAMTests/TestPathToolController.py
+    CAMTests/TestPathToolMachine.py
+    CAMTests/TestPathTurning.py
     CAMTests/TestPathUtil.py
     CAMTests/TestPathVcarve.py
     CAMTests/TestPathVoronoi.py
@@ -815,6 +837,7 @@ SET(all_files
     ${Tools_SRCS}
     ${Tools_Bit_SRCS}
     ${Tools_Library_SRCS}
+    ${Tools_Machine_SRCS}
     ${Tools_Shape_SRCS}
     ${Path_Images}
     ${Path_Data}
@@ -1182,6 +1205,13 @@ INSTALL(
         ${Tools_Library_SRCS}
     DESTINATION
         Mod/CAM/Tools/Library
+)
+
+INSTALL(
+    FILES
+        ${Tools_Machine_SRCS}
+    DESTINATION
+        Mod/CAM/Tools/Machine
 )
 
 INSTALL(

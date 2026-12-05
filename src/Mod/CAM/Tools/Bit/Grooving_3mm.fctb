@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "Grooving 3mm",
+  "shape": "groovinginsert.fcstd",
+  "shape-type": "GroovingInsert",
+  "parameter": {
+    "ClearanceAngle": "7.0000 °",
+    "Hand": "Right",
+    "InsertLength": "20.0000 mm",
+    "Length": "100.0000 mm",
+    "NoseRadius": "0.2000 mm",
+    "Orientation": 3,
+    "ShankWidth": "12.0000 mm",
+    "Thickness": "4.0000 mm",
+    "Width": "3.0000 mm"
+  },
+  "attribute": {}
+}

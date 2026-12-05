@@ -65,6 +65,7 @@
         <file>icons/CAM_Stop.svg</file>
         <file>icons/CAM_Tapping.svg</file>
         <file>icons/CAM_ThreadMilling.svg</file>
+        <file>icons/CAM_Turning.svg</file>
         <file>icons/CAM_ToolBit.svg</file>
         <file>icons/CAM_ToolChange.svg</file>
         <file>icons/CAM_ToolController.svg</file>

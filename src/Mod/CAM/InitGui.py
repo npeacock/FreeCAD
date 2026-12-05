@@ -150,6 +150,7 @@ class CAMWorkbench(Workbench):
             "CAM_Slot",
         ]
         threedopcmdlist = ["CAM_Pocket3D"]
+        turningcmdlist = ["CAM_Turning"]
         engravecmdlist = ["CAM_Engrave", "CAM_Deburr", "CAM_Vcarve"]
         drillingcmdlist = ["CAM_Drilling", "CAM_ThreadMilling"]
         modcmdlist = ["CAM_OperationCopy", "CAM_Array", "CAM_SimpleCopy"]
@@ -276,7 +277,7 @@ class CAMWorkbench(Workbench):
         )
         self.appendToolbar(
             QT_TRANSLATE_NOOP("Workbench", "New Operations"),
-            twodopcmdlist + drillingcmdgroup + engravecmdgroup + threedcmdgroup,
+            twodopcmdlist + drillingcmdgroup + engravecmdgroup + threedcmdgroup + turningcmdlist,
         )
         self.appendToolbar(
             QT_TRANSLATE_NOOP("Workbench", "Path Modification"), modcmdlist + dressupcmdgroup
@@ -299,6 +300,7 @@ class CAMWorkbench(Workbench):
             + engravecmdlist
             + ["Separator"]
             + threedopcmdlist
+            + turningcmdlist
             + ["Separator"],
         )
         self.appendMenu(

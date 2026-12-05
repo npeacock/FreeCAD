@@ -45,6 +45,22 @@ import PathScripts.PathUtils as PathUtils
 
 translate = FreeCAD.Qt.translate
 
+# Display labels for the Job.JobType enum (Piece 10: the Sanity report
+# used to hardcode "2.5D Milling" for every job).  Pure function, so
+# the mapping is unit-testable without a Job.
+JOB_TYPE_LABELS = {
+    "2D": "2D",
+    "2.5D": "2.5D Milling",
+    "Lathe": "Lathe",
+    "Multiaxis": "Multiaxis",
+}
+
+
+def job_type_label(job_type):
+    """Display label for a JobType enum value (unknown -> 2.5D Milling)."""
+    return JOB_TYPE_LABELS.get(str(job_type), "2.5D Milling")
+
+
 if False:
     Path.Log.setLevel(Path.Log.Level.DEBUG, Path.Log.thisModule())
     Path.Log.trackModule(Path.Log.thisModule())
@@ -177,7 +193,7 @@ class CAMSanity:
                     if i is obj:
                         n = m
         data["Sequence"] = "{} of {}".format(n, m)
-        data["JobType"] = "2.5D Milling"  # improve after job types added
+        data["JobType"] = job_type_label(getattr(obj, "JobType", "2.5D"))
 
         data["squawkData"].extend(self._unitSchemaSquawks(obj.Document))
 

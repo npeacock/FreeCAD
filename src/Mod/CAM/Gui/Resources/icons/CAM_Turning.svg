@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- CAM Turning operation icon: stepped shaft profile (lathe axis horizontal)
+     with a single-point turning tool. Minimal hand-drawn icon, Piece 2. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" version="1.1">
+  <!-- lathe axis (centreline) -->
+  <line x1="4" y1="32" x2="60" y2="32" style="stroke:#cc0000;stroke-width:1;stroke-dasharray:6,3"/>
+  <!-- stepped shaft half-profile (revolved shape, side view) -->
+  <path d="M 10 22 L 26 22 L 26 26 L 40 26 L 40 30 L 54 30 L 54 34 L 40 34 L 40 38 L 26 38 L 26 42 L 10 42 Z"
+        style="fill:#729fcf;stroke:#204a87;stroke-width:1.5"/>
+  <!-- turning tool (single-point insert approaching from above) -->
+  <path d="M 44 8 L 52 8 L 52 26 L 48 26 L 44 20 Z"
+        style="fill:#edd400;stroke:#8f5902;stroke-width:1.5"/>
+  <line x1="52" y1="12" x2="60" y2="12" style="stroke:#555753;stroke-width:4"/>
+</svg>

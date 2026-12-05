@@ -56,6 +56,7 @@ class JobTemplate:
     Description = "Desc"
     GeometryTolerance = "Tolerance"
     Job = "Job"
+    Machine = "Machine"
     PostProcessor = "Post"
     PostProcessorArgs = "PostArgs"
     PostProcessorOutputFile = "Output"
@@ -370,7 +371,6 @@ class ObjectJob:
             "Base",
             QT_TRANSLATE_NOOP("App::Property", "Select the Type of Job"),
         )
-        obj.setEditorMode("JobType", 2)  # Hide
 
         obj.addProperty(
             "App::PropertyBool",
@@ -856,14 +856,18 @@ class ObjectJob:
                 "Base",
                 QT_TRANSLATE_NOOP("App::Property", "Select the type of Job"),
             )
-            obj.setEditorMode("JobType", 2)  # Hide
 
         if not hasattr(obj, "Machine"):
             obj.addProperty(
                 "App::PropertyString",
                 "Machine",
                 "Output",
-                QT_TRANSLATE_NOOP("App::Property", "The Machine for the Job"),
+                QT_TRANSLATE_NOOP(
+                    "App::Property",
+                    "Machine asset id (e.g. makera-carvera-air); the post "
+                    "processor reads its limits from it. Empty means no "
+                    "machine attached (legacy behaviour).",
+                ),
             )
         if not hasattr(obj, "PostProcessorPropertyOverrides"):
             obj.addProperty(

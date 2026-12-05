@@ -97,3 +97,29 @@ class TestPathToolController(PathTestBase):
         # self.assertEqual(tc0.Tool.Name, tc1.Tool.Name)
         # self.assertEqual(tc0.Tool.Label, tc1.Tool.Label)
         self.assertRoughly(tc0.Tool.Diameter, tc1.Tool.Diameter)
+
+    def test02(self):
+        """Verify ToolController spindle mode (CAM turning Piece 1, #34495)"""
+        t = self.createTool("T1")
+        tc = PathToolController.Create("TC0", t)
+
+        # Defaults: fixed RPM, so existing behaviour is unchanged.
+        self.assertEqual(tc.SpindleMode, "Fixed RPM")
+        self.assertEqual(tc.SurfaceSpeed, 180.0)
+        self.assertEqual(tc.MaxSpindleSpeed, 2500.0)
+
+        tc.SpindleMode = "Constant Surface Speed"
+        tc.SurfaceSpeed = 150.0
+        tc.MaxSpindleSpeed = 3000.0
+
+        attrs = tc.Proxy.templateAttrs(tc)
+        self.assertEqual(attrs["spindlemode"], "Constant Surface Speed")
+        self.assertEqual(attrs["surfacespeed"], 150.0)
+        self.assertEqual(attrs["maxspindlespeed"], 3000.0)
+
+        # Round-trip through a template: the mode survives.
+        tc1 = PathToolController.FromTemplate(attrs)
+        self.assertIsNotNone(tc1)
+        self.assertEqual(tc1.SpindleMode, "Constant Surface Speed")
+        self.assertRoughly(tc1.SurfaceSpeed, 150.0)
+        self.assertRoughly(tc1.MaxSpindleSpeed, 3000.0)
