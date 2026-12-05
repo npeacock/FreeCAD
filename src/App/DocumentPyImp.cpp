@@ -737,13 +737,15 @@ PyObject* DocumentPy::recompute(PyObject* args)
     PyObject* pyobjs = Py_None;
     PyObject* force = Py_False;
     PyObject* checkCycle = Py_False;
+    PyObject* pyexclude = Py_None;
     if (!PyArg_ParseTuple(args,
-                          "|OO!O!",
+                          "|OO!O!O",
                           &pyobjs,
                           &PyBool_Type,
                           &force,
                           &PyBool_Type,
-                          &checkCycle)) {
+                          &checkCycle,
+                          &pyexclude)) {
         return nullptr;
     }
 
@@ -768,13 +770,32 @@ PyObject* DocumentPy::recompute(PyObject* args)
             }
         }
 
+        std::vector<App::DocumentObject*> exclude;
+        if (pyexclude != Py_None) {
+            if (!PySequence_Check(pyexclude)) {
+                PyErr_SetString(PyExc_TypeError, "expect input of sequence of document objects");
+                return nullptr;
+            }
+
+            Py::Sequence seqExclude(pyexclude);
+            for (Py_ssize_t i = 0; i < seqExclude.size(); ++i) {
+                if (!PyObject_TypeCheck(seqExclude[i].ptr(), &DocumentObjectPy::Type)) {
+                    PyErr_SetString(PyExc_TypeError,
+                                    "Expect element in sequence to be of type document object");
+                    return nullptr;
+                }
+                exclude.push_back(
+                    static_cast<DocumentObjectPy*>(seqExclude[i].ptr())->getDocumentObjectPtr());
+            }
+        }
+
         int options = 0;
         if (Base::asBoolean(checkCycle)) {
             options = Document::DepNoCycle;
         }
 
-        int objectCount =
-            getDocumentPtr()->recompute(objs, Base::asBoolean(force), nullptr, options);
+        int objectCount = getDocumentPtr()->recompute(
+            objs, Base::asBoolean(force), nullptr, options, exclude);
 
         // Document::recompute() hides possibly raised Python exceptions by its features
         // So, check if an error is set and return null if yes

@@ -189,6 +189,23 @@ public:
     PropertyLink Tip;
     /// Tip object name of the document (if any).
     PropertyString TipName;
+    /// Objects excluded from every recompute of this document.
+    /// Generic App-owned storage: the caller decides membership
+    /// (e.g. the features after a PartDesign Body's Tip); App treats
+    /// the entries as opaque objects and never learns what they mean.
+    /// Hidden and transient: maintained by the caller (the timeline
+    /// strip), not edited by hand. The link list itself cannot be
+    /// restored with the Document properties (the objects do not
+    /// exist yet when they are read -- same reason the Document Tip
+    /// is transient), so the names are persisted in
+    /// RollbackExcludedNames and the list is rebuilt from them in
+    /// Restore(); the caller re-derives the set from the Tip on
+    /// open anyway, never trusting it blindly.
+    PropertyLinkList RollbackExcluded;
+    /// Names of the objects in RollbackExcluded, persisted so the
+    /// set survives save/reload (same Tip/TipName pattern). Hidden:
+    /// written in save() from the live link list, read in Restore().
+    PropertyStringList RollbackExcludedNames;
     /// Whether to show hidden items in TreeView.
     PropertyBool ShowHidden;
     /// Whether to use hasher on topological naming.
@@ -805,13 +822,22 @@ public:
      * marked to skip recomputes.
      * @param[out] hasError If not `nullptr`, set to true if there was any error.
      * @param[in] options A bitmask of DependencyOption.
+     * @param[in] exclude Per-call exclusion set. Objects in this
+     * set are skipped in the recompute walk and left Touched,
+     * together with their recursive dependents -- except objects
+     * explicitly listed in @a objs, which stay recompute roots.
+     * Empty by default: stock behaviour. The document's hidden
+     * RollbackExcluded property is unioned with @a exclude on
+     * every call, so a persistent exclusion survives across
+     * recomputes until the caller clears it.
      *
      * @returns The number of objects recomputed.
      */
     int recompute(const std::vector<DocumentObject*>& objs = {},
                   bool force = false,
                   bool* hasError = nullptr,
-                  int options = 0);
+                  int options = 0,
+                  const std::vector<DocumentObject*>& exclude = {});
 
     /**
      * @brief Recompute a single object.

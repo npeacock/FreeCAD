@@ -365,10 +365,11 @@ class Document(PropertyContainer):
         objs: Sequence[DocumentObject] = None,
         force: bool = False,
         check_cycle: bool = False,
+        exclude: Sequence[DocumentObject] = None,
         /,
     ) -> int:
         """
-        Recompute the document and returns the amount of recomputed features.
+        Recompute the document and returns the amount of recomputed features. Objects in `exclude` are skipped for this call and left Touched, together with their recursive dependents.
         """
 
     def mustExecute(self) -> bool:
