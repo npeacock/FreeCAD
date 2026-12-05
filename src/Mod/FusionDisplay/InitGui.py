@@ -44,6 +44,7 @@ class FusionDisplayWorkbench(Gui.Workbench):
         # Icon path from the logic module's file location (no os import:
         # keep this file free of module-level helpers, see note above).
         import FusionDisplayCmd
+        import FusionDisplayGuided
 
         mod_file = FusionDisplayCmd.__file__
         addon_dir = mod_file.rsplit("/", 1)[0]
@@ -54,6 +55,7 @@ class FusionDisplayWorkbench(Gui.Workbench):
         # module): classes defined in this file are NOT visible from its
         # methods, see the note at the top.
         import FusionDisplayCmd
+        import FusionDisplayGuided
 
         Gui.addCommand(
             "FusionDisplay_ApplyPack", FusionDisplayCmd.ApplyPackCommand()
@@ -122,6 +124,10 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "FusionDisplay_ToggleComboView",
             FusionDisplayCmd.ToggleComboViewCommand(),
         )
+        Gui.addCommand(
+            "Fusion_Extrude",
+            FusionDisplayGuided.FusionExtrudeCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -176,6 +182,8 @@ class FusionDisplayWorkbench(Gui.Workbench):
         self.appendMenu(
             "Fusion Display",
             [
+                "Fusion_Extrude",
+                "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",
                 "FusionDisplay_RevertToStock",

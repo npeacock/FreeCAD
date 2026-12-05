@@ -10,6 +10,7 @@ SET(FusionDisplay_SRCS
     FusionDisplayPalette.py
     FusionDisplayTaskStrip.py
     FusionDisplayTimeline.py
+    FusionDisplayGuided.py
 )
 
 SET(FusionDisplay_Data_SRCS
