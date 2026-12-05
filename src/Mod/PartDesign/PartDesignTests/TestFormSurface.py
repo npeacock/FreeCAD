@@ -817,7 +817,7 @@ class TestAdditiveForm(unittest.TestCase):
         session.reject()
         QtWidgets.QApplication.processEvents()
 
-        self.assertFalse(self.document.HasPendingTransaction)  # 1.1.4 port (Piece 9)
+        self.assertFalse(self.document.HasPendingTransaction)
         self.assertIsNone(self.document.getObject(form_name))
 
     def testOverlappingClosedFormFusesWithBase(self):
