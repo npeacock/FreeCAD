@@ -178,6 +178,15 @@ int TopoShapePy::PyInit(PyObject* args, PyObject* keywds)
                 }
             }
             self = s;
+            // Item 4: the hasher kwarg was set on self above, but
+            // 'self = s' overwrites it with the passed shape's hasher
+            // (None for a fresh Python-built face) whenever no tag was
+            // given. Re-apply it so Part.Shape(shape, hasher=...) keeps
+            // the hasher; without it mapShapes() cannot hash op levels
+            // separately and the result is a flat chain.
+            if (pyHasher) {
+                self.Hasher = static_cast<App::StringHasherPy*>(pyHasher)->getStringHasherPtr();
+            }
         }
         else if (shapes.size()) {
             if (!op) {

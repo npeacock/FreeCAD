@@ -103,6 +103,18 @@ public:
         bool withCache = true
     );
 
+    /// As getRelatedElements, but returns every history-tied candidate
+    /// instead of requiring a unique match (TNP-03). The caller must
+    /// disambiguate the candidates geometrically; see
+    /// AttachEngine::calculateAttachedPlacement. Returning the tie set
+    /// here does not by itself resolve anything, and getRelatedElements
+    /// (unique or empty) is unchanged, so its other callers are
+    /// unaffected.
+    static QVector<Data::MappedElement> getRelatedElementsList(
+        App::DocumentObject* obj,
+        const char* name
+    );
+
     /** Obtain the element name from a feature based of the element name of its source feature
      *
      * @param obj: current feature

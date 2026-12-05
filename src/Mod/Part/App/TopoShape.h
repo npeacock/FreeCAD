@@ -387,10 +387,40 @@ public:
 
     /** @name Subelement management */
     //@{
+    /// Find the element in this shape whose stored history chain matches
+    /// the given stored mapped name (TNP-02: TNP-03/TNP-04). The stored
+    /// name's full history is de-hashable from the document hasher even
+    /// when the element itself is gone from the shape. Returns an empty
+    /// MappedElement when there is no unique match -- callers must fail
+    /// loud ('?') in that case, never guess a face.
+    Data::MappedElement findElementByHistory(const Data::MappedName& storedName,
+                                              TopAbs_ShapeEnum type) const;
+
+    /// As findElementByHistory, but returns every element whose chain
+    /// matches with the best score instead of requiring a unique match
+    /// (TNP-03: several faces can share the same history -- same fuse op,
+    /// same hashes -- and only the attachment placement tells them apart.
+    /// Callers that can disambiguate geometrically use this; callers that
+    /// cannot must keep using findElementByHistory and fail loud).
+    std::vector<Data::MappedElement> findElementsByHistory(const Data::MappedName& storedName,
+                                                           TopAbs_ShapeEnum type) const;
+
+    /// As findElementByHistory, but for elements whose mapped names are
+    /// unhashed compounds ("Edge1;WIR;...;XTR;:H,E") that carry no
+    /// history tags at all, so getElementHistory cannot see them
+    /// (TNP-06 item 2: Bend002 Edge41, the successor of stored Edge40).
+    /// Matches the candidate's op-code sequence against the stored
+    /// chain's op sequence (in-order subsequence, all candidate ops
+    /// matched, last production step equal, at least 4 ops, unique max).
+    /// Returns an empty MappedElement when there is no unique match.
+    Data::MappedElement findElementByOpSequence(const Data::MappedName& storedName,
+                                                TopAbs_ShapeEnum type) const;
+
     /// Search to see if a SubShape matches
     static Data::MappedElement chooseMatchingSubShapeByPlaneOrLine(
         const TopoShape& shapeToFind,
-        const TopoShape& shapeToLookIn
+        const TopoShape& shapeToLookIn,
+        const Data::MappedName& soughtName = Data::MappedName()
     );
     /// Unlike \ref getTypeAndIndex() this function only handles the supported
     /// element types. It works only if Name is just an element name (with or without TNP hash).

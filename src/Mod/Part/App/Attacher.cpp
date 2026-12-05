@@ -1255,12 +1255,72 @@ std::vector<App::DocumentObject*> AttachEngine::getRefObjects() const
     return objs;
 }
 
+// TNP-07: rescue for a bare indexed support name with no mapped shadow
+// (e.g. "Face30" on an unmapped bend face). Such a name carries no
+// history, so the history machinery cannot heal it when the element
+// index shifts. The only reference geometry left is the stored
+// attachment plane (origPlacement): collect the faces of the support
+// shape lying on that plane. The caller trials them through the
+// placement-equality check -- a candidate that does not preserve the
+// placement is rejected, and more than one candidate is ambiguous, so
+// the reference stays missing instead of guessing a face.
+static std::vector<std::string> findFacesOnAttachmentPlane(
+    const TopoShape& shape,
+    const Base::Placement& placement
+)
+{
+    std::vector<std::string> result;
+    if (shape.isNull()) {
+        return result;
+    }
+    Base::Vector3d normal;
+    placement.getRotation().multVec(Base::Vector3d(0, 0, 1), normal);
+    gp_Dir sketchNormal(normal.x, normal.y, normal.z);
+    gp_Pnt basePoint(
+        placement.getPosition().x, placement.getPosition().y, placement.getPosition().z
+    );
+    const auto faces = shape.getSubShapes(TopAbs_FACE);
+    for (std::size_t i = 0; i < faces.size(); ++i) {
+        const TopoDS_Face& face = TopoDS::Face(faces[i]);
+        BRepAdaptor_Surface adapt(face);
+        gp_Pln plane;
+        if (adapt.GetType() == GeomAbs_Plane) {
+            plane = adapt.Plane();
+        }
+        else {
+            // Mirror the FlatFace acceptance in
+            // AttachEngine3D::_calculateAttachedPlacement: any planar
+            // surface counts.
+            TopLoc_Location loc;
+            Handle(Geom_Surface) surf = BRep_Tool::Surface(face, loc);
+            GeomLib_IsPlanarSurface check(surf, Precision::Confusion());
+            if (!check.IsPlanar()) {
+                continue;
+            }
+            plane = check.Plan();
+        }
+        // Parallel or anti-parallel: the sketch may face the other way.
+        // The search tolerance is looser than the placement trial's
+        // Precision::Angular(); the trial remains the gate.
+        if (!plane.Axis().Direction().IsParallel(sketchNormal, 1e-7)) {
+            continue;
+        }
+        double dist = plane.Distance(basePoint);
+        if (dist > Precision::Confusion() || dist < -Precision::Confusion()) {
+            continue;
+        }
+        result.emplace_back("Face" + std::to_string(i + 1));
+    }
+    return result;
+}
+
 Base::Placement AttachEngine::calculateAttachedPlacement(
     const Base::Placement& origPlacement,
     bool* subChanged
 )
 {
     std::map<int, std::pair<std::string, std::string>> subChanges;
+    std::map<int, std::vector<std::pair<std::string, std::string>>> multiChanges;
     int i = -1;
     auto objs = getRefObjects();
     for (auto obj : objs) {
@@ -1268,7 +1328,47 @@ Base::Placement AttachEngine::calculateAttachedPlacement(
         auto& sub = subnames[i];
         obj = obj->getSubObject(sub.c_str());
         auto& shadow = shadowSubs[i];
-        if (shadow.empty() || !Data::hasMissingElement(sub.c_str())) {
+        if (shadow.empty()) {
+            // TNP-07: bare indexed name, no mapped shadow, so the
+            // history healing below has nothing to work with. If the
+            // element is gone, collect the faces lying on the stored
+            // attachment plane as candidates for the placement trial
+            // below. The trial is the gate: a candidate that does not
+            // preserve the placement is rejected, and more than one
+            // candidate is ambiguous, so the reference stays missing
+            // instead of guessing a face. FlatFace only: the plane
+            // predicate only makes sense for a face support. Any
+            // failure inside the rescue falls through to the normal
+            // path, which fails loud as today.
+            if (mapMode == mmFlatFace && !Data::hasMissingElement(sub.c_str())
+                && !Data::isMappedElement(sub.c_str()) && sub.rfind("Face", 0) == 0
+                && sub.size() > 4
+                && sub.find_first_not_of("0123456789", 4) == std::string::npos) {
+                try {
+                    const auto* feature = dynamic_cast<const Part::Feature*>(obj);
+                    if (feature) {
+                        TopoShape whole = feature->Shape.getShape();
+                        if (!whole.isNull()
+                            && whole.getSubTopoShape(sub.c_str(), true).isNull()) {
+                            auto candidates =
+                                findFacesOnAttachmentPlane(whole, origPlacement);
+                            if (candidates.size() == 1) {
+                                auto& entry = multiChanges[i];
+                                entry.emplace_back();
+                                entry.back().first.clear();  // no shadow: bare name
+                                entry.back().second = candidates[0];
+                            }
+                        }
+                    }
+                }
+                catch (...) {
+                    // Rescue is best-effort only; fall through and fail
+                    // loud as before.
+                }
+            }
+            continue;
+        }
+        if (!Data::hasMissingElement(sub.c_str())) {
             continue;
         }
         auto related = Part::Feature::getRelatedElements(
@@ -1285,6 +1385,22 @@ Base::Placement AttachEngine::calculateAttachedPlacement(
             related.front().index.appendToStringBuffer(res.second);
         }
         else {
+            // TNP-03: the unique history search failed, but several faces
+            // may still tie on history -- record them all; the placement
+            // trial below picks the one that keeps the attachment
+            // placement unchanged, if any.
+            auto candidates = Part::Feature::getRelatedElementsList(
+                obj,
+                shadow.c_str()
+            );
+            for (auto& cand : candidates) {
+                auto& entry = multiChanges[i];
+                entry.emplace_back();
+                entry.back().first = Data::ComplexGeoData::elementMapPrefix();
+                cand.name.appendToBuffer(entry.back().first);
+                entry.back().second.clear();
+                cand.index.appendToStringBuffer(entry.back().second);
+            }
             std::string name = Data::oldElementName(shadow.c_str());
             if (!name.empty()) {
                 auto& res = subChanges[i];
@@ -1293,6 +1409,71 @@ Base::Placement AttachEngine::calculateAttachedPlacement(
             }
             else {
                 subnames[i] = shadow;
+            }
+        }
+    }
+    if (!multiChanges.empty()) {
+        // TNP-03: try each combination of history-tied candidates and
+        // accept the first whose recomputed placement equals the original
+        // placement (the same check as below for the unique case). A
+        // candidate that throws is not viable; if none preserves the
+        // placement, fall through -- the reference stays missing instead
+        // of guessing a face.
+        std::vector<int> keys;
+        size_t total = 1;
+        for (auto& kv : multiChanges) {
+            keys.push_back(kv.first);
+            total *= kv.second.size();
+            if (total > 64) {
+                break;
+            }
+        }
+        if (total <= 64) {
+            std::vector<size_t> pick(keys.size(), 0);
+            for (size_t tried = 0; tried < total; ++tried) {
+                auto subs = subnames;
+                for (auto& change : subChanges) {
+                    subs[change.first] = change.second.second;
+                }
+                std::map<int, std::string> multiShadows;
+                for (size_t k = 0; k < keys.size(); ++k) {
+                    auto& cand = multiChanges[keys[k]][pick[k]];
+                    subs[keys[k]] = cand.second;
+                    multiShadows[keys[k]] = cand.first;
+                }
+                Base::Placement pla;
+                bool ok = false;
+                try {
+                    pla = _calculateAttachedPlacement(objs, subs, origPlacement);
+                    ok = pla.getPosition().IsEqual(origPlacement.getPosition(),
+                                                   Precision::Confusion())
+                        && pla.getRotation().isSame(origPlacement.getRotation(),
+                                                    Precision::Angular());
+                }
+                catch (...) {
+                    ok = false;
+                }
+                if (ok) {
+                    if (subChanged) {
+                        *subChanged = true;
+                        subnames = std::move(subs);
+                        for (auto& v : subChanges) {
+                            shadowSubs[v.first] = v.second.first;
+                        }
+                        for (auto& sh : multiShadows) {
+                            shadowSubs[sh.first] = sh.second;
+                        }
+                    }
+                    return pla;
+                }
+                size_t k = 0;
+                while (k < keys.size()) {
+                    if (++pick[k] < multiChanges[keys[k]].size()) {
+                        break;
+                    }
+                    pick[k] = 0;
+                    ++k;
+                }
             }
         }
     }
