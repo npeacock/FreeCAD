@@ -26,6 +26,10 @@ if(BUILD_FORMS)
     add_subdirectory(Forms)
 endif(BUILD_FORMS)
 
+if(BUILD_MODERNDISPLAY)
+    add_subdirectory(ModernDisplay)
+endif(BUILD_MODERNDISPLAY)
+
 if(BUILD_HELP)
   add_subdirectory(Help)
 endif(BUILD_HELP)

@@ -241,7 +241,7 @@ void QuickMeasure::printResult()
     // significant slow down in selection of complex solids; the guard keeps
     // that cost bounded (MaxVolumeFaces) and the cache keeps repeated
     // selections free. Single-line format: the status-bar label is one line,
-    // and the FusionDisplay selection observer composes on this text.
+    // and the ModernDisplay selection observer composes on this text.
     else if (mtype == MeasureType::Volumes) {
         int faces = countReferencedFaces();
         if (faces > MaxVolumeFaces) {

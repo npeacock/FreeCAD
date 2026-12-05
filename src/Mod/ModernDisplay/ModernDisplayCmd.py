@@ -1,0 +1,2292 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""ModernDisplay command logic: apply the preference pack, switch to the
+alternative navigation mapping, and revert to stock defaults.
+
+This module is deliberately GUI-optional: it works from FreeCADCmd as well
+as the GUI.  The one runtime-only setting (selection style) is applied only
+when FreeCADGui is importable; everything else is plain user parameters.
+
+The pack itself lives in ModernDisplay/ModernDisplay.cfg (same directory as
+this file's parent package layout: <addon>/ModernDisplay/ModernDisplay.cfg).
+Applying it parses that .cfg and merges it under "User parameter:BaseApp",
+the same merge PreferencePack::applyConfigChanges() performs in C++ — there
+is no Python binding for PreferencePackManager, so the .cfg is the single
+source of truth and this parser is the apply path.
+
+Before changing anything, apply_pack() records the previous value (or
+absence) of every parameter it touches, plus the selection style, in
+<ModernDisplay-pack-backup.json> under the user app-data dir.  Revert reads
+that file back, so revert restores the user's own pre-pack values — not
+just stock defaults.  If no backup file exists, revert falls back to
+removing the pack's parameters, which restores FreeCAD's code defaults
+(fresh-profile behaviour, measured 2026-11-29: every pack parameter is
+absent in a fresh user.cfg).
+"""
+
+import datetime
+import json
+import os
+import shutil
+import sys
+import xml.etree.ElementTree as ET
+
+import FreeCAD as App
+
+PACK_NAME = "ModernDisplay"
+
+# Selection styles, Gui::SelectionSingleton::SelectionStyle.
+NORMAL_SELECTION = 0
+GREEDY_SELECTION = 1
+
+# Parameters the pack sets, as (group under BaseApp/Preferences, name, type).
+# "type" is the .cfg element name.  Used by the revert fallback (removal
+# restores the code default for each of these).
+PACK_PARAMS = [
+    ("DockWindows", "ActivateOverlay", "FCBool"),
+    ("MainWindow", "OverlayActiveStyleSheet", "FCText"),
+    ("MainWindow", "QtStyle", "FCText"),
+    ("MainWindow", "StyleSheet", "FCText"),
+    ("MainWindow", "Theme", "FCText"),
+    ("NaviCube", "Color", "FCUInt"),
+    ("Themes", "ThemeAccentColor1", "FCUInt"),
+    ("Themes", "ThemeAccentColor2", "FCUInt"),
+    ("Themes", "ThemeAccentColor3", "FCUInt"),
+    ("TreeView", "FontSize", "FCInt"),
+    ("TreeView", "ItemBackgroundPadding", "FCInt"),
+    ("TreeView", "TreeActiveColor", "FCUInt"),
+    ("TreeView", "TreeEditColor", "FCUInt"),
+    # A5a selection contract: the tree's checkbox-selection mode is OFF
+    # by default — a second, parallel selection affordance a Modern user
+    # would not expect.  Stock default is also False; the pack pins it
+    # explicitly so the contract is written down, not assumed.
+    ("TreeView", "CheckBoxesSelection", "FCBool"),
+    ("View", "NavigationStyle", "FCText"),
+    ("View", "OrbitStyle", "FCInt"),
+    ("View", "RotationMode", "FCInt"),
+    ("View", "ZoomAtCursor", "FCBool"),
+    ("View", "ZoomStep", "FCFloat"),
+    ("View", "EnableLongPressClarifySelection", "FCBool"),
+    ("View", "LongPressTimeout", "FCFloat"),
+    ("View", "ShowNaviCube", "FCBool"),
+    ("View", "ShowRotationCenter", "FCBool"),
+    ("View", "Gradient", "FCBool"),
+    ("View", "RadialGradient", "FCBool"),
+    ("View", "Simple", "FCBool"),
+    ("View", "UseBackgroundColorMid", "FCBool"),
+    ("View", "AnnotationTextColor", "FCUInt"),
+    ("View", "AxisLetterColor", "FCUInt"),
+    ("View", "BackgroundColor", "FCUInt"),
+    ("View", "BoundingBoxColor", "FCUInt"),
+    ("View", "CbLabelColor", "FCUInt"),
+    ("View", "ConstrainedDimColor", "FCUInt"),
+    ("View", "ConstrainedIcoColor", "FCUInt"),
+    ("View", "ConstructionColor", "FCUInt"),
+    ("View", "CreateLineColor", "FCUInt"),
+    ("View", "CursorCrosshairColor", "FCUInt"),
+    ("View", "CursorTextColor", "FCUInt"),
+    ("View", "DeactivatedConstrDimColor", "FCUInt"),
+    ("View", "DefaultShapeColor", "FCUInt"),
+    ("View", "EditedEdgeColor", "FCUInt"),
+    ("View", "EditedVertexColor", "FCUInt"),
+    ("View", "ExprBasedConstrDimColor", "FCUInt"),
+    ("View", "ExternalColor", "FCUInt"),
+    ("View", "FullyConstrainedColor", "FCUInt"),
+    ("View", "FullyConstraintConstructionElementColor", "FCUInt"),
+    ("View", "FullyConstraintConstructionPointColor", "FCUInt"),
+    ("View", "FullyConstraintElementColor", "FCUInt"),
+    ("View", "FullyConstraintInternalAlignmentColor", "FCUInt"),
+    ("View", "HighlightColor", "FCUInt"),
+    ("View", "InternalAlignedGeoColor", "FCUInt"),
+    ("View", "InvalidSketchColor", "FCUInt"),
+    ("View", "NonDrivingConstrDimColor", "FCUInt"),
+    ("View", "SelectionColor", "FCUInt"),
+    ("View", "SketchEdgeColor", "FCUInt"),
+    ("View", "SketchVertexColor", "FCUInt"),
+]
+
+# Alternative navigation mapping (Agent Workbench reference, plan §3(d) Q2):
+# middle-mouse pan, Shift+middle orbit, wheel zoom — which is exactly the
+# in-tree RevitNavigationStyle (verified in src/Gui/Navigation/
+# RevitNavigationStyle.cpp: PANNING = middle mouse, DRAGGING/orbit =
+# Shift+middle, ZOOMING = scroll wheel).  Zoom-to-cursor + drag-at-cursor
+# rotation complete the mapping.  Full type name required here too
+# (Base::Type::fromName exact lookup — short name silently keeps CAD).
+ALTERNATIVE_NAV = {
+    "NavigationStyle": "Gui::RevitNavigationStyle",
+    "ZoomAtCursor": True,
+    "RotationMode": 1,
+}
+
+
+def _addon_dir():
+    """Directory containing this file (the workbench root)."""
+    try:
+        return os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        pass
+    for entry in sys.path:
+        candidate = os.path.join(entry, "ModernDisplayCmd.py")
+        if os.path.isfile(candidate):
+            return entry
+    return os.path.join(App.getUserAppDataDir(), "Mod", PACK_NAME)
+
+
+def pack_cfg_path():
+    return os.path.join(_addon_dir(), PACK_NAME, PACK_NAME + ".cfg")
+
+
+def _backup_path():
+    return os.path.join(App.getUserAppDataDir(), PACK_NAME + "-pack-backup.json")
+
+
+def _group(path):
+    return App.ParamGet("User parameter:BaseApp/Preferences/" + path)
+
+
+# --- parameter read/write helpers (typed by .cfg element name) -------------
+
+def _get(group, name, ptype):
+    if ptype == "FCText":
+        return group.GetString(name, "")
+    if ptype == "FCBool":
+        return bool(group.GetBool(name, False))
+    if ptype == "FCInt":
+        return group.GetInt(name, 0)
+    if ptype == "FCUInt":
+        return group.GetUnsigned(name, 0)
+    if ptype == "FCFloat":
+        return group.GetFloat(name, 0.0)
+    raise ValueError("unknown parameter type %r" % ptype)
+
+
+def _set(group, name, ptype, value):
+    if ptype == "FCText":
+        group.SetString(name, str(value))
+    elif ptype == "FCBool":
+        group.SetBool(name, bool(value))
+    elif ptype == "FCInt":
+        group.SetInt(name, int(value))
+    elif ptype == "FCUInt":
+        group.SetUnsigned(name, int(value))
+    elif ptype == "FCFloat":
+        group.SetFloat(name, float(value))
+    else:
+        raise ValueError("unknown parameter type %r" % ptype)
+
+
+def _remove(group, name, ptype):
+    """Remove a parameter so the code default applies again.  Falls back to
+    nothing (leaves the value) if the binding lacks the remover — the
+    caller reports that."""
+    remover = {
+        "FCText": "RemString",
+        "FCBool": "RemBool",
+        "FCInt": "RemInt",
+        "FCUInt": "RemUnsigned",
+        "FCFloat": "RemFloat",
+    }[ptype]
+    getattr(group, remover)(name)
+
+
+def _has(group, name):
+    """True if the parameter is present (set), False if only a default."""
+    try:
+        names = set()
+        for listing in (group.GetStrings(), group.GetBools(), group.GetInts(),
+                        group.GetUnsigneds(), group.GetFloats()):
+            for item in listing:
+                # listings are (name, value) pairs
+                names.add(item[0] if isinstance(item, (list, tuple)) else item)
+        return name in names
+    except Exception:
+        return True  # unknown: treat as present, removal is harmless
+
+
+def _selection_style():
+    """Read the selection style — NOT POSSIBLE from Python in 1.1.4: the
+    binding exposes only setSelectionStyle (Selection.cpp:2383), no
+    getter.  Returns None to mean 'unreadable', never a style value.
+    The setter path is verified instead (see _set_selection_style)."""
+    return None
+
+
+def _set_selection_style(style):
+    try:
+        import FreeCADGui as Gui
+        Gui.Selection.setSelectionStyle(style)
+        return True
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "ModernDisplay: could not set selection style (%s)\n" % exc
+        )
+        return False
+
+
+def _parse_cfg(path):
+    """Yield (group path under BaseApp/Preferences, name, type, value)."""
+    tree = ET.parse(path)
+    root = tree.getroot()
+
+    def walk(group_elem, path_parts):
+        for child in group_elem:
+            if child.tag == "FCParamGroup":
+                yield from walk(child, path_parts + [child.get("Name")])
+            elif child.tag.startswith("FC"):
+                # NOTE: FCText stores its value as element TEXT
+                # (<FCText Name="...">value</FCText>); the other types use
+                # a Value="..." attribute.
+                raw = child.text if child.tag == "FCText" else child.get("Value")
+                yield ("/".join(path_parts), child.get("Name"),
+                       child.tag, raw)
+
+    # .cfg layout: FCParameters > FCParamGroup Root > BaseApp > Preferences > ...
+    root_group = root.find("./FCParamGroup[@Name='Root']")
+    base = root_group.find("./FCParamGroup[@Name='BaseApp']")
+    prefs = base.find("./FCParamGroup[@Name='Preferences']")
+    yield from walk(prefs, [])
+
+
+def _coerce(ptype, raw):
+    if ptype == "FCText":
+        return (raw or "").strip()
+    if ptype == "FCBool":
+        return raw == "1"
+    if ptype in ("FCInt", "FCUInt"):
+        return int(raw)
+    if ptype == "FCFloat":
+        return float(raw)
+    raise ValueError("unknown parameter type %r" % ptype)
+
+
+# --- Ribbon layout (piece (a)) ------------------------------------------------
+# Modern-style task panels for FreeCAD-Ribbon, shipped as DATA only:
+# Resources/RibbonStructure-Modern.json.  No Ribbon code is vendored or copied
+# (Ribbon is GPL-3.0; copying it would GPL-3.0 this workbench too) and Ribbon
+# stays an optional dependency (package.xml).  The layout is a MERGE file,
+# not a full RibbonStructure.json: apply_ribbon_layout() merges only its
+# sections (ignoredToolbars, newPanels, workbenches panel entries) into the
+# live RibbonStructure.json, backing that file up first.  The user's other
+# ribbon settings are preserved.
+#
+# What the layout can and cannot do (verified against Ribbon v1.11.20,
+# FCBinding.createModernMenu / buildPanels / CreatePanel):
+# - CAN: task-grouped panels (newPanels, names ending _newPanel) on a
+#   workbench's tab, with cross-workbench commands (Ribbon activates the
+#   owning workbench when building the button), large/small sizes and a
+#   display title from workbenches[WB][toolbars][panel].
+# - CANNOT: task TABS.  Ribbon builds exactly one tab per installed
+#   workbench (tab title = workbench MenuText); a workbenches key that is
+#   not a real workbench class gets no tab.  So the Modern grouping is at
+#   PANEL level on the existing tabs (Part Design = Solid, Sketcher =
+#   Sketch, Surface = Surface, Part = primitives/booleans).  True task tabs
+#   need Ribbon upstream support or task workbenches (a piece-(c) decision).
+# - The ribbon reads RibbonStructure.json once, when the ribbon widget is
+#   constructed — so a file-only change used to need a restart.  A0a
+#   removes that: the apply/revert now also rebuild the live ribbon
+#   in-session (_rebuild_live_ribbon: reset isWbLoaded, hide the classic
+#   toolbars, buildPanels for the current tab).  A live session also
+#   PERSISTS its in-memory structure on every workbench switch
+#   (FCBinding.buildPanels writes it back), which would silently discard
+#   a file-only change — so apply/revert also merge the same change into
+#   the live ribbon widget's in-memory structure when one exists
+#   (best-effort; a restart still applies the visible change as a
+#   fallback if the live rebuild fails).
+
+RIBBON_LAYOUT_NAME = "RibbonStructure-Modern.json"
+RIBBON_DATA_DIRNAME = "RibbonUI_Data"
+RIBBON_STRUCTURE_NAME = "RibbonStructure.json"
+
+
+def ribbon_layout_path():
+    return os.path.join(_addon_dir(), "Resources", RIBBON_LAYOUT_NAME)
+
+
+def _ribbon_data_dir():
+    return os.path.join(App.getUserAppDataDir(), RIBBON_DATA_DIRNAME)
+
+
+def _ribbon_structure_path():
+    return os.path.join(_ribbon_data_dir(), RIBBON_STRUCTURE_NAME)
+
+
+def _ribbon_addon_dir():
+    """FreeCAD-Ribbon install dir (user Mod dir, where the Addon Manager
+    puts it), or None."""
+    candidate = os.path.join(
+        App.getUserAppDataDir(), "Mod", "FreeCAD-Ribbon"
+    )
+    if os.path.isdir(candidate):
+        return candidate
+    return None
+
+
+def ribbon_available():
+    """(found, detail): True if Ribbon is installed and/or has a live
+    structure file; False with a human-readable reason otherwise."""
+    live = _ribbon_structure_path()
+    if os.path.isfile(live):
+        return True, "live structure found: %s" % live
+    addon = _ribbon_addon_dir()
+    if addon is not None:
+        return True, (
+            "Ribbon addon found at %s (no live structure yet; one will "
+            "be seeded from Ribbon's own default on apply)" % addon
+        )
+    return False, (
+        "FreeCAD-Ribbon is not installed (no Mod/FreeCAD-Ribbon folder "
+        "and no RibbonUI_Data/RibbonStructure.json). Install it from "
+        "the Addon Manager, restart FreeCAD once so Ribbon creates its "
+        "structure file, then run this command again."
+    )
+
+
+def _load_live_structure():
+    """Load the live RibbonStructure.json, seeding it from Ribbon's own
+    shipped default (CreateStructure.txt) if Ribbon is installed but has
+    never run.  Returns the parsed dict."""
+    live = _ribbon_structure_path()
+    if os.path.isfile(live):
+        with open(live) as f:
+            return json.load(f)
+    addon = _ribbon_addon_dir()
+    if addon is None:
+        raise RuntimeError(ribbon_available()[1])
+    seed = os.path.join(addon, "CreateStructure.txt")
+    if not os.path.isfile(seed):
+        raise RuntimeError(
+            "FreeCAD-Ribbon is installed but neither a live "
+            "RibbonStructure.json nor Ribbon's shipped default "
+            "(CreateStructure.txt) could be found; start FreeCAD with "
+            "Ribbon once, then run this command again."
+        )
+    data_dir = _ribbon_data_dir()
+    if not os.path.isdir(data_dir):
+        os.makedirs(data_dir)
+    with open(seed) as f:
+        return json.load(f)
+
+
+def _merge_layout(live, layout):
+    """Merge the Modern layout sections into a Ribbon structure dict
+    (the live file's contents, or the live ribbon widget's in-memory
+    dict).  Additive only: other workbenches, quick access, dropdowns
+    and the user's own panels are preserved.  Returns
+    (panels, commands, ignored_added)."""
+    ignored = list(live.get("ignoredToolbars", []))
+    added_ignored = 0
+    for name in layout.get("ignoredToolbars", []):
+        if name not in ignored:
+            ignored.append(name)
+            added_ignored += 1
+    live["ignoredToolbars"] = ignored
+
+    new_panels = live.get("newPanels", {})
+    for wb, panels in layout.get("newPanels", {}).items():
+        target = new_panels.setdefault(wb, {})
+        for panel, commands in panels.items():
+            target[panel] = commands
+    ordered = {}
+    for wb in sorted(new_panels, key=lambda k: (k == "Global", k)):
+        ordered[wb] = new_panels[wb]
+    live["newPanels"] = ordered
+
+    workbenches = live.setdefault("workbenches", {})
+    panels_total = 0
+    commands_total = 0
+    for wb, spec in layout.get("workbenches", {}).items():
+        wb_entry = workbenches.setdefault(wb, {})
+        toolbars = wb_entry.setdefault("toolbars", {})
+        for panel, panel_spec in spec.get("toolbars", {}).items():
+            toolbars[panel] = panel_spec
+            panels_total += 1
+            commands_total += len(panel_spec.get("order", []))
+    return panels_total, commands_total, added_ignored
+
+
+def _unmerge_layout(live, layout):
+    """Remove the Modern layout sections from a Ribbon structure dict
+    (the inverse of _merge_layout; used to sync a revert into the live
+    ribbon widget).  Other entries are left untouched."""
+    for name in layout.get("ignoredToolbars", []):
+        if name in live.get("ignoredToolbars", []):
+            live["ignoredToolbars"].remove(name)
+    for wb, panels in layout.get("newPanels", {}).items():
+        for panel in panels:
+            if wb in live.get("newPanels", {}):
+                live["newPanels"][wb].pop(panel, None)
+    for wb, spec in layout.get("workbenches", {}).items():
+        for panel in spec.get("toolbars", {}):
+            toolbars = live.get("workbenches", {}).get(wb, {}).get("toolbars", {})
+            toolbars.pop(panel, None)
+
+
+def _live_ribbon():
+    """The live ribbon widget (FCBinding.ModernMenu), or None if Ribbon
+    is not loaded in this session."""
+    try:
+        import FreeCADGui as Gui
+        import FCBinding
+
+        mw = Gui.getMainWindow()
+        if mw is None:
+            return None
+        menus = mw.findChildren(FCBinding.ModernMenu)
+        return menus[0] if menus else None
+    except Exception:
+        return None
+
+
+def _rebuild_live_ribbon():
+    """A0a — force the live ribbon to rebuild from the merged structure,
+    in-session, no restart.  Ribbon only rebuilds a tab's panels when
+    the tab is first built (``buildPanels`` early-returns while
+    ``isWbLoaded[tab]`` is True), and ``hideClassicToolbars`` is what
+    actually hides the ignored stock toolbars — both normally run only
+    on workbench activation.  So: mark every already-built tab
+    not-loaded (each rebuilds lazily on its next activation, from the
+    merged structure), REMOVE the current tab's stale panels first
+    (``buildPanels`` only ADDS panels — it never removes them, so
+    without this the pre-apply stock panels would stay visible next to
+    the new Modern panels, and a revert would leave the Modern panels
+    behind), hide the classic toolbars, and rebuild the current tab.
+    Returns True if a live ribbon was rebuilt."""
+    ribbon = _live_ribbon()
+    if ribbon is None:
+        return False
+    try:
+        loaded = getattr(ribbon, "isWbLoaded", None)
+        if isinstance(loaded, dict):
+            for tab in list(loaded):
+                loaded[tab] = False
+        _remove_stale_ribbon_panels(ribbon)
+        ribbon.hideClassicToolbars()
+        ribbon.buildPanels()
+        try:
+            import FreeCADGui as Gui
+
+            Gui.updateGui()
+        except Exception:
+            pass
+        return True
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "ModernDisplay: could not rebuild the live ribbon (%s); "
+            "restart FreeCAD to see the new panels.\n" % exc
+        )
+        return False
+
+
+def _remove_stale_ribbon_panels(ribbon):
+    """Remove the current tab's panels that the merged structure no
+    longer wants: stock panels whose toolbar is now in
+    ``ignoredToolbars`` (apply), and ``_newPanel`` panels that are no
+    longer in the structure's ``newPanels`` for this workbench (revert).
+    Uses Ribbon's own removal (``currentCategory().removePanel`` +
+    ``deleteLater``); Ribbon built-ins (Structure, Views, the global
+    Tools panel) are never in either set, so they are left alone.
+    Best-effort: a failure here only leaves stale panels visible until
+    the next restart."""
+    try:
+        from PySide import QtWidgets
+
+        category = ribbon.currentCategory()
+        if category is None:
+            return
+        structure = getattr(ribbon, "ribbonStructure", {}) or {}
+        ignored = set(
+            name.lower()
+            for name in structure.get("ignoredToolbars", [])
+        )
+        try:
+            bar = ribbon.tabBar()
+            workbench_name = bar.tabData(bar.currentIndex())
+        except Exception:
+            workbench_name = None
+        new_panels = structure.get("newPanels", {}) or {}
+        wanted_new = set(new_panels.get(workbench_name, {}))
+        wanted_new |= set(new_panels.get("Global", {}))
+        removed = []
+        for objname, panel in list(category.panels().items()):
+            if objname.lower() in ignored or (
+                objname.endswith("_newPanel")
+                and objname not in wanted_new
+            ):
+                try:
+                    category.removePanel(objname)
+                    panel.deleteLater()
+                    removed.append(objname)
+                except Exception:
+                    continue
+        if removed:
+            # Let the deferred deletes land before buildPanels runs:
+            # it skips any toolbar already in panels().
+            try:
+                QtWidgets.QApplication.processEvents()
+            except Exception:
+                pass
+            App.Console.PrintMessage(
+                "ModernDisplay: removed %d stale ribbon panel(s) from "
+                "the live tab: %s.\n" % (len(removed), removed)
+            )
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "ModernDisplay: could not remove stale ribbon panels "
+            "(%s); they will clear on restart.\n" % exc
+        )
+
+
+def _sync_live_ribbon(layout, revert=False):
+    """Best-effort sync of the live ribbon widget's in-memory structure
+    after an apply (merge the layout in) or a revert (merge it out).
+    Returns True if a live ribbon was synced.  A failure is non-fatal:
+    the file change still stands and a restart applies it."""
+    ribbon = _live_ribbon()
+    if ribbon is None:
+        return False
+    try:
+        if revert:
+            _unmerge_layout(ribbon.ribbonStructure, layout)
+        else:
+            _merge_layout(ribbon.ribbonStructure, layout)
+        return True
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "ModernDisplay: could not sync the live ribbon structure "
+            "(%s); restart FreeCAD before switching workbenches.\n" % exc
+        )
+        return False
+
+
+def apply_ribbon_layout():
+    """Merge the Modern layout into the live RibbonStructure.json.
+
+    Backs the live file up first (timestamped, Ribbon's own Backups
+    convention).  Returns a summary dict.  A0a: the live ribbon is
+    rebuilt in-session by the apply, so the new panels appear and the
+    ignored stock toolbars hide WITHOUT a restart.
+    """
+    layout_file = ribbon_layout_path()
+    if not os.path.isfile(layout_file):
+        raise RuntimeError(
+            "Modern ribbon layout not found: %s" % layout_file
+        )
+    with open(layout_file) as f:
+        layout = json.load(f)
+
+    live = _load_live_structure()
+    live_path = _ribbon_structure_path()
+
+    # 1. Back up the previous live file (if one exists) before touching it.
+    backup_path = None
+    if os.path.isfile(live_path):
+        backup_dir = os.path.join(_ribbon_data_dir(), "Backups")
+        if not os.path.isdir(backup_dir):
+            os.makedirs(backup_dir)
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup_path = os.path.join(
+            backup_dir,
+            "RibbonStructure_%s_before-ModernDisplay.json" % stamp,
+        )
+        # Two applies in the same second must not overwrite each other.
+        # "_2" (not "-2") so name order still matches creation order.
+        suffix = 2
+        while os.path.exists(backup_path):
+            backup_path = os.path.join(
+                backup_dir,
+                "RibbonStructure_%s_before-ModernDisplay_%d.json"
+                % (stamp, suffix),
+            )
+            suffix += 1
+        shutil.copy(live_path, backup_path)
+
+    # 2. Merge the layout into the file dict (additive; the user's other
+    # ribbon settings are preserved).
+    panels_total, commands_total, added_ignored = _merge_layout(live, layout)
+
+    # 3. Write back (indent=4 is Ribbon's own convention).
+    data_dir = _ribbon_data_dir()
+    if not os.path.isdir(data_dir):
+        os.makedirs(data_dir)
+    with open(live_path, "w") as f:
+        json.dump(live, f, indent=4)
+
+    # 4. Sync the live ribbon widget's in-memory structure too, so a
+    # workbench switch in this session (which persists that structure)
+    # cannot discard the change.
+    _sync_live_ribbon(layout)
+
+    # 5. A0a: rebuild the live ribbon NOW, in-session — the panels
+    # appear and the ignored stock toolbars hide without a restart.
+    rebuilt = _rebuild_live_ribbon()
+
+    App.Console.PrintMessage(
+        "ModernDisplay: applied Modern ribbon layout (%d panels, %d "
+        "commands on Part Design / Sketcher / Part / Surface tabs; %d "
+        "stock toolbars hidden). Previous structure backed up to %s. "
+        "%s\n"
+        % (panels_total, commands_total, added_ignored, backup_path,
+           "Live ribbon rebuilt — no restart needed."
+           if rebuilt else
+           "No live ribbon in this session — restart FreeCAD for the "
+           "new panels to appear.")
+    )
+    return {
+        "panels": panels_total,
+        "commands": commands_total,
+        "ignored_added": added_ignored,
+        "backup": backup_path,
+        "live": live_path,
+        "restart_required": False,
+        "live_rebuilt": rebuilt,
+    }
+
+
+def revert_ribbon_layout():
+    """Restore the most recent pre-ModernDisplay RibbonStructure backup.
+    Returns the backup path restored.  A0a: the live ribbon is rebuilt
+    in-session too, so the previous panels return without a restart."""
+    backup_dir = os.path.join(_ribbon_data_dir(), "Backups")
+    candidates = []
+    if os.path.isdir(backup_dir):
+        for name in os.listdir(backup_dir):
+            # Matches both "..._before-ModernDisplay.json" and the
+            # same-second "..._before-ModernDisplay_2.json" form.
+            if (
+                name.startswith("RibbonStructure_")
+                and "_before-ModernDisplay" in name
+                and name.endswith(".json")
+            ):
+                candidates.append(os.path.join(backup_dir, name))
+    if not candidates:
+        raise RuntimeError(
+            "No ModernDisplay ribbon backup found in %s; nothing to "
+            "revert (the layout may never have been applied)." % backup_dir
+        )
+    # Newest by modification time (name order is not reliable when two
+    # applies land in the same second).
+    candidates.sort(key=lambda p: os.path.getmtime(p))
+    backup_path = candidates[-1]
+    shutil.copy(backup_path, _ribbon_structure_path())
+    # Consume the backup so a second revert steps one apply further back
+    # instead of restoring the same file again.  The file is kept (with a
+    # .restored suffix, so it is no longer a revert candidate) for
+    # forensics, not deleted.
+    try:
+        os.rename(backup_path, backup_path + ".restored")
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "ModernDisplay: could not retire used ribbon backup %s (%s)\n"
+            % (backup_path, exc)
+        )
+    # Sync the live ribbon widget too, so a workbench switch in this
+    # session cannot write the un-reverted panels back to disk.
+    try:
+        with open(ribbon_layout_path()) as f:
+            _sync_live_ribbon(json.load(f), revert=True)
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "ModernDisplay: could not sync the live ribbon structure "
+            "after revert (%s); restart FreeCAD before switching "
+            "workbenches.\n" % exc
+        )
+    # A0a: rebuild the live ribbon now, so the revert is visible
+    # without a restart.
+    _rebuild_live_ribbon()
+    App.Console.PrintMessage(
+        "ModernDisplay: ribbon structure restored from %s (live "
+        "ribbon rebuilt — no restart needed).\n" % backup_path
+    )
+    return backup_path
+
+
+# --- public actions ---------------------------------------------------------
+
+def apply_pack():
+    """Apply the ModernDisplay preference pack (explicit action only).
+
+    Records pre-pack values first, merges the .cfg parameters, then sets
+    the runtime selection style to Greedy (drag-select touches count).
+    Returns the number of parameters written.
+    """
+    cfg = pack_cfg_path()
+    if not os.path.isfile(cfg):
+        raise IOError("ModernDisplay pack not found: %s" % cfg)
+
+    entries = list(_parse_cfg(cfg))
+
+    # 1. Back up current values (or absence) for everything we will touch.
+    backup = {"params": {}, "selection_style": _selection_style()}
+    for group_path, name, ptype, _raw in entries:
+        group = _group(group_path)
+        key = group_path + "/" + name
+        if _has(group, name):
+            backup["params"][key] = {
+                "group": group_path, "name": name, "type": ptype,
+                "value": _get(group, name, ptype),
+            }
+        else:
+            backup["params"][key] = {
+                "group": group_path, "name": name, "type": ptype,
+                "absent": True,
+            }
+    with open(_backup_path(), "w") as f:
+        json.dump(backup, f, indent=1, sort_keys=True)
+
+    # 2. Merge the pack.
+    for group_path, name, ptype, raw in entries:
+        _set(_group(group_path), name, ptype, _coerce(ptype, raw))
+
+    # 3. Selection style is runtime-only, not a parameter.
+    _set_selection_style(GREEDY_SELECTION)
+
+    App.Console.PrintMessage(
+        "ModernDisplay: applied preference pack '%s' (%d parameters, "
+        "navigation Blender, theme FreeCAD Dark, overlay on). "
+        "Previous values saved to %s; run ModernDisplay_RevertToStock "
+        "to undo.\n" % (PACK_NAME, len(entries), _backup_path())
+    )
+    return len(entries)
+
+
+def apply_alternative_nav():
+    """Switch navigation to the alternative mapping (Q2): Revit style =
+    middle-mouse pan, Shift+middle orbit, wheel zoom, zoom at cursor,
+    drag-at-cursor rotation.  Theme/colours are untouched."""
+    view = _group("View")
+    view.SetString("NavigationStyle", ALTERNATIVE_NAV["NavigationStyle"])
+    view.SetBool("ZoomAtCursor", ALTERNATIVE_NAV["ZoomAtCursor"])
+    view.SetInt("RotationMode", ALTERNATIVE_NAV["RotationMode"])
+    App.Console.PrintMessage(
+        "ModernDisplay: alternative navigation applied "
+        "(RevitNavigationStyle: middle-mouse pan, Shift+middle orbit, "
+        "wheel zoom, zoom at cursor, drag-at-cursor rotation).\n"
+    )
+
+
+def revert_to_stock():
+    """Undo apply_pack(): restore the backed-up pre-pack values, or, if no
+    backup exists, remove the pack's parameters so FreeCAD's code defaults
+    apply again.  Also restores Normal selection.  Returns True on success.
+    """
+    backup = None
+    if os.path.isfile(_backup_path()):
+        with open(_backup_path()) as f:
+            backup = json.load(f)
+
+    restored = 0
+    if backup is not None:
+        for key in sorted(backup.get("params", {})):
+            entry = backup["params"][key]
+            group = _group(entry["group"])
+            if entry.get("absent"):
+                try:
+                    _remove(group, entry["name"], entry["type"])
+                except Exception as exc:
+                    App.Console.PrintWarning(
+                        "ModernDisplay: could not remove %s (%s)\n"
+                        % (key, exc)
+                    )
+                    continue
+            else:
+                _set(group, entry["name"], entry["type"], entry["value"])
+            restored += 1
+        old_style = backup.get("selection_style")
+        if old_style is not None:
+            _set_selection_style(old_style)
+        else:
+            # Prior style is unreadable from Python (setter-only API);
+            # stock default is NormalSelection.
+            _set_selection_style(NORMAL_SELECTION)
+    else:
+        for group_path, name, ptype in PACK_PARAMS:
+            try:
+                _remove(_group(group_path), name, ptype)
+                restored += 1
+            except Exception as exc:
+                App.Console.PrintWarning(
+                    "ModernDisplay: could not remove %s/%s (%s)\n"
+                    % (group_path, name, exc)
+                )
+        _set_selection_style(NORMAL_SELECTION)
+
+    App.Console.PrintMessage(
+        "ModernDisplay: reverted %d parameters to %s.\n"
+        % (restored, "pre-pack values" if backup is not None else "stock defaults")
+    )
+    return True
+
+
+def read_back():
+    """Current values of every pack parameter + selection style, for checks."""
+    out = {}
+    for group_path, name, ptype in PACK_PARAMS:
+        group = _group(group_path)
+        out[group_path + "/" + name] = (
+            _get(group, name, ptype) if _has(group, name) else "<ABSENT>"
+        )
+    out["SelectionStyle"] = (
+        "unreadable: no Python getter in 1.1.4 (setter-only API; "
+        "see _selection_style)"
+    )
+    return out
+
+
+# --- Piece (c): PieMenu presets + SearchBar defaults + selection-driven
+# switching ---------------------------------------------------------------
+# Presets/defaults ship as DATA (Resources/PieMenu-Modern.json,
+# Resources/SearchBar-Modern.json).  Nothing is copied from PieMenu or
+# SearchBar: the apply functions only write the addons' own public
+# parameters — the same keys their own code writes (PieMenu's
+# setDefaultPie(): ToolList '.,.'-joined, Radius/Button/Shape/TriggerMode/
+# HoverDelay/EnableShorcut/DisplayPreselect/ShortcutLabelSize, IndexList,
+# CurrentPie, GlobalShortcutKey; SearchBar's Parameters_SearchBar and
+# MouseBar.py: the Mod/SearchBar bools and the Preferences/Shortcut
+# 'SearchBar' hotkey).  Depending on both addons is fine; copying their
+# code is not (SearchBar's license is still conflicted: LICENSE file
+# LGPL-2.1 vs package.xml CCOv1; PieMenu's LICENSE text is confirmed at
+# License/lgpl-2.1.txt, LGPL-2.1).
+#
+# TASK TABS — the piece-(a) decision, settled here.  Ribbon v1.11.20
+# builds exactly ONE tab per installed workbench (FCBinding.
+# createModernMenu iterates Gui.listWorkbenches(); tab title = workbench
+# MenuText; tab click -> Gui.activateWorkbench(wbNameMapping[tab])).
+# There is no task-tab mechanism: no API selects a tab except by
+# activating its workbench (ModernMenu.updateCurrentTab() sets the tab
+# from Gui.activeWorkbench()).  So true "Solid"/"Sketch" task tabs do
+# NOT exist and are NOT faked here.  The shipped behaviour is:
+# task PANELS on the existing workbench tabs (piece (a)) + selection-
+# driven WORKBENCH activation (below), which moves the ribbon tab as a
+# consequence.  The D3 measurement is therefore "the tab follows the
+# selection" — the switch is triggered by a selection change, not by
+# the user clicking a tab or a workbench.  That is honest: the transport
+# is workbench activation because Ribbon offers no other tab API.
+# A task workbench per tab (e.g. a fake "Solid" workbench) was
+# considered and rejected: it would duplicate workbench registrations,
+# fight Ribbon's per-workbench panel mapping, and mislead the user
+# about which workbench is actually active.
+
+PIEMENU_PRESET_NAME = "PieMenu-Modern.json"
+SEARCHBAR_DEFAULTS_NAME = "SearchBar-Modern.json"
+PIEMENU_BACKUP_NAME = "ModernDisplay-piemenu-backup.json"
+SEARCHBAR_BACKUP_NAME = "ModernDisplay-searchbar-backup.json"
+
+# Selection -> workbench mapping.  Order matters only for documentation;
+# classification is by TypeId prefix / exact type, first match wins.
+# Sketch (incl. a sketch inside a Body) -> Sketcher tab; PartDesign
+# Body/feature -> Part Design tab; Surface-built features -> Surface
+# tab; anything else Part::* -> Part tab.  Everything else (App::Part,
+# assemblies, datum-only picks, Draft, ...) -> None: no switch, the
+# current tab stays.  Empty selection never switches either.
+SURFACE_TYPEIDS = (
+    "Part::GeomFillSurface",
+    "Part::RuledSurface",
+    "Part::BlendCurve",
+)
+
+
+def classify_object(obj):
+    """Target workbench class name for a selected object, or None for
+    'do not switch'.  Pure TypeId logic — no GUI needed, unit-testable
+    from FreeCADCmd."""
+    try:
+        tid = obj.TypeId
+    except Exception:
+        return None
+    if tid.startswith("Sketcher::"):
+        return "SketcherWorkbench"
+    if tid.startswith("PartDesign::"):
+        return "PartDesignWorkbench"
+    if tid in SURFACE_TYPEIDS or tid.startswith("Surface::"):
+        return "SurfaceWorkbench"
+    if tid.startswith("Part::"):
+        return "PartWorkbench"
+    return None
+
+
+def selection_switch_target(obj):
+    """Public alias of classify_object (naming for the verify scripts)."""
+    return classify_object(obj)
+
+
+def _moderndisplay_param_group():
+    return App.ParamGet(
+        "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+    )
+
+
+def selection_switching_explicit():
+    """True if the user has EVER explicitly set the selection-switching
+    toggle (via the menu command).  A0b: the persisted
+    ``SelectionSwitching`` value alone cannot tell 'the user turned it
+    off' from 'a stale False left in a reused profile' — the explicit
+    marker is what distinguishes them."""
+    try:
+        return _param_has(
+            _moderndisplay_param_group(), "SelectionSwitchingExplicit"
+        )
+    except Exception:
+        return False
+
+
+def selection_switching_enabled():
+    """True unless the user explicitly toggled it off (persisted
+    parameter; default True — the switching ships on, once the observer
+    is installed by activating the Modern Display workbench or by the
+    enable command).  A0b: when the toggle was never explicitly set, the
+    answer is ON regardless of any stale stored value."""
+    try:
+        if not selection_switching_explicit():
+            return True
+        return bool(
+            _moderndisplay_param_group().GetBool(
+                "SelectionSwitching", True
+            )
+        )
+    except Exception:
+        return True
+
+
+def ensure_selection_switching_default():
+    """A0b, run on workbench activation: if the toggle was never
+    explicitly set, default it ON — repairing a stale ``False`` left in
+    a reused profile (e.g. by an old verify run) instead of silently
+    gating the switch off.  Logs the state visibly either way, so the
+    effective state is never silent.  Returns the effective state."""
+    explicit = selection_switching_explicit()
+    if not explicit:
+        stored = None
+        try:
+            stored = bool(
+                _moderndisplay_param_group().GetBool(
+                    "SelectionSwitching", True
+                )
+            )
+        except Exception:
+            pass
+        if stored is False:
+            _moderndisplay_param_group().SetBool(
+                "SelectionSwitching", True
+            )
+            App.saveParameter()
+            App.Console.PrintMessage(
+                "ModernDisplay: selection-driven switching was OFF in "
+                "this profile but was never explicitly set by the user "
+                "(stale value) — defaulting ON. Toggle it off from the "
+                "Modern Display menu to make OFF stick.\n"
+            )
+        else:
+            App.Console.PrintMessage(
+                "ModernDisplay: selection-driven switching ON (default; "
+                "never explicitly set).\n"
+            )
+        return True
+    state = selection_switching_enabled()
+    App.Console.PrintMessage(
+        "ModernDisplay: selection-driven switching %s (explicitly set "
+        "by the user).\n" % ("ON" if state else "OFF")
+    )
+    return state
+
+
+def set_selection_switching(enabled):
+    _moderndisplay_param_group().SetBool(
+        "SelectionSwitching", bool(enabled)
+    )
+    # An explicit toggle through this function IS the user setting it.
+    _moderndisplay_param_group().SetBool(
+        "SelectionSwitchingExplicit", True
+    )
+    App.saveParameter()
+    if enabled:
+        install_selection_observer()
+    App.Console.PrintMessage(
+        "ModernDisplay: selection-driven ribbon switching %s.\n"
+        % ("ON" if enabled else "OFF")
+    )
+    return bool(enabled)
+
+
+def _active_workbench_name():
+    """Class name (e.g. 'PartDesignWorkbench') of the active workbench,
+    found by identity against Gui.listWorkbenches() — the workbench
+    object exposes no stable 'name' attribute from Python."""
+    import FreeCADGui as Gui
+
+    active = Gui.activeWorkbench()
+    for name, wb in Gui.listWorkbenches().items():
+        if wb is active:
+            return name
+    # Fallback: the Python-visible class name is the workbench key for
+    # both C++ workbenches (PartDesignWorkbench, ...) and Python ones
+    # (ModernDisplayWorkbench) — verified live 2026-11-29.
+    try:
+        return type(active).__name__
+    except Exception:
+        pass
+    for attr in ("name", "Name", "MenuText"):
+        value = getattr(active, attr, None)
+        if value:
+            return value
+    return None
+
+
+_SELECTION_OBSERVER = None
+
+
+class _SelectionSwitchObserver:
+    """Gui.Selection observer: on a new selection, activate the
+    workbench whose ribbon tab holds that object's tools.  Only
+    addSelection switches; removeSelection/clearSelection deliberately
+    do nothing (an empty selection keeps the current tab).  No
+    re-entrancy: activating a workbench does not change the selection,
+    so the observer cannot retrigger itself; _busy guards anyway."""
+
+    def __init__(self):
+        self._busy = False
+
+    def addSelection(self, doc, obj, sub, pnt):
+        if self._busy:
+            return
+        try:
+            if not selection_switching_enabled():
+                return
+            # NOTE (2026-11-29): the SelectionObserver callback passes
+            # NAMES, not objects — addSelection(docName, objName,
+            # subName, point) are all strings (verified live: a test
+            # observer reading obj.Name raised AttributeError, 'str'
+            # object has no attribute 'Name').  Resolve the object
+            # first; classify_object() takes the resolved object.
+            # (PieMenu's own SelObserver does the same resolution.)
+            target_obj = obj
+            if isinstance(obj, str):
+                try:
+                    doc_obj = (
+                        App.getDocument(doc)
+                        if isinstance(doc, str)
+                        else doc
+                    )
+                    target_obj = (
+                        doc_obj.getObject(obj) if doc_obj is not None
+                        else None
+                    )
+                except Exception:
+                    target_obj = None
+            if target_obj is None:
+                return
+            target = classify_object(target_obj)
+            if target is None:
+                return
+            import FreeCADGui as Gui
+
+            if target not in Gui.listWorkbenches():
+                return
+            if target == _active_workbench_name():
+                return
+            self._busy = True
+            try:
+                Gui.activateWorkbench(target)
+            finally:
+                self._busy = False
+            App.Console.PrintMessage(
+                "ModernDisplay: selection (%s) switched ribbon to %s.\n"
+                % (getattr(target_obj, "TypeId", "?"), target)
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: selection switching failed (%s)\n" % exc
+            )
+
+    def removeSelection(self, doc, obj, sub):
+        pass
+
+    def clearSelection(self, doc):
+        pass
+
+
+def install_selection_observer():
+    """Install the selection observer once per session (GUI only).
+    Returns True if newly installed, False if already installed or no
+    GUI is available."""
+    global _SELECTION_OBSERVER
+    if _SELECTION_OBSERVER is not None:
+        return False
+    try:
+        import FreeCADGui as Gui
+    except Exception:
+        return False
+    _SELECTION_OBSERVER = _SelectionSwitchObserver()
+    Gui.Selection.addObserver(_SELECTION_OBSERVER)
+    return True
+
+
+def selection_observer_installed():
+    return _SELECTION_OBSERVER is not None
+
+
+# --- A1: status-bar selection info -----------------------------------------
+# Gui-layer Python inside ModernDisplay: a SelectionObserver that writes
+# the current selection into the status bar's rightSideLabel — the
+# persistent label stock already owns (MainWindow::setRightSideMessage;
+# QuickMeasure proves the write path by printing measurements there).
+# No core change, no new widget class, no App touch.
+#
+# Readout contract (plan D2): a single object with no subelements shows
+# its name ("Body"); subelement selections show count + type ("2 faces
+# selected"); several plain objects show "N objects selected"; nothing
+# selected clears the label.  The observer is global, so the readout
+# survives workbench switches; it is re-installed on every workbench
+# activation, so it survives a restart too.
+#
+# Timing vs QuickMeasure (A3 composition, 2026-12-02): QuickMeasure also
+# writes rightSideLabel, on a 100 ms debounce after a selection change, and
+# since A3 it prints "Volume: ..., Area: ..." for solid selections.  This
+# observer refreshes on a 250 ms debounce — past QuickMeasure's — so when
+# it runs, a volume readout is already in the label, and the refresh
+# COMPOSES with it ("Body — Volume: ..., Area: ...") instead of replacing
+# it: the label then shows both the selection info and the measurement.
+# The composition keys on the label starting with "Volume:", which only
+# QuickMeasure's volume branch writes; a composed label starts with the
+# selection text, so a re-read never double-appends.  Other measurements
+# (e.g. "Distance: ...") are still replaced by the selection readout, as
+# before — one label cannot show both at once, and the selection readout
+# owns it except for the volume case the A3 gate needs.
+
+_STATUSBAR_OBSERVER = None
+_STATUSBAR_TIMER = None
+
+_SUBELEMENT_KINDS = {
+    "Face": ("face", "faces"),
+    "Edge": ("edge", "edges"),
+    "Vertex": ("vertex", "vertices"),
+}
+
+
+def selection_status_text(sel_ex):
+    """Readout text for a ``Gui.Selection.getSelectionEx()`` result.
+    Pure over the selection objects — no GUI needed."""
+    if not sel_ex:
+        return ""
+    total_subs = 0
+    kinds = {}
+    for sel in sel_ex:
+        try:
+            subs = sel.SubElementNames
+        except Exception:
+            subs = []
+        for sub in subs:
+            total_subs += 1
+            kind = sub.rstrip("0123456789")
+            kinds[kind] = kinds.get(kind, 0) + 1
+    if total_subs == 0:
+        if len(sel_ex) == 1:
+            obj = sel_ex[0].Object
+            try:
+                return obj.Label or obj.Name
+            except Exception:
+                return getattr(obj, "Name", "")
+        return "%d objects selected" % len(sel_ex)
+    if len(kinds) == 1:
+        kind, count = next(iter(kinds.items()))
+        singular, plural = _SUBELEMENT_KINDS.get(
+            kind, ("subelement", "subelements")
+        )
+        return "%d %s selected" % (
+            count, singular if count == 1 else plural
+        )
+    return "%d subelements selected" % total_subs
+
+
+class _StatusBarSelectionObserver:
+    """Gui.Selection observer: on any selection change, schedule a
+    (debounced) refresh of the status-bar selection readout."""
+
+    def addSelection(self, doc, obj, sub, pnt):
+        _schedule_statusbar_refresh()
+
+    def removeSelection(self, doc, obj, sub):
+        _schedule_statusbar_refresh()
+
+    def clearSelection(self, doc):
+        _schedule_statusbar_refresh()
+
+
+def _schedule_statusbar_refresh():
+    """Debounce the readout refresh by 250 ms (past QuickMeasure's
+    100 ms debounce — see the A1 note above).  A single-shot QTimer is
+    re-started on every selection event, so a burst of selections
+    costs one refresh."""
+    global _STATUSBAR_TIMER
+    try:
+        from PySide import QtCore
+    except Exception:
+        _refresh_statusbar_selection()
+        return
+    if _STATUSBAR_TIMER is None:
+        _STATUSBAR_TIMER = QtCore.QTimer()
+        _STATUSBAR_TIMER.setSingleShot(True)
+        _STATUSBAR_TIMER.timeout.connect(_refresh_statusbar_selection)
+    _STATUSBAR_TIMER.start(250)
+
+
+def _refresh_statusbar_selection():
+    """Read the live selection and write the readout into the status
+    bar's rightSideLabel.  If QuickMeasure's A3 volume readout is already
+    in the label (it fires at 100 ms, before this 250 ms refresh), compose
+    with it — "Body — Volume: ..., Area: ..." — instead of replacing it,
+    so a solid selection shows its name and its volume together."""
+    try:
+        import FreeCADGui as Gui
+        from PySide import QtWidgets
+
+        text = selection_status_text(Gui.Selection.getSelectionEx())
+        mw = Gui.getMainWindow()
+        if mw is None:
+            return
+        label = mw.statusBar().findChild(
+            QtWidgets.QLabel, "rightSideLabel"
+        )
+        current = label.text() if label is not None else ""
+        if current.startswith("Volume:") and text:
+            # QuickMeasure's volume readout; compose, don't replace.
+            # A composed label starts with the selection text, so a
+            # later re-read never matches this prefix again.
+            text = "%s — %s" % (text, current)
+        try:
+            # MainWindow::setRightSideMessage — the stock write path.
+            mw.setRightSideMessage(text)
+            return
+        except Exception:
+            pass
+        if label is not None:
+            label.setText(text)
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "ModernDisplay: status-bar selection readout failed (%s)\n"
+            % exc
+        )
+
+
+def install_statusbar_observer():
+    """Install the status-bar selection observer once per session (GUI
+    only).  Returns True if newly installed, False if already installed
+    or no GUI is available."""
+    global _STATUSBAR_OBSERVER
+    if _STATUSBAR_OBSERVER is not None:
+        return False
+    try:
+        import FreeCADGui as Gui
+    except Exception:
+        return False
+    _STATUSBAR_OBSERVER = _StatusBarSelectionObserver()
+    Gui.Selection.addObserver(_STATUSBAR_OBSERVER)
+    _schedule_statusbar_refresh()
+    return True
+
+
+def statusbar_observer_installed():
+    return _STATUSBAR_OBSERVER is not None
+
+
+# --- PieMenu presets ---------------------------------------------------------
+
+def piemenu_preset_path():
+    return os.path.join(_addon_dir(), "Resources", PIEMENU_PRESET_NAME)
+
+
+def _piemenu_addon_dir():
+    candidate = os.path.join(
+        App.getUserAppDataDir(), "Mod", "PieMenu"
+    )
+    return candidate if os.path.isdir(candidate) else None
+
+
+def piemenu_available():
+    if _piemenu_addon_dir() is not None:
+        return True, "PieMenu addon found"
+    return False, (
+        "PieMenu is not installed (no Mod/PieMenu folder). Install it "
+        "from the Addon Manager (Grubuntu fork), restart FreeCAD once, "
+        "then run this command again."
+    )
+
+
+def _piemenu_backup_path():
+    return os.path.join(
+        App.getUserAppDataDir(), PIEMENU_BACKUP_NAME
+    )
+
+
+def _param_has(group, name):
+    """True if a string/int/bool/float parameter is present (set)."""
+    try:
+        for listing in (group.GetStrings(), group.GetBools(),
+                        group.GetInts(), group.GetUnsigneds(),
+                        group.GetFloats()):
+            for item in listing:
+                if (item[0] if isinstance(item, (list, tuple)) else item) == name:
+                    return True
+        return False
+    except Exception:
+        return False
+
+
+def apply_piemenu_presets():
+    """Write the Modern PieMenu preset (Resources/PieMenu-Modern.json)
+    into PieMenu's own parameters.  Existing user menus are untouched;
+    a 'Modern' menu is added at the next free index (or its ToolList
+    updated if one already exists).  CurrentPie is set to 'Modern' so
+    TAB opens it; the other main keys are set only when absent, so a
+    user's own PieMenu setup is not overwritten.  Previous values are
+    backed up to <user app data>/ModernDisplay-piemenu-backup.json.
+    Returns a summary dict.  NOTE: PieMenu registers its per-menu
+    commands (Gui.addCommand 'PieMenu_<name>') when its workbench
+    starts, so the new menu appears after a FreeCAD restart."""
+    preset_file = piemenu_preset_path()
+    if not os.path.isfile(preset_file):
+        raise RuntimeError("PieMenu preset not found: %s" % preset_file)
+    found, detail = piemenu_available()
+    if not found:
+        raise RuntimeError(detail)
+    with open(preset_file) as f:
+        preset = json.load(f)
+
+    main = App.ParamGet("User parameter:BaseApp/PieMenu")
+    index = App.ParamGet("User parameter:BaseApp/PieMenu/Index")
+
+    # Previous values (for revert).
+    backup = {"main": {}, "main_types": {}, "menus": {}}
+    raw_list = index.GetString("IndexList", "")
+    index_list = (
+        list(map(int, raw_list.split(".,."))) if raw_list else []
+    )
+    backup["index_list"] = raw_list
+    for key, value in preset.get("main", {}).items():
+        backup["main_types"][key] = type(value).__name__
+        if _param_has(main, key):
+            getter = {
+                str: main.GetString, bool: main.GetBool,
+                int: main.GetInt, float: main.GetFloat,
+            }[type(value)]
+            backup["main"][key] = getter(key)
+        else:
+            backup["main"][key] = None  # absent
+
+    applied = []
+    for menu in preset.get("menus", []):
+        name = menu["name"]
+        existing = None
+        for i in index_list:
+            if index.GetString(str(i), "") == name:
+                existing = i
+                break
+        if existing is None:
+            new_index = (max(index_list) + 1) if index_list else 0
+            group = index.GetGroup(str(new_index))
+            backup["menus"][name] = {
+                "index": new_index, "existed": False,
+                "tool_list": None,
+            }
+            index_list.append(new_index)
+        else:
+            new_index = existing
+            group = index.GetGroup(str(new_index))
+            backup["menus"][name] = {
+                "index": new_index, "existed": True,
+                "tool_list": group.GetString("ToolList", ""),
+            }
+        index.SetString(str(new_index), name)
+        group.SetString("ToolList", ".,.".join(menu["tools"]))
+        group.SetInt("Radius", int(menu.get("radius", 80)))
+        group.SetInt("Button", int(menu.get("button", 32)))
+        group.SetString("Shape", menu.get("shape", "Pie"))
+        group.SetString("TriggerMode", menu.get("triggerMode", "Press"))
+        group.SetInt("HoverDelay", int(menu.get("hoverDelay", 100)))
+        group.SetBool(
+            "EnableShorcut", bool(menu.get("enableShortcut", False))
+        )
+        group.SetBool(
+            "DisplayPreselect", bool(menu.get("displayPreselect", False))
+        )
+        group.SetInt(
+            "ShortcutLabelSize", int(menu.get("shortcutLabelSize", 8))
+        )
+        applied.append((name, new_index, len(menu["tools"])))
+
+    index.SetString("IndexList", ".,.".join(str(i) for i in index_list))
+
+    # CurrentPie always points at Modern (the point of the preset);
+    # the other main keys only when the user has not set them.
+    main.SetString("CurrentPie", "Modern")
+    for key, value in preset.get("main", {}).items():
+        if key == "CurrentPie":
+            continue
+        if backup["main"].get(key) is None:
+            setter = {
+                str: main.SetString, bool: main.SetBool,
+                int: main.SetInt, float: main.SetFloat,
+            }[type(value)]
+            setter(key, value)
+
+    with open(_piemenu_backup_path(), "w") as f:
+        json.dump(backup, f, indent=1, sort_keys=True)
+    App.saveParameter()
+    App.Console.PrintMessage(
+        "ModernDisplay: applied PieMenu preset (%d menu(s): %s). "
+        "Previous values saved to %s. RESTART FreeCAD for the new "
+        "menu command to register; then TAB opens the Modern menu.\n"
+        % (
+            len(applied),
+            ", ".join("%s (%d tools)" % (n, c) for n, _i, c in applied),
+            _piemenu_backup_path(),
+        )
+    )
+    return {
+        "menus": applied,
+        "backup": _piemenu_backup_path(),
+        "restart_required": True,
+    }
+
+
+def revert_piemenu_presets():
+    """Undo apply_piemenu_presets(): restore the backed-up IndexList /
+    CurrentPie / ToolLists; remove a Modern menu this piece added."""
+    if not os.path.isfile(_piemenu_backup_path()):
+        raise RuntimeError(
+            "No PieMenu preset backup found at %s; nothing to revert."
+            % _piemenu_backup_path()
+        )
+    with open(_piemenu_backup_path()) as f:
+        backup = json.load(f)
+    main = App.ParamGet("User parameter:BaseApp/PieMenu")
+    index = App.ParamGet("User parameter:BaseApp/PieMenu/Index")
+    for name, entry in backup.get("menus", {}).items():
+        i = entry["index"]
+        if entry.get("existed"):
+            group = index.GetGroup(str(i))
+            group.SetString("ToolList", entry.get("tool_list") or "")
+            index.SetString(str(i), name)
+        else:
+            try:
+                index.RemGroup(str(i))
+            except Exception:
+                pass
+            try:
+                index.RemString(str(i))
+            except Exception:
+                pass
+    index.SetString("IndexList", backup.get("index_list") or "")
+    for key, value in backup.get("main", {}).items():
+        if value is None:
+            remover = {
+                "str": main.RemString, "bool": main.RemBool,
+                "int": main.RemInt, "float": main.RemFloat,
+            }[backup.get("main_types", {}).get(key, "str")]
+            try:
+                remover(key)
+            except Exception:
+                pass
+        else:
+            setter = {
+                str: main.SetString, bool: main.SetBool,
+                int: main.SetInt, float: main.SetFloat,
+            }[type(value)]
+            setter(key, value)
+    App.saveParameter()
+    App.Console.PrintMessage(
+        "ModernDisplay: PieMenu preset reverted (restored pre-preset "
+        "IndexList / CurrentPie / ToolLists).\n"
+    )
+    return True
+
+
+# --- SearchBar defaults ------------------------------------------------------
+
+def searchbar_defaults_path():
+    return os.path.join(_addon_dir(), "Resources", SEARCHBAR_DEFAULTS_NAME)
+
+
+def _searchbar_addon_dir():
+    candidate = os.path.join(
+        App.getUserAppDataDir(), "Mod", "SearchBar"
+    )
+    return candidate if os.path.isdir(candidate) else None
+
+
+def searchbar_available():
+    if _searchbar_addon_dir() is not None:
+        return True, "SearchBar addon found"
+    return False, (
+        "SearchBar is not installed (no Mod/SearchBar folder). "
+        "Install it from the Addon Manager, restart FreeCAD once, "
+        "then run this command again."
+    )
+
+
+def _searchbar_backup_path():
+    return os.path.join(
+        App.getUserAppDataDir(), SEARCHBAR_BACKUP_NAME
+    )
+
+
+# --- A2.2: automate the SearchBar workaround --------------------------------
+# SearchBar 1.8.3 has an upstream fresh-profile bug: the first search on
+# a profile with no cache comes back empty — its toolbar scan crashes on
+# workbenches that have never been activated.  The documented workaround
+# (activate all 20 workbenches once) is what SearchBar's OWN
+# RefreshTools.refreshToolbars(doLoadAllWorkbenches=True) does
+# (loadAllWorkbenches + writeCacheTools).  This piece calls that function
+# — depending on SearchBar, not copying it — on the first SearchBar use
+# in this layer's flow, which is applying the SearchBar defaults (that
+# is what binds the S hotkey; S does nothing before the apply).  The
+# cache file is the signal: if it already exists, there is nothing to
+# warm.  Deliberately NOT warmed on plain workbench activation: that
+# would silently activate every workbench (including BIM, whose welcome
+# dialog would pop uninvited on a real profile) just for loading the
+# workbench.  Warming belongs to the explicit SearchBar setup action.
+
+def searchbar_cache_path():
+    """SearchBar's own cache file (RefreshTools.cachePath)."""
+    return os.path.join(App.getUserAppDataDir(), "Cache_SearchBarMod")
+
+
+def searchbar_cache_exists():
+    return os.path.isfile(searchbar_cache_path())
+
+
+def warm_searchbar_cache(force=False):
+    """Activate all workbenches once via SearchBar's own
+    RefreshTools.refreshToolbars(True), so the first S search finds
+    commands on a fresh profile.  Returns a summary dict.  GUI only:
+    RefreshTools shows a progress dialog and activates workbenches.
+    Raises RuntimeError when SearchBar is absent."""
+    import time
+
+    found, detail = searchbar_available()
+    if not found:
+        raise RuntimeError(detail)
+    if not force and searchbar_cache_exists():
+        return {"warmed": False, "reason": "cache already exists"}
+    try:
+        import FreeCADGui as Gui
+    except Exception:
+        return {"warmed": False,
+                "reason": "no GUI in this session"}
+    addon_dir = _searchbar_addon_dir()
+    if addon_dir not in sys.path:
+        sys.path.insert(0, addon_dir)
+    # Providers live in SearchBar's BuiltInSearchResults, imported
+    # lazily by GetItemGroups.getItemGroups() on the first search-box
+    # focus.  A warm that only calls refreshToolbars() would gather
+    # ZERO providers and write an empty cache ("[]", 2 bytes — seen
+    # live 2026-12-02).  Import it first (depend, don't copy) so the
+    # four providers (refreshTools, document, toolbar, param) are
+    # registered before the gather runs.
+    import BuiltInSearchResults  # noqa: F401  (registers providers)
+    import SearchResults
+
+    provider_count = len(SearchResults.resultProvidersCached)
+    if provider_count == 0:
+        raise RuntimeError(
+            "SearchBar result providers are empty even after "
+            "importing BuiltInSearchResults; refusing to write an "
+            "empty cache"
+        )
+    import RefreshTools
+
+    started = time.perf_counter()
+    count = len(Gui.listWorkbenches())
+    RefreshTools.refreshToolbars(True)
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    warmed = searchbar_cache_exists()
+    App.Console.PrintMessage(
+        "ModernDisplay: SearchBar cache warmed (%d workbenches "
+        "activated, %d providers, %.0f ms; cache %s).\n"
+        % (count, provider_count, elapsed_ms,
+           "written" if warmed else "NOT written — check the log")
+    )
+    return {"warmed": warmed, "workbenches": count,
+            "providers": provider_count, "ms": elapsed_ms}
+
+
+def apply_searchbar_defaults():
+    """Write the Modern SearchBar defaults
+    (Resources/SearchBar-Modern.json) into SearchBar's own parameters.
+    Previous values (or absence) are backed up to <user app data>/
+    ModernDisplay-searchbar-backup.json.  Takes effect on the next
+    SearchBar popup / toolbar build; no restart needed for the
+    parameters themselves (the SearchBar command is registered when
+    SearchBar's workbench starts).  Returns the number of parameters
+    written."""
+    defaults_file = searchbar_defaults_path()
+    if not os.path.isfile(defaults_file):
+        raise RuntimeError(
+            "SearchBar defaults not found: %s" % defaults_file
+        )
+    found, detail = searchbar_available()
+    if not found:
+        raise RuntimeError(detail)
+    with open(defaults_file) as f:
+        defaults = json.load(f)
+
+    params = App.ParamGet("User parameter:BaseApp/Preferences/Mod/SearchBar")
+    shortcuts = App.ParamGet("User parameter:BaseApp/Preferences/Shortcut")
+    backup = {"params": {}, "shortcut": None}
+    count = 0
+    for key, value in defaults.get("params", {}).items():
+        if _param_has(params, key):
+            backup["params"][key] = params.GetBool(key)
+        else:
+            backup["params"][key] = None
+        params.SetBool(key, bool(value))
+        count += 1
+    if _param_has(shortcuts, "SearchBar"):
+        backup["shortcut"] = shortcuts.GetString("SearchBar")
+    else:
+        backup["shortcut"] = None
+    shortcuts.SetString("SearchBar", defaults.get("shortcut", "S"))
+    count += 1
+    with open(_searchbar_backup_path(), "w") as f:
+        json.dump(backup, f, indent=1, sort_keys=True)
+    App.saveParameter()
+    App.Console.PrintMessage(
+        "ModernDisplay: applied SearchBar defaults (%d parameters, "
+        "hotkey '%s'). Previous values saved to %s.\n"
+        % (count, defaults.get("shortcut", "S"), _searchbar_backup_path())
+    )
+    # A2.2: this apply IS the first SearchBar use (it binds S), so warm
+    # the cache now — the first S search then works on a fresh profile.
+    # GUI only; headless applies skip the warm and log it.
+    try:
+        import FreeCADGui  # noqa: F401  (presence check only)
+
+        warm_searchbar_cache()
+    except ImportError:
+        App.Console.PrintMessage(
+            "ModernDisplay: SearchBar cache not warmed (no GUI in "
+            "this session); the first GUI search warms it via the "
+            "menu command.\n"
+        )
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "ModernDisplay: SearchBar cache warm failed (%s); the "
+            "first S search may come back empty until the workbenches "
+            "have been activated once.\n" % exc
+        )
+    return count
+
+
+def revert_searchbar_defaults():
+    """Undo apply_searchbar_defaults(): restore the backed-up values
+    (absent parameters are removed again)."""
+    if not os.path.isfile(_searchbar_backup_path()):
+        raise RuntimeError(
+            "No SearchBar defaults backup found at %s; nothing to "
+            "revert." % _searchbar_backup_path()
+        )
+    with open(_searchbar_backup_path()) as f:
+        backup = json.load(f)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/Mod/SearchBar")
+    shortcuts = App.ParamGet("User parameter:BaseApp/Preferences/Shortcut")
+    for key, value in backup.get("params", {}).items():
+        if value is None:
+            try:
+                params.RemBool(key)
+            except Exception:
+                pass
+        else:
+            params.SetBool(key, bool(value))
+    if backup.get("shortcut") is None:
+        try:
+            shortcuts.RemString("SearchBar")
+        except Exception:
+            pass
+    else:
+        shortcuts.SetString("SearchBar", backup["shortcut"])
+    App.saveParameter()
+    App.Console.PrintMessage(
+        "ModernDisplay: SearchBar defaults reverted.\n"
+    )
+    return True
+
+
+# --- Gui command classes (registered by InitGui.py) ------------------------
+# These live here, in a normally-imported module, because FreeCAD execs
+# InitGui.py in the loader's scope: classes defined in InitGui.py are NOT
+# visible from its methods.  They need no Gui import: Activated() only
+# calls the plain functions above.
+
+
+class ApplyPackCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Apply Modern Display preferences",
+            "ToolTip": "Apply the ModernDisplay preference pack: Blender "
+                       "navigation, FreeCAD Dark theme, overlay on. "
+                       "Previous values are backed up first.",
+        }
+
+    def Activated(self):
+        apply_pack()
+
+    def IsActive(self):
+        return True
+
+
+class ApplyAlternativeNavCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Switch to alternative navigation (middle-mouse pan)",
+            "ToolTip": "Navigation Q2 alternative: Revit style — "
+                       "middle-mouse pan, Shift+middle orbit, wheel zoom, "
+                       "zoom at cursor. Theme and colours are untouched.",
+        }
+
+    def Activated(self):
+        apply_alternative_nav()
+
+    def IsActive(self):
+        return True
+
+
+class RevertToStockCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Revert to stock defaults",
+            "ToolTip": "Undo the ModernDisplay pack: restore the values "
+                       "saved when the pack was applied (or stock defaults "
+                       "if no backup exists) and Normal selection.",
+        }
+
+    def Activated(self):
+        revert_to_stock()
+
+    def IsActive(self):
+        return True
+
+
+def _show_dialog(kind, title, text):
+    """Best-effort message box; falls back to console-only when there is
+    no GUI (e.g. FreeCADCmd)."""
+    try:
+        import FreeCADGui as Gui
+        from PySide.QtWidgets import QMessageBox
+
+        box = QMessageBox(Gui.getMainWindow())
+        box.setWindowTitle(title)
+        box.setText(text)
+        if kind == "warn":
+            box.setIcon(QMessageBox.Icon.Warning)
+        else:
+            box.setIcon(QMessageBox.Icon.Information)
+        box.exec_()
+    except Exception:
+        pass
+
+
+class ApplyRibbonLayoutCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Apply Modern Ribbon Layout",
+            "ToolTip": "Merge the Modern-style ribbon layout (task panels "
+                       "on the Part Design, Sketcher, Part and Surface "
+                       "tabs) into FreeCAD-Ribbon's structure. Requires "
+                       "FreeCAD-Ribbon. Applies live — no restart needed "
+                       "(A0a: the running ribbon is rebuilt on apply).",
+        }
+
+    def Activated(self):
+        try:
+            found, detail = ribbon_available()
+            if not found:
+                App.Console.PrintWarning(
+                    "ModernDisplay: cannot apply ribbon layout: %s\n"
+                    % detail
+                )
+                _show_dialog(
+                    "warn", "Modern Ribbon Layout — Ribbon missing", detail
+                )
+                return
+            summary = apply_ribbon_layout()
+            _show_dialog(
+                "info",
+                "Modern Ribbon Layout applied",
+                "Modern ribbon layout applied: %d task panels "
+                "(%d commands) on the Part Design, Sketcher, Part and "
+                "Surface tabs; %d stock toolbars hidden.\n\n"
+                "Previous ribbon structure backed up to:\n%s\n\n"
+                "Applied live — no restart needed; the panels are "
+                "already on the tabs."
+                % (
+                    summary["panels"],
+                    summary["commands"],
+                    summary["ignored_added"],
+                    summary["backup"],
+                ),
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to apply ribbon layout (%s)\n" % exc
+            )
+            _show_dialog(
+                "warn",
+                "Modern Ribbon Layout — failed",
+                "Could not apply the Modern ribbon layout:\n%s" % exc,
+            )
+
+    def IsActive(self):
+        return True
+
+
+class RevertRibbonLayoutCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Revert Modern Ribbon Layout",
+            "ToolTip": "Undo 'Apply Modern Ribbon Layout': restore the "
+                       "ribbon structure saved before it was applied. "
+                       "Applies live — no restart needed.",
+        }
+
+    def Activated(self):
+        try:
+            backup_path = revert_ribbon_layout()
+            _show_dialog(
+                "info",
+                "Modern Ribbon Layout reverted",
+                "Modern ribbon layout reverted.\n\nRibbon structure "
+                "restored from:\n%s\n\n"
+                "Applied live — no restart needed."
+                % backup_path,
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to revert ribbon layout (%s)\n" % exc
+            )
+            _show_dialog(
+                "warn",
+                "Modern Ribbon Layout — revert failed",
+                "Could not revert the Modern ribbon layout:\n%s" % exc,
+            )
+
+    def IsActive(self):
+        return True
+
+
+class ApplyPieMenuPresetsCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Apply PieMenu Modern presets",
+            "ToolTip": "Write the Modern PieMenu preset (sketch, pad, "
+                       "pocket, fillet, chamfer, hole, extrude, move, "
+                       "search) into PieMenu's own settings and make "
+                       "TAB open it. Needs PieMenu installed; restart "
+                       "FreeCAD afterwards for the new menu to register.",
+        }
+
+    def Activated(self):
+        try:
+            found, detail = piemenu_available()
+            if not found:
+                App.Console.PrintWarning(
+                    "ModernDisplay: cannot apply PieMenu preset: %s\n"
+                    % detail
+                )
+                _show_dialog(
+                    "warn", "PieMenu presets — PieMenu missing", detail
+                )
+                return
+            summary = apply_piemenu_presets()
+            _show_dialog(
+                "info",
+                "PieMenu Modern presets applied",
+                "Modern PieMenu preset applied: %s.\n\n"
+                "Restart FreeCAD for the new menu command to register; "
+                "then TAB opens the Modern menu."
+                % (
+                    ", ".join(
+                        "%s (%d tools)" % (n, c)
+                        for n, _i, c in summary["menus"]
+                    )
+                ),
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to apply PieMenu preset (%s)\n"
+                % exc
+            )
+            _show_dialog(
+                "warn",
+                "PieMenu presets — failed",
+                "Could not apply the PieMenu Modern preset:\n%s" % exc,
+            )
+
+    def IsActive(self):
+        return True
+
+
+class RevertPieMenuPresetsCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Revert PieMenu Modern presets",
+            "ToolTip": "Undo 'Apply PieMenu Modern presets': restore "
+                       "the PieMenu settings saved before it was applied.",
+        }
+
+    def Activated(self):
+        try:
+            revert_piemenu_presets()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to revert PieMenu preset (%s)\n"
+                % exc
+            )
+            _show_dialog(
+                "warn",
+                "PieMenu presets — revert failed",
+                "Could not revert the PieMenu Modern preset:\n%s" % exc,
+            )
+
+    def IsActive(self):
+        return True
+
+
+class ApplySearchBarDefaultsCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Apply SearchBar Modern defaults",
+            "ToolTip": "Write the Modern SearchBar defaults (MouseBar "
+                       "popup on, toolbar box on, all result filters on, "
+                       "hotkey S) into SearchBar's own settings. Needs "
+                       "SearchBar installed.",
+        }
+
+    def Activated(self):
+        try:
+            found, detail = searchbar_available()
+            if not found:
+                App.Console.PrintWarning(
+                    "ModernDisplay: cannot apply SearchBar defaults: "
+                    "%s\n" % detail
+                )
+                _show_dialog(
+                    "warn",
+                    "SearchBar defaults — SearchBar missing",
+                    detail,
+                )
+                return
+            apply_searchbar_defaults()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to apply SearchBar defaults "
+                "(%s)\n" % exc
+            )
+            _show_dialog(
+                "warn",
+                "SearchBar defaults — failed",
+                "Could not apply the SearchBar Modern defaults:\n%s"
+                % exc,
+            )
+
+    def IsActive(self):
+        return True
+
+
+class RevertSearchBarDefaultsCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Revert SearchBar Modern defaults",
+            "ToolTip": "Undo 'Apply SearchBar Modern defaults': restore "
+                       "the SearchBar settings saved before it was "
+                       "applied.",
+        }
+
+    def Activated(self):
+        try:
+            revert_searchbar_defaults()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to revert SearchBar defaults "
+                "(%s)\n" % exc
+            )
+            _show_dialog(
+                "warn",
+                "SearchBar defaults — revert failed",
+                "Could not revert the SearchBar Modern defaults:\n%s"
+                % exc,
+            )
+
+    def IsActive(self):
+        return True
+
+
+class ToggleSelectionSwitchingCommand:
+    def GetResources(self):
+        state = "ON" if selection_switching_enabled() else "OFF"
+        return {
+            "MenuText": "Selection-driven ribbon switching (%s)" % state,
+            "ToolTip": "Toggle whether the ribbon tab follows the "
+                       "current selection (sketch selected -> Sketcher "
+                       "tab; solid selected -> Part Design tab). "
+                       "Currently %s. The switch is done by activating "
+                       "the owning workbench — Ribbon builds one tab "
+                       "per workbench, so there is no other tab API."
+                       % state,
+        }
+
+    def Activated(self):
+        try:
+            set_selection_switching(
+                not selection_switching_enabled()
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to toggle selection switching "
+                "(%s)\n" % exc
+            )
+
+    def IsActive(self):
+        return True
+
+
+# --- A2.1: stock-independent command palette -------------------------------
+# Gui Python only (ModernDisplayPalette.py): the live command registry +
+# original matching, as a workbench command with hotkey Ctrl+K (plan Q6
+# — zero collisions in the live 1,115-command shortcut table).
+
+
+class CommandPaletteCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Command palette (Ctrl+K)",
+            # "Accel" is the binding: PythonCommand::getAccel() reads
+            # this resource (Command.cpp:1564) and ShortcutManager
+            # applies the user's Shortcut-parameter override on top.
+            # The Shortcut parameter alone does NOT bind a Python
+            # command that has no Accel — verified live 2026-12-02
+            # (Ctrl+K did nothing until Accel was added).
+            "Accel": "Ctrl+K",
+            "ToolTip": "Open the ModernDisplay command palette: type a "
+                       "few letters, run any command. Stock-independent "
+                       "(no SearchBar needed), hotkey Ctrl+K.",
+        }
+
+    def Activated(self):
+        try:
+            import ModernDisplayPalette as Palette
+
+            Palette.open_palette()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to open command palette (%s)\n"
+                % exc
+            )
+
+    def IsActive(self):
+        return True
+
+
+# --- A2.2: warm the SearchBar cache on demand -------------------------------
+
+
+class WarmSearchBarCacheCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Warm SearchBar cache (activate all workbenches once)",
+            "ToolTip": "Activate every workbench once so SearchBar's "
+                       "first search works on a fresh profile (its "
+                       "toolbar scan crashes on never-activated "
+                       "workbenches). Uses SearchBar's own cache build; "
+                       "also runs automatically when the SearchBar "
+                       "defaults are applied.",
+        }
+
+    def Activated(self):
+        try:
+            summary = warm_searchbar_cache(force=True)
+            _show_dialog(
+                "info",
+                "SearchBar cache warmed",
+                "SearchBar cache %s (%d workbenches activated in "
+                "%.0f ms). The first S search now finds commands."
+                % (
+                    "written" if summary.get("warmed") else "not written",
+                    summary.get("workbenches", 0),
+                    summary.get("ms", 0.0),
+                ),
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to warm SearchBar cache (%s)\n"
+                % exc
+            )
+            _show_dialog(
+                "warn",
+                "SearchBar cache — failed",
+                "Could not warm the SearchBar cache:\n%s" % exc,
+            )
+
+    def IsActive(self):
+        return True
+
+
+# --- A4.1: task strip (show / hide) -----------------------------------------
+# The strip itself lives in ModernDisplayTaskStrip.py (Gui-layer Python,
+# plain-Qt top dock).  These command classes only delegate to it.
+
+
+class ShowTaskStripCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Show task strip",
+            "ToolTip": "Show the task strip (top dock): one button per "
+                       "task — Sketch, Solid, Part, Surface. Each button "
+                       "activates the owning workbench, so the ribbon "
+                       "tab follows. Task strip, not true tabs: it does "
+                       "not change the ribbon tab bar.",
+        }
+
+    def Activated(self):
+        try:
+            import ModernDisplayTaskStrip as TaskStrip
+
+            dock = TaskStrip.ensure_task_strip_dock()
+            if dock is None:
+                _show_dialog(
+                    "warn",
+                    "Task strip — no GUI",
+                    "The task strip needs the FreeCAD GUI.",
+                )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to show task strip (%s)\n" % exc
+            )
+
+    def IsActive(self):
+        return True
+
+
+class HideTaskStripCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Hide task strip",
+            "ToolTip": "Hide the task strip dock (it is re-created the "
+                       "next time the Modern Display workbench is "
+                       "activated or 'Show task strip' runs).",
+        }
+
+    def Activated(self):
+        try:
+            import ModernDisplayTaskStrip as TaskStrip
+
+            TaskStrip.hide_task_strip_dock()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to hide task strip (%s)\n" % exc
+            )
+
+    def IsActive(self):
+        return True
+
+
+# --- Piece (b): timeline strip ----------------------------------------------
+# The strip itself lives in ModernDisplayTimeline.py (Gui-layer Python,
+# plain-Qt bottom dock).  These command classes only delegate to it, so
+# the strip stays importable/testable without the command layer.
+
+
+class ShowTimelineStripCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Show timeline strip",
+            "ToolTip": "Show the Modern-style timeline strip (bottom "
+                       "dock): the active Body's features in order, "
+                       "click to select, drag the slider to move the "
+                       "Tip, Suppress / Set Tip / Edit per row. "
+                       "The strip is re-created by the workbench on "
+                       "every launch (a runtime dock is not restored "
+                       "by Qt). Tip scrub is display-level rollback "
+                       "only — it saves no recompute work.",
+        }
+
+    def Activated(self):
+        try:
+            import ModernDisplayTimeline as Timeline
+
+            dock = Timeline.ensure_timeline_dock()
+            if dock is None:
+                _show_dialog(
+                    "warn",
+                    "Timeline strip — no GUI",
+                    "The timeline strip needs the FreeCAD GUI.",
+                )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to show timeline strip (%s)\n"
+                % exc
+            )
+
+    def IsActive(self):
+        return True
+
+
+class HideTimelineStripCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Hide timeline strip",
+            "ToolTip": "Hide the timeline strip dock (it is re-created "
+                       "the next time the Modern Display workbench is "
+                       "activated or 'Show timeline strip' runs).",
+        }
+
+    def Activated(self):
+        try:
+            import ModernDisplayTimeline as Timeline
+
+            Timeline.hide_timeline_dock()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to hide timeline strip (%s)\n"
+                % exc
+            )
+
+    def IsActive(self):
+        return True
+
+
+class ToggleComboViewCommand:
+    def GetResources(self):
+        try:
+            import ModernDisplayTimeline as Timeline
+
+            visible = Timeline.comboview_visible()
+        except Exception:
+            visible = None
+        state = "shown" if visible else "hidden"
+        return {
+            "MenuText": "Toggle Model panel (ComboView, currently %s)"
+            % state,
+            "ToolTip": "Hide or show the Model (ComboView) panel. "
+                       "Hiding it is persistent across restarts; the "
+                       "timeline strip ships at the bottom with the "
+                       "Model panel left alone by default, so this is "
+                       "opt-in.",
+        }
+
+    def Activated(self):
+        try:
+            import ModernDisplayTimeline as Timeline
+
+            visible = Timeline.comboview_visible()
+            if visible is None:
+                App.Console.PrintWarning(
+                    "ModernDisplay: Model panel not found.\n"
+                )
+                return
+            Timeline.set_comboview_visible(not visible)
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: failed to toggle Model panel (%s)\n"
+                % exc
+            )
+
+    def IsActive(self):
+        return True

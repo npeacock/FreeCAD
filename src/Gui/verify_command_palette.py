@@ -19,7 +19,7 @@
 # PYTHON answer and F2_EXPECTED below records the C++ answer the gate
 # expects. Any other divergence is a failure, not an expectation.
 #
-# When the FusionDisplay workbench is installed in the test HOME, the
+# When the ModernDisplay workbench is installed in the test HOME, the
 # script additionally compares each C++ first row against the live
 # Python palette (true agreement check, same F2 rule); when it is not
 # installed, only the frozen-query check runs and the script says so.
@@ -146,7 +146,7 @@ def main():
     # Live Python palette, when the workbench is installed in this HOME.
     python_palette = None
     try:
-        import FusionDisplayPalette as python_palette  # noqa: F401
+        import ModernDisplayPalette as python_palette  # noqa: F401
     except Exception:
         python_palette = None
     App.Console.PrintMessage(

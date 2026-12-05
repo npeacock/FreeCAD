@@ -39,7 +39,7 @@ namespace Gui
 {
 
 /// Pure fuzzy ranking, ported verbatim tier-for-tier from the Python
-/// palette (FusionDisplayPalette._score). Returns the match rank 0-7,
+/// palette (ModernDisplayPalette._score). Returns the match rank 0-7,
 /// or -1 when the query does not match:
 ///   0 exact title, 1 exact name, 2 last name segment, 3 title prefix,
 ///   4 name prefix, 5 title substring, 6 name substring,

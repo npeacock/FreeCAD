@@ -1,0 +1,381 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""ModernDisplay task strip (plan A4.1 + A4.2) — Gui-layer Python only.
+
+A thin dock strip with one button per task (Sketch / Solid / Part /
+Surface).  Each button activates the owning workbench — the SAME
+mechanism the selection-driven switch already uses, so the ribbon tab
+follows.  Honest label, in the dock title and in the strip itself:
+this is a TASK STRIP, NOT true task tabs.  It does not change the
+ribbon tab bar, does not fork Ribbon, and does not fake a workbench
+(no duplicate registrations — the buttons activate real workbenches).
+
+A4.2 switch-cost measurement: ``activate_task`` times the activation
+and logs it; ``measure_switch_cost`` times a round trip.  Redundant
+activations are avoided two ways: a click on the already-active task
+is a no-op (no workbench activation at all), and the click is skipped
+while the selection observer is mid-switch (its re-entrancy guard,
+extended to the strip — see ModernDisplayCmd._SELECTION_OBSERVER).
+The strip's checked button tracks the ACTIVE workbench on a 500 ms
+poll (same pattern as the timeline strip: no stable Python signal
+exists for workbench switches), so a selection-driven switch updates
+the strip too.
+
+Like the timeline strip (E2), the dock is re-created and placed on
+every workbench activation: a runtime-added dock is NOT restored by
+Qt on a fresh launch, so re-creation IS the persistence mechanism.
+
+GAP-5 Clarify affordance: a persistent "Clarify" button sits in the
+strip next to the task buttons.  ``Std_ClarifySelection`` picks at the
+current cursor position, but clicking the button moves the cursor onto
+the button itself -- so a hover tracker records the last cursor
+position over 3D geometry (gated on a non-empty preselection, so the
+recorded point is over real geometry, not the mouse path out of the
+view).  Clicking Clarify moves the cursor back to that point and runs
+the command, so the pick list appears where the user was hovering --
+no Tools menu, no long-press to remember.
+"""
+
+import time
+
+import FreeCAD as App
+
+STRIP_DOCK_OBJECT_NAME = "ModernTaskStripDock"
+STRIP_DOCK_TITLE = "Modern Task Strip — task strip, not true tabs"
+
+# (button label, owning workbench class name).  Order is the Modern
+# first-hour order: sketch first, then solid, then Part primitives,
+# then Surface.
+TASKS = (
+    ("Sketch", "SketcherWorkbench"),
+    ("Solid", "PartDesignWorkbench"),
+    ("Part", "PartWorkbench"),
+    ("Surface", "SurfaceWorkbench"),
+)
+
+_TASK_STRIP = None
+_DOCK = None
+
+# GAP-5: last global cursor position over 3D geometry, and the tracker
+# that records it.  The tracker is installed on the active 3D viewer's
+# widget; it only records when the hover preselection is non-empty, so
+# the point is over real geometry.
+_LAST_HOVER_GLOBAL = {"pos": None}
+_HOVER_TRACKER = None
+
+
+def _has_preselection():
+    """True when the hover preselection names an object (getPreselection
+    is truthy even when empty -- test for a non-empty string)."""
+    try:
+        import FreeCADGui as Gui
+
+        pre = Gui.Selection.getPreselection()
+        if not pre:
+            return False
+        obj = getattr(pre, "ObjectName", "") or ""
+        subs = getattr(pre, "SubElementNames", []) or []
+        return bool(obj) or any(bool(s) for s in subs)
+    except Exception:
+        return False
+
+
+class _HoverTracker:
+    """QObject event filter recording the last cursor position over a
+    3D viewer, gated on a non-empty hover preselection.  Subclassed
+    from QObject in __init__ via a helper so the class stays importable
+    without Qt at module load (the strip is only built in the GUI)."""
+
+    def __init__(self):
+        from PySide import QtCore
+
+        class _Filter(QtCore.QObject):
+            def eventFilter(self, obj, event):
+                if event.type() == QtCore.QEvent.MouseMove:
+                    if _has_preselection():
+                        from PySide import QtGui
+
+                        _LAST_HOVER_GLOBAL["pos"] = QtGui.QCursor.pos()
+                return False
+
+        self._filter = _Filter()
+
+    def qobject(self):
+        return self._filter
+
+
+def _install_hover_tracker():
+    """Install the hover tracker application-wide.  Mouse moves over the
+    3D view are delivered to the inner GL widget, not the viewer, so a
+    filter on the viewer never sees them; the application filter sees
+    every move, and the preselection gate (below) keeps only moves over
+    3D geometry.  Safe to call repeatedly (installs once)."""
+    global _HOVER_TRACKER
+    try:
+        from PySide import QtWidgets
+
+        app = QtWidgets.QApplication.instance()
+        if app is None:
+            return False
+        if _HOVER_TRACKER is None:
+            _HOVER_TRACKER = _HoverTracker()
+        # QObject.installEventFilter is idempotent for the same filter.
+        app.installEventFilter(_HOVER_TRACKER.qobject())
+        return True
+    except Exception:
+        return False
+
+
+def _on_clarify_clicked():
+    """Run Std_ClarifySelection at the last hover point over geometry.
+    Restores the cursor there first (the click moved it onto the
+    button, and Clarify picks at the cursor)."""
+    try:
+        import FreeCADGui as Gui
+        from PySide import QtGui
+
+        pos = _LAST_HOVER_GLOBAL["pos"]
+        if pos is not None:
+            QtGui.QCursor.setPos(pos)
+        Gui.runCommand("Std_ClarifySelection")
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "ModernDisplay: Clarify failed (%s)\n" % (exc,)
+        )
+
+
+def task_for_workbench(workbench_name):
+    """Button label for a workbench class name, or None."""
+    for label, wb in TASKS:
+        if wb == workbench_name:
+            return label
+    return None
+
+
+def workbench_for_task(label):
+    """Workbench class name for a button label, or None."""
+    for task_label, wb in TASKS:
+        if task_label == label:
+            return wb
+    return None
+
+
+def _active_workbench_name():
+    import ModernDisplayCmd
+
+    return ModernDisplayCmd._active_workbench_name()
+
+
+def _observer_busy():
+    """True while the selection-driven switch is mid-activation — the
+    observer's re-entrancy guard, read by the strip so a strip click
+    cannot interleave with a selection switch."""
+    try:
+        import ModernDisplayCmd
+
+        observer = ModernDisplayCmd._SELECTION_OBSERVER
+        return bool(observer is not None and observer._busy)
+    except Exception:
+        return False
+
+
+def activate_task(label):
+    """Activate the workbench owning ``label``.  Returns a dict with
+    the outcome and, when a switch happened, its cost in ms (A4.2).
+    A click on the already-active task, or during a selection switch,
+    does NOT activate anything."""
+    target = workbench_for_task(label)
+    if target is None:
+        raise ValueError("unknown task: %r" % label)
+    import FreeCADGui as Gui
+
+    current = _active_workbench_name()
+    if current == target:
+        return {"task": label, "target": target, "switched": False,
+                "ms": 0.0, "reason": "already active"}
+    if _observer_busy():
+        return {"task": label, "target": target, "switched": False,
+                "ms": 0.0, "reason": "selection switch in progress"}
+    if target not in Gui.listWorkbenches():
+        raise RuntimeError(
+            "workbench %s (task %r) is not installed" % (target, label)
+        )
+    started = time.perf_counter()
+    Gui.activateWorkbench(target)
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    App.Console.PrintMessage(
+        "ModernDisplay: task strip %r -> %s in %.0f ms.\n"
+        % (label, target, elapsed_ms)
+    )
+    return {"task": label, "target": target, "switched": True,
+            "ms": elapsed_ms, "reason": None}
+
+
+def measure_switch_cost(target_workbench):
+    """A4.2: time one workbench switch (current -> target) and the
+    switch back, returning both costs in ms.  The caller owns the
+    before/after state; this only measures."""
+    import FreeCADGui as Gui
+
+    before = _active_workbench_name()
+    if before == target_workbench:
+        return {"from": before, "to": target_workbench,
+                "ms_out": 0.0, "ms_back": 0.0,
+                "note": "already on target; no switch timed"}
+    started = time.perf_counter()
+    Gui.activateWorkbench(target_workbench)
+    ms_out = (time.perf_counter() - started) * 1000.0
+    started = time.perf_counter()
+    Gui.activateWorkbench(before)
+    ms_back = (time.perf_counter() - started) * 1000.0
+    App.Console.PrintMessage(
+        "ModernDisplay: switch cost %s -> %s %.0f ms, back %.0f ms.\n"
+        % (before, target_workbench, ms_out, ms_back)
+    )
+    return {"from": before, "to": target_workbench,
+            "ms_out": ms_out, "ms_back": ms_back}
+
+
+# --- widget / dock (Qt; only constructed from the GUI) ----------------------
+
+class TaskStrip:
+    """The strip widget + its 500 ms active-task poll.  Buttons are
+    checkable; the checked one is the active workbench's task."""
+
+    def __init__(self):
+        from PySide import QtCore, QtWidgets
+
+        self._buttons = {}
+        self.widget = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(self.widget)
+        layout.setContentsMargins(6, 2, 6, 2)
+        label = QtWidgets.QLabel("Tasks:", self.widget)
+        layout.addWidget(label)
+        for task_label, _wb in TASKS:
+            button = QtWidgets.QPushButton(task_label, self.widget)
+            button.setCheckable(True)
+            button.setToolTip(
+                "Switch to the %s task (activates the %s workbench; "
+                "the ribbon tab follows).  This strip switches "
+                "workbenches — it is not a true tab bar."
+                % (task_label, workbench_for_task(task_label))
+            )
+            # Default-arg binding: the loop variable must not leak.
+            button.clicked.connect(
+                lambda _checked=False, label=task_label:
+                    self._on_task_clicked(label)
+            )
+            layout.addWidget(button)
+            self._buttons[task_label] = button
+        layout.addStretch(1)
+        # GAP-5: persistent Clarify affordance.  Clicking it runs
+        # Std_ClarifySelection at the last hover point over geometry
+        # (see _on_clarify_clicked); no Tools menu needed.
+        clarify = QtWidgets.QPushButton("Clarify", self.widget)
+        clarify.setObjectName("ModernClarifyButton")
+        clarify.setToolTip(
+            "Show the pick list for the geometry under the cursor "
+            "(overlapping or obstructed elements).  Hover over the "
+            "geometry first, then click here -- the list appears "
+            "where you were hovering."
+        )
+        clarify.clicked.connect(lambda _checked=False: _on_clarify_clicked())
+        layout.addWidget(clarify)
+        self._clarify_button = clarify
+        note = QtWidgets.QLabel(
+            "Task strip, not true tabs — each button activates a "
+            "workbench.", self.widget,
+        )
+        layout.addWidget(note)
+        self._timer = QtCore.QTimer(self.widget)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self._refresh_checked)
+        self._timer.start()
+        self._last_active = None
+        self._refresh_checked()
+
+    def _on_task_clicked(self, label):
+        try:
+            activate_task(label)
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: task strip could not switch to %r "
+                "(%s)\n" % (label, exc)
+            )
+        self._refresh_checked()
+
+    def _refresh_checked(self):
+        try:
+            active = _active_workbench_name()
+        except Exception:
+            return
+        if active == self._last_active:
+            return
+        self._last_active = active
+        current_task = task_for_workbench(active)
+        for label, button in self._buttons.items():
+            button.setChecked(label == current_task)
+
+
+def ensure_task_strip_dock():
+    """Re-create (if needed) and place the task strip dock at the top
+    of the main window, and show it.  Called on every workbench
+    activation and from the menu command (E2 pattern: a runtime-added
+    dock is not restored by Qt, so re-creation is the persistence
+    mechanism).  Returns the QDockWidget, or None with no GUI."""
+    global _TASK_STRIP, _DOCK
+    try:
+        import FreeCADGui as Gui
+        from PySide import QtCore, QtWidgets
+    except Exception:
+        return None
+    mw = Gui.getMainWindow()
+    if mw is None:
+        return None
+    dock = mw.findChild(QtWidgets.QDockWidget, STRIP_DOCK_OBJECT_NAME)
+    if dock is None:
+        strip = TaskStrip()
+        _TASK_STRIP = strip
+        dock = QtWidgets.QDockWidget(STRIP_DOCK_TITLE, mw)
+        dock.setObjectName(STRIP_DOCK_OBJECT_NAME)
+        dock.setWidget(strip.widget)
+        dock.setAllowedAreas(
+            QtCore.Qt.TopDockWidgetArea | QtCore.Qt.BottomDockWidgetArea
+        )
+        mw.addDockWidget(QtCore.Qt.TopDockWidgetArea, dock)
+        _DOCK = dock
+        App.Console.PrintMessage(
+            "ModernDisplay: task strip created (top dock).\n"
+        )
+    else:
+        _DOCK = dock
+    # GAP-5: (re)install the hover tracker on the active 3D viewer so
+    # the Clarify button has a hover point to restore.
+    _install_hover_tracker()
+    dock.show()
+    dock.raise_()
+    return dock
+
+
+def task_strip_dock():
+    """The live task strip dock, or None."""
+    try:
+        import FreeCADGui as Gui
+        from PySide import QtWidgets
+
+        mw = Gui.getMainWindow()
+        if mw is None:
+            return None
+        return mw.findChild(
+            QtWidgets.QDockWidget, STRIP_DOCK_OBJECT_NAME
+        )
+    except Exception:
+        return None
+
+
+def hide_task_strip_dock():
+    """Hide the task strip dock (re-created on next activation)."""
+    dock = task_strip_dock()
+    if dock is not None:
+        dock.hide()
+        return True
+    return False

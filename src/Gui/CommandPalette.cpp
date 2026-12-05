@@ -250,7 +250,7 @@ void CommandPalette::runEntry(const Entry& entry)
 
 // NOTE (A2.3, 2026-12-04): there is intentionally NO main-window
 // QShortcut for Ctrl+K here, even though the Python palette (A2.1)
-// needs one. The Python palette's QAction lives in the FusionDisplay
+// needs one. The Python palette's QAction lives in the ModernDisplay
 // menu, which is gone the moment another workbench is active, so it
 // needs the QShortcut as a second handler. The native palette's
 // QAction lives in the Tools menu, which exists in every workbench,

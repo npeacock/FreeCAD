@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1">
+  <name>ModernDisplay</name>
+  <description>Modern-style display layer for FreeCAD: Modern-like navigation and selection defaults as a preference pack, a Modern-style ribbon layout, PieMenu presets, SearchBar defaults, and selection-driven ribbon switching — on a workbench scaffold that later pieces (timeline strip) build on. Gui-layer only — no modelling changes, no kernel changes.</description>
+  <version>0.4.0</version>
+  <date>2026-12-02</date>
+  <maintainer email="neal@pengpod.com">Neal Peacock</maintainer>
+  <license file="LICENSE">LGPL-2.1-or-later</license>
+  <content>
+    <workbench>
+      <classname>ModernDisplayWorkbench</classname>
+      <subdirectory>.</subdirectory>
+    </workbench>
+    <preferencepack>
+      <name>ModernDisplay</name>
+      <description>Blender navigation (middle-drag orbit, Shift+middle pan, wheel zoom), drag-at-cursor rotation, zoom at cursor, long-press clarify selection, FreeCAD Dark theme, overlay panels on.</description>
+      <version>0.1.0</version>
+      <tag>modern</tag>
+      <tag>navigation</tag>
+      <tag>dark</tag>
+    </preferencepack>
+  </content>
+  <depend type="addon" optional="true">FreeCAD-Ribbon</depend>
+  <depend type="addon" optional="true">PieMenu</depend>
+  <depend type="addon" optional="true">SearchBar</depend>
+  <tag>modern</tag>
+  <tag>display</tag>
+  <tag>navigation</tag>
+  <freecadmin>1.1.0</freecadmin>
+  <pythonmin>3.11</pythonmin>
+</package>

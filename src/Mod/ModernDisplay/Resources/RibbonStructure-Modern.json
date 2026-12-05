@@ -1,0 +1,1071 @@
+{
+ "_modernDisplay": {
+  "appliesTo": "FreeCAD 1.1.4, FreeCAD-Ribbon v1.11.20 (tested version)",
+  "format": "FreeCAD-Ribbon RibbonStructure.json merge file (v1.11.20 schema)",
+  "howItWorks": "newPanels add task-grouped panels to a workbench's ribbon tab (panel names must end in _newPanel; each entry is [commandName, 'Standard']). workbenches entries give those panels a display title, a button order, and large/small sizes (sizes are read from workbenches[WB][toolbars][panel][commands][cmd][size]; without an entry every button is small). ignoredToolbars hides the stock toolbars these panels replace (global, exact-name match).",
+  "iconPin": "Ribbon v1.11.20 silently drops a panel button when it cannot find an icon for the command: FCBinding.CreatePanel calls ReturnCommandIcon, which returns None when every source fails, and the placement loop then dereferences None.pixmap (AttributeError, swallowed by the loop's except). PartDesign_CompDatums ('Create Datum') is the only command in this layout with BOTH an empty pixmap in getInfo() AND an empty action list (the other 19 empty-pixmap commands are dropdown groups whose child actions supply an icon), so it is pinned an icon here (PartDesign_DatumPlane, the dropdown's first child; Gui.getIcon resolves it). Without this key the Datum panel renders with 4 of its 5 buttons. If a future command hits the same trap, pin its icon the same way.",
+  "knownLimit": "Ribbon v1.11.20 builds ONE TAB PER INSTALLED WORKBENCH (FCBinding.createModernMenu iterates Gui.listWorkbenches(); tab title = workbench MenuText, tab click = Gui.activateWorkbench). There is NO task-tab mechanism in RibbonStructure.json: a workbenches key that is not a real workbench class gets no tab, and panels only appear on their workbench's tab. So this layout delivers Modern-style TASK PANELS on the existing workbench tabs (Part Design = Solid, Sketcher = Sketch, Surface = Surface, Part = primitives/booleans), NOT literal 'Solid'/'Sketch' tabs. True task tabs would need either Ribbon upstream support or task workbenches (a piece-(c) decision, not data). Selection-driven tab switching (plan D3) is piece (c), not this file.",
+  "license": "LGPL-2.1-or-later",
+  "notCovered": "Sheet Metal: no SheetMetal workbench is installed in stock 1.1.4, so there is no tab to panel. When the SheetMetal addon is present a SheetMetalWorkbench newPanels entry can be added here without touching the rest. TechDraw (Drawing), Assembly (Assemble), Draft and Mesh tabs are left on their stock panels, which are already task-grouped.",
+  "whatThisIs": "A MERGE file, not a full RibbonStructure.json. The apply command merges only the sections below into the live RibbonStructure.json (RibbonUI_Data/RibbonStructure.json), backing it up first. The user's other ribbon settings (quick access, other workbenches, dropdowns) are preserved.",
+  "workbench": "ModernDisplay 0.1.0, piece (a) of the Modern display layer"
+ },
+ "ignoredToolbars": [
+  "Part Design Modeling Features",
+  "Part Design Dress-Up Features",
+  "Part Design Transformation Features",
+  "Part Design Helper Features",
+  "Sketcher",
+  "Geometries",
+  "Constraints",
+  "Sketcher Tools",
+  "B-Spline Tools",
+  "Edit Mode",
+  "Solids",
+  "Part Tools",
+  "Boolean Tools",
+  "Surface"
+ ],
+ "newPanels": {
+  "PartDesignWorkbench": {
+   "Create_newPanel": [
+    [
+     "PartDesign_Pad",
+     "Standard"
+    ],
+    [
+     "PartDesign_Pocket",
+     "Standard"
+    ],
+    [
+     "PartDesign_Revolution",
+     "Standard"
+    ],
+    [
+     "PartDesign_Groove",
+     "Standard"
+    ],
+    [
+     "PartDesign_Hole",
+     "Standard"
+    ],
+    [
+     "PartDesign_AdditiveLoft",
+     "Standard"
+    ],
+    [
+     "PartDesign_AdditivePipe",
+     "Standard"
+    ],
+    [
+     "PartDesign_AdditiveHelix",
+     "Standard"
+    ],
+    [
+     "PartDesign_CompPrimitiveAdditive",
+     "Standard"
+    ],
+    [
+     "PartDesign_SubtractiveLoft",
+     "Standard"
+    ],
+    [
+     "PartDesign_SubtractivePipe",
+     "Standard"
+    ],
+    [
+     "PartDesign_SubtractiveHelix",
+     "Standard"
+    ],
+    [
+     "PartDesign_CompPrimitiveSubtractive",
+     "Standard"
+    ],
+    [
+     "PartDesign_Boolean",
+     "Standard"
+    ]
+   ],
+   "Modify_newPanel": [
+    [
+     "PartDesign_Fillet",
+     "Standard"
+    ],
+    [
+     "PartDesign_Chamfer",
+     "Standard"
+    ],
+    [
+     "PartDesign_Draft",
+     "Standard"
+    ],
+    [
+     "PartDesign_Thickness",
+     "Standard"
+    ],
+    [
+     "PartDesign_Mirrored",
+     "Standard"
+    ],
+    [
+     "PartDesign_LinearPattern",
+     "Standard"
+    ],
+    [
+     "PartDesign_PolarPattern",
+     "Standard"
+    ],
+    [
+     "PartDesign_MultiTransform",
+     "Standard"
+    ]
+   ],
+   "Sketch_newPanel": [
+    [
+     "Sketcher_NewSketch",
+     "Standard"
+    ],
+    [
+     "Sketcher_EditSketch",
+     "Standard"
+    ],
+    [
+     "Sketcher_MapSketch",
+     "Standard"
+    ],
+    [
+     "Sketcher_ValidateSketch",
+     "Standard"
+    ]
+   ],
+   "Datum_newPanel": [
+    [
+     "PartDesign_Body",
+     "Standard"
+    ],
+    [
+     "PartDesign_CompDatums",
+     "Standard"
+    ],
+    [
+     "PartDesign_SubShapeBinder",
+     "Standard"
+    ],
+    [
+     "PartDesign_Clone",
+     "Standard"
+    ],
+    [
+     "Part_CheckGeometry",
+     "Standard"
+    ]
+   ]
+  },
+  "PartWorkbench": {
+   "Primitives_newPanel": [
+    [
+     "Part_Box",
+     "Standard"
+    ],
+    [
+     "Part_Cylinder",
+     "Standard"
+    ],
+    [
+     "Part_Sphere",
+     "Standard"
+    ],
+    [
+     "Part_Cone",
+     "Standard"
+    ],
+    [
+     "Part_Torus",
+     "Standard"
+    ],
+    [
+     "Part_Tube",
+     "Standard"
+    ],
+    [
+     "Part_Primitives",
+     "Standard"
+    ],
+    [
+     "Part_Builder",
+     "Standard"
+    ]
+   ],
+   "Create_newPanel": [
+    [
+     "Part_Extrude",
+     "Standard"
+    ],
+    [
+     "Part_Revolve",
+     "Standard"
+    ],
+    [
+     "Part_MakeFace",
+     "Standard"
+    ],
+    [
+     "Part_RuledSurface",
+     "Standard"
+    ],
+    [
+     "Part_Loft",
+     "Standard"
+    ],
+    [
+     "Part_Sweep",
+     "Standard"
+    ],
+    [
+     "Sketcher_NewSketch",
+     "Standard"
+    ]
+   ],
+   "Modify_newPanel": [
+    [
+     "Part_Mirror",
+     "Standard"
+    ],
+    [
+     "Part_Scale",
+     "Standard"
+    ],
+    [
+     "Part_Fillet",
+     "Standard"
+    ],
+    [
+     "Part_Chamfer",
+     "Standard"
+    ],
+    [
+     "Part_Thickness",
+     "Standard"
+    ],
+    [
+     "Part_CompOffset",
+     "Standard"
+    ],
+    [
+     "Part_Section",
+     "Standard"
+    ],
+    [
+     "Part_CrossSections",
+     "Standard"
+    ],
+    [
+     "Part_ProjectionOnSurface",
+     "Standard"
+    ],
+    [
+     "Part_ColorPerFace",
+     "Standard"
+    ]
+   ],
+   "Boolean_newPanel": [
+    [
+     "Part_CompCompoundTools",
+     "Standard"
+    ],
+    [
+     "Part_Boolean",
+     "Standard"
+    ],
+    [
+     "Part_Cut",
+     "Standard"
+    ],
+    [
+     "Part_Fuse",
+     "Standard"
+    ],
+    [
+     "Part_Common",
+     "Standard"
+    ],
+    [
+     "Part_CompJoinFeatures",
+     "Standard"
+    ],
+    [
+     "Part_CompSplitFeatures",
+     "Standard"
+    ],
+    [
+     "Part_CheckGeometry",
+     "Standard"
+    ],
+    [
+     "Part_Defeaturing",
+     "Standard"
+    ]
+   ]
+  },
+  "SketcherWorkbench": {
+   "Draw_newPanel": [
+    [
+     "Sketcher_CreatePoint",
+     "Standard"
+    ],
+    [
+     "Sketcher_CreatePolyline",
+     "Standard"
+    ],
+    [
+     "Sketcher_CreateLine",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompCreateArc",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompCreateConic",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompCreateRectangles",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompCreateRegularPolygon",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompSlot",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompCreateBSpline",
+     "Standard"
+    ],
+    [
+     "Sketcher_ToggleConstruction",
+     "Standard"
+    ]
+   ],
+   "Constraints_newPanel": [
+    [
+     "Sketcher_CompDimensionTools",
+     "Standard"
+    ],
+    [
+     "Sketcher_ConstrainCoincidentUnified",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompHorVer",
+     "Standard"
+    ],
+    [
+     "Sketcher_ConstrainParallel",
+     "Standard"
+    ],
+    [
+     "Sketcher_ConstrainPerpendicular",
+     "Standard"
+    ],
+    [
+     "Sketcher_ConstrainTangent",
+     "Standard"
+    ],
+    [
+     "Sketcher_ConstrainEqual",
+     "Standard"
+    ],
+    [
+     "Sketcher_ConstrainSymmetric",
+     "Standard"
+    ],
+    [
+     "Sketcher_ConstrainBlock",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompToggleConstraints",
+     "Standard"
+    ]
+   ],
+   "Edit_newPanel": [
+    [
+     "Sketcher_CompCreateFillets",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompCurveEdition",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompExternal",
+     "Standard"
+    ],
+    [
+     "Sketcher_CarbonCopy",
+     "Standard"
+    ],
+    [
+     "Sketcher_Translate",
+     "Standard"
+    ],
+    [
+     "Sketcher_Rotate",
+     "Standard"
+    ],
+    [
+     "Sketcher_Scale",
+     "Standard"
+    ],
+    [
+     "Sketcher_Offset",
+     "Standard"
+    ],
+    [
+     "Sketcher_Symmetry",
+     "Standard"
+    ],
+    [
+     "Sketcher_MergeSketches",
+     "Standard"
+    ],
+    [
+     "Sketcher_MirrorSketch",
+     "Standard"
+    ],
+    [
+     "Sketcher_ReorientSketch",
+     "Standard"
+    ],
+    [
+     "Sketcher_LeaveSketch",
+     "Standard"
+    ],
+    [
+     "Sketcher_ViewSketch",
+     "Standard"
+    ],
+    [
+     "Sketcher_ViewSection",
+     "Standard"
+    ]
+   ],
+   "BSpline_newPanel": [
+    [
+     "Sketcher_BSplineConvertToNURBS",
+     "Standard"
+    ],
+    [
+     "Sketcher_BSplineIncreaseDegree",
+     "Standard"
+    ],
+    [
+     "Sketcher_BSplineDecreaseDegree",
+     "Standard"
+    ],
+    [
+     "Sketcher_CompModifyKnotMultiplicity",
+     "Standard"
+    ],
+    [
+     "Sketcher_BSplineInsertKnot",
+     "Standard"
+    ],
+    [
+     "Sketcher_JoinCurves",
+     "Standard"
+    ]
+   ]
+  },
+  "SurfaceWorkbench": {
+   "Surface_newPanel": [
+    [
+     "Surface_GeomFillSurface",
+     "Standard"
+    ],
+    [
+     "Surface_Sections",
+     "Standard"
+    ],
+    [
+     "Surface_ExtendFace",
+     "Standard"
+    ],
+    [
+     "Surface_CurveOnMesh",
+     "Standard"
+    ],
+    [
+     "Surface_BlendCurve",
+     "Standard"
+    ],
+    [
+     "Surface_Filling",
+     "Standard"
+    ]
+   ]
+  }
+ },
+ "workbenches": {
+  "PartDesignWorkbench": {
+   "toolbars": {
+    "Create_newPanel": {
+     "commands": {
+      "PartDesign_AdditiveHelix": {
+       "size": "small"
+      },
+      "PartDesign_AdditiveLoft": {
+       "size": "small"
+      },
+      "PartDesign_AdditivePipe": {
+       "size": "small"
+      },
+      "PartDesign_Boolean": {
+       "size": "small"
+      },
+      "PartDesign_CompPrimitiveAdditive": {
+       "size": "small"
+      },
+      "PartDesign_CompPrimitiveSubtractive": {
+       "size": "small"
+      },
+      "PartDesign_Groove": {
+       "size": "small"
+      },
+      "PartDesign_Hole": {
+       "size": "small"
+      },
+      "PartDesign_Pad": {
+       "size": "large"
+      },
+      "PartDesign_Pocket": {
+       "size": "large"
+      },
+      "PartDesign_Revolution": {
+       "size": "small"
+      },
+      "PartDesign_SubtractiveHelix": {
+       "size": "small"
+      },
+      "PartDesign_SubtractiveLoft": {
+       "size": "small"
+      },
+      "PartDesign_SubtractivePipe": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "PartDesign_Pad",
+      "PartDesign_Pocket",
+      "PartDesign_Revolution",
+      "PartDesign_Groove",
+      "PartDesign_Hole",
+      "PartDesign_AdditiveLoft",
+      "PartDesign_AdditivePipe",
+      "PartDesign_AdditiveHelix",
+      "PartDesign_CompPrimitiveAdditive",
+      "PartDesign_SubtractiveLoft",
+      "PartDesign_SubtractivePipe",
+      "PartDesign_SubtractiveHelix",
+      "PartDesign_CompPrimitiveSubtractive",
+      "PartDesign_Boolean"
+     ],
+     "title": "Create"
+    },
+    "Datum_newPanel": {
+     "commands": {
+      "PartDesign_Body": {
+       "size": "small"
+      },
+      "PartDesign_Clone": {
+       "size": "small"
+      },
+      "PartDesign_CompDatums": {
+       "icon": "PartDesign_DatumPlane",
+       "size": "small"
+      },
+      "PartDesign_SubShapeBinder": {
+       "size": "small"
+      },
+      "Part_CheckGeometry": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "PartDesign_Body",
+      "PartDesign_CompDatums",
+      "PartDesign_SubShapeBinder",
+      "PartDesign_Clone",
+      "Part_CheckGeometry"
+     ],
+     "title": "Datum"
+    },
+    "Modify_newPanel": {
+     "commands": {
+      "PartDesign_Chamfer": {
+       "size": "large"
+      },
+      "PartDesign_Draft": {
+       "size": "small"
+      },
+      "PartDesign_Fillet": {
+       "size": "large"
+      },
+      "PartDesign_LinearPattern": {
+       "size": "small"
+      },
+      "PartDesign_Mirrored": {
+       "size": "small"
+      },
+      "PartDesign_MultiTransform": {
+       "size": "small"
+      },
+      "PartDesign_PolarPattern": {
+       "size": "small"
+      },
+      "PartDesign_Thickness": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "PartDesign_Fillet",
+      "PartDesign_Chamfer",
+      "PartDesign_Draft",
+      "PartDesign_Thickness",
+      "PartDesign_Mirrored",
+      "PartDesign_LinearPattern",
+      "PartDesign_PolarPattern",
+      "PartDesign_MultiTransform"
+     ],
+     "title": "Modify"
+    },
+    "Sketch_newPanel": {
+     "commands": {
+      "Sketcher_EditSketch": {
+       "size": "small"
+      },
+      "Sketcher_MapSketch": {
+       "size": "small"
+      },
+      "Sketcher_NewSketch": {
+       "size": "large"
+      },
+      "Sketcher_ValidateSketch": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "Sketcher_NewSketch",
+      "Sketcher_EditSketch",
+      "Sketcher_MapSketch",
+      "Sketcher_ValidateSketch"
+     ],
+     "title": "Sketch"
+    }
+   }
+  },
+  "PartWorkbench": {
+   "toolbars": {
+    "Boolean_newPanel": {
+     "commands": {
+      "Part_Boolean": {
+       "size": "small"
+      },
+      "Part_CheckGeometry": {
+       "size": "small"
+      },
+      "Part_Common": {
+       "size": "small"
+      },
+      "Part_CompCompoundTools": {
+       "size": "small"
+      },
+      "Part_CompJoinFeatures": {
+       "size": "small"
+      },
+      "Part_CompSplitFeatures": {
+       "size": "small"
+      },
+      "Part_Cut": {
+       "size": "small"
+      },
+      "Part_Defeaturing": {
+       "size": "small"
+      },
+      "Part_Fuse": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "Part_CompCompoundTools",
+      "Part_Boolean",
+      "Part_Cut",
+      "Part_Fuse",
+      "Part_Common",
+      "Part_CompJoinFeatures",
+      "Part_CompSplitFeatures",
+      "Part_CheckGeometry",
+      "Part_Defeaturing"
+     ],
+     "title": "Boolean"
+    },
+    "Create_newPanel": {
+     "commands": {
+      "Part_Extrude": {
+       "size": "large"
+      },
+      "Part_Loft": {
+       "size": "small"
+      },
+      "Part_MakeFace": {
+       "size": "small"
+      },
+      "Part_Revolve": {
+       "size": "small"
+      },
+      "Part_RuledSurface": {
+       "size": "small"
+      },
+      "Part_Sweep": {
+       "size": "small"
+      },
+      "Sketcher_NewSketch": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "Part_Extrude",
+      "Part_Revolve",
+      "Part_MakeFace",
+      "Part_RuledSurface",
+      "Part_Loft",
+      "Part_Sweep",
+      "Sketcher_NewSketch"
+     ],
+     "title": "Create"
+    },
+    "Modify_newPanel": {
+     "commands": {
+      "Part_Chamfer": {
+       "size": "small"
+      },
+      "Part_ColorPerFace": {
+       "size": "small"
+      },
+      "Part_CompOffset": {
+       "size": "small"
+      },
+      "Part_CrossSections": {
+       "size": "small"
+      },
+      "Part_Fillet": {
+       "size": "small"
+      },
+      "Part_Mirror": {
+       "size": "small"
+      },
+      "Part_ProjectionOnSurface": {
+       "size": "small"
+      },
+      "Part_Scale": {
+       "size": "small"
+      },
+      "Part_Section": {
+       "size": "small"
+      },
+      "Part_Thickness": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "Part_Mirror",
+      "Part_Scale",
+      "Part_Fillet",
+      "Part_Chamfer",
+      "Part_Thickness",
+      "Part_CompOffset",
+      "Part_Section",
+      "Part_CrossSections",
+      "Part_ProjectionOnSurface",
+      "Part_ColorPerFace"
+     ],
+     "title": "Modify"
+    },
+    "Primitives_newPanel": {
+     "commands": {
+      "Part_Box": {
+       "size": "large"
+      },
+      "Part_Builder": {
+       "size": "small"
+      },
+      "Part_Cone": {
+       "size": "small"
+      },
+      "Part_Cylinder": {
+       "size": "small"
+      },
+      "Part_Primitives": {
+       "size": "small"
+      },
+      "Part_Sphere": {
+       "size": "small"
+      },
+      "Part_Torus": {
+       "size": "small"
+      },
+      "Part_Tube": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "Part_Box",
+      "Part_Cylinder",
+      "Part_Sphere",
+      "Part_Cone",
+      "Part_Torus",
+      "Part_Tube",
+      "Part_Primitives",
+      "Part_Builder"
+     ],
+     "title": "Primitives"
+    }
+   }
+  },
+  "SketcherWorkbench": {
+   "toolbars": {
+    "BSpline_newPanel": {
+     "commands": {
+      "Sketcher_BSplineConvertToNURBS": {
+       "size": "small"
+      },
+      "Sketcher_BSplineDecreaseDegree": {
+       "size": "small"
+      },
+      "Sketcher_BSplineIncreaseDegree": {
+       "size": "small"
+      },
+      "Sketcher_BSplineInsertKnot": {
+       "size": "small"
+      },
+      "Sketcher_CompModifyKnotMultiplicity": {
+       "size": "small"
+      },
+      "Sketcher_JoinCurves": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "Sketcher_BSplineConvertToNURBS",
+      "Sketcher_BSplineIncreaseDegree",
+      "Sketcher_BSplineDecreaseDegree",
+      "Sketcher_CompModifyKnotMultiplicity",
+      "Sketcher_BSplineInsertKnot",
+      "Sketcher_JoinCurves"
+     ],
+     "title": "B-Spline"
+    },
+    "Constraints_newPanel": {
+     "commands": {
+      "Sketcher_CompDimensionTools": {
+       "size": "small"
+      },
+      "Sketcher_CompHorVer": {
+       "size": "small"
+      },
+      "Sketcher_CompToggleConstraints": {
+       "size": "small"
+      },
+      "Sketcher_ConstrainBlock": {
+       "size": "small"
+      },
+      "Sketcher_ConstrainCoincidentUnified": {
+       "size": "small"
+      },
+      "Sketcher_ConstrainEqual": {
+       "size": "small"
+      },
+      "Sketcher_ConstrainParallel": {
+       "size": "small"
+      },
+      "Sketcher_ConstrainPerpendicular": {
+       "size": "small"
+      },
+      "Sketcher_ConstrainSymmetric": {
+       "size": "small"
+      },
+      "Sketcher_ConstrainTangent": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "Sketcher_CompDimensionTools",
+      "Sketcher_ConstrainCoincidentUnified",
+      "Sketcher_CompHorVer",
+      "Sketcher_ConstrainParallel",
+      "Sketcher_ConstrainPerpendicular",
+      "Sketcher_ConstrainTangent",
+      "Sketcher_ConstrainEqual",
+      "Sketcher_ConstrainSymmetric",
+      "Sketcher_ConstrainBlock",
+      "Sketcher_CompToggleConstraints"
+     ],
+     "title": "Constraints"
+    },
+    "Draw_newPanel": {
+     "commands": {
+      "Sketcher_CompCreateArc": {
+       "size": "small"
+      },
+      "Sketcher_CompCreateBSpline": {
+       "size": "small"
+      },
+      "Sketcher_CompCreateConic": {
+       "size": "small"
+      },
+      "Sketcher_CompCreateRectangles": {
+       "size": "small"
+      },
+      "Sketcher_CompCreateRegularPolygon": {
+       "size": "small"
+      },
+      "Sketcher_CompSlot": {
+       "size": "small"
+      },
+      "Sketcher_CreateLine": {
+       "size": "small"
+      },
+      "Sketcher_CreatePoint": {
+       "size": "small"
+      },
+      "Sketcher_CreatePolyline": {
+       "size": "small"
+      },
+      "Sketcher_ToggleConstruction": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "Sketcher_CreatePoint",
+      "Sketcher_CreatePolyline",
+      "Sketcher_CreateLine",
+      "Sketcher_CompCreateArc",
+      "Sketcher_CompCreateConic",
+      "Sketcher_CompCreateRectangles",
+      "Sketcher_CompCreateRegularPolygon",
+      "Sketcher_CompSlot",
+      "Sketcher_CompCreateBSpline",
+      "Sketcher_ToggleConstruction"
+     ],
+     "title": "Draw"
+    },
+    "Edit_newPanel": {
+     "commands": {
+      "Sketcher_CarbonCopy": {
+       "size": "small"
+      },
+      "Sketcher_CompCreateFillets": {
+       "size": "small"
+      },
+      "Sketcher_CompCurveEdition": {
+       "size": "small"
+      },
+      "Sketcher_CompExternal": {
+       "size": "small"
+      },
+      "Sketcher_LeaveSketch": {
+       "size": "small"
+      },
+      "Sketcher_MergeSketches": {
+       "size": "small"
+      },
+      "Sketcher_MirrorSketch": {
+       "size": "small"
+      },
+      "Sketcher_Offset": {
+       "size": "small"
+      },
+      "Sketcher_ReorientSketch": {
+       "size": "small"
+      },
+      "Sketcher_Rotate": {
+       "size": "small"
+      },
+      "Sketcher_Scale": {
+       "size": "small"
+      },
+      "Sketcher_Symmetry": {
+       "size": "small"
+      },
+      "Sketcher_Translate": {
+       "size": "small"
+      },
+      "Sketcher_ViewSection": {
+       "size": "small"
+      },
+      "Sketcher_ViewSketch": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "Sketcher_CompCreateFillets",
+      "Sketcher_CompCurveEdition",
+      "Sketcher_CompExternal",
+      "Sketcher_CarbonCopy",
+      "Sketcher_Translate",
+      "Sketcher_Rotate",
+      "Sketcher_Scale",
+      "Sketcher_Offset",
+      "Sketcher_Symmetry",
+      "Sketcher_MergeSketches",
+      "Sketcher_MirrorSketch",
+      "Sketcher_ReorientSketch",
+      "Sketcher_LeaveSketch",
+      "Sketcher_ViewSketch",
+      "Sketcher_ViewSection"
+     ],
+     "title": "Edit"
+    }
+   }
+  },
+  "SurfaceWorkbench": {
+   "toolbars": {
+    "Surface_newPanel": {
+     "commands": {
+      "Surface_BlendCurve": {
+       "size": "small"
+      },
+      "Surface_CurveOnMesh": {
+       "size": "small"
+      },
+      "Surface_ExtendFace": {
+       "size": "small"
+      },
+      "Surface_Filling": {
+       "size": "small"
+      },
+      "Surface_GeomFillSurface": {
+       "size": "large"
+      },
+      "Surface_Sections": {
+       "size": "small"
+      }
+     },
+     "order": [
+      "Surface_GeomFillSurface",
+      "Surface_Sections",
+      "Surface_ExtendFace",
+      "Surface_CurveOnMesh",
+      "Surface_BlendCurve",
+      "Surface_Filling"
+     ],
+     "title": "Surface"
+    }
+   }
+  }
+ }
+}
