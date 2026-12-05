@@ -465,16 +465,29 @@ if Gui is not None and QtWidgets is not None:
         while the guided panel is open: picking a sketch region would
         otherwise switch the ribbon to Sketcher mid-dialog, breaking
         the zero-workbench-switches bar.  The observer object is
-        removed and re-added on teardown; no parameter is touched."""
+        removed and re-added on teardown; no parameter is touched.
+
+        Logs a warning when the observer is not found (architect
+        SF-6): a silent miss here would leave the switching live
+        mid-panel — the exact failure the suspend exists to prevent —
+        with no trail.
+        """
         try:
             import FusionDisplayCmd as Cmd
             obs = getattr(Cmd, "_SELECTION_OBSERVER", None)
-            if obs is not None:
-                Gui.Selection.removeObserver(obs)
-                return True
-        except Exception:
-            pass
-        return False
+            if obs is None:
+                App.Console.PrintWarning(
+                    "Fusion guided panel: selection observer not found "
+                    "— workbench switching stays live while the panel "
+                    "is open (architect SF-6)\n")
+                return False
+            Gui.Selection.removeObserver(obs)
+            return True
+        except Exception as exc:  # noqa: BLE001 - warn, don't crash
+            App.Console.PrintWarning(
+                "Fusion guided panel: could not suspend selection "
+                "switching (%s)\n" % exc)
+            return False
 
     def _resume_selection_switching(suspended):
         if not suspended:
@@ -482,15 +495,23 @@ if Gui is not None and QtWidgets is not None:
         try:
             import FusionDisplayCmd as Cmd
             obs = getattr(Cmd, "_SELECTION_OBSERVER", None)
-            if obs is not None:
-                Gui.Selection.addObserver(obs)
-        except Exception:
-            pass
+            if obs is None:
+                App.Console.PrintWarning(
+                    "Fusion guided panel: selection observer not found "
+                    "on resume — switching stays suspended\n")
+                return
+            Gui.Selection.addObserver(obs)
+        except Exception as exc:  # noqa: BLE001 - warn, don't crash
+            App.Console.PrintWarning(
+                "Fusion guided panel: could not resume selection "
+                "switching (%s)\n" % exc)
 
-    class _ProfilePickObserver:
-        """Selection observer: canvas (or tree) picks of sketch regions
-        become the panel's profile.  Callback args are NAMES, not
-        objects (verified live in FusionDisplayCmd)."""
+    class _GuidedPickObserver:
+        """Selection observer: canvas (or tree) picks become the
+        panel's input.  Callback args are NAMES, not objects (verified
+        live in FusionDisplayCmd).  Dispatches to the owning panel's
+        ``_on_canvas_pick`` / ``_on_canvas_unpick`` hooks, so every
+        guided panel shares one observer class (architect SF-1)."""
 
         def __init__(self, panel):
             self._panel = panel
@@ -552,7 +573,273 @@ if Gui is not None and QtWidgets is not None:
         def setSelection(self, doc):
             pass
 
-    class GuidedExtrudePanel:
+    class GuidedPanelBase:
+        """Shared shell for the guided Fusion panels (architect SF-1).
+
+        Owns the lifecycle every ``Fusion_*`` panel repeats, so P2–P10
+        subclass it instead of copy-pasting ``GuidedExtrudePanel``:
+        pick-observer register/teardown, OK-greying, transaction
+        handling incl. the mid-panel commit rule, hide/restore with a
+        per-pick-row policy, accept/reject guards, and the feature
+        identity contract.
+
+        Subclass hooks (all required unless noted):
+        * ``_is_valid()`` — True when the panel's input can commit.
+        * ``_sync_feature()`` — make the feature object match the
+          panel's resolved input (create/replace + params + preview).
+        * ``_refresh_status()`` — update the panel's status/volume
+          readouts (and call ``_update_ok_button``).
+        * ``_on_canvas_pick(target, sub)`` / ``_on_canvas_unpick``
+          — pick-row handlers, called by the shared observer.
+        * ``_build_form()`` — build ``self.form`` (called by the
+          subclass ``__init__`` after ``super().__init__``).
+
+        Feature identity (architect SF-4) — READ THIS BEFORE P7/P8:
+        the panel's feature object is REPLACED whenever the resolved
+        operation flips type (Pad <-> Pocket, Revolution <-> Groove —
+        the types are distinct, so one object cannot do both). Any
+        consumer holding a reference to the created feature (timeline
+        strip rows, P7 flow return, P8 Edit opening guided panels)
+        MUST track ``panel.feature`` live, never the object the
+        command created; ``add_feature_listener`` runs callbacks on
+        every replacement. And the P8 EDIT path must not combine
+        mid-panel commits with feature replacement: once a sketch
+        creation commits the transaction mid-panel, a later Cancel
+        removes the current feature but the original feature object
+        (if already replaced) is already gone — the pre-edit feature
+        is not restorable. The edit path must therefore set
+        ``_allow_mid_panel_commit = False`` (or preserve a copy of
+        the original feature) before any mid-panel commit can happen.
+
+        Hide-while-picking (architect SF-3): the solid is hidden only
+        for pick rows that need it. Register each row with
+        ``_register_pick_row(name, hide_solid)`` — sketch/profile
+        picks hide the solid (FreeCAD's picker cannot click through
+        it), solid picks (P2's axis, P12's Body) show it. The
+        pick-through limitation is an accepted deviation (Fusion
+        keeps the solid visible); no C-item costs pick-through.
+        """
+
+        def __init__(self, doc, body, feature):
+            self.doc = doc
+            self.body = body
+            self.feature = feature
+            self._feature_body = body
+            self._closed = False
+            self._torn_down = False
+            # The feature lives in the transaction opened by the
+            # command.  If a sketch is created mid-panel the command
+            # commits that transaction first (so the sketch survives
+            # Cancel); then _feature_committed is True and reject()
+            # removes the feature explicitly instead of aborting.
+            self._feature_committed = False
+            self._leaving_for_sketch = False
+            self._txn_open = True
+            self._applying = False
+            # Edit-path guard (architect SF-4): the create path allows
+            # mid-panel commits; the P8 edit path must set this False
+            # (see the class docstring) before any sketch is created
+            # mid-panel.
+            self._allow_mid_panel_commit = True
+            self._hidden_for_pick = []  # (obj, was_visible) hidden
+            self._pick_rows = {}  # name -> hide_solid bool
+            self._current_pick_row = None
+            self._feature_listeners = []  # callbacks(new_feature)
+            self._switching_suspended = _suspend_selection_switching()
+            self._observer = _GuidedPickObserver(self)
+            try:
+                Gui.Selection.addObserver(self._observer)
+            except Exception:
+                pass
+
+        # -- feature identity (architect SF-4) ------------------------
+        def add_feature_listener(self, callback):
+            """Register ``callback(new_feature)``, run whenever the
+            panel's feature object is replaced.  Consumers MUST track
+            ``panel.feature`` live — never cache the created object."""
+            self._feature_listeners.append(callback)
+
+        def _set_feature(self, new_feature):
+            """Replace the panel's feature object and notify listeners
+            (architect SF-4).  All replacements go through here."""
+            self.feature = new_feature
+            for cb in list(self._feature_listeners):
+                try:
+                    cb(new_feature)
+                except Exception as exc:  # noqa: BLE001 - warn, keep going
+                    App.Console.PrintWarning(
+                        "Fusion guided panel: feature listener failed "
+                        "(%s)\n" % exc)
+
+        def _commit_feature_transaction(self):
+            """Commit the panel's feature transaction (mid-panel sketch
+            creation).  Returns False — and logs a warning — when
+            mid-panel commits are disallowed (the P8 edit path, see
+            the class docstring); callers must handle that case."""
+            if not self._allow_mid_panel_commit:
+                App.Console.PrintWarning(
+                    "Fusion guided panel: mid-panel commit refused "
+                    "(edit path — the original feature must survive)\n")
+                return False
+            if self._txn_open:
+                try:
+                    self.doc.commitTransaction()
+                except Exception:
+                    pass
+                self._txn_open = False
+                self._feature_committed = True
+            return True
+
+        # -- hide solid while picking (architect SF-3) -----------------
+        def _register_pick_row(self, name, hide_solid):
+            """Register a pick row's hide policy: True hides the solid
+            while that row is picking (sketch/profile rows), False
+            keeps it visible (solid picks: P2 axis, P12 Body)."""
+            self._pick_rows[name] = bool(hide_solid)
+            if self._current_pick_row is None:
+                self._current_pick_row = name
+
+        def _set_pick_row(self, name):
+            """Activate a pick row, applying its hide policy now."""
+            if name not in self._pick_rows:
+                return
+            self._current_pick_row = name
+            self._apply_pick_visibility()
+
+        def _apply_pick_visibility(self):
+            """Apply the current pick row's hide policy."""
+            if self._pick_rows.get(self._current_pick_row, False):
+                self._hide_solid_for_pick()
+            else:
+                self._restore_hidden_for_pick()
+
+        def _hide_solid_for_pick(self):
+            """Hide the solid under edit (the feature's BaseFeature)
+            so the sketch regions are visible and clickable in the
+            canvas — but only while the current pick row wants it
+            hidden (architect SF-3).  Only while no profile is picked
+            (subclasses that pick without a profile override this
+            guard by calling it directly)."""
+            if getattr(self, "sketch", None) is not None:
+                return
+            if not self._pick_rows.get(self._current_pick_row, False):
+                return
+            try:
+                base = self.feature.BaseFeature
+            except Exception:
+                base = None
+            if base is None:
+                return
+            try:
+                vobj = base.ViewObject
+                if vobj is not None and vobj.Visibility:
+                    self._hidden_for_pick.append((base, True))
+                    vobj.Visibility = False
+            except Exception:
+                pass
+
+        def _restore_hidden_for_pick(self):
+            for obj, _was in self._hidden_for_pick:
+                try:
+                    if obj.ViewObject is not None:
+                        obj.ViewObject.Visibility = True
+                except Exception:
+                    pass
+            self._hidden_for_pick = []
+
+        # -- OK-greying -------------------------------------------------
+        def _update_ok_button(self):
+            btn = _find_ok_button()
+            if btn is not None:
+                try:
+                    btn.setEnabled(self._is_valid())
+                except Exception:
+                    pass
+
+        # -- teardown / OK / Cancel -------------------------------------
+        def _teardown(self, restore_hidden=True):
+            if self._torn_down:
+                return
+            self._torn_down = True
+            self._closed = True
+            try:
+                Gui.Selection.removeObserver(self._observer)
+            except Exception:
+                pass
+            _resume_selection_switching(self._switching_suspended)
+            if restore_hidden:
+                self._restore_hidden_for_pick()
+            if self.feature is not None:
+                try:
+                    self.feature.ViewObject.showPreview(False)
+                except Exception:
+                    pass
+            global _active_panel
+            if _active_panel is self:
+                _active_panel = None
+
+        def accept(self):
+            if self._closed:
+                return False
+            if not self._is_valid():
+                self._refresh_status()
+                return False
+            self._sync_feature()
+            try:
+                self.doc.recompute()
+            except Exception:
+                pass
+            if self.feature is None or not self.feature.isValid():
+                self._refresh_status()
+                return False
+            if self._txn_open:
+                try:
+                    self.doc.commitTransaction()
+                except Exception:
+                    pass
+                self._txn_open = False
+            # Select the feature BEFORE teardown: teardown resumes the
+            # piece-(c) selection switching, and selecting the feature
+            # afterwards would switch the workbench to PartDesign.
+            try:
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(self.feature)
+            except Exception:
+                pass
+            # On OK the previous solid stays hidden behind the new Tip,
+            # which is normal PartDesign display — do not restore it.
+            self._teardown(restore_hidden=False)
+            return True
+
+        def reject(self):
+            if self._torn_down:
+                # Already torn down (e.g. left for sketch edit) — the
+                # feature was committed and must stay.
+                return True
+            if self._leaving_for_sketch:
+                # The panel was closed to enter sketch edit; the feature
+                # was already committed and must stay.
+                self._teardown(restore_hidden=True)
+                return True
+            self._teardown(restore_hidden=True)
+            if self._txn_open:
+                try:
+                    self.doc.abortTransaction()
+                except Exception:
+                    pass
+                self._txn_open = False
+            elif self._feature_committed and self.feature is not None:
+                # Transaction was committed when a sketch was created
+                # mid-panel; remove only this panel's own feature.
+                try:
+                    if self.doc.getObject(self.feature.Name) is not None:
+                        self.doc.removeObject(self.feature.Name)
+                    self.doc.recompute()
+                except Exception:
+                    pass
+            return True
+
+    class GuidedExtrudePanel(GuidedPanelBase):
         """Python TaskDialog driving PartDesign::Pad / ::Pocket.
 
         Precedent: Draft's ``_BaseTaskPanel`` /
@@ -562,36 +849,18 @@ if Gui is not None and QtWidgets is not None:
         """
 
         def __init__(self, doc, body, feature):
-            self.doc = doc
-            self.body = body
-            self.feature = feature
+            super().__init__(doc, body, feature)
             self._feature_kind = ("Pocket" if feature.TypeId
                                   == "PartDesign::Pocket" else "Pad")
-            self._feature_body = body
             # Profile state: Fusion picks regions in-canvas; the panel
             # opens EMPTY and never pre-selects (recording C-3).
             self.sketch = None
             self._subs = []  # ["InternalFaceN", ...] or [] = whole sketch
             self._edit_sketch = None  # sketch "Edit sketch…" opens
-            self._closed = False
-            self._torn_down = False
-            self._hidden_for_pick = []  # (obj, was_visible) hidden to pick
-            # The feature lives in the transaction opened by the command.
-            # If a sketch is created mid-panel the command commits that
-            # transaction first (so the sketch survives Cancel); then
-            # _feature_committed is True and reject() removes the
-            # feature (and any panel-created Body) explicitly instead
-            # of aborting.
-            self._feature_committed = False
-            self._leaving_for_sketch = False
-            self._txn_open = True
-            self._applying = False
-            self._switching_suspended = _suspend_selection_switching()
-            self._observer = _ProfilePickObserver(self)
-            try:
-                Gui.Selection.addObserver(self._observer)
-            except Exception:
-                pass
+            # Pick rows (architect SF-3): the profile row hides the
+            # solid while picking; later rows (P2 axis, P12 Body)
+            # register with hide_solid=False.
+            self._register_pick_row("profile", hide_solid=True)
             self._build_form()
             self._refresh_profile_section()
             self._update_ok_button()
@@ -624,6 +893,14 @@ if Gui is not None and QtWidgets is not None:
 
             title = QtWidgets.QLabel("<b>Fusion Extrude</b>")
             layout.addWidget(title)
+
+            # Target Body (architect SF-5): when several Bodies exist
+            # and none is active, active_body() silently picks the
+            # first — the panel shows which one it targeted (the
+            # picker itself is Piece 7's job).
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
 
             self.status_label = QtWidgets.QLabel()
             self.status_label.setWordWrap(True)
@@ -746,36 +1023,6 @@ if Gui is not None and QtWidgets is not None:
 
         def isAllowedAlterDocument(self):
             return True
-
-        # -- hide solid while picking --------------------------------------
-        def _hide_solid_for_pick(self):
-            """Hide the solid under edit (the feature's BaseFeature) so
-            the sketch regions are visible and clickable in the canvas.
-            Only while no profile is picked."""
-            if self.sketch is not None:
-                return
-            try:
-                base = self.feature.BaseFeature
-            except Exception:
-                base = None
-            if base is None:
-                return
-            try:
-                vobj = base.ViewObject
-                if vobj is not None and vobj.Visibility:
-                    self._hidden_for_pick.append((base, True))
-                    vobj.Visibility = False
-            except Exception:
-                pass
-
-        def _restore_hidden_for_pick(self):
-            for obj, _was in self._hidden_for_pick:
-                try:
-                    if obj.ViewObject is not None:
-                        obj.ViewObject.Visibility = True
-                except Exception:
-                    pass
-            self._hidden_for_pick = []
 
         # -- profile ------------------------------------------------------
         def _refresh_profile_section(self):
@@ -905,14 +1152,9 @@ if Gui is not None and QtWidgets is not None:
             label, support = self._plane_entries[
                 self.plane_combo.currentIndex()]
             # Commit the feature transaction first so the new sketch is
-            # NOT part of it and survives a later Cancel (see __init__).
-            if self._txn_open:
-                try:
-                    self.doc.commitTransaction()
-                except Exception:
-                    pass
-                self._txn_open = False
-                self._feature_committed = True
+            # NOT part of it and survives a later Cancel (base helper;
+            # refused on the P8 edit path — see GuidedPanelBase).
+            self._commit_feature_transaction()
             try:
                 self.doc.openTransaction("Fusion New Sketch")
                 sk = create_sketch(self.doc, self.body, support)
@@ -947,13 +1189,7 @@ if Gui is not None and QtWidgets is not None:
             # close the dialog and enter sketch edit.  Returning
             # straight to this panel is Piece 5; for Piece 1 the user
             # re-runs Fusion Extrude when the sketch is ready.
-            if self._txn_open:
-                try:
-                    self.doc.commitTransaction()
-                except Exception:
-                    pass
-                self._txn_open = False
-                self._feature_committed = True
+            self._commit_feature_transaction()
             self._leaving_for_sketch = True
             # closeDialog() does NOT call reject() (verified live):
             # tear down explicitly here, or this panel's selection
@@ -1009,9 +1245,12 @@ if Gui is not None and QtWidgets is not None:
             feature once it computes, so the check was
             self-referential: typing a length moved the Pad into a
             new Body001, left Body empty, and the next panel opened
-            on Body001 where the sketch does not live.  A truly
-            disjoint second solid reports as an invalid feature
-            (PartDesign single-solid rule) until Piece 7.
+            on Body001 where the sketch does not live.  A disjoint
+            second solid is VALID on 26.3 (PartDesign 1.0+ allows
+            several solids per Body — measured: two disjoint 10x10
+            Pads give 2 solids, 2000 mm^3); the gap is browser Body
+            semantics (one Body with two solids, not Body1/Body2),
+            not validity — see the results doc correction (QA SF-3).
             """
             if self.sketch is None:
                 self._apply_preview_color()
@@ -1047,7 +1286,7 @@ if Gui is not None and QtWidgets is not None:
             else:
                 feat = self.doc.addObject("PartDesign::Pad", "Pad")
             body.addObject(feat)
-            self.feature = feat
+            self._set_feature(feat)  # notifies listeners (SF-4)
             self._feature_kind = kind
             self._feature_body = body
             self._apply_params()
@@ -1145,14 +1384,6 @@ if Gui is not None and QtWidgets is not None:
                     return False
             return True
 
-        def _update_ok_button(self):
-            btn = _find_ok_button()
-            if btn is not None:
-                try:
-                    btn.setEnabled(self._is_valid())
-                except Exception:
-                    pass
-
         def _refresh_status(self):
             op, auto = self._resolved_operation()
             op_names = {"Join": "Join", "Cut": "Cut", "NewBody": "New Body"}
@@ -1209,86 +1440,6 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
 
-        # -- teardown / OK / Cancel -----------------------------------------
-        def _teardown(self, restore_hidden=True):
-            if self._torn_down:
-                return
-            self._torn_down = True
-            self._closed = True
-            try:
-                Gui.Selection.removeObserver(self._observer)
-            except Exception:
-                pass
-            _resume_selection_switching(self._switching_suspended)
-            if restore_hidden:
-                self._restore_hidden_for_pick()
-            if self.feature is not None:
-                try:
-                    self.feature.ViewObject.showPreview(False)
-                except Exception:
-                    pass
-
-        def accept(self):
-            if self._closed:
-                return False
-            if not self._is_valid():
-                self._refresh_status()
-                return False
-            self._sync_feature()
-            try:
-                self.doc.recompute()
-            except Exception:
-                pass
-            if self.feature is None or not self.feature.isValid():
-                self._refresh_status()
-                return False
-            if self._txn_open:
-                try:
-                    self.doc.commitTransaction()
-                except Exception:
-                    pass
-                self._txn_open = False
-            # Select the feature BEFORE teardown: teardown resumes the
-            # piece-(c) selection switching, and selecting the Pad
-            # afterwards would switch the workbench to PartDesign.
-            try:
-                Gui.Selection.clearSelection()
-                Gui.Selection.addSelection(self.feature)
-            except Exception:
-                pass
-            # On OK the previous solid stays hidden behind the new Tip,
-            # which is normal PartDesign display — do not restore it.
-            self._teardown(restore_hidden=False)
-            return True
-
-        def reject(self):
-            if self._torn_down:
-                # Already torn down (e.g. left for sketch edit) — the
-                # feature was committed and must stay.
-                return True
-            if self._leaving_for_sketch:
-                # The panel was closed to enter sketch edit; the feature
-                # was already committed and must stay.
-                self._teardown(restore_hidden=True)
-                return True
-            self._teardown(restore_hidden=True)
-            if self._txn_open:
-                try:
-                    self.doc.abortTransaction()
-                except Exception:
-                    pass
-                self._txn_open = False
-            elif self._feature_committed and self.feature is not None:
-                # Transaction was committed when a sketch was created
-                # mid-panel; remove only this panel's own feature.
-                try:
-                    if self.doc.getObject(self.feature.Name) is not None:
-                        self.doc.removeObject(self.feature.Name)
-                    self.doc.recompute()
-                except Exception:
-                    pass
-            return True
-
 
     class FusionExtrudeCommand:
         """Guided Extrude — Fusion-style extrude driving PartDesign::Pad
@@ -1305,6 +1456,14 @@ if Gui is not None and QtWidgets is not None:
 
         def Activated(self):
             global _active_panel
+            if _active_panel is not None and not _active_panel._closed:
+                # A guided panel is already open — don't stack a second
+                # one on the same Body (architect note 1: _active_panel
+                # is the re-entry guard; GuidedPanelBase clears it on
+                # teardown).
+                App.Console.PrintWarning(
+                    "Fusion_Extrude: a guided panel is already open\n")
+                return
             doc = ensure_document()
             body = ensure_body(doc)
             # The panel opens EMPTY (recording C-3): nothing is
