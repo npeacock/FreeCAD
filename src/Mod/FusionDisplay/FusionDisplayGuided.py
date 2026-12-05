@@ -1514,13 +1514,25 @@ if Gui is not None and QtWidgets is not None:
         def Activated(self):
             global _active_panel
             if _active_panel is not None and not _active_panel._closed:
-                # A guided panel is already open — don't stack a second
-                # one on the same Body (architect note 1: _active_panel
-                # is the re-entry guard; GuidedPanelBase clears it on
-                # teardown).
+                if Gui.Control.activeTaskDialog() is not None:
+                    # A guided panel is genuinely open — don't stack a
+                    # second one on the same Body (architect note 1:
+                    # _active_panel is the re-entry guard;
+                    # GuidedPanelBase clears it on teardown).
+                    App.Console.PrintWarning(
+                        "Fusion_Extrude: a guided panel is already open\n")
+                    return
+                # Stale: the dialog was closed without teardown (e.g. an
+                # external closeDialog, or a harness force-close). The
+                # panel's widgets are gone; reap it so the command is
+                # not bricked, then proceed.
                 App.Console.PrintWarning(
-                    "Fusion_Extrude: a guided panel is already open\n")
-                return
+                    "Fusion_Extrude: reaping a stale guided panel\n")
+                try:
+                    _active_panel._teardown()
+                except Exception:
+                    pass
+                _active_panel = None
             doc = ensure_document()
             body = ensure_body(doc)
             # The panel opens EMPTY (recording C-3): nothing is
