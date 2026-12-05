@@ -1798,6 +1798,61 @@ class MachineFactory:
             raise Exception(f"Failed to load machine file {filepath}: {e}")
 
     @classmethod
+    def find_configuration_file(cls, machine_id):
+        """Find the .fcm file for a machine id, or None.
+
+        The builtin asset store (Mod/CAM/Tools/Machine/<id>.fcm) is
+        checked first -- that is where the shipped definitions live --
+        then the Machine library's builtin templates, user store and
+        addon dirs, matched on filename stem. Single source of truth
+        for the lookup previously duplicated in makera_post
+        (_find_machine_file) and Surface (_load_machine).
+        """
+        builtin = (
+            pathlib.Path(FreeCAD.getHomePath())
+            / "Mod" / "CAM" / "Tools" / "Machine" / (str(machine_id) + ".fcm")
+        )
+        if builtin.is_file():
+            return builtin
+        candidates = []
+        try:
+            candidates += [p for _name, p in cls.list_builtin_templates()]
+        except Exception:
+            pass
+        try:
+            candidates += [
+                cls.get_config_directory() / fname
+                for _name, fname in cls.list_configuration_files()
+            ]
+        except Exception:
+            pass
+        try:
+            candidates += [p for _ns, _name, p in cls.list_addon_templates()]
+        except Exception:
+            pass
+        for candidate in candidates:
+            if pathlib.Path(candidate).stem == str(machine_id):
+                return pathlib.Path(candidate)
+        return None
+
+    @classmethod
+    def resolve_configuration(cls, machine_id):
+        """Load a Machine by asset id, or None.
+
+        Same lookup as find_configuration_file, plus the load. Returns
+        None (not an exception) when the id resolves nowhere or the
+        file fails to load, so callers that fall back to a default can
+        do so.
+        """
+        path = cls.find_configuration_file(machine_id)
+        if path is None:
+            return None
+        try:
+            return cls.load_configuration(path)
+        except Exception:
+            return None
+
+    @classmethod
     def create_default_machine_data(cls):
         """
         Create a default machine configuration dictionary for the editor.

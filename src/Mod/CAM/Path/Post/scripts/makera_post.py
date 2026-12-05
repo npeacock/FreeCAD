@@ -1388,38 +1388,11 @@ def _find_machine_file(machine_id):
     then the Machine library's builtin templates, user store and
     addon dirs, matched on filename stem.
     """
-    import pathlib
-
-    builtin = (
-        pathlib.Path(FreeCAD.getHomePath())
-        / "Mod" / "CAM" / "Tools" / "Machine" / (machine_id + ".fcm")
-    )
-    if builtin.is_file():
-        return builtin
     try:
         from Machine.models.machine import MachineFactory
     except Exception:
         return None
-    candidates = []
-    try:
-        candidates += [p for _name, p in MachineFactory.list_builtin_templates()]
-    except Exception:
-        pass
-    try:
-        candidates += [
-            MachineFactory.get_config_directory() / fname
-            for _name, fname in MachineFactory.list_configuration_files()
-        ]
-    except Exception:
-        pass
-    try:
-        candidates += [p for _ns, _name, p in MachineFactory.list_addon_templates()]
-    except Exception:
-        pass
-    for candidate in candidates:
-        if pathlib.Path(candidate).stem == machine_id:
-            return pathlib.Path(candidate)
-    return None
+    return MachineFactory.find_configuration_file(machine_id)
 
 
 def _resolve_machine(objectslist):

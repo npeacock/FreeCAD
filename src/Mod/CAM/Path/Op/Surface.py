@@ -2481,45 +2481,16 @@ class ObjectSurface(PathOp.ObjectOp):
 
     @staticmethod
     def _load_machine(machine_id):
-        """Load a new-schema Machine by asset id, or None. Mirrors
-        makera_post._find_machine_file + MachineFactory.load_configuration
-        (builtin asset store Mod/CAM/Tools/Machine/<id>.fcm first, then
-        the Machine library's template/user/addon lists, matched on
-        filename stem)."""
-        import pathlib
-
-        builtin = (
-            pathlib.Path(FreeCAD.getHomePath())
-            / "Mod" / "CAM" / "Tools" / "Machine" / (machine_id + ".fcm")
-        )
-        if builtin.is_file():
-            from Machine.models.machine import MachineFactory
-
-            return MachineFactory.load_configuration(builtin)
+        """Load a new-schema Machine by asset id, or None. Resolves
+        through MachineFactory.resolve_configuration (builtin asset
+        store Mod/CAM/Tools/Machine/<id>.fcm first, then the Machine
+        library's template/user/addon lists, matched on filename
+        stem)."""
         try:
             from Machine.models.machine import MachineFactory
         except Exception:
             return None
-        candidates = []
-        try:
-            candidates += [p for _name, p in MachineFactory.list_builtin_templates()]
-        except Exception:
-            pass
-        try:
-            candidates += [
-                MachineFactory.get_config_directory() / fname
-                for _name, fname in MachineFactory.list_configuration_files()
-            ]
-        except Exception:
-            pass
-        try:
-            candidates += [p for _ns, _name, p in MachineFactory.list_addon_templates()]
-        except Exception:
-            pass
-        for candidate in candidates:
-            if pathlib.Path(candidate).stem == machine_id:
-                return MachineFactory.load_configuration(pathlib.Path(candidate))
-        return None
+        return MachineFactory.resolve_configuration(machine_id)
 
     def _rotarySegmentFeed(self, obj, pnt):
         """_rotarySegmentFeed(obj, pnt) ... per-segment rotary feed for one
