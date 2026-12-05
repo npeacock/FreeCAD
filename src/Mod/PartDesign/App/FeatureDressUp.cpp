@@ -419,14 +419,21 @@ static double elementExtent(const Part::TopoShape& shape, TopAbs_ShapeEnum type,
 //    is rejected and the reference fails loud.
 //  * Provenance: historyHasProvenance reports whether the stored
 //    element has any decodable history at all (the trace leaves the
-//    starting feature). When it does not (e.g. a file saved under a
-//    pre-1.0 naming scheme, as in TNP-01), the caller may fall back to
-//    geometry; when it does, geometry must not override the history
-//    verdict.
+//    starting feature), and historyRejectedCandidate reports whether
+//    the trace reached a same-type candidate for the new base and
+//    rejected it on extent. The two are different: a trace that
+//    reached nothing at all (a reorder/rename broke the chain, the
+//    element intact) may still be rescued by geometry, while a trace
+//    that reached a candidate and rejected it has spoken -- geometry
+//    must not override that verdict (TestFillet). When there is no
+//    decodable history at all (e.g. a file saved under a pre-1.0
+//    naming scheme, as in TNP-01), the caller may fall back to
+//    geometry.
 std::string translateSubByHistory(App::DocumentObject* oldBase,
                                   const std::string& sub,
                                   App::DocumentObject* newBase,
-                                  bool* historyHasProvenance = nullptr)
+                                  bool* historyHasProvenance = nullptr,
+                                  bool* historyRejectedCandidate = nullptr)
 {
     try {
         auto [oldType, oldIdx] = Part::TopoShape::shapeTypeAndIndex(sub.c_str());
@@ -436,6 +443,9 @@ std::string translateSubByHistory(App::DocumentObject* oldBase,
         auto history = Part::Feature::getElementHistory(oldBase, sub.c_str(), true, false);
         if (historyHasProvenance) {
             *historyHasProvenance = history.size() > 1;
+        }
+        if (historyRejectedCandidate) {
+            *historyRejectedCandidate = false;
         }
         Part::TopoShape oldShape = Part::Feature::getTopoShape(
             oldBase, Part::ShapeOption::ResolveLink | Part::ShapeOption::Transform);
@@ -467,6 +477,9 @@ std::string translateSubByHistory(App::DocumentObject* oldBase,
                     FC_LOG("TNP-01: history re-route rejected " << sub << " -> "
                            << item.index.toString() << " (extent " << oldExt << " vs " << newExt
                            << ")");
+                    if (historyRejectedCandidate) {
+                        *historyRejectedCandidate = true;
+                    }
                     continue;
                 }
             }
@@ -697,8 +710,9 @@ std::string translateSubByGeometry(App::DocumentObject* oldBase,
 }
 
 // Resolve one stored DressUp Base subname from oldBase to newBase (TNP-01).
-// History first; if the old base shape has no decodable element map, fall
-// back to a strict unique geometric match. Returns the new indexed subname,
+// History first; if the old base shape has no decodable element map, or
+// its trace reached no candidate for the new base, fall back to a strict
+// unique geometric match. Returns the new indexed subname,
 // or "?<old>" (explicit failure) when neither route finds exactly one
 // element -- a loud failure beats a silently wrong face/edge.
 std::string resolveBaseSub(App::DocumentObject* oldBase, const std::string& sub,
@@ -712,14 +726,18 @@ std::string resolveBaseSub(App::DocumentObject* oldBase, const std::string& sub,
         return "?" + plain;
     }
     bool historyHasProvenance = false;
-    std::string translated = translateSubByHistory(oldBase, plain, newBase, &historyHasProvenance);
-    if (translated.empty() && !historyHasProvenance) {
-        // Geometric fallback only when the stored element has no
-        // decodable history at all (TNP-01). When history decoded and
-        // still found nothing (or rejected the traced candidate on
-        // extent), that verdict stands: the element is gone, and a
-        // unique infinite-geometry match would only re-point the
-        // reference at a different element that contains it (TestFillet).
+    bool historyRejectedCandidate = false;
+    std::string translated = translateSubByHistory(oldBase, plain, newBase, &historyHasProvenance,
+                                                   &historyRejectedCandidate);
+    if (translated.empty() && (!historyHasProvenance || !historyRejectedCandidate)) {
+        // Geometric fallback when history has nothing to say about the
+        // element: either no decodable history at all (TNP-01), or a
+        // decodable trace that reached no candidate for the new base
+        // (a reorder/rename broke the chain). When history traced to a
+        // candidate and rejected it on extent, that verdict stands:
+        // the element is gone, and a unique infinite-geometry match
+        // would only re-point the reference at a different element
+        // that contains it (TestFillet).
         translated = translateSubByGeometry(oldBase, plain, newBase);
     }
     if (translated.empty()) {

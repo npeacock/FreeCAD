@@ -125,6 +125,49 @@ class TestFillet(unittest.TestCase):
         self.Doc.recompute()
         self.assertFalse(followup.isValid())
 
+    def _create_box_with_chamfer(self):
+        body = self.Doc.addObject("PartDesign::Body", "Body")
+        box = self.Doc.addObject("PartDesign::AdditiveBox", "Box")
+        box.Length = 10.00
+        box.Width = 10.00
+        box.Height = 10.00
+        body.addObject(box)
+        self.Doc.recompute()
+
+        chamfer = self.Doc.addObject("PartDesign::Chamfer", "Chamfer")
+        chamfer.Base = (box, ["Edge1"])
+        chamfer.Size = 1.0
+        body.addObject(chamfer)
+        self.Doc.recompute()
+        self.assertTrue(chamfer.isValid())
+        return body, box, chamfer
+
+    def testDeletingPreviousChamferLeavesUnmatchedBaseEdgeUnresolved(self):
+        # Mirror of testDeletingPreviousFeatureLeavesUnmatchedBaseEdgeUnresolved
+        # in the chamfer direction (P11 extent check, SF-T2): removing an
+        # intermediate DressUp that shortened an edge must leave a
+        # downstream DressUp's Base unmatched ('?'), not re-route it to
+        # the full un-shortened edge -- the structures are identical to
+        # the fillet case (9.0 mm remnant vs 10.0 mm box edge), and
+        # geometry alone cannot distinguish them.
+        body, box, chamfer = self._create_box_with_chamfer()
+        old_edge, _new_edge = self._find_edge_with_match_count(chamfer.Shape, box.Shape, 0)
+
+        followup = self.Doc.addObject("PartDesign::Fillet", "FollowupFillet")
+        followup.Base = (chamfer, [old_edge])
+        followup.Radius = 0.25
+        body.addObject(followup)
+        self.Doc.recompute()
+
+        body.removeObject(chamfer)
+
+        self.assertEqual(followup.BaseFeature.Name, box.Name)
+        self.assertEqual(followup.Base[0].Name, box.Name)
+        self.assertEqual(len(followup.Base[1]), 1)
+        self.assertTrue(all(ref.startswith("?") for ref in followup.Base[1]))
+        self.Doc.recompute()
+        self.assertFalse(followup.isValid())
+
     def testMovePadAfterFilletLeavesMissingEdgeWithoutDependencyCycle(self):
         body = self.Doc.addObject("PartDesign::Body", "Body")
         box = body.newObject("PartDesign::AdditiveBox", "Box")
