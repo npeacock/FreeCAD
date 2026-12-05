@@ -1,0 +1,8 @@
+# RevertToStockDefaults — FusionDisplay pack revert (runnable as a macro).
+# Undo "Apply Fusion Display preferences": restores the parameter values
+# saved when the pack was applied (or FreeCAD stock defaults if no backup
+# exists) and sets selection back to Normal.  Safe to run even if the pack
+# was never applied.
+import FusionDisplayCmd
+
+FusionDisplayCmd.revert_to_stock()
