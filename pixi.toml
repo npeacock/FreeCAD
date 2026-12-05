@@ -258,6 +258,12 @@ install-release = { cmd = ["cmake", "--install", "build/release"]}
 test-rel-with-deb-info = { cmd = ["ctest", "--test-dir", "build/relWithDebInfo"]}
 test-debug = { cmd = ["ctest", "--test-dir", "build/debug"]}
 test-release = { cmd = ["ctest", "--test-dir", "build/release"]}
+# Forms suites (FormsTests + TestPartDesignApp) are not registered with
+# ctest — this task runs them via FreeCADCmd and checks the outcome
+# against the recorded baseline in src/Mod/Forms/run_forms_tests.py
+# (review fix, Dec 4: the suites previously lived only in manually-run
+# logs, invisible to the headline ctest number).
+test-forms = { cmd = ["python3", "-u", "src/Mod/Forms/run_forms_tests.py"]}
 # Native palette ranking tripwire (review fix, Dec 4: the 35/35
 # agreement gate previously lived only in /tmp scripts). Runs the
 # palette against the frozen query set in src/Gui/ under Xvfb;

@@ -29,6 +29,10 @@
 #include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <algorithm>
+#include <cmath>
 #include <BRepTools.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <GeomAdaptor_Surface.hxx>
@@ -372,14 +376,57 @@ namespace
 // real feature size.
 constexpr double TNP_GEOM_TOL = 1e-6;
 
+// Extent of one element (edge length, face area) for the history
+// re-route check below. Returns a negative value when the type has no
+// comparable extent (vertex, ...) or the element cannot be measured, in
+// which case the check is skipped.
+static double elementExtent(const Part::TopoShape& shape, TopAbs_ShapeEnum type, int idx)
+{
+    try {
+        Part::TopoShape sub = shape.getSubTopoShape(type, idx, true);
+        if (sub.isNull()) {
+            return -1.0;
+        }
+        if (type == TopAbs_EDGE) {
+            GProp_GProps props;
+            BRepGProp::LinearProperties(TopoDS::Edge(sub.getShape()), props);
+            return props.Mass();
+        }
+        if (type == TopAbs_FACE) {
+            GProp_GProps props;
+            BRepGProp::SurfaceProperties(TopoDS::Face(sub.getShape()), props);
+            return props.Mass();
+        }
+    }
+    catch (...) {
+    }
+    return -1.0;
+}
+
 // Re-resolve one stored DressUp subname from the old base feature's shape
 // to the new base feature's shape through the mapped-name history
 // (TNP-01, #14643). Returns the new indexed subname (e.g. "Edge10"), or an
 // empty string when the history yields no element of the same type in the
 // new base shape.
+//
+// Two guards keep this from silently re-pointing a reference at a
+// different element (TestFillet: deleting the previous fillet must leave
+// the follow-up's Base unmatched, '?'):
+//  * Extent: the traced candidate must have (approximately) the same
+//    extent as the stored element. A fillet edge shortened by the deleted
+//    fillet traces to the full box edge, which is a different element
+//    that merely contains it -- the length differs, so the history match
+//    is rejected and the reference fails loud.
+//  * Provenance: historyHasProvenance reports whether the stored
+//    element has any decodable history at all (the trace leaves the
+//    starting feature). When it does not (e.g. a file saved under a
+//    pre-1.0 naming scheme, as in TNP-01), the caller may fall back to
+//    geometry; when it does, geometry must not override the history
+//    verdict.
 std::string translateSubByHistory(App::DocumentObject* oldBase,
                                   const std::string& sub,
-                                  App::DocumentObject* newBase)
+                                  App::DocumentObject* newBase,
+                                  bool* historyHasProvenance = nullptr)
 {
     try {
         auto [oldType, oldIdx] = Part::TopoShape::shapeTypeAndIndex(sub.c_str());
@@ -387,6 +434,17 @@ std::string translateSubByHistory(App::DocumentObject* oldBase,
             return {};
         }
         auto history = Part::Feature::getElementHistory(oldBase, sub.c_str(), true, false);
+        if (historyHasProvenance) {
+            *historyHasProvenance = history.size() > 1;
+        }
+        Part::TopoShape oldShape = Part::Feature::getTopoShape(
+            oldBase, Part::ShapeOption::ResolveLink | Part::ShapeOption::Transform);
+        Part::TopoShape newShape = Part::Feature::getTopoShape(
+            newBase, Part::ShapeOption::ResolveLink | Part::ShapeOption::Transform);
+        double oldExt = -1.0;
+        if (!oldShape.isNull()) {
+            oldExt = elementExtent(oldShape, oldType, oldIdx);
+        }
         for (const auto& item : history) {
             if (item.obj != newBase || !item.index) {
                 continue;
@@ -396,6 +454,21 @@ std::string translateSubByHistory(App::DocumentObject* oldBase,
             auto [newType, newIdx] = Part::TopoShape::shapeTypeAndIndex(item.index.toString().c_str());
             if (newType != oldType || newIdx <= 0) {
                 continue;
+            }
+            // Same extent only: see the header comment. A candidate whose
+            // length/area differs from the stored element is a different
+            // element (e.g. the un-shortened container of a fillet edge),
+            // not the stored element under a new name.
+            if (oldExt >= 0.0 && !newShape.isNull()) {
+                double newExt = elementExtent(newShape, newType, newIdx);
+                if (newExt >= 0.0
+                    && std::fabs(oldExt - newExt)
+                           > 1e-6 + 1e-9 * std::max(oldExt, newExt)) {
+                    FC_LOG("TNP-01: history re-route rejected " << sub << " -> "
+                           << item.index.toString() << " (extent " << oldExt << " vs " << newExt
+                           << ")");
+                    continue;
+                }
             }
             FC_LOG("TNP-01: history re-route " << sub << " -> " << item.index.toString());
             return item.index.toString();
@@ -638,8 +711,15 @@ std::string resolveBaseSub(App::DocumentObject* oldBase, const std::string& sub,
     if (!oldBase || !newBase || plain.empty()) {
         return "?" + plain;
     }
-    std::string translated = translateSubByHistory(oldBase, plain, newBase);
-    if (translated.empty()) {
+    bool historyHasProvenance = false;
+    std::string translated = translateSubByHistory(oldBase, plain, newBase, &historyHasProvenance);
+    if (translated.empty() && !historyHasProvenance) {
+        // Geometric fallback only when the stored element has no
+        // decodable history at all (TNP-01). When history decoded and
+        // still found nothing (or rejected the traced candidate on
+        // extent), that verdict stands: the element is gone, and a
+        // unique infinite-geometry match would only re-point the
+        // reference at a different element that contains it (TestFillet).
         translated = translateSubByGeometry(oldBase, plain, newBase);
     }
     if (translated.empty()) {
