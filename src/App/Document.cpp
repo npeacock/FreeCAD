@@ -863,6 +863,10 @@ void Document::onChanged(const Property* prop)
 {
     signalChanged(*this, *prop);
 
+    if (!testStatus(Document::Restoring)) {
+        d->modifiedSinceSave = true;
+    }
+
     // the Name property is a label for display purposes
     if (prop == &Label) {
         Base::FlagToggler<> flag(globalIsRelabeling);
@@ -937,6 +941,12 @@ void Document::onBeforeChangeProperty(const TransactionalObject* Who, const Prop
 void Document::onChangedProperty(const DocumentObject* Who, const Property* What)
 {
     signalChangedObject(*Who, *What);
+    if (!testStatus(Document::Restoring)) {
+        d->modifiedSinceSave = true;
+        // A post-load change is a genuine touch: the object leaves the
+        // restore-migration set, so its Touch state serializes again.
+        d->restoreTouchedObjs.erase(Who);
+    }
 }
 
 void Document::setTransactionMode(const int iMode) // NOLINT
@@ -1033,6 +1043,16 @@ Document::Document(const char* documentName)
                       0,
                       PropertyType(Prop_Hidden),
                       "Whether to use hasher on topological naming");
+    ADD_PROPERTY_TYPE(CacheOutShapes,
+                      (false),
+                      0,
+                      PropertyType(Prop_Hidden),
+                      "Whether to cache shape BReps outside the file (git-friendly format)");
+    ADD_PROPERTY_TYPE(CacheDir,
+                      (""),
+                      0,
+                      PropertyType(Prop_Hidden),
+                      "Override for the geometry cache directory (empty = per-user cache)");
 
     // this creates and sets 'TransientDir' in onChanged()
     ADD_PROPERTY_TYPE(TransientDir,
@@ -1051,6 +1071,19 @@ Document::Document(const char* documentName)
                       PropertyType(Prop_Hidden | Prop_ReadOnly),
                       "Link of the tip object of the document");
     Uid.touch();
+
+    // Deterministic save: observe explicit touch()/freeze() calls, which
+    // do not go through onChangedProperty(). Property edits are observed
+    // in onChangedProperty()/onChanged() instead. Touches during restore
+    // are ignored; afterRestore() clears the flag once loading is done.
+    // The slot lives in the document's own signal, so it cannot outlive
+    // the document.
+    signalTouchedObject.connect([this](const DocumentObject& obj) {
+        if (!testStatus(Document::Restoring)) {
+            d->modifiedSinceSave = true;
+            d->restoreTouchedObjs.erase(&obj);
+        }
+    });
 }
 
 Document::~Document()
@@ -1429,6 +1462,11 @@ void Document::writeObjectDeps(const std::vector<DocumentObject*>& objs,
 void Document::writeObjectType(const std::vector<DocumentObject*>& objs,
                                Base::Writer& writer) const
 {
+    const bool deterministicSave =
+        GetApplication()
+            .GetParameterGroupByPath("User parameter:BaseApp/Preferences/Document")
+            ->GetBool("DeterministicSave", false);
+
     for (auto it : objs) {
         writer.Stream() << writer.ind() << "<Object "
                         << "type=\"" << it->getTypeId().getName() << "\" "
@@ -1442,7 +1480,15 @@ void Document::writeObjectType(const std::vector<DocumentObject*>& objs,
         }
 
         // See DocumentObjectPy::getState
-        if (it->testStatus(ObjectStatus::Touch)) {
+        // In deterministic-save mode a touch that came only from
+        // restore-time element-map migration is not serialized: the
+        // recompute demand lives on in memory (and in the
+        // RecomputeOnRestore prompt), but the file must not claim the
+        // user changed the object. A post-load touch removes the object
+        // from the migration set, so a genuine mid-edit touch still
+        // round-trips.
+        if (it->testStatus(ObjectStatus::Touch)
+            && !(deterministicSave && d->restoreTouchedObjs.contains(it))) {
             writer.Stream() << "Touched=\"1\" ";
         }
         if (it->testStatus(ObjectStatus::Error)) {
@@ -1759,6 +1805,15 @@ void Document::addRecomputeObject(DocumentObject* obj) // NOLINT
 {
     if (testStatus(Status::Restoring) && obj) {
         setStatus(Status::RecomputeOnRestore, true);
+        // Objects the file already marks touched keep their full
+        // round-trip (their touch is user data, not migration noise).
+        // Only a pure migration touch goes in the restore set: the
+        // stored-touch flag was read in readObjects() before any
+        // property restore, so contains() here is exactly "the file
+        // said touched".
+        if (!d->touchedObjs.contains(obj)) {
+            d->restoreTouchedObjs.insert(obj);
+        }
         d->touchedObjs.insert(obj);
         obj->touch();
     }
@@ -1939,8 +1994,17 @@ bool Document::save()
             TipName.setValue(Tip.getValue()->getNameInDocument());
         }
 
-        const std::string LastModifiedDateString = Base::Tools::currentDateTimeString();
-        LastModifiedDate.setValue(LastModifiedDateString.c_str());
+        // In deterministic-save mode the date records the last real
+        // modification, so a no-op save leaves the file byte-identical.
+        // Otherwise (stock behaviour) it is rewritten on every save.
+        const bool deterministicSave =
+            GetApplication()
+                .GetParameterGroupByPath("User parameter:BaseApp/Preferences/Document")
+                ->GetBool("DeterministicSave", false);
+        if (!deterministicSave || d->modifiedSinceSave) {
+            const std::string LastModifiedDateString = Base::Tools::currentDateTimeString();
+            LastModifiedDate.setValue(LastModifiedDateString.c_str());
+        }
         // set author if needed
         const bool saveAuthor =
             GetApplication()
@@ -1956,6 +2020,7 @@ bool Document::save()
 
         bool result = saveToFile(FileName.getValue());
         if (result) {
+            d->modifiedSinceSave = false;
             d->programVersion = Application::Config()["BuildVersionMajor"] + "."
                 + Application::Config()["BuildVersionMinor"] + "R"
                 + Application::Config()["BuildRevision"];
@@ -2040,6 +2105,9 @@ bool Document::saveToFile(const char* filename) const
 
         writer.setComment("FreeCAD Document");
         writer.setLevel(compression);
+        if (hGrp->GetBool("DeterministicSave", false)) {
+            writer.setDeterministicSave(true);
+        }
         writer.putNextEntry("Document.xml");
 
         if (hGrp->GetBool("SaveBinaryBrep", false)) {
@@ -2243,6 +2311,9 @@ bool Document::afterRestore(const bool checkPartial)
     }
     GetApplication().signalFinishRestoreDocument(*this);
     setStatus(Document::Restoring, false);
+    // The file on disk is the last save: anything touched only by the
+    // load itself is not a modification.
+    d->modifiedSinceSave = false;
     return true;
 }
 
@@ -2357,6 +2428,14 @@ bool Document::afterRestore(const std::vector<DocumentObject*>& objArray, bool c
         }
         if (!d->touchedObjs.contains(obj)) {
             obj->purgeTouched();
+        }
+        else if (d->restoreTouchedObjs.contains(obj)) {
+            // Restore-migration touch (stale element map): the object
+            // must still recompute, so its Touch/Enforce bits stay —
+            // but the per-property touch bits are restore noise (every
+            // restored property carries one) and would serialize as
+            // ~100 status="1" attributes for properties nobody edited.
+            obj->setPropertyStatus(Property::Touched, false);
         }
 
         signalFinishRestoreObject(*obj);
@@ -3075,6 +3154,9 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
             }
         }
     }
+    if (objectCount > 0) {
+        d->modifiedSinceSave = true;
+    }
     return objectCount;
 }
 
@@ -3497,6 +3579,10 @@ void Document::_addObject(DocumentObject* pcObject, const char* pObjectName, Add
         d->activeObject = pcObject;
         signalActivatedObject(*pcObject);
     }
+
+    if (!testStatus(Document::Restoring)) {
+        d->modifiedSinceSave = true;
+    }
 }
 
 bool Document::containsObject(const DocumentObject* pcObject) const
@@ -3547,6 +3633,13 @@ void Document::_removeObject(DocumentObject* pcObject, RemoveObjectOptions optio
     }
 
     TransactionLocker tlock(this);
+
+    if (!testStatus(Document::Restoring)) {
+        d->modifiedSinceSave = true;
+    }
+    // The object is going away: never leave a dangling pointer in the
+    // migration set (this runs even while restoring).
+    d->restoreTouchedObjs.erase(pcObject);
 
     _checkTransaction(pcObject, nullptr, __LINE__);
 

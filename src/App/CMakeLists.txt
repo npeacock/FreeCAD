@@ -184,6 +184,7 @@ SET(Document_CPP_SRCS
     ExpressionTokenizer.cpp
     FeaturePython.cpp
     FeatureTest.cpp
+    GeometryCache.cpp
     GeoFeature.cpp
     GeoFeatureGroupExtensionPyImp.cpp
     GeoFeatureGroupExtension.cpp

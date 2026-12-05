@@ -60,6 +60,10 @@ public:
   /** Sets the compression level to be used for subsequent entries. */
   void setLevel( int level ) ;
 
+  /** Sets a fixed DOS date/time to stamp on every entry instead of the
+      wall clock, or -1 to use the wall clock (the default). */
+  void setFixedTime( int dosTime ) ;
+
   /** Sets the compression method to be used. only STORED and DEFLATED are
       supported. */
   void setMethod( StorageMethod method ) ;

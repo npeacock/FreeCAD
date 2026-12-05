@@ -24,6 +24,7 @@
 
 
 #include <sstream>
+#include <cstring>
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -38,6 +39,7 @@
 #include <App/Application.h>
 #include <App/Document.h>
 #include <App/DocumentObject.h>
+#include <App/GeometryCache.h>
 #include <App/ObjectIdentifier.h>
 #include <Base/Console.h>
 #include <Base/Exception.h>
@@ -410,7 +412,21 @@ void PropertyPartShape::Save(Base::Writer& writer) const
 
     bool binary = writer.getMode("BinaryBrep");
     bool toXML = writer.isForceXML();
-    if (!toXML) {
+    // Phase 4 cache-out (git-friendly format): when the document opts in
+    // and this shape is eligible, store the BRep + element map in the
+    // content-addressed cache and reference it by fingerprint instead
+    // of embedding the sidecar in the file. Any failure falls back to
+    // the in-file save below; a cache failure must never fail a save.
+    std::string cacheFP;
+    bool cacheOut = !toXML && tryCacheOut(owner, version, binary, cacheFP);
+    if (cacheOut) {
+        writer.Stream() << " cache=\"" << cacheFP << "\"";
+        if (binary) {
+            writer.Stream() << " binary=\"1\"";
+        }
+        writer.Stream() << "/>\n";
+    }
+    else if (!toXML) {
         writer.Stream() << " file=\""
                         << writer.addFile(getFileName(binary ? ".bin" : ".brp").c_str(), this)
                         << "\"/>\n";
@@ -436,14 +452,98 @@ void PropertyPartShape::Save(Base::Writer& writer) const
         _Shape.Hasher->Save(writer);
     }
     if (version.size()) {
-        if (!toXML) {
-            _Shape.setPersistenceFileName(getFileName(".Map").c_str());
+        if (cacheOut) {
+            // The element map lives in the cache entry; write an empty
+            // marker so Restore can consume the <ElementMap> element.
+            writer.Stream() << writer.ind() << "<ElementMap/>\n";
         }
         else {
-            _Shape.setPersistenceFileName(0);
+            if (!toXML) {
+                _Shape.setPersistenceFileName(getFileName(".Map").c_str());
+            }
+            else {
+                _Shape.setPersistenceFileName(0);
+            }
+            _Shape.Save(writer);
         }
-        _Shape.Save(writer);
     }
+}
+
+// Phase 4 cache-out: decide whether this shape may leave the file, and
+// if so write its (.brp/.bin + .Map.txt) pair into the content-addressed
+// cache under its fingerprint. Returns false for every no/failure, in
+// which case the caller saves the BRep in-file exactly as before.
+bool PropertyPartShape::tryCacheOut(
+    App::DocumentObject* owner,
+    const std::string& version,
+    bool binary,
+    std::string& fingerprintOut) const
+{
+    fingerprintOut.clear();
+    if (!owner) {
+        return false;
+    }
+    App::Document* doc = owner->getDocument();
+    if (!doc || !doc->CacheOutShapes.getValue()) {
+        return false;  // per-document opt-in, default off
+    }
+    if (_Shape.getShape().IsNull()) {
+        return false;  // empty shapes already store 0 bytes
+    }
+    if (version.empty() || version == "?") {
+        // Legacy/stale shape: the "?" version is the recompute-on-load
+        // signal. Caching the stale shape under the inputs' fingerprint
+        // would be a false hit, so keep the in-file save.
+        return false;
+    }
+    if (!App::GeometryCache::isEligible(owner)) {
+        return false;
+    }
+    // PartDesign features carry two shape properties; the tag keeps
+    // their entries from ever being confusable.
+    const char* tag = (std::strcmp(getName(), "AddSubShape") == 0) ? "AddSubShape" : "Shape";
+    std::string fp = App::GeometryCache::computeFingerprint(owner, tag);
+    if (fp.empty()) {
+        return false;
+    }
+    // The byte capture below matches SaveDocFile's direct path only;
+    // with DirectAccess off, SaveDocFile writes via a temp file.
+    bool direct = App::GetApplication()
+                      .GetParameterGroupByPath("User parameter:BaseApp/Preferences/Mod/Part/General")
+                      ->GetBool("DirectAccess", true);
+    if (!direct) {
+        return false;
+    }
+    TopoShape shape;
+    shape.setShape(_Shape.getShape());
+    std::ostringstream brpStream;
+    if (binary) {
+        shape.exportBinary(brpStream);
+    }
+    else {
+        shape.exportBrep(brpStream);
+    }
+    std::string brpBytes = brpStream.str();
+    if (brpBytes.empty()) {
+        return false;
+    }
+    Base::StringWriter mapWriter;
+    _Shape.SaveDocFile(mapWriter);
+    std::string mapBytes = mapWriter.getString();
+    std::string root = App::GeometryCache::cacheRoot(doc);
+    if (root.empty()) {
+        return false;
+    }
+    if (!App::GeometryCache::storeEntry(root, fp, binary, brpBytes, mapBytes)) {
+        Base::Console().warning("Geometry cache store failed for %s, saving BRep in-file\n",
+                                getFullName());
+        return false;
+    }
+    // The fingerprint is the cache key; log it so the §7 fuzz gate can
+    // observe fingerprint changes without a new API.
+    Base::Console().log("GeometryCache: %s fingerprint %s\n", getFullName(), fp.c_str());
+    fingerprintOut = fp;
+    return true;
 }
 
 std::string PropertyPartShape::getElementMapVersion(bool restored) const
@@ -460,6 +560,9 @@ void PropertyPartShape::Restore(Base::XMLReader& reader)
 
     auto owner = freecad_cast<App::DocumentObject*>(getContainer());
     _Ver = "?";
+    _CacheFP.clear();
+    _CacheBinary = false;
+    _CachePending = false;
     bool has_ver = reader.hasAttribute("ElementMap");
     if (has_ver) {
         _Ver = reader.getAttribute<const char*>("ElementMap");
@@ -470,7 +573,18 @@ void PropertyPartShape::Restore(Base::XMLReader& reader)
 
     TopoShape shape;
 
-    if (reader.hasAttribute("file")) {
+    if (reader.hasAttribute("cache")) {
+        // Phase 4 cache-out: the BRep + element map live in the cache
+        // under this fingerprint; the shape is imported in afterRestore.
+        _CacheFP = reader.getAttribute<const char*>("cache");
+        _CacheBinary = reader.hasAttribute("binary")
+            && reader.getAttribute<long>("binary") != 0;
+        if (!App::GeometryCache::isValidFingerprint(_CacheFP)) {
+            // Malformed fingerprint: treat as a miss, never trust it.
+            _CacheFP.clear();
+        }
+    }
+    else if (reader.hasAttribute("file")) {
         std::string file = reader.getAttribute<const char*>("file");
         if (!file.empty()) {
             // initiate a file read
@@ -492,6 +606,23 @@ void PropertyPartShape::Restore(Base::XMLReader& reader)
         _Shape.Hasher = owner->getDocument()->getStringHasher(hasher_idx);
         if (save_hasher) {
             _Shape.Hasher->Restore(reader);
+        }
+    }
+
+    if (!_CacheFP.empty() && owner) {
+        // Phase 4 cache-out: decide now whether the entry exists, so a
+        // miss is recorded as a recompute request before afterRestore
+        // purges touches for objects not in the touched list.
+        App::Document* doc = owner->getDocument();
+        std::string root = doc ? App::GeometryCache::cacheRoot(doc) : std::string();
+        if (!root.empty()
+            && App::GeometryCache::entryExists(root, _CacheFP, _CacheBinary)) {
+            _CachePending = true;
+        }
+        else {
+            // Miss: no shape in the file and none in the cache. Touch the
+            // owner so the shape is recomputed instead of loading empty.
+            owner->getDocument()->addRecomputeObject(owner);
         }
     }
 
@@ -556,6 +687,18 @@ void PropertyPartShape::Restore(Base::XMLReader& reader)
 
 void PropertyPartShape::afterRestore()
 {
+    if (_CachePending) {
+        _CachePending = false;
+        if (!importCacheEntry()) {
+            // The entry vanished or was corrupt between Restore and now:
+            // fall back to recompute, never a wrong or empty shape.
+            auto owner = freecad_cast<App::DocumentObject*>(getContainer());
+            if (owner) {
+                owner->getDocument()->addRecomputeObject(owner);
+            }
+            _Ver = "?";
+        }
+    }
     if (_Shape.isRestoreFailed()) {
         // this cause GeoFeature::updateElementReference() to call
         // PropertyLinkBase::updateElementReferences() with reverse = true, in
@@ -754,6 +897,55 @@ void PropertyPartShape::SaveDocFile(Base::Writer& writer) const
             shape.exportBrep(writer.Stream());
         }
     }
+}
+
+// Phase 4 cache-out: import the (.brp/.bin + .Map.txt) pair for the
+// fingerprint recorded in Restore. Returns false on any miss or
+// corrupt entry (the entry is deleted so it cannot poison later
+// loads); the caller then falls back to recompute.
+bool PropertyPartShape::importCacheEntry()
+{
+    auto owner = freecad_cast<App::DocumentObject*>(getContainer());
+    if (!owner) {
+        return false;
+    }
+    App::Document* doc = owner->getDocument();
+    if (!doc || _CacheFP.empty()) {
+        return false;
+    }
+    std::string root = App::GeometryCache::cacheRoot(doc);
+    if (root.empty()) {
+        return false;
+    }
+    std::string brpBytes;
+    std::string mapBytes;
+    if (!App::GeometryCache::loadEntry(root, _CacheFP, _CacheBinary, brpBytes, mapBytes)) {
+        return false;
+    }
+    try {
+        std::istringstream brpStream(brpBytes);
+        Base::Reader brpReader(
+            brpStream, App::GeometryCache::brpFileName(_CacheBinary), 1);
+        RestoreDocFile(brpReader);
+        if (!mapBytes.empty()) {
+            std::istringstream mapStream(mapBytes);
+            Base::Reader mapReader(mapStream, App::GeometryCache::mapFileName(), 1);
+            _Shape.RestoreDocFile(mapReader);
+        }
+    }
+    catch (const std::exception&) {
+        App::GeometryCache::removeEntry(root, _CacheFP);
+        return false;
+    }
+    if (_Shape.getShape().IsNull()) {
+        // A corrupt BRep reads as a null shape (loadFromStream only
+        // warns); treat it as a miss and delete the poisoned entry.
+        App::GeometryCache::removeEntry(root, _CacheFP);
+        return false;
+    }
+    Base::Console().log("GeometryCache: %s restored from cache %s\n",
+                        getFullName(), _CacheFP.c_str());
+    return true;
 }
 
 void PropertyPartShape::RestoreDocFile(Base::Reader& reader)

@@ -55,6 +55,11 @@ public:
   /** Sets the compression level to be used for subsequent entries. */
   void setLevel( int level ) ;
 
+  /** Sets a fixed DOS date/time (see ZipOutputStreambuf::setFixedTime)
+      to stamp on every entry instead of the wall clock, or -1 to use
+      the wall clock (the default). Used for deterministic saves. */
+  void setFixedTime( int dosTime ) ;
+
   /** Sets the compression method to be used. only STORED and DEFLATED are
       supported. */
   void setMethod( StorageMethod method ) ;
@@ -83,6 +88,7 @@ private:
   bool _open ;
   StorageMethod _method ;
   int _level ;
+  int _fixedTime ;
 };
 
 

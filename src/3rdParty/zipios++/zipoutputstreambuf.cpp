@@ -23,7 +23,8 @@ ZipOutputStreambuf::ZipOutputStreambuf( streambuf *outbuf, bool del_outbuf )
     _open_entry( false    ),
     _open      ( true     ),
     _method    ( DEFLATED ),
-    _level     ( 6        )
+    _level     ( 6        ),
+    _fixedTime ( -1       )
 {
 }
 
@@ -125,6 +126,11 @@ int ZipOutputStreambuf::sync() {
 
 
 
+void ZipOutputStreambuf::setFixedTime( int dosTime ) {
+  _fixedTime = dosTime ;
+}
+
+
 void ZipOutputStreambuf::setEntryClosedState() {
   _open_entry = false ;
   // FIXME: update put pointers to trigger overflow on write. overflow
@@ -147,12 +153,17 @@ void ZipOutputStreambuf::updateEntryHeaderInfo() {
 			   - entry.getLocalHeaderSize() ) ;
 
   // Mark Donszelmann: added current date and time
-  time_t ltime;
-  time( &ltime );
-  struct tm *now;
-  now = localtime( &ltime );
-  int dosTime = (now->tm_year - 80) << 25 | (now->tm_mon + 1) << 21 | now->tm_mday << 16 |
-              now->tm_hour << 11 | now->tm_min << 5 | now->tm_sec >> 1;
+  // A fixed time set with setFixedTime() (deterministic save) overrides
+  // the wall clock, so re-saving an unchanged document is byte-identical.
+  int dosTime = _fixedTime ;
+  if ( dosTime < 0 ) {
+    time_t ltime;
+    time( &ltime );
+    struct tm *now;
+    now = localtime( &ltime );
+    dosTime = (now->tm_year - 80) << 25 | (now->tm_mon + 1) << 21 | now->tm_mday << 16 |
+                now->tm_hour << 11 | now->tm_min << 5 | now->tm_sec >> 1;
+  }
   entry.setTime(dosTime);
 
   // write ZipLocalEntry header to header position

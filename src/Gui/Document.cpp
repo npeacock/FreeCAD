@@ -1955,7 +1955,11 @@ void Document::Save(Base::Writer& writer) const
         ParameterGrp::handle hGrp = App::GetApplication().GetParameterGroupByPath(
             "User parameter:BaseApp/Preferences/Document"
         );
-        if (hGrp->GetBool("SaveThumbnail", true)) {
+        // A rendered thumbnail is view-dependent, so deterministic
+        // save mode skips it (SaveThumbnail=false is the only other
+        // determinism lever for it).
+        if (hGrp->GetBool("SaveThumbnail", true)
+            && !hGrp->GetBool("DeterministicSave", false)) {
             int size = hGrp->GetInt("ThumbnailSize", 256);
             size = std::clamp<int>(size, 64, 512);
             std::list<MDIView*> mdi = getMDIViews();

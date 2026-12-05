@@ -357,6 +357,17 @@ ZipWriter::ZipWriter(std::ostream& os)
     ZipStream.setf(std::ios::fixed, std::ios::floatfield);
 }
 
+namespace {
+// DOS date/time for 1980-01-01 00:00:00, the earliest representable DOS
+// timestamp and the conventional fixed value for reproducible archives.
+constexpr int DeterministicDosTime = 0x00210000;
+}  // namespace
+
+void ZipWriter::setDeterministicSave(bool on)
+{
+    ZipStream.setFixedTime(on ? DeterministicDosTime : -1);
+}
+
 void ZipWriter::putNextEntry(const char* file, const char* obj)
 {
     Writer::putNextEntry(file, obj);

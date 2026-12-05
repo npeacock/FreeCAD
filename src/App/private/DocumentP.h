@@ -74,6 +74,14 @@ struct DocumentP
     // Array to preserve the creation order of created objects
     std::vector<DocumentObject*> objectArray;
     std::unordered_set<App::DocumentObject*> touchedObjs;
+    /// Objects whose Touch came only from restore-time element-map
+    /// migration (see Document::addRecomputeObject). Their Touch is a
+    /// recompute demand, not a user edit: in deterministic-save mode it
+    /// is not serialized, and their per-property touch bits are cleared
+    /// at end of load. Entries leave the set on any post-load touch, on
+    /// removal, or when the document is cleared. Pointers are const: the
+    /// set never mutates objects through them.
+    std::unordered_set<const DocumentObject*> restoreTouchedObjs;
     std::unordered_map<std::string, DocumentObject*> objectMap;
     Base::UniqueNameManager objectNameManager;
     Base::UniqueNameManager objectLabelManager;
@@ -88,6 +96,10 @@ struct DocumentP
     int iTransactionMode {0};
     bool rollback {false};
     bool undoing {false};  ///< document in the middle of undo or redo
+    /// Content changed since the last save (drives LastModifiedDate in
+    /// deterministic-save mode). Set on property/object changes and
+    /// recomputes, cleared by save() and afterRestore().
+    bool modifiedSinceSave {false};
     bool committing {false};
     bool definingTransaction {false};
     bool opentransaction {false};
@@ -142,6 +154,7 @@ struct DocumentP
 
     void clearDocument()
     {
+        restoreTouchedObjs.clear();
         objectLabelManager.clear();
         objectArray.clear();
         for (auto& v : objectMap) {
