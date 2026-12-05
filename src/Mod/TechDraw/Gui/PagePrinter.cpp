@@ -362,6 +362,12 @@ void PagePrinter::print(ViewProviderPage* vpPage, QPrinter* printer)
     QGSPage* ourScene{nullptr};
     preRenderSetUp(vpPage, ourScene, ourTemplate);
 
+    // GD&T (Piece 4): make sure the scene is complete before rendering
+    // (restored views can be unparented until the MDI page tab is shown;
+    // an export must not depend on that). setExportingPdf(true) already
+    // happens inside preRenderSetUp on 26.3.
+    ourScene->fixOrphans();
+
     QRect targetRect = printer->pageLayout().fullRectPixels(printer->resolution());
     QRectF sourceRect(0.0, Rez::guiX(-height), Rez::guiX(width), Rez::guiX(height));
     renderPage(vpPage, painter, sourceRect, targetRect);
@@ -474,6 +480,12 @@ void PagePrinter::saveSVG(ViewProviderPage* vpPage, const std::string& file)
     auto restoreScreenMode = PagePrinter::suspendScreenMode();
 
     auto ourScene = vpPage->getQGSPage();
+    // Piece 4 (GD&T): make sure the scene is complete before rendering.
+    // Views restored from a file can be attached while their owner link
+    // is still unresolved, leaving their graphics unparented (frames
+    // render off-page); nothing repairs that until the MDI page tab is
+    // shown, and an export must not depend on the tab having been opened.
+    ourScene->fixOrphans();
     ourScene->setExportingSvg(true);
     auto ourDoc = vpPage->getDocument();
     auto docModifiedState = ourDoc->isModified();

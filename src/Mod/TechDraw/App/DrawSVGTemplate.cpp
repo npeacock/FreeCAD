@@ -109,6 +109,14 @@ void DrawSVGTemplate::slotCreatedObject(const App::DocumentObject& obj)
         return;
     }
     EditableTexts.touch();
+    // Piece 6 (GD&T): a page was added, so every page's sheet number
+    // may have changed. Renumber the pages and refresh this
+    // template's stored sheet autofill values (the render itself
+    // uses fresh values — see processTemplate()).
+    if (!isRestoring()) {
+        DrawPage::updateSheetNumbers(DocumentObject::getDocument());
+        refreshSheetAutofill();
+    }
 }
 
 void DrawSVGTemplate::slotDeletedObject(const App::DocumentObject& obj)
@@ -119,6 +127,63 @@ void DrawSVGTemplate::slotDeletedObject(const App::DocumentObject& obj)
         return;
     }
     EditableTexts.touch();
+    // Piece 6 (GD&T): a page was removed — same renumbering as on
+    // creation (see slotCreatedObject).
+    if (!isRestoring()) {
+        DrawPage::updateSheetNumbers(DocumentObject::getDocument());
+        refreshSheetAutofill();
+    }
+}
+
+// Refresh the stored EditableTexts values of the sheet-number fields
+// (freecad:autofill "sheet" / "page_number" / "page_count") from the
+// live page list. Only those keys are touched; every other editable
+// keeps its stored (possibly hand-edited) value, so this never wipes
+// a user's title-block edits the way a full re-extraction would.
+void DrawSVGTemplate::refreshSheetAutofill()
+{
+    if (isRestoring()) {
+        return;
+    }
+    QDomDocument templateDocument;
+    if (!getTemplateDocument(PageResult.getValue(), templateDocument)) {
+        return;
+    }
+    XMLQuery query(templateDocument);
+    std::map<std::string, std::string> fresh;
+    query.processItems(QStringLiteral(
+        "declare default element namespace \"" SVG_NS_URI "\"; "
+        "declare namespace freecad=\"" FREECAD_SVG_NS_URI "\"; "
+        "//text[@" FREECAD_ATTR_EDITABLE "]/tspan"),
+        [this, &fresh](QDomElement& tspan) -> bool {
+            QDomElement parent = tspan.parentNode().toElement();
+            QString autofillName = parent.attribute(QString::fromUtf8(FREECAD_ATTR_AUTOFILL));
+            if (autofillName == QString::fromUtf8(Autofill::Sheet)
+                || autofillName == QString::fromUtf8(Autofill::PageNumber)
+                || autofillName == QString::fromUtf8(Autofill::PageCount)) {
+                QString editableName = parent.attribute(QString::fromUtf8(FREECAD_ATTR_EDITABLE));
+                std::string value = getAutofillValue(autofillName.toStdString());
+                if (!editableName.isEmpty() && !value.empty()) {
+                    fresh[editableName.toStdString()] = value;
+                }
+            }
+            return true;
+        });
+    if (fresh.empty()) {
+        return;
+    }
+    std::map<std::string, std::string> values = EditableTexts.getValues();
+    bool changed = false;
+    for (const auto& item : fresh) {
+        auto it = values.find(item.first);
+        if (it == values.end() || it->second != item.second) {
+            values[item.first] = item.second;
+            changed = true;
+        }
+    }
+    if (changed) {
+        EditableTexts.setValues(values);
+    }
 }
 
 //parse the Svg code, inserting current EditableTexts values, and return the result as a QString.
@@ -147,15 +212,32 @@ QString DrawSVGTemplate::processTemplate()
         "declare namespace freecad=\"" FREECAD_SVG_NS_URI "\"; "
         "//text[@" FREECAD_ATTR_EDITABLE "]/tspan"),
         // [this, &substitutions, &templateDocument, &captureTextValues](QDomElement& tspan) -> bool {
-        [&substitutions, &templateDocument](QDomElement& tspan) -> bool {
+        [this, &substitutions, &templateDocument](QDomElement& tspan) -> bool {
         // Replace the editable text spans with new nodes holding actual values
 
-        QString editableName = tspan.parentNode().toElement().attribute(QString::fromUtf8(FREECAD_ATTR_EDITABLE));
+        QDomElement parent = tspan.parentNode().toElement();
+        QString editableName = parent.attribute(QString::fromUtf8(FREECAD_ATTR_EDITABLE));
+        // Piece 6 (GD&T): sheet numbers are computed from the live page
+        // list, so they must be fresh at render time, not frozen at
+        // template-load time. EditableTexts captured the value when the
+        // template file was assigned — before the page even pointed at
+        // the template, so the probe measured "0 / 1" — and nothing
+        // updated it when a page was added. For autofill-bearing sheet
+        // fields, prefer the live value over the stored one; every
+        // other editable still uses its stored value.
+        QString autofillName = parent.attribute(QString::fromUtf8(FREECAD_ATTR_AUTOFILL));
+        if (autofillName == QString::fromUtf8(Autofill::Sheet)
+            || autofillName == QString::fromUtf8(Autofill::PageNumber)
+            || autofillName == QString::fromUtf8(Autofill::PageCount)) {
+            std::string freshValue = getAutofillValue(autofillName.toStdString());
+            if (!freshValue.empty()) {
+                substitutions[editableName.toStdString()] = freshValue;
+            }
+        }
         std::map<std::string, std::string>::iterator item =
             substitutions.find(editableName.toStdString());
         if (item != substitutions.end()) {
             // we have an editable text
-            QDomElement parent = tspan.parentNode().toElement();
             QString editableValue = QString::fromUtf8(item->second.c_str());
 
             // Keep all spaces in the text node

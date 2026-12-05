@@ -90,6 +90,14 @@ SET(Draw_SRCS
     DimensionAutoCorrect.h
     DrawViewBalloon.cpp
     DrawViewBalloon.h
+    DrawViewAnchor.cpp
+    DrawViewAnchor.h
+    DrawViewFeatureControlFrame.cpp
+    DrawViewFeatureControlFrame.h
+    DrawViewDatum.cpp
+    DrawViewDatum.h
+    DrawViewOrdinateDimension.cpp
+    DrawViewOrdinateDimension.h
     DrawViewSection.cpp
     DrawViewSection.h
     DrawHatch.cpp

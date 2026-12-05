@@ -167,6 +167,8 @@ Gui::MenuItem* Workbench::setupMenuBar() const
     *annotations << "TechDraw_Annotation";
     *annotations << "TechDraw_RichTextAnnotation";
     *annotations << "TechDraw_Balloon";
+    *annotations << "TechDraw_FeatureControlFrame";
+    *annotations << "TechDraw_DatumFeature";
     *annotations << "TechDraw_AxoLengthDimension";
 
     // stacking
@@ -206,6 +208,7 @@ Gui::MenuItem* Workbench::setupMenuBar() const
     *pages << "TechDraw_PrintAll";
     *pages << "Separator";
     *pages << "TechDraw_ExportPageSVG";
+    *pages << "TechDraw_ExportAllPages";
     *pages << "TechDraw_ExportPageDXF";
     *pages << "TechDraw_ExportPagePDF";
 
@@ -381,6 +384,7 @@ Gui::ToolBarItem* Workbench::setupToolBars() const
     Gui::ToolBarItem* file = new Gui::ToolBarItem(root);
     file->setCommand("TechDraw File Access");
     *file << "TechDraw_ExportPageSVG";
+    *file << "TechDraw_ExportAllPages";
     *file << "TechDraw_ExportPageDXF";
 
     Gui::ToolBarItem* decor = new Gui::ToolBarItem(root);
@@ -400,6 +404,8 @@ Gui::ToolBarItem* Workbench::setupToolBars() const
     *anno << "TechDraw_ShowAll";
     *anno << "TechDraw_WeldSymbol";
     *anno << "TechDraw_SurfaceFinishSymbols";
+    *anno << "TechDraw_FeatureControlFrame";
+    *anno << "TechDraw_DatumFeature";
     *anno << "TechDraw_HoleShaftFit";
     return root;
 }
@@ -477,6 +483,7 @@ Gui::ToolBarItem* Workbench::setupCommandBars() const
     Gui::ToolBarItem* file = new Gui::ToolBarItem(root);
     file->setCommand("TechDraw File Access");
     *file << "TechDraw_ExportPageSVG";
+    *file << "TechDraw_ExportAllPages";
     *file << "TechDraw_ExportPageDXF";
 
     Gui::ToolBarItem* decor = new Gui::ToolBarItem(root);
@@ -497,6 +504,8 @@ Gui::ToolBarItem* Workbench::setupCommandBars() const
     *anno << "TechDraw_ShowAll";
     *anno << "TechDraw_WeldSymbol";
     *anno << "TechDraw_SurfaceFinishSymbols";
+    *anno << "TechDraw_FeatureControlFrame";
+    *anno << "TechDraw_DatumFeature";
     *anno << "TechDraw_HoleShaftFit";
 
     return root;

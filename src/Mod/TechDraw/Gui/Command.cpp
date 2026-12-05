@@ -1877,6 +1877,56 @@ void CmdTechDrawExportPageSVG::activated(int iMsg)
 bool CmdTechDrawExportPageSVG::isActive() { return DrawGuiUtil::needPage(this); }
 
 //===========================================================================
+// TechDraw_ExportAllPages — Piece 6 (GD&T)
+//===========================================================================
+
+DEF_STD_CMD_A(CmdTechDrawExportAllPages)
+
+CmdTechDrawExportAllPages::CmdTechDrawExportAllPages() : Command("TechDraw_ExportAllPages")
+{
+    sGroup = QT_TR_NOOP("File");
+    sMenuText = QT_TR_NOOP("Export All Pages as SVG and PDF");
+    sToolTipText = QT_TR_NOOP("Exports every page of the document as SVG and PDF");
+    sWhatsThis = "TechDraw_ExportAllPages";
+    sStatusTip = sToolTipText;
+    sPixmap = "TechDraw_ExportPageSVG";
+}
+
+void CmdTechDrawExportAllPages::activated(int iMsg)
+{
+    Q_UNUSED(iMsg);
+    App::Document* doc = getDocument();
+    if (!doc) {
+        return;
+    }
+    std::vector<TechDraw::DrawPage*> pages = TechDraw::DrawPage::getPages(doc);
+    if (pages.empty()) {
+        QMessageBox::warning(Gui::getMainWindow(),
+                             QObject::tr("No drawing pages"),
+                             QObject::tr("The document has no TechDraw pages to export"));
+        return;
+    }
+
+    QString dir = Gui::FileDialog::getExistingDirectory(
+        Gui::getMainWindow(), QString::fromUtf8(QT_TR_NOOP("Export all pages to folder")));
+    if (dir.isEmpty()) {
+        return;
+    }
+
+    // Exporting does not modify the document, so no undo transaction.
+    // The Python function renumbers the sheets, recomputes until
+    // settled, waits for each page's HLR geometry, then writes
+    // <PageName>.svg/.pdf per page.
+    doCommand(Doc, "import TechDrawGui");
+    std::string filespec = DU::cleanFilespecBackslash(
+        Base::Tools::escapeEncodeFilename(dir.toStdString()));
+    doCommand(Doc, "TechDrawGui.exportAllPages(\"%s\", u\"%s\")",
+              doc->getName(), filespec.c_str());
+}
+
+bool CmdTechDrawExportAllPages::isActive() { return DrawGuiUtil::needPage(this); }
+
+//===========================================================================
 // TechDraw_ExportPageDXF
 //===========================================================================
 
@@ -2047,6 +2097,7 @@ void CreateTechDrawCommands()
     rcCmdMgr.addCommand(new CmdTechDrawClipGroupRemove());
     rcCmdMgr.addCommand(new CmdTechDrawSymbol());
     rcCmdMgr.addCommand(new CmdTechDrawExportPageSVG());
+    rcCmdMgr.addCommand(new CmdTechDrawExportAllPages());
     rcCmdMgr.addCommand(new CmdTechDrawExportPageDXF());
     rcCmdMgr.addCommand(new CmdTechDrawExportPagePDF());
     rcCmdMgr.addCommand(new CmdTechDrawExportGroup());

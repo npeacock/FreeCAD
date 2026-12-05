@@ -42,7 +42,9 @@
 #include "ViewProviderAnnotation.h"
 #include "ViewProviderBalloon.h"
 #include "ViewProviderCosmeticExtension.h"
+#include "ViewProviderDatum.h"
 #include "ViewProviderDimension.h"
+#include "ViewProviderFeatureControlFrame.h"
 #include "ViewProviderDrawingView.h"
 #include "ViewProviderDrawingViewExtension.h"
 #include "ViewProviderGeomHatch.h"
@@ -75,6 +77,7 @@ void CreateTechDrawCommandsExtensionDims();
 void CreateTechDrawCommandsExtensions();
 void CreateTechDrawCommandsStack();
 void CreateTechDrawCommandsAlign();
+void CreateTechDrawCommandsGdt();
 
 void loadTechDrawResource()
 {
@@ -132,6 +135,7 @@ PyMOD_INIT_FUNC(TechDrawGui)
     CreateTechDrawCommandsDims();
     CreateTechDrawCommandsStack();
     CreateTechDrawCommandsAlign();
+    CreateTechDrawCommandsGdt();
 
     TechDrawGui::Workbench::init();
     TechDrawGui::MDIViewPage::init();
@@ -143,6 +147,8 @@ PyMOD_INIT_FUNC(TechDrawGui)
     TechDrawGui::ViewProviderTemplate::init();
     TechDrawGui::ViewProviderDimension::init();
     TechDrawGui::ViewProviderBalloon::init();
+    TechDrawGui::ViewProviderDatum::init();
+    TechDrawGui::ViewProviderFeatureControlFrame::init();
     TechDrawGui::ViewProviderViewPart::init();
     TechDrawGui::ViewProviderProjGroupItem::init();
     TechDrawGui::ViewProviderProjGroup::init();

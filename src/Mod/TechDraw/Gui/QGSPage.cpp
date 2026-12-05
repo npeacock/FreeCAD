@@ -54,7 +54,9 @@
 #include <Mod/TechDraw/App/DrawViewBalloon.h>
 #include <Mod/TechDraw/App/DrawViewClip.h>
 #include <Mod/TechDraw/App/DrawViewCollection.h>
+#include <Mod/TechDraw/App/DrawViewDatum.h>
 #include <Mod/TechDraw/App/DrawViewDimension.h>
+#include <Mod/TechDraw/App/DrawViewFeatureControlFrame.h>
 #include <Mod/TechDraw/App/DrawViewImage.h>
 #include <Mod/TechDraw/App/DrawViewPart.h>
 #include <Mod/TechDraw/App/DrawViewSection.h>
@@ -77,7 +79,9 @@
 #include "QGIViewBalloon.h"
 #include "QGIViewClip.h"
 #include "QGIViewCollection.h"
+#include "QGIViewDatum.h"
 #include "QGIViewDimension.h"
+#include "QGIViewFeatureControlFrame.h"
 #include "QGIViewImage.h"
 #include "QGIViewPart.h"
 #include "QGIViewSection.h"
@@ -413,6 +417,12 @@ bool QGSPage::attachView(App::DocumentObject* obj)
     else if (auto o = freecad_cast<TechDraw::DrawWeldSymbol*>(obj)) {
         qview = addWeldSymbol(o);
     }
+    else if (auto o = freecad_cast<TechDraw::DrawViewFeatureControlFrame*>(obj)) {
+        qview = addViewFeatureControlFrame(o);
+    }
+    else if (auto o = freecad_cast<TechDraw::DrawViewDatum*>(obj)) {
+        qview = addViewDatum(o);
+    }
     else if (freecad_cast<TechDraw::DrawHatch*>(obj)) {
         //Hatch is not attached like other Views (since it isn't really a View)
         return true;
@@ -720,6 +730,24 @@ QGIView* QGSPage::addWeldSymbol(TechDraw::DrawWeldSymbol* weldFeat)
     return weldQGItem;
 }
 
+QGIView* QGSPage::addViewFeatureControlFrame(TechDraw::DrawViewFeatureControlFrame* frameFeat)
+{
+    auto* frameQGItem = new QGIViewFeatureControlFrame;
+    frameQGItem->setViewFeature(frameFeat);
+    addItemToScene(frameQGItem);
+
+    return frameQGItem;
+}
+
+QGIView* QGSPage::addViewDatum(TechDraw::DrawViewDatum* datumFeat)
+{
+    auto* datumQGItem = new QGIViewDatum;
+    datumQGItem->setViewFeature(datumFeat);
+    addItemToScene(datumQGItem);
+
+    return datumQGItem;
+}
+
 
 //! ensure that all QGIViews are parented correctly in the scene
 void QGSPage::setViewParents()
@@ -984,6 +1012,66 @@ void QGSPage::fixOrphans(bool force)
                     removeQView(qv);
                 }
             }
+        }
+    }
+
+    // Piece 4 (GD&T): repair parentage of items that were attached while
+    // their owner link was still unresolved (document restore). A frame
+    // or datum whose AnchorView link had not resolved yet lands in the
+    // scene with no parent (and at scene position 0,0, i.e. off the
+    // page), and nothing re-parented it: setViewParents() only ran from
+    // addChildrenToPage(), which only runs when the MDI page tab is
+    // shown — the export path never shows it. setViewParents() only
+    // touches items with no group, so correctly-parented items are
+    // untouched; newly attached items get the X/Y remapping in
+    // addItemToParent().
+    setViewParents();
+
+    // Piece 6 (GD&T): attach the template item if it is missing. The
+    // template is normally attached by addChildrenToPage(), which only
+    // runs when the MDI page tab is shown -- the export path never shows
+    // it. Without this, PDF exports (which render the scene) have no
+    // title block at all, while SVG exports still work because saveSvg
+    // embeds the template from the App object directly. getTemplate()
+    // is null exactly when the item was never attached, so a page whose
+    // tab was shown is untouched.
+    if (!getTemplate()) {
+        App::DocumentObject* obj = thisPage->Template.getValue();
+        auto tmpl = dynamic_cast<TechDraw::DrawTemplate*>(obj);
+        if (tmpl) {
+            attachTemplate(tmpl);
+            matchSceneRectToTemplate();
+        }
+    }
+    else {
+        // Re-draw the existing item: one attached while the document
+        // was restoring was drawn from processTemplate(), which
+        // returns empty until restore completes, leaving the renderer
+        // blank; nothing re-draws it until the MDI tab is shown, so
+        // exports (which never show the tab) would print no title
+        // block. A fresh draw here costs one SVG parse per export.
+        getTemplate()->updateView();
+        matchSceneRectToTemplate();
+    }
+
+    // Re-show a template item hidden during restore. The template
+    // view provider's show() fails while the document is restoring
+    // because the parent page has no MDI tab yet, so the item is
+    // hidden and nothing re-shows it until the tab is shown. Exports
+    // never show the tab, so a hidden item would print no title
+    // block at all (saveSvg hides it again and only restores it if
+    // it was visible). Only re-show when the App object itself is
+    // visible: a deliberately hidden template stays hidden.
+    // Always re-show the template item here. Its App Visibility
+    // cannot be used as the condition: the restore-time hide also
+    // forced the App Visibility false in memory, so it reads false
+    // even though the saved file says visible. A deliberately
+    // hidden template is the rare exception, and the SVG export
+    // embeds the template regardless of visibility, so the PDF
+    // must match the SVG rather than omit the title block.
+    if (auto* qTmpl = getTemplate()) {
+        if (!qTmpl->isVisible()) {
+            qTmpl->show();
         }
     }
 }

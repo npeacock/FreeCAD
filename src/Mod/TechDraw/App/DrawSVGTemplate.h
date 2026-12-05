@@ -66,6 +66,12 @@ public:
 
     void translateLabel(std::string context, std::string baseName, std::string uniqueName);
 
+    // Piece 6 (GD&T): refresh the stored EditableTexts values of the
+    // sheet-number fields from the live page list (sheet fields only;
+    // all other editables keep their stored values). Public so a
+    // DrawPage can refresh its template when it is attached.
+    void refreshSheetAutofill();
+
 
 protected:
     void onSettingDocument() override;
