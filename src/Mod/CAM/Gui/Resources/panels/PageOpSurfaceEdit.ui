@@ -138,6 +138,20 @@
         </item>
        </layout>
       </item>
+      <item row="7" column="0">
+       <widget class="QLabel" name="rotaryFeedMode_label">
+        <property name="text">
+         <string>Rotary feed mode</string>
+        </property>
+       </widget>
+      </item>
+      <item row="7" column="1" colspan="2">
+       <widget class="QComboBox" name="rotaryFeedMode">
+        <property name="toolTip">
+         <string>Rotary feed mode for rotational scans: Per-segment recomputes F per cutting segment from the radius at that point (constant surface speed); Per-layer uses one F per layer from the bounding-box radius (legacy).</string>
+        </property>
+       </widget>
+      </item>
       <item row="8" column="0">
        <widget class="QLabel" name="dropCutterDirSelect_label">
         <property name="text">
@@ -212,6 +226,19 @@
         </property>
         <property name="unit" stdset="0">
          <string notr="true">mm</string>
+        </property>
+       </widget>
+      </item>
+      <item row="13" column="0" colspan="3">
+       <widget class="QLabel" name="rotaryFeedMode_preview">
+        <property name="toolTip">
+         <string>Cutting feed implied by the selected rotary feed mode, computed from the last recomputed toolpath without recomputing. Apply to recompute the operation.</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+        <property name="text">
+         <string notr="true"></string>
         </property>
        </widget>
       </item>

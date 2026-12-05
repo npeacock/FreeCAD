@@ -249,6 +249,15 @@ class ObjectProfile(PathAreaOp.ObjectOp):
                     "that clears the stock left over from tool deflection",
                 ),
             ),
+            (
+                "App::PropertyLinkSub",
+                "TiltFace",
+                "Profile",
+                QT_TRANSLATE_NOOP(
+                    "App::Property",
+                    "Reference face whose normal defines the tilted workplane for 3+2 indexed machining. Empty means Z-up (no tilt). When set, the rotation generator aligns the face normal with +Z, a rotary positioning move is emitted, and the Base faces are cut in the tilted frame — so Start/Final Depth, Safe Height and Clearance Height are all read in the tilted frame. Faces only; edges and whole-model profiling are rejected under a tilt.",
+                ),
+            ),
         ]
 
     @classmethod
@@ -507,6 +516,11 @@ class ObjectProfile(PathAreaOp.ObjectOp):
             Path.Log.track("returned {} shapes".format(len(shapes)))
         else:
             # no base geometry selected, so treating operation like a exterior contour operation
+            if getattr(self, "tiltRotation", None) is not None:
+                raise ValueError(
+                    "Tilted workplane (TiltFace) requires Base faces to cut; "
+                    "whole-model profiling under a tilt is not supported"
+                )
             Path.Log.track()
             self.opUpdateDepths(obj)
             shapes.extend(self._processEachModel())
@@ -560,9 +574,24 @@ class ObjectProfile(PathAreaOp.ObjectOp):
                 bases.append(base)
             for subName in subsList:
                 sub = getattr(base.Shape, subName)
+                if (
+                    getattr(self, "tiltRotation", None) is not None
+                    and isinstance(sub, Part.Edge)
+                ):
+                    raise ValueError(
+                        "Tilted workplane (TiltFace) supports faces only, "
+                        "not edges: %s" % subName
+                    )
                 if isinstance(sub, Part.Edge):
                     edgeslist.append(sub)
                 elif isinstance(sub, Part.Face):
+                    if getattr(self, "tiltRotation", None) is not None:
+                        # 3+2 tilted workplane: rotate the face into
+                        # the tilted frame so the existing Z-up logic
+                        # (envelope, sections, offsets) runs unchanged
+                        # and the emitted coordinates are machine
+                        # coordinates after the rotary move.
+                        sub = self.tiltedShape(sub)
                     if Path.Geom.isHorizontal(sub):
                         horFaces.append(sub)
                     else:

@@ -22,6 +22,8 @@
 # ***************************************************************************
 
 from PySide import QtCore
+import math
+
 import FreeCAD
 import FreeCADGui
 import Path
@@ -64,6 +66,7 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
             ("profileEdges", "ProfileEdges"),
             ("layerMode", "LayerMode"),
             ("dropCutterDirSelect", "DropCutterDir"),
+            ("rotaryFeedMode", "RotaryFeedMode"),
         ]
         enumTups = PathSurface.ObjectSurface.propertyEnumerations(dataType="raw")
         PathGuiUtil.populateCombobox(form, enumTups, comboToPropertyMap)
@@ -118,6 +121,10 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
         if obj.DropCutterDir != str(self.form.dropCutterDirSelect.currentData()):
             obj.DropCutterDir = str(self.form.dropCutterDirSelect.currentData())
 
+        if hasattr(obj, "RotaryFeedMode") and hasattr(self.form, "rotaryFeedMode"):
+            if obj.RotaryFeedMode != str(self.form.rotaryFeedMode.currentData()):
+                obj.RotaryFeedMode = str(self.form.rotaryFeedMode.currentData())
+
         PathGuiUtil.updateInputField(obj, "DepthOffset", self.form.depthOffset)
 
         if obj.StepOver != self.form.stepOver.value():
@@ -136,6 +143,15 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
 
         if obj.OptimizeStepOverTransitions != self.form.optimizeStepOverTransitions.isChecked():
             obj.OptimizeStepOverTransitions = self.form.optimizeStepOverTransitions.isChecked()
+
+        # Refresh the rotary-feed preview after the pending recompute:
+        # Apply/OK recomputes only after getFields returns, so a direct
+        # refresh here would still read the stale toolpath. The
+        # single-shot fires once the event loop runs again, i.e. after
+        # that recompute. Cheap and idempotent; it also fires after
+        # plain signal-driven getFields calls, where the synchronous
+        # refresh in registerSignalHandlers already ran.
+        QtCore.QTimer.singleShot(0, self._updateRotaryFeedPreview)
 
     def setFields(self, obj):
         """setFields(obj) ... transfers obj's property values to UI"""
@@ -166,6 +182,8 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
             FreeCAD.Units.Quantity(obj.DropCutterExtraOffset.y, FreeCAD.Units.Length).UserString
         )
         self.selectInComboBox(obj.DropCutterDir, self.form.dropCutterDirSelect)
+        if hasattr(obj, "RotaryFeedMode") and hasattr(self.form, "rotaryFeedMode"):
+            self.selectInComboBox(obj.RotaryFeedMode, self.form.rotaryFeedMode)
         self.form.depthOffset.setText(
             FreeCAD.Units.Quantity(obj.DepthOffset.Value, FreeCAD.Units.Length).UserString
         )
@@ -195,6 +213,7 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
             self.form.optimizeStepOverTransitions.setCheckState(QtCore.Qt.Unchecked)
 
         self.updateVisibility()
+        self._updateRotaryFeedPreview()
 
     def getSignalsForUpdate(self, obj):
         """getSignalsForUpdate(obj) ... return list of signals for updating obj"""
@@ -208,6 +227,8 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
         signals.append(self.form.boundBoxExtraOffsetX.editingFinished)
         signals.append(self.form.boundBoxExtraOffsetY.editingFinished)
         signals.append(self.form.dropCutterDirSelect.currentIndexChanged)
+        if hasattr(self.form, "rotaryFeedMode"):
+            signals.append(self.form.rotaryFeedMode.currentIndexChanged)
         signals.append(self.form.depthOffset.editingFinished)
         signals.append(self.form.stepOver.editingFinished)
         signals.append(self.form.sampleInterval.editingFinished)
@@ -241,6 +262,11 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
             self.form.boundBoxExtraOffset_label.hide()
             self.form.dropCutterDirSelect.hide()
             self.form.dropCutterDirSelect_label.hide()
+            if hasattr(self.form, "rotaryFeedMode"):
+                self.form.rotaryFeedMode.hide()
+                self.form.rotaryFeedMode_label.hide()
+            if hasattr(self.form, "rotaryFeedMode_preview"):
+                self.form.rotaryFeedMode_preview.hide()
         elif self.form.scanType.currentText() == "Rotational":
             self.form.cutPattern.hide()
             self.form.cutPattern_label.hide()
@@ -256,9 +282,143 @@ class TaskPanelOpPage(PathOpGui.TaskPanelPage):
             self.form.boundBoxExtraOffset_label.show()
             self.form.dropCutterDirSelect.show()
             self.form.dropCutterDirSelect_label.show()
+            if hasattr(self.form, "rotaryFeedMode"):
+                self.form.rotaryFeedMode.show()
+                self.form.rotaryFeedMode_label.show()
+            if hasattr(self.form, "rotaryFeedMode_preview"):
+                self.form.rotaryFeedMode_preview.show()
 
     def registerSignalHandlers(self, obj):
         self.form.scanType.currentIndexChanged.connect(self.updateVisibility)
+        if hasattr(self.form, "rotaryFeedMode"):
+            # Connected after pageGetFields (see pageRegisterSignalHandlers),
+            # so the preview reads the already-written property value.
+            self.form.rotaryFeedMode.currentIndexChanged.connect(
+                self._updateRotaryFeedPreview
+            )
+
+    def _updateRotaryFeedPreview(self, *args):
+        """Refresh the rotary-feed preview label.
+
+        Cheap by construction: arithmetic over the last recomputed
+        toolpath only (see _rotaryFeedPreviewText). No recompute is
+        triggered here or by the selector change that calls this.
+        """
+        label = getattr(self.form, "rotaryFeedMode_preview", None)
+        if label is None:
+            return
+        label.setText(self._rotaryFeedPreviewText())
+
+    @staticmethod
+    def _rotaryRadius(params, axis):
+        """Cut radius (mm) of an emitted point for the rotation axis."""
+        try:
+            if axis == "Y":
+                return math.hypot(float(params["X"]), float(params["Z"]))
+            return math.hypot(float(params["Y"]), float(params["Z"]))
+        except Exception:
+            return None
+
+    def _rotaryFeedPreviewText(self):
+        """Preview text for the selected rotary feed mode.
+
+        Computes the cutting F the selected mode implies from the
+        already-emitted commands (no OCL, no recompute): per-segment F
+        from the radius at each cutting point (same formula as the op's
+        _rotarySegmentFeed, cap via the op's _rotaryMaxDegMin);
+        per-layer F read off the per-ring G0 lines carrying the rotary
+        word (axialFeed -- those G0s carry it in both modes, while
+        other G0s carry the rapid feed, so the rotary word is the
+        selector). Surface speed per point follows from F and radius.
+        """
+        obj = self.obj
+        if obj is None:
+            return ""
+        mode = getattr(obj, "RotaryFeedMode", "PerSegment")
+        if hasattr(self.form, "rotaryFeedMode"):
+            try:
+                data = self.form.rotaryFeedMode.currentData()
+                if data:
+                    mode = str(data)
+            except Exception:
+                pass
+        try:
+            cmds = list(obj.Path.Commands)
+        except Exception:
+            cmds = []
+        if not cmds:
+            return "Preview: no toolpath yet -- Apply to compute."
+        axis = getattr(obj, "RotationAxis", "X")
+        rot = "B" if axis == "Y" else "A"
+        cutting = []
+        axial_feed = None
+        for cmd in cmds:
+            try:
+                params = cmd.Parameters
+            except Exception:
+                continue
+            if cmd.Name == "G0" and rot in params and "F" in params:
+                if axial_feed is None:
+                    axial_feed = float(params["F"])
+            if cmd.Name == "G1" and rot in params:
+                cutting.append(params)
+        if not cutting:
+            return "Preview: no cutting moves in the toolpath."
+        # Per-point (F deg/s, surface speed mm/min) for the selected mode.
+        pts = []
+        clamped = 0
+        if mode == "PerLayer":
+            if axial_feed is None:
+                return "Preview: per-layer feed not readable from the toolpath."
+            for p in cutting:
+                r = self._rotaryRadius(p, axis)
+                if r is None or r <= 1e-9:
+                    continue
+                pts.append((axial_feed, math.radians(axial_feed) * r * 60.0))
+        else:
+            try:
+                horiz_feed = obj.ToolController.HorizFeed.Value  # mm/s
+            except Exception:
+                return "Preview: no tool controller feed to preview from."
+            try:
+                cap = obj.Proxy._rotaryMaxDegMin(obj) / 60.0  # deg/s
+            except Exception:
+                cap = 2400.0 / 60.0
+            for p in cutting:
+                r = self._rotaryRadius(p, axis)
+                if r is None or r <= 1e-9:
+                    continue
+                f = math.degrees(horiz_feed / r)
+                if f > cap:
+                    f = cap
+                    clamped += 1
+                pts.append((f, math.radians(f) * r * 60.0))
+        if not pts:
+            return "Preview: no cutting radius readable from the toolpath."
+        f_vals = [f for f, _v in pts]
+        v_vals = [v for _f, v in pts]
+        f_min, f_max = min(f_vals), max(f_vals)
+        v_min, v_max = min(v_vals), max(v_vals)
+
+        def _rng(lo, hi, fmt, tol):
+            if abs(hi - lo) <= tol:
+                return fmt % lo
+            return (fmt + "--" + fmt) % (lo, hi)
+
+        f_txt = _rng(f_min, f_max, "%.3f", 0.001)
+        v_txt = _rng(v_min, v_max, "%.1f", 0.05)
+        # Does the current (possibly stale) toolpath already carry this F?
+        actual = sorted({float(p["F"]) for p in cutting if "F" in p})
+        matches = bool(actual) and abs(actual[0] - f_min) <= 0.002 \
+            and abs(actual[-1] - f_max) <= 0.002
+        suffix = "Matches the current toolpath." if matches else "Apply to recompute."
+        clamp_txt = ""
+        if clamped:
+            clamp_txt = ", %d segment(s) capped at 2400 deg/min" % clamped
+        return (
+            "Preview -- %s: cutting F %s deg/s, surface speed %s mm/min%s. %s"
+            % (mode, f_txt, v_txt, clamp_txt, suffix)
+        )
 
 
 Command = PathOpGui.SetupOperation(

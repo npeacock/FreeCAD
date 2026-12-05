@@ -24,6 +24,7 @@
 import FreeCAD
 import Path
 import Path.Base.Generator.rotation as orientation
+import Path.Base.Generator.rotation as generator
 import CAMTests.PathTestUtils as PathTestUtils
 import numpy as np
 from Machine.models.machine import Machine, RotaryAxis, AxisRole
@@ -697,3 +698,50 @@ class TestPathRotationGenerator(PathTestUtils.PathTestBase):
         self.assertAlmostEqual(achieved.x, 0.0, places=5)
         self.assertAlmostEqual(achieved.y, 0.0, places=5)
         self.assertAlmostEqual(achieved.z, 1.0, places=5)
+
+    def test60(self):
+        """Test solve_tilt on the Block-D normal (Piece 8, D5 case)"""
+        # Block-D tilted face normal: (sin30, 0, cos30)
+        v1 = FreeCAD.Vector(0.5, 0, 0.8660254037844387)
+        solved = generator.solve_tilt(v1)
+        self.assertTrue(np.isclose(solved["A"], 30))
+        self.assertTrue(np.isclose(solved["C"], 90))
+        # The returned rotation maps the normal onto +Z exactly
+        mapped = solved["rotation"].multVec(v1)
+        self.assertTrue(np.isclose(mapped.x, 0, atol=1e-9))
+        self.assertTrue(np.isclose(mapped.y, 0, atol=1e-9))
+        self.assertTrue(np.isclose(mapped.z, 1, atol=1e-9))
+        # generate() agrees with solve_tilt() on the same input
+        commands = generator.generate(v1, compound=True)
+        self.assertTrue(len(commands) == 1)
+        self.assertTrue(np.isclose(commands[0].Parameters["A"], 30))
+        self.assertTrue(np.isclose(commands[0].Parameters["C"], 90))
+
+    def test61(self):
+        """Test non-compound emission order is C first, then A (Piece 8)"""
+        # With A first the composed rotation is Rz(C)*Rx(A), which does NOT
+        # align the vector with +Z; C first composes to Rx(A)*Rz(C), which does.
+        v1 = FreeCAD.Vector(0.5, 0, 0.8660254037844387)
+        result = generator.generate(v1, compound=False)
+        self.assertTrue(len(result) == 2)
+        self.assertTrue("C" in result[0].Parameters and "A" not in result[0].Parameters)
+        self.assertTrue("A" in result[1].Parameters and "C" not in result[1].Parameters)
+        self.assertTrue(np.isclose(result[0].Parameters["C"], 90))
+        self.assertTrue(np.isclose(result[1].Parameters["A"], 30))
+        # Composing the emitted moves in order must align the normal with +Z
+        rot_c = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), result[0].Parameters["C"])
+        rot_a = FreeCAD.Rotation(FreeCAD.Vector(1, 0, 0), result[1].Parameters["A"])
+        mapped = rot_a.multiply(rot_c).multVec(v1)
+        self.assertTrue(np.isclose(mapped.z, 1, atol=1e-9))
+
+    def test62(self):
+        """Test generate() emits no stdout output (Piece 8)"""
+        import contextlib
+        import io
+
+        v1 = FreeCAD.Vector(0.5, 0, 0.8660254037844387)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            generator.generate(v1, compound=False)
+            generator.generate(v1, compound=True)
+        self.assertTrue(buf.getvalue() == "")
