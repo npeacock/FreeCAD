@@ -1,20 +1,20 @@
-# Windows build for the 1.1.4 branch (npeacock fork).
+# Windows build for the tnp-26.3 branch (npeacock fork).
 # Based on upstream sub_buildWindows.yml (LibPack + MSVC, Release),
 # plus an artifact upload of the built tree so it can be downloaded.
-# Triggers on push to build-1.1.4 and manually (workflow_dispatch).
+# Triggers on push to tnp-26.3 and manually (workflow_dispatch).
 # Runs on windows-2022 on purpose: windows-latest now ships VS 2026,
-# which FreeCAD 1.1.4's pinned CMake cannot build with.
+# which FreeCAD 26.3's pinned CMake cannot build with.
 # First run is cold: expect ~2-3h. Warm runs with ccache: ~45m.
 
-name: Windows build (1.1.4)
+name: Windows build (26.3)
 
 on:
   push:
-    branches: [build-1.1.4]
+    branches: [tnp-26.3]
   workflow_dispatch: ~
 
 concurrency:
-  group: windows-build-1.1.4
+  group: windows-build-26.3
   cancel-in-progress: false
 
 jobs:
@@ -40,7 +40,7 @@ jobs:
       libpackdir: C:/FC/libpack/
       logdir: C:/logs/
       reportdir: C:/report/
-      reportfilename: Windows-1.1.4-report.md
+      reportfilename: Windows-26.3-report.md
     outputs:
       reportFile: ${{ steps.Init.outputs.reportFile }}
 
@@ -135,7 +135,7 @@ jobs:
           . ${{ env.builddir }}\bin\FreeCADCmd -t 0
 
       # Forms suites are not registered with ctest; this step runs them
-      # via the gated runner (recorded baseline: FormsTests 4 known
+      # via the gated runner (recorded baseline: FormsTests 0 known
       # failures / 0 errors, TestPartDesignApp clean). It fails loudly
       # on any deviation from that baseline.
       - name: Forms tests (gated baseline)
@@ -153,7 +153,7 @@ jobs:
       - name: Upload Windows binary
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
-          name: FreeCAD-Windows-1.1.4
+          name: FreeCAD-Windows-26.3
           path: C:/FC/build/release/
           retention-days: 30
           if-no-files-found: error
@@ -162,6 +162,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
-          name: Windows-1.1.4-Logs
+          name: Windows-26.3-Logs
           path: |
             ${{ env.logdir }}
