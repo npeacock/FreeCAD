@@ -258,6 +258,11 @@ install-release = { cmd = ["cmake", "--install", "build/release"]}
 test-rel-with-deb-info = { cmd = ["ctest", "--test-dir", "build/relWithDebInfo"]}
 test-debug = { cmd = ["ctest", "--test-dir", "build/debug"]}
 test-release = { cmd = ["ctest", "--test-dir", "build/release"]}
+# Native palette ranking tripwire (review fix, Dec 4: the 35/35
+# agreement gate previously lived only in /tmp scripts). Runs the
+# palette against the frozen query set in src/Gui/ under Xvfb;
+# Linux-only (needs xvfb-run). Results in build/debug/verify_palette.results.
+test-palette = { cmd = ["bash", "src/Gui/run_command_palette_test.sh"]}
 freecad-rel-with-deb-info = "build/relWithDebInfo/bin/FreeCAD"
 freecad-debug = "build/debug/bin/FreeCAD"
 freecad-release = "build/release/bin/FreeCAD"

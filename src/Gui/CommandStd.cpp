@@ -41,6 +41,7 @@
 #include "Action.h"
 #include "BitmapFactory.h"
 #include "Command.h"
+#include "CommandPalette.h"
 #include "Dialogs/DlgAbout.h"
 #include "Dialogs/DlgCustomizeImp.h"
 #include "Dialogs/DlgParameterImp.h"
@@ -521,6 +522,32 @@ void StdCmdDlgCustomize::activated(int iMsg)
     }
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->show();
+}
+
+//===========================================================================
+// Std_CommandPalette
+//===========================================================================
+DEF_STD_CMD(StdCmdCommandPalette)
+
+StdCmdCommandPalette::StdCmdCommandPalette()
+    : Command("Std_CommandPalette")
+{
+    sGroup = "Tools";
+    sMenuText = QT_TR_NOOP("Command &Palette\u2026");
+    sToolTipText = QT_TR_NOOP("Search and run any command");
+    sWhatsThis = "Std_CommandPalette";
+    sStatusTip = sToolTipText;
+    // In-tree magnifier icon (also Std_ViewZoomIn's pixmap);
+    // 'edit-find' is not in the theme here (Cannot find icon noise).
+    sPixmap = "zoom-in";
+    sAccel = "Ctrl+K";
+    eType = 0;
+}
+
+void StdCmdCommandPalette::activated(int iMsg)
+{
+    Q_UNUSED(iMsg);
+    Gui::showCommandPalette();
 }
 
 //===========================================================================
@@ -1099,6 +1126,7 @@ void CreateStdCommands()
     rcCmdMgr.addCommand(new StdCmdDlgParameter());
     rcCmdMgr.addCommand(new StdCmdDlgPreferences());
     rcCmdMgr.addCommand(new StdCmdDlgCustomize());
+    rcCmdMgr.addCommand(new StdCmdCommandPalette());
     rcCmdMgr.addCommand(new StdCmdCommandLine());
     rcCmdMgr.addCommand(new StdCmdWorkbench());
     rcCmdMgr.addCommand(new StdCmdRecentFiles());

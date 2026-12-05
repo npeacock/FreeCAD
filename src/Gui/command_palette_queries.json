@@ -1,0 +1,186 @@
+[
+  {
+    "query": "fillet",
+    "expected_first": "Draft_Fillet",
+    "rank": 0,
+    "note": "All-activated state: Draft_Fillet wins the rank-0 tie on name order (Draft_ < PartDesign_ < Part_ < Sketcher_). On a FRESH profile Draft is inactive and the winner is PartDesign_Fillet (the A2.1 gate state). See P0-Survey.md section 6."
+  },
+  {
+    "query": "pad",
+    "expected_first": "PartDesign_Pad",
+    "rank": 0
+  },
+  {
+    "query": "pocket",
+    "expected_first": "PartDesign_Pocket",
+    "rank": 0
+  },
+  {
+    "query": "chamfer",
+    "expected_first": "PartDesign_Chamfer",
+    "rank": 0
+  },
+  {
+    "query": "revolve",
+    "expected_first": "PartDesign_Revolution",
+    "rank": 0
+  },
+  {
+    "query": "groove",
+    "expected_first": "PartDesign_Groove",
+    "rank": 0
+  },
+  {
+    "query": "hole",
+    "expected_first": "PartDesign_Hole",
+    "rank": 0
+  },
+  {
+    "query": "sphere",
+    "expected_first": "Forms_CreateSphere",
+    "rank": 0,
+    "note": "Forms-era winner (2026-12-04 review fixes): the Forms workbench is now activated (P2 excluded it as uncommitted WIP), so the new Forms/PartDesign-Form commands rank first; the Python palette agrees (palette_agree_* PASS), so the frozen answer follows the agreed winner rather than the pre-Forms one."
+  },
+  {
+    "query": "cone",
+    "expected_first": "Part_Cone",
+    "rank": 0
+  },
+  {
+    "query": "extrude",
+    "expected_first": "BIM_Extrude",
+    "rank": 0
+  },
+  {
+    "query": "mirror",
+    "expected_first": "CAM_DressupMirror",
+    "rank": 0,
+    "note": "26.3 added CAM_DressupMirror (Path/Dressup/Gui/Mirror.py, MenuText 'Mirror'): rank-0 tie with Draft_Mirror, name tie-break wins ('CAM_...' < 'Draft_...'); both palettes agree (P10)."
+  },
+  {
+    "query": "box",
+    "expected_first": "BIM_Box",
+    "rank": 0
+  },
+  {
+    "query": "cut",
+    "expected_first": "Mesh_PolyCut",
+    "rank": 0
+  },
+  {
+    "query": "thickness",
+    "expected_first": "PartDesign_Thickness",
+    "rank": 0
+  },
+  {
+    "query": "offset",
+    "expected_first": "Draft_Offset",
+    "rank": 0
+  },
+  {
+    "query": "array",
+    "expected_first": "CAM_Array",
+    "rank": 0
+  },
+  {
+    "query": "section",
+    "expected_first": "MeshPart_SectionByPlane",
+    "rank": 0
+  },
+  {
+    "query": "PartDesign_Pad",
+    "expected_first": "PartDesign_Pad",
+    "rank": 1
+  },
+  {
+    "query": "Std_New",
+    "expected_first": "Std_New",
+    "rank": 1
+  },
+  {
+    "query": "revolution",
+    "expected_first": "PartDesign_Revolution",
+    "rank": 2
+  },
+  {
+    "query": "undo",
+    "expected_first": "Std_Undo",
+    "rank": 2
+  },
+  {
+    "query": "save",
+    "expected_first": "Std_SaveGroup",
+    "rank": 0,
+    "note": "26.3 added Std_SaveGroup (GroupCommand, clean 'Save' title): the Python palette now ranks it first at rank 0 on raw titles; the C++ palette keeps its documented F2 divergence (cleaned '&Save' -> 'Save', rank 0, name tie-break Std_Save). F2_EXPECTED['save']='Std_Save' unchanged (P10)."
+  },
+  {
+    "query": "export",
+    "expected_first": "Mesh_Export",
+    "rank": 2
+  },
+  {
+    "query": "boolean",
+    "expected_first": "PartDesign_Boolean",
+    "rank": 2
+  },
+  {
+    "query": "view",
+    "expected_first": "TechDraw_View",
+    "rank": 2
+  },
+  {
+    "query": "fit",
+    "expected_first": "Std_ViewFitSelection",
+    "rank": 3,
+    "note": "Python raw title of Std_ViewFitAll is '&Fit All', so it cannot win the rank-3 prefix tie; on C++ cleaned titles the winner flips to Std_ViewFitAll (rank 3). See P0-Survey.md section 6."
+  },
+  {
+    "query": "select",
+    "expected_first": "Arch_SelectNonSolidMeshes",
+    "rank": 3
+  },
+  {
+    "query": "std_",
+    "expected_first": "Std_About",
+    "rank": 4
+  },
+  {
+    "query": "partdesign_",
+    "expected_first": "PartDesign_AdditiveForm",
+    "rank": 4,
+    "note": "Forms-era winner (2026-12-04 review fixes): the Forms workbench is now activated (P2 excluded it as uncommitted WIP), so the new Forms/PartDesign-Form commands rank first; the Python palette agrees (palette_agree_* PASS), so the frozen answer follows the agreed winner rather than the pre-Forms one."
+  },
+  {
+    "query": "pattern",
+    "expected_first": "PartDesign_CircularPattern",
+    "rank": 5,
+    "note": "26.3 added PartDesign_CircularPattern ('Circular Pattern'): rank-5 tie with LinearPattern/PolarPattern, name tie-break wins; both palettes agree (P10)."
+  },
+  {
+    "query": "ylinder",
+    "expected_first": "Forms_CreateCylinder",
+    "rank": 5,
+    "note": "Forms-era winner (2026-12-04 review fixes): the Forms workbench is now activated (P2 excluded it as uncommitted WIP), so the new Forms/PartDesign-Form commands rank first; the Python palette agrees (palette_agree_* PASS), so the frozen answer follows the agreed winner rather than the pre-Forms one."
+  },
+  {
+    "query": "sign_",
+    "expected_first": "PartDesign_AdditiveForm",
+    "rank": 6,
+    "note": "Forms-era winner (2026-12-04 review fixes): the Forms workbench is now activated (P2 excluded it as uncommitted WIP), so the new Forms/PartDesign-Form commands rank first; the Python palette agrees (palette_agree_* PASS), so the frozen answer follows the agreed winner rather than the pre-Forms one."
+  },
+  {
+    "query": "flt",
+    "expected_first": "Arch_StructuresFromSelection",
+    "rank": 7
+  },
+  {
+    "query": "pckt",
+    "expected_first": "CAM_Pocket3D",
+    "rank": 7
+  },
+  {
+    "query": "rvls",
+    "expected_first": "CAM_EngraveTools",
+    "rank": 7
+  }
+]
