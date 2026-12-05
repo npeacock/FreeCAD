@@ -10,6 +10,7 @@ SET(ModernDisplay_SRCS
     ModernDisplayPalette.py
     ModernDisplayTaskStrip.py
     ModernDisplayTimeline.py
+    ModernDisplayGuided.py
 )
 
 SET(ModernDisplay_Data_SRCS

@@ -44,6 +44,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
         # Icon path from the logic module's file location (no os import:
         # keep this file free of module-level helpers, see note above).
         import ModernDisplayCmd
+        import ModernDisplayGuided
 
         mod_file = ModernDisplayCmd.__file__
         addon_dir = mod_file.rsplit("/", 1)[0]
@@ -54,6 +55,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
         # module): classes defined in this file are NOT visible from its
         # methods, see the note at the top.
         import ModernDisplayCmd
+        import ModernDisplayGuided
 
         Gui.addCommand(
             "ModernDisplay_ApplyPack", ModernDisplayCmd.ApplyPackCommand()
@@ -122,6 +124,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "ModernDisplay_ToggleComboView",
             ModernDisplayCmd.ToggleComboViewCommand(),
         )
+        Gui.addCommand(
+            "Modern_Extrude",
+            ModernDisplayGuided.ModernExtrudeCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -176,6 +182,8 @@ class ModernDisplayWorkbench(Gui.Workbench):
         self.appendMenu(
             "Modern Display",
             [
+                "Modern_Extrude",
+                "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",
                 "ModernDisplay_RevertToStock",
