@@ -1159,6 +1159,15 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
+            # QA SF-4: the Length field takes focus when the profile
+            # becomes valid, so typing goes straight there — no extra
+            # click on the field, and the counted flow is honestly
+            # 4 actions (open, region click, type, OK).
+            if self._is_valid():
+                try:
+                    self.length_spin.setFocus()
+                except Exception:
+                    pass
 
         def _on_canvas_unpick(self, target, sub):
             if self._applying or self._closed:
