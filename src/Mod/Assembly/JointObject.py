@@ -60,6 +60,7 @@ TranslatedJointTypes = [
     translate("Assembly", "Screw"),
     translate("Assembly", "Gears"),
     translate("Assembly", "Belt"),
+    translate("Assembly", "Tangent"),
 ]
 
 JointTypes = [
@@ -76,6 +77,7 @@ JointTypes = [
     "Screw",
     "Gears",
     "Belt",
+    "Tangent",
 ]
 
 JointUsingAngle = [
@@ -129,6 +131,16 @@ JointUsingLimitAngle = [
     "Cylindrical",
 ]
 
+JointUsingPositionAngle = [
+    "Revolute",
+    "Cylindrical",
+]
+
+JointUsingPositionLength = [
+    "Slider",
+    "Cylindrical",
+]
+
 JointUsingPreSolve = [
     "Fixed",
     "Revolute",
@@ -141,6 +153,116 @@ JointParallelForbidden = [
     "Angle",
     "Perpendicular",
 ]
+
+# Tangent joint element rules (piece 6, #15871). A tangent joint constrains
+# two faces to touch; only face-face pairs with an MbD tangent class are
+# accepted (the C++ mapping in AssemblyObject::makeMbdJointTangent mirrors
+# this table). Anything else is rejected, never silently accepted.
+#   accepted: Plane+Cylinder, Plane+Sphere, Cylinder+Cylinder,
+#             Cylinder+Sphere, Sphere+Sphere (external tangency only)
+#   rejected: any Edge or Vertex ref (a straight edge has no surface to be
+#             tangent to -- and it never reaches the solver, so the
+#             Gears/Belt straight-edge crash #33405 cannot happen on this
+#             path); Plane+Plane (coincident/parallel, not tangency -- use
+#             Parallel/Distance); Cone/Torus faces (no MbD tangent class;
+#             the ASMT*ConeContact classes are contact sets, not joints);
+#             BSpline or any other surface (findPlacement cannot give it a
+#             real axis -- #34604 -- so its JCS rotation is meaningless);
+#             both refs on the same part (tangency within one solid is
+#             meaningless for an assembly).
+# Tangent is deliberately NOT in JointUsingPreSolve: preSolve would
+# coincide the two JCS, putting the cylinder axis ON the plane instead of
+# one radius away from it. Like Distance, the solver moves the part from
+# its displaced start. It is also in none of the driven-position or limit
+# lists: a tangent joint has no scalar DoF, so EnablePosition is a no-op
+# (with the usual console warning) and limits do not apply.
+TangentAcceptedPairs = frozenset(
+    [
+        ("Cylinder", "Plane"),
+        ("Plane", "Sphere"),
+        ("Cylinder", "Cylinder"),
+        ("Cylinder", "Sphere"),
+        ("Sphere", "Sphere"),
+    ]
+)
+
+_TangentSurfaceTypes = {
+    "Part::GeomPlane": "Plane",
+    "Part::GeomCylinder": "Cylinder",
+    "Part::GeomSphere": "Sphere",
+}
+
+
+def _tangentRefKind(ref):
+    """(kind, reason) for one Tangent joint reference.
+
+    kind is "Plane"/"Cylinder"/"Sphere" for an accepted face, or the raw
+    element/surface kind ("Edge", "Vertex", "Part::GeomCone", ...) for
+    anything else; reason is "" on success, else a human-readable reason.
+    Returns (None, reason) when the reference cannot be read at all.
+    """
+    obj = ref[0]
+    subs = ref[1] if len(ref) > 1 else []
+    if not subs or not subs[0]:
+        return None, "empty element reference"
+    elt = UtilsAssembly.getElementName(subs[0])
+    if not elt or "?" in elt:
+        return None, "unresolved element reference"
+    elt_type = elt.rstrip("0123456789")
+    if elt_type != "Face":
+        return elt_type, "%s reference, not a face" % elt_type
+    try:
+        face = obj.Shape.getElement(elt)
+    except Exception:
+        return None, "cannot read element %s" % elt
+    if face is None:
+        return None, "cannot read element %s" % elt
+    surf_type = face.Surface.TypeId
+    return _TangentSurfaceTypes.get(surf_type, surf_type), ""
+
+
+def tangentElementRule(joint):
+    """Check a Tangent joint's element pair against the rule table.
+
+    Returns (True, "") when the pair is accepted, else (False, reason).
+    A joint with incomplete refs (being created) is not judged -- it has
+    nothing to validate yet. Joint.execute raises the reason, so the joint
+    goes Invalid and solve() returns -5 (piece 1 fail-loud); the C++
+    mapping returns nullptr for the same pairs, so a direct solve() that
+    skips execute fails -5 the same way.
+    """
+    if joint.JointType != "Tangent":
+        return True, ""
+    ref1 = getattr(joint, "Reference1", None)
+    ref2 = getattr(joint, "Reference2", None)
+    if not ref1 or not ref2 or len(ref1) < 2 or len(ref2) < 2:
+        return True, ""
+    if not ref1[1] or not ref2[1]:
+        return True, ""
+    if ref1[0] is ref2[0] or ref1[0] == ref2[0]:
+        return False, "both references are on the same part"
+    kind1, reason1 = _tangentRefKind(ref1)
+    if kind1 is None:
+        return False, reason1
+    kind2, reason2 = _tangentRefKind(ref2)
+    if kind2 is None:
+        return False, reason2
+    for kind in (kind1, kind2):
+        if kind in ("Edge", "Vertex"):
+            return (
+                False,
+                "%s reference is not a face; a tangent joint needs two faces"
+                % kind,
+            )
+        if kind not in ("Plane", "Cylinder", "Sphere"):
+            return False, "%s face has no tangent mapping" % kind
+    if tuple(sorted((kind1, kind2))) not in TangentAcceptedPairs:
+        return (
+            False,
+            "%s to %s tangency is not supported (use Parallel/Distance instead)"
+            % (kind1, kind2),
+        )
+    return True, ""
 
 
 def solveIfAllowed(assembly, storePrev=False):
@@ -357,6 +479,25 @@ class Joint:
         if not hasattr(joint, "AngleMax"):
             self.addAngleMaxProperty(joint)
 
+        if not hasattr(joint, "EnablePosition"):
+            joint.addProperty(
+                "App::PropertyBool",
+                "EnablePosition",
+                "Position",
+                QT_TRANSLATE_NOOP(
+                    "App::Property",
+                    "Enable the driven position of the joint",
+                ),
+                locked=True,
+            )
+            joint.EnablePosition = False
+
+        if not hasattr(joint, "PositionAngle"):
+            self.addPositionAngleProperty(joint)
+
+        if not hasattr(joint, "PositionLength"):
+            self.addPositionLengthProperty(joint)
+
         joint.setPropertyStatus("Distance", "AllowNegativeValues")
         joint.setPropertyStatus("Distance2", "AllowNegativeValues")
         joint.setPropertyStatus("LengthMin", "AllowNegativeValues")
@@ -460,6 +601,30 @@ class Joint:
             QT_TRANSLATE_NOOP(
                 "App::Property",
                 "This is the maximum limit for the angle between both coordinate systems (between their x-axis)",
+            ),
+            locked=True,
+        )
+
+    def addPositionAngleProperty(self, joint):
+        joint.addProperty(
+            "App::PropertyAngle",
+            "PositionAngle",
+            "Position",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "This is the driven angle of the joint (rotation about the joint axis). It is used only by Revolute and Cylindrical joints.",
+            ),
+            locked=True,
+        )
+
+    def addPositionLengthProperty(self, joint):
+        joint.addProperty(
+            "App::PropertyLength",
+            "PositionLength",
+            "Position",
+            QT_TRANSLATE_NOOP(
+                "App::Property",
+                "This is the driven distance of the joint (translation along the joint axis). It is used only by Slider and Cylindrical joints.",
             ),
             locked=True,
         )
@@ -814,6 +979,20 @@ class Joint:
                 self.preventParallel(joint)
             solveIfAllowed(self.getAssembly(joint))
 
+        if prop in ("PositionAngle", "PositionLength", "EnablePosition"):
+            if getattr(joint, "EnablePosition", False) and joint.JointType in (
+                JointUsingPositionAngle + JointUsingPositionLength
+            ):
+                self.applyDrivenPosition(joint)
+                assembly = self.getAssembly(joint)
+                if assembly is not None:
+                    solveIfAllowed(assembly)
+            elif getattr(joint, "EnablePosition", False):
+                App.Console.PrintWarning(
+                    "Assembly joint '%s' has no driven position for joint type '%s'\n"
+                    % (getContext(joint), joint.JointType)
+                )
+
     def execute(self, joint):
         errStr = joint.Label + ": " + QT_TRANSLATE_NOOP("Assembly", "Broken link in: ")
         if (
@@ -834,7 +1013,15 @@ class Joint:
         ):
             raise Exception(errStr + "Reference2")
 
+        if joint.JointType == "Tangent":
+            ok, reason = tangentElementRule(joint)
+            if not ok:
+                raise Exception(joint.Label + ": Tangent joint: " + reason)
+
         self.updateJCSPlacements(joint)
+
+        if getattr(joint, "EnablePosition", False):
+            self.applyDrivenPosition(joint)
 
     def setJointConnectors(self, joint, refs):
         # current selection is a vector of strings like "Assembly.Assembly1.Assembly2.Body.Pad.Edge16" including both what selection return as obj_name and obj_sub
@@ -896,7 +1083,7 @@ class Joint:
     """
 
     def findPlacement(self, joint, ref, index=0):
-        ignoreVertex = joint.JointType == "Distance"
+        ignoreVertex = joint.JointType in ("Distance", "Tangent")
         plc = UtilsAssembly.findPlacement(ref, ignoreVertex)
 
         # We apply the attachment offsets.
@@ -916,6 +1103,145 @@ class Joint:
         # we actually don't want to match perfectly the JCS, it is best to match them
         # in the current closest direction, ie either matched or flipped.
         self.matchJCS(joint, savePlc)
+
+    def applyDrivenPosition(self, joint):
+        """Pose the moving part at the joint's driven position, if enabled.
+
+        Revolute/Cylindrical: PositionAngle rotates the moving part about
+        the joint axis (the fixed JCS's Z axis). Slider/Cylindrical:
+        PositionLength translates it along that axis. The pose is applied
+        as a delta from the joint's current measured angle/distance
+        (UtilsAssembly.getJointXYAngle / getJointDistance), so re-applying
+        it is a no-op once the part is at the driven position, and the
+        solver then preserves the posed angle/distance through solve()
+        (survey section 3a). The moving part is the one not connected to
+        ground through other joints, as in matchJCS; if both parts are
+        anchored, Reference2's part moves and solve() reconciles the rest.
+        Downstream parts move rigidly with it, as in matchJCS.
+        Returns True if a part was (or already is) at the driven position.
+        A driven value outside the enabled limits raises instead of
+        clamping (limit enforcement itself is piece 4; here it is an
+        error, never a silent clamp).
+        """
+        if not getattr(joint, "EnablePosition", False):
+            return False
+        jtype = joint.JointType
+        use_angle = jtype in JointUsingPositionAngle
+        use_length = jtype in JointUsingPositionLength
+        if not use_angle and not use_length:
+            return False
+        if (
+            not hasattr(joint, "Reference1")
+            or not hasattr(joint, "Reference2")
+            or not joint.Reference1
+            or not joint.Reference2
+        ):
+            return False
+
+        # Limits interplay: a driven position outside the enabled limits
+        # is an error, never a silent clamp.
+        if use_angle:
+            target_angle = joint.PositionAngle.Value  # degrees
+            if joint.EnableAngleMin and target_angle < joint.AngleMin.Value:
+                raise Exception(
+                    "Driven PositionAngle %s deg is below the "
+                    "joint angle limit AngleMin %s deg"
+                    % (target_angle, joint.AngleMin.Value)
+                )
+            if joint.EnableAngleMax and target_angle > joint.AngleMax.Value:
+                raise Exception(
+                    "Driven PositionAngle %s deg is above the "
+                    "joint angle limit AngleMax %s deg"
+                    % (target_angle, joint.AngleMax.Value)
+                )
+        if use_length:
+            target_length = joint.PositionLength.Value  # mm
+            if joint.EnableLengthMin and target_length < joint.LengthMin.Value:
+                raise Exception(
+                    "Driven PositionLength %s mm is below the "
+                    "joint length limit LengthMin %s mm"
+                    % (target_length, joint.LengthMin.Value)
+                )
+            if joint.EnableLengthMax and target_length > joint.LengthMax.Value:
+                raise Exception(
+                    "Driven PositionLength %s mm is above the "
+                    "joint length limit LengthMax %s mm"
+                    % (target_length, joint.LengthMax.Value)
+                )
+
+        part1 = UtilsAssembly.getMovingPart(joint.Reference1)
+        part2 = UtilsAssembly.getMovingPart(joint.Reference2)
+        if not part1 or not part2:
+            return False
+
+        assembly = self.getAssembly(joint)
+        if assembly is not None and assembly.Type == "Assembly":
+            part1_connected = assembly.isPartConnected(part1)
+            part2_connected = assembly.isPartConnected(part2)
+        else:
+            part1_connected = True
+            part2_connected = False
+
+        if not part1_connected:
+            moving_part = part1
+            fixed_ref = joint.Reference2
+            fixed_plc = joint.Placement2
+            moving_is_part2 = False
+        elif not part2_connected:
+            moving_part = part2
+            fixed_ref = joint.Reference1
+            fixed_plc = joint.Placement1
+            moving_is_part2 = True
+        else:
+            # Both parts are anchored to ground through other joints:
+            # drive Reference2's part and let solve() reconcile the rest.
+            moving_part = part2
+            fixed_ref = joint.Reference1
+            fixed_plc = joint.Placement1
+            moving_is_part2 = True
+
+        fixed_global_jcs = UtilsAssembly.getJcsGlobalPlc(fixed_plc, fixed_ref)
+        axis = fixed_global_jcs.Rotation.multVec(App.Vector(0, 0, 1))
+        pivot = fixed_global_jcs.Base
+        # Sign of the fixed axis against the joint's own Z (JCS1's Z):
+        # the measured angle/distance are relative to JCS1.
+        z1 = UtilsAssembly.getJcsGlobalPlc(
+            joint.Placement1, joint.Reference1
+        ).Rotation.multVec(App.Vector(0, 0, 1))
+        sign = axis.dot(z1)  # +1 normally, -1 if the JCS are flipped
+        factor = 1.0 if moving_is_part2 else -sign
+
+        parts_to_move = [moving_part]
+        if assembly is not None and assembly.Type == "Assembly":
+            parts_to_move = parts_to_move + assembly.getDownstreamParts(
+                moving_part, joint
+            )
+
+        if use_angle:
+            current = math.degrees(UtilsAssembly.getJointXYAngle(joint))
+            delta = target_angle - current
+            delta = (delta + 180.0) % 360.0 - 180.0
+            if abs(delta) > 1e-9:
+                rot = App.Rotation(axis, factor * delta)
+                about_pivot = (
+                    App.Placement(pivot, App.Rotation())
+                    * App.Placement(App.Vector(0, 0, 0), rot)
+                    * App.Placement(-pivot, App.Rotation())
+                )
+                for part in parts_to_move:
+                    part.Placement = about_pivot * part.Placement
+
+        if use_length:
+            current = UtilsAssembly.getJointDistance(joint)
+            delta = target_length - current
+            if abs(delta) > 1e-9:
+                shift = axis * (factor * delta)
+                for part in parts_to_move:
+                    plc = part.Placement
+                    plc.Base = plc.Base + shift
+                    part.Placement = plc
+
+        return True
 
     def matchJCS(self, joint, savePlc=True, reverse=False):
         assembly = self.getAssembly(joint)
@@ -1213,6 +1539,8 @@ class ViewProviderJoint:
             return ":/icons/Assembly_CreateJointGears.svg"
         elif self.app_obj.JointType == "Belt":
             return ":/icons/Assembly_CreateJointPulleys.svg"
+        elif self.app_obj.JointType == "Tangent":
+            return ":/icons/Assembly_CreateJointDistance.svg"
 
         return ":/icons/Assembly_CreateJoint.svg"
 

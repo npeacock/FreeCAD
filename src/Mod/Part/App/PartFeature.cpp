@@ -28,6 +28,8 @@
 #include <BRep_Builder.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <TopoDS_Compound.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <cmath>
 #include <Mod/Part/App/FCBRepAlgoAPI_Fuse.h>
 #include <Mod/Part/App/FCBRepAlgoAPI_Common.h>
 #include <BRepBndLib.hxx>
@@ -47,6 +49,7 @@
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Dir.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 #include <GProp_GProps.hxx>
@@ -179,9 +182,158 @@ App::ElementNamePair Feature::getElementName(const char* name, ElementNameType t
     return getExportElementName(prop->getShape(), name);
 }
 
+// Assembly piece 1: intrinsic-geometry comparison for re-resolution
+// confirmation. Two elements are the same kind when they have the same
+// surface/curve type with the same parameters and orientation;
+// absolute position is deliberately ignored -- a legitimate edit may
+// move the element (e.g. a bend edge shifted 2 mm). Returns true
+// (accept) when the kind cannot be determined, so the gate only ever
+// rejects a positive mismatch (a cylinder re-resolved as a plane).
+static bool sameElementGeometryKind(const TopoShape& cached, const TopoShape& candidate,
+                                      bool checkLocation = false)
+{
+    if (cached.isNull() || candidate.isNull()) {
+        return true;
+    }
+    if (cached.shapeType() != candidate.shapeType()) {
+        return false;
+    }
+    try {
+        if (cached.shapeType() == TopAbs_FACE) {
+            BRepAdaptor_Surface s1(TopoDS::Face(cached.getShape()));
+            BRepAdaptor_Surface s2(TopoDS::Face(candidate.getShape()));
+            if (s1.GetType() != s2.GetType()) {
+                return false;
+            }
+            switch (s1.GetType()) {
+                case GeomAbs_Plane:
+                    if (!s1.Plane().Axis().Direction().IsParallel(
+                            s2.Plane().Axis().Direction(), 1e-9)) {
+                        return false;
+                    }
+                    if (checkLocation
+                        && s2.Plane().Distance(s1.Plane().Location()) > 1e-6) {
+                        return false;
+                    }
+                    return true;
+                case GeomAbs_Cylinder: {
+                    if (std::abs(s1.Cylinder().Radius() - s2.Cylinder().Radius()) >= 1e-6
+                        || !s1.Cylinder().Axis().Direction().IsParallel(
+                               s2.Cylinder().Axis().Direction(), 1e-9)) {
+                        return false;
+                    }
+                    if (checkLocation) {
+                        gp_Lin axis1(s1.Cylinder().Axis());
+                        if (axis1.Distance(s2.Cylinder().Axis().Location()) > 1e-6) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                case GeomAbs_Cone: {
+                    if (std::abs(s1.Cone().SemiAngle() - s2.Cone().SemiAngle()) >= 1e-9
+                        || std::abs(s1.Cone().RefRadius() - s2.Cone().RefRadius()) >= 1e-6
+                        || !s1.Cone().Axis().Direction().IsParallel(
+                               s2.Cone().Axis().Direction(), 1e-9)) {
+                        return false;
+                    }
+                    if (checkLocation) {
+                        gp_Lin axis1(s1.Cone().Axis());
+                        if (axis1.Distance(s2.Cone().Axis().Location()) > 1e-6
+                            || s1.Cone().Apex().Distance(s2.Cone().Apex()) > 1e-6) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                case GeomAbs_Sphere:
+                    if (std::abs(s1.Sphere().Radius() - s2.Sphere().Radius()) >= 1e-6) {
+                        return false;
+                    }
+                    if (checkLocation
+                        && s1.Sphere().Location().Distance(s2.Sphere().Location()) > 1e-6) {
+                        return false;
+                    }
+                    return true;
+                case GeomAbs_Torus: {
+                    if (std::abs(s1.Torus().MajorRadius() - s2.Torus().MajorRadius()) >= 1e-6
+                        || std::abs(s1.Torus().MinorRadius() - s2.Torus().MinorRadius()) >= 1e-6
+                        || !s1.Torus().Axis().Direction().IsParallel(
+                               s2.Torus().Axis().Direction(), 1e-9)) {
+                        return false;
+                    }
+                    if (checkLocation) {
+                        gp_Lin axis1(s1.Torus().Axis());
+                        if (axis1.Distance(s2.Torus().Axis().Location()) > 1e-6
+                            || s1.Torus().Location().Distance(s2.Torus().Location()) > 1e-6) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                default:
+                    return true;
+            }
+        }
+        if (cached.shapeType() == TopAbs_EDGE) {
+            BRepAdaptor_Curve c1(TopoDS::Edge(cached.getShape()));
+            BRepAdaptor_Curve c2(TopoDS::Edge(candidate.getShape()));
+            if (c1.GetType() != c2.GetType()) {
+                return false;
+            }
+            switch (c1.GetType()) {
+                case GeomAbs_Line: {
+                    if (!c1.Line().Direction().IsParallel(c2.Line().Direction(), 1e-9)) {
+                        return false;
+                    }
+                    if (checkLocation) {
+                        gp_Lin line1(c1.Line());
+                        if (line1.Distance(c2.Line().Location()) > 1e-6) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                case GeomAbs_Circle: {
+                    if (std::abs(c1.Circle().Radius() - c2.Circle().Radius()) >= 1e-6
+                        || !c1.Circle().Axis().Direction().IsParallel(
+                               c2.Circle().Axis().Direction(), 1e-9)) {
+                        return false;
+                    }
+                    if (checkLocation
+                        && c1.Circle().Location().Distance(c2.Circle().Location()) > 1e-6) {
+                        return false;
+                    }
+                    return true;
+                }
+                case GeomAbs_Ellipse: {
+                    if (std::abs(c1.Ellipse().MajorRadius() - c2.Ellipse().MajorRadius()) >= 1e-6
+                        || std::abs(c1.Ellipse().MinorRadius() - c2.Ellipse().MinorRadius()) >= 1e-6
+                        || !c1.Ellipse().Axis().Direction().IsParallel(
+                               c2.Ellipse().Axis().Direction(), 1e-9)) {
+                        return false;
+                    }
+                    if (checkLocation
+                        && c1.Ellipse().Location().Distance(c2.Ellipse().Location()) > 1e-6) {
+                        return false;
+                    }
+                    return true;
+                }
+                default:
+                    return true;
+            }
+        }
+    }
+    catch (Standard_Failure&) {
+        return true;
+    }
+    return true;
+}
+
 App::ElementNamePair Feature::getExportElementName(TopoShape shape, const char* name) const
 {
     Data::MappedElement mapped = shape.getElementName(name);
+
     auto res = shape.shapeTypeAndIndex(mapped.index);
     static const int MinLowerTopoNames = 3;
     static const int MaxLowerTopoNames = 10;
@@ -334,6 +486,10 @@ App::ElementNamePair Feature::getExportElementName(TopoShape shape, const char* 
             }
             std::pair<TopAbs_ShapeEnum, int> occindex = shape.shapeTypeAndIndex(dot);
             if (occindex.second > 0) {
+                // Assembly piece 1: the stored mapped name, kept so a
+                // rejected re-resolution can fail loud ('?') instead of
+                // keeping a wrongly resolved element (see below).
+                Data::MappedName storedName = mapped.name;
                 auto idxName = Data::IndexedName::fromConst(
                     shape.shapeName(occindex.first).c_str(),
                     occindex.second
@@ -342,6 +498,7 @@ App::ElementNamePair Feature::getExportElementName(TopoShape shape, const char* 
                 auto names
                     = shape.decodeElementComboName(idxName, mapped.name, idxName.getType(), &postfix);
                 std::vector<int> ancestors;
+
                 if (names.empty()) {
                     // Naming based heuristic has failed to find the element.  Let's see if we can
                     // find it by matching either planes for faces or lines for edges.
@@ -372,6 +529,7 @@ App::ElementNamePair Feature::getExportElementName(TopoShape shape, const char* 
                         searchShape,
                         mapped.name
                     );
+
                     if (!newMapped.name.empty()) {
                         mapped = newMapped;
                     }
@@ -413,9 +571,59 @@ App::ElementNamePair Feature::getExportElementName(TopoShape shape, const char* 
                         ancestors.resize(1, ancestors[idx]);
                     }
                 }
+                // Assembly piece 1 (perf): findElementByHistory /
+                // findElementByOpSequence are O(element count) scans of
+                // the shape; the combo gate and the fallbacks below ask
+                // the same question, so each is computed once and the
+                // answer reused. (TNP-C2 recompute was 1057 s vs ~660 s
+                // baseline before this dedup -- the gate ran both scans
+                // and the fallbacks re-ran them.)
+                Data::MappedElement histFound, opFound;
+                bool histComputed = false, opComputed = false;
                 if (ancestors.size() == 1) {
-                    idxName.setIndex(ancestors.front());
-                    mapped.index = idxName;
+                    // Assembly piece 1: a combo-decoded ancestor is only a
+                    // guess. The stored mapped name's leading token is a
+                    // lower element of the ORIGINAL element -- for a cut
+                    // face that token is the parent face the cut operated
+                    // on, which still exists after the cutting feature is
+                    // rolled back, so accepting it silently re-points the
+                    // reference at a DIFFERENT face (Face7 hole cylinder
+                    // -> Face1 plate face). Accept the ancestor only when
+                    // it is confirmed by the TNP machinery (history chain
+                    // or op sequence); otherwise clear it so the
+                    // history/op-sequence fallbacks below run and, failing
+                    // those, the reference fails loud ('?') instead of
+                    // re-pointing. The geometry-cache search in
+                    // PropertyLinkBase::_updateElementReference still gets
+                    // its chance afterwards for a surviving element (e.g.
+                    // a shaft face whose fused lug was rolled back).
+                    bool confirmed = false;
+                    if (!shape.Hasher) {
+                        auto doc = getDocument();
+                        if (doc) {
+                            shape.Hasher = doc->getStringHasher();
+                        }
+                    }
+                    histFound = shape.findElementByHistory(mapped.name, occindex.first);
+                    histComputed = true;
+                    if (histFound.index && histFound.index.getIndex() == ancestors.front()) {
+                        confirmed = true;
+                    }
+                    if (!confirmed) {
+                        opFound = shape.findElementByOpSequence(mapped.name, occindex.first);
+                        opComputed = true;
+                        if (opFound.index && opFound.index.getIndex() == ancestors.front()) {
+                            confirmed = true;
+                        }
+                    }
+
+                    if (confirmed) {
+                        idxName.setIndex(ancestors.front());
+                        mapped.index = idxName;
+                    }
+                    else {
+                        ancestors.clear();
+                    }
                 }
                 // TNP-02 (TNP-03/TNP-04): no ancestor resolved the stored
                 // name. Reconstruct the stored element's history chain
@@ -431,23 +639,93 @@ App::ElementNamePair Feature::getExportElementName(TopoShape shape, const char* 
                             shape.Hasher = doc->getStringHasher();
                         }
                     }
-                    auto found = shape.findElementByHistory(mapped.name, occindex.first);
-                    if (found.index) {
-                        mapped = found;
+                    if (!histComputed) {
+                        histFound = shape.findElementByHistory(mapped.name, occindex.first);
+                        histComputed = true;
+                    }
+                    if (histFound.index) {
+                        mapped = histFound;
                     }
                 }
                 // TNP-06 item 2: as above, but for elements whose names
                 // are unhashed compounds with no history tags -- resolve
                 // by op-code sequence instead of by history chain.
                 if (ancestors.empty() && !mapped.index) {
-                    auto found = shape.findElementByOpSequence(mapped.name, occindex.first);
-                    if (found.index) {
-                        mapped = found;
+                    if (!opComputed) {
+                        opFound = shape.findElementByOpSequence(mapped.name, occindex.first);
+                        opComputed = true;
+                    }
+                    if (opFound.index) {
+                        mapped = opFound;
+                    }
+                }
+                // Assembly piece 1: geometry fallback. When no
+                // other route identified the element (e.g. a fused lug
+                // was rolled back, so the stored chain's top step is
+                // gone and history cannot confirm the surviving shaft
+                // face), the cached pre-change geometry is the remaining
+                // evidence: the UNIQUE element of the same type whose
+                // infinite geometry matches it is the same element.
+                // Vertex sharing is too brittle here -- a fused face's
+                // vertices do not survive the rollback -- so this
+                // compares surface/curve type, parameters and location
+                // (axis line, plane, centre). Two identical elements
+                // tie and the reference fails loud instead of guessing.
+                if (!mapped.index) {
+                    if (auto* cached = getElementCacheShape(dot)) {
+                        Data::MappedElement geoFound;
+                        bool tied = false;
+                        auto count = shape.countSubShapes(occindex.first);
+                        for (unsigned long i = 1; i <= count; ++i) {
+                            auto idx = Data::IndexedName::fromConst(
+                                shape.shapeName(occindex.first).c_str(), (int)i);
+                            auto cand = shape.getSubTopoShape(occindex.first, (int)i, true);
+                            if (cand.isNull()
+                                || !sameElementGeometryKind(*cached, cand, true)) {
+                                continue;
+                            }
+                            if (!geoFound.index) {
+                                geoFound.name = shape.getMappedName(idx);
+                                geoFound.index = idx;
+                            }
+                            else {
+                                tied = true;
+                                break;
+                            }
+                        }
+                        if (!tied && geoFound.index) {
+                            mapped = geoFound;
+                        }
+                    }
+                }
+                // Assembly piece 1: geometry-kind confirmation for
+                // anything this branch resolved (combo-decode, history,
+                // op-sequence, or plane/line). History alone can be
+                // fooled: a cut face's chain embeds its parent face's
+                // history, so the parent plate face scores as the hole
+                // cylinder. When the pre-change geometry of the stored
+                // element is cached, the candidate must be the same
+                // intrinsic kind (cylinder vs plane is a different
+                // element, whatever the history says); a moved element
+                // still passes, since position is ignored. With no
+                // cached geometry there is nothing to check against, so
+                // the resolution stands as before. On rejection, restore
+                // the stored name with no index so the reference fails
+                // loud ('?') and can heal when the feature returns.
+                if (mapped.index) {
+                    if (auto* cached = getElementCacheShape(dot)) {
+                        auto cand = shape.getSubTopoShape(
+                            occindex.first, mapped.index.getIndex(), true);
+                        if (!sameElementGeometryKind(*cached, cand)) {
+                            mapped.name = storedName;
+                            mapped.index = Data::IndexedName();
+                        }
                     }
                 }
             }
         }
     }
+
     return App::GeoFeature::_getElementName(name, mapped);
 }
 
@@ -1724,6 +2002,14 @@ static std::vector<std::string> searchDriftedElement(
         tolerance *= toleranceStep;
     }
     return {};
+}
+const TopoShape* Feature::getElementCacheShape(const std::string& element) const
+{
+    auto it = _elementCache.find(element);
+    if (it == _elementCache.end() || it->second.shape.isNull()) {
+        return nullptr;
+    }
+    return &it->second.shape;
 }
 
 const std::vector<std::string>& Feature::searchElementCache(

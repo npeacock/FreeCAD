@@ -28,6 +28,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include <map>
+#include <string>
+
 #include <Mod/Assembly/AssemblyGlobal.h>
 
 #include <App/FeaturePython.h>
@@ -72,6 +75,15 @@ struct ObjRef
     App::PropertyXLinkSub* ref;
 };
 
+// Assembly piece 7 (interference check, report-only): one overlapping
+// pair — the two leaf components and their overlapping volume in mm^3.
+struct Interference
+{
+    App::DocumentObject* part1 = nullptr;
+    App::DocumentObject* part2 = nullptr;
+    double volume = 0.0;
+};
+
 class AssemblyExport AssemblyObject: public App::Part
 {
     PROPERTY_HEADER_WITH_OVERRIDE(Assembly::AssemblyObject);
@@ -109,6 +121,13 @@ public:
 
     Base::Placement getMbdPlacement(std::shared_ptr<MbD::ASMTPart> mbdPart);
     bool validateNewPlacements();
+
+    // Assembly piece 7 (interference check, report-only): run an OCCT
+    // boolean-common over the solved solids and report the overlapping
+    // pairs. Never blocks the solve, never moves parts. Called on demand
+    // from Python (checkInterference()) and from solve() when the
+    // CheckInterference property is true (default false).
+    std::vector<Interference> checkInterference();
     void setNewPlacements();
     static void redrawJointPlacements(std::vector<App::DocumentObject*> joints);
     static void redrawJointPlacement(App::DocumentObject* joint);
@@ -141,6 +160,7 @@ public:
     std::vector<std::shared_ptr<MbD::ASMTJoint>> makeMbdJoint(App::DocumentObject* joint);
     std::shared_ptr<MbD::ASMTJoint> makeMbdJointOfType(App::DocumentObject* joint, JointType jointType);
     std::shared_ptr<MbD::ASMTJoint> makeMbdJointDistance(App::DocumentObject* joint);
+    std::shared_ptr<MbD::ASMTJoint> makeMbdJointTangent(App::DocumentObject* joint);
     std::string handleOneSideOfJoint(
         App::DocumentObject* joint,
         const char* propRefName,
@@ -154,7 +174,7 @@ public:
     );
     int slidingPartIndex(App::DocumentObject* joint);
 
-    void jointParts(std::vector<App::DocumentObject*> joints);
+    std::vector<App::DocumentObject*> jointParts(std::vector<App::DocumentObject*> joints);
     JointGroup* getJointGroup() const;
     ViewGroup* getExplodedViewGroup() const;
     template<typename T>
@@ -259,6 +279,29 @@ public:
     {
         return lastMalformedJoints;
     }
+    inline const std::vector<int>& getLastMalformedConstraints() const
+    {
+        return lastMalformedConstraints;
+    }
+    inline const std::vector<int>& getLastLimitClamps() const
+    {
+        return lastLimitClamps;
+    }
+    inline const std::vector<int>& getLastCouplingMoves() const
+    {
+        return lastCouplingMoves;
+    }
+    inline const std::vector<Interference>& getLastInterferences() const
+    {
+        return lastInterferences;
+    }
+    // Assembly piece 7: opt-in flag for the interference check. When
+    // true, solve() runs checkInterference() after the placements are
+    // set. Default false — the OCCT boolean check is expensive on large
+    // assemblies, so it is on-demand (checkInterference()) by default,
+    // never on every recompute.
+    App::PropertyBool CheckInterference;
+
     fastsignals::signal<void()> signalSolverUpdate;
 
 private:
@@ -297,6 +340,26 @@ private:
     std::vector<std::string> lastConflictingJoints;
     std::vector<std::string> lastPartialRedundantJoints;
     std::vector<std::string> lastMalformedJoints;
+    std::vector<int> lastMalformedConstraints;
+    std::vector<int> lastLimitClamps;
+    std::vector<int> lastCouplingMoves;
+    std::vector<Interference> lastInterferences;
+
+    // Assembly piece 5 (coupling joints in static solve): per-coupling-
+    // joint reference pose — (driver angle in degrees, follower angle in
+    // degrees or distance in mm) measured at the first solve where the
+    // joint appears. Keyed by the joint's internal name; never updated
+    // afterwards, so the pass enforces the ratio against a fixed phase
+    // (the same anchor semantics as the solver's Gear/RackPinion/Screw
+    // aConstant, which is set to the current pose at postInput). A
+    // document reload re-anchors at the saved (already coupled) pose.
+    std::map<std::string, std::pair<double, double>> couplingAnchors;
+
+    int applyCouplingJoint(
+        const std::vector<App::DocumentObject*>& joints,
+        App::DocumentObject* joint
+    );
+    void applyCouplingPass(const std::vector<App::DocumentObject*>& joints);
 };
 
 }  // namespace Assembly
