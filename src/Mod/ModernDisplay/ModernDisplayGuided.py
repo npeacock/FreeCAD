@@ -272,6 +272,51 @@ before letting the base commit). Inside/outside direction is NOT
 offered in v1 (recorded follow-up); the panel always shells
 inward.
 
+Piece 10b (guided Pattern, ``Modern_Pattern``) drives the stock
+``PartDesign::LinearPattern`` (rectangular) and
+``PartDesign::PolarPattern`` (circular) through their public
+properties, subclassing ``GuidedPanelBase`` — the second of the
+Piece 10 second wave, ONE panel with a mode switch (Rectangular /
+Circular) driving the two stock features. The App mechanism was
+verified by execution on the 26.3 binary (probes p10b_probe–
+p10b_probe10, Dec 6): ``Originals`` is the list of features to
+pattern; ``Direction`` / ``Axis`` are LinkSubs naming a sketch
+axis (``V_Axis`` / ``H_Axis`` / ``N_Axis``), an origin axis
+(``App::Line``, sub ``""``), a model edge (``EdgeN``) — or, for
+LinearPattern only, a model face (``FaceN``, its normal is the
+direction; a face is NOT a valid PolarPattern axis — it goes
+Invalid). ``Mode`` is 'Extent' / 'Spacing' on both: Extent takes
+``Length`` (linear, total extent) / ``Angle`` (polar, total angle),
+Spacing takes ``Offset`` (linear spacing / polar step in degrees);
+``Occurrences`` is the copy count. Defaults: Linear Length 100,
+Offset 10, Occurrences 2; Polar Angle 360, Offset 120,
+Occurrences 3. Stock traps the panel handles: a pattern with no
+Direction / no Originals stays valid with the BASE shape (probes
+p10b_probe2/6/7 — validity alone cannot detect the missing
+input, so the panel requires both itself); Occurrences 0 or 1 is
+valid with no copies (the panel requires >= 2); Offset/Length 0
+or a negative linear Offset goes Invalid ("Pattern length too
+small" / "Cannot transform invalid support shape"); copies that
+all miss the solid leave the volume exactly at the base volume
+(the panel's headline geometric check — a pattern that adds
+nothing reports inline and greys OK, the P6a Pocket precedent).
+Copy volumes UNION, they do not sum — translated copies of a cut
+overlap each other (probe10: N_Axis Offset 1, Occ 2 removes 24,
+not 40). ``body.addObject`` does NOT advance the Tip for a
+Transformed feature (unlike DressUp — probe5: Tip stays on the
+original after addObject, BaseFeature None until recompute), so
+the panel keeps the Tip on the base solid while open (picks land
+on the base solid directly — no Tip-pick map-back is needed; the
+pattern shows as the translucent preview) and sets
+``body.Tip = pattern`` in ``accept()`` before the base commit
+(probe7: safe — BaseFeature stays the original across
+recomputes; Cancel aborts the transaction, which restores the
+Tip). A second direction (``Direction2``) is NOT offered in v1
+(recorded follow-up); the panel is single-direction. Timeline
+Edit falls back to the stock panel (no ``_GUIDED_EDIT_KIND``
+entry — the P10a Shell precedent); the kind-map entry "pattern"
+exists for the snapshot round-trip.
+
 Piece 8 (Modern mode shell) assembles the mode around the guided
 panels: the task strip carries the guided commands (see
 ``ModernDisplayTaskStrip.COMMAND_SECTIONS``), the timeline strip's
@@ -2357,6 +2402,111 @@ def create_guided_shell(doc, body, base, subs, thickness=1.0):
     th.Reversed = True
     doc.recompute()
     return th
+
+
+def pattern_delta_volume(feature, base):
+    """Signed volume change (pattern - base) in mm^3 for a
+    LinearPattern / PolarPattern ``feature`` against ``base`` (the
+    feature whose solid it patterns — normally the pattern's
+    BaseFeature), or None when either shape is missing/invalid.
+
+    The panel's headline geometric check: a pattern whose copies
+    all miss the solid (or coincide with the original) leaves the
+    volume exactly at the base volume, while the feature itself
+    stays valid — so the panel reads the delta, never validity
+    alone. (Probes p10b_probe2/7: Direction None is valid with
+    the base shape; Originals [] is valid with a null shape when
+    never set, or the stale last-computed shape when emptied
+    after a compute — the panel never reads a delta without an
+    original.) A pattern that builds has a non-zero delta (copies
+    add or remove volume); copies UNION, they do not sum (probe10).
+    """
+    if feature is None or base is None:
+        return None
+    try:
+        if not feature.isValid():
+            return None
+    except Exception:
+        return None
+    try:
+        fshape = feature.Shape
+        bshape = base.Shape
+        if fshape is None or fshape.isNull():
+            return None
+        if bshape is None or bshape.isNull():
+            return None
+        return float(fshape.Volume) - float(bshape.Volume)
+    except Exception:
+        return None
+
+
+def create_guided_linear_pattern(doc, body, original, direction,
+                                 mode="Spacing", size=10.0,
+                                 occurrences=3, reversed_=False):
+    """Create a LinearPattern on ``original`` along ``direction``
+    (an (object, subname) ref — sketch axis, origin axis, model
+    edge, or model face) and recompute.
+
+    The headless mirror of what the guided Pattern panel commits
+    in Rectangular mode: stock ``PartDesign::LinearPattern``,
+    ``Originals = [original]``, ``Direction = direction``,
+    ``Mode`` 'Spacing' (``Offset = size``) or 'Extent'
+    (``Length = size``), ``Occurrences``, ``Reversed``.
+    ``body.addObject`` does NOT advance the Tip for a Transformed
+    feature (probe5), so the Tip is set explicitly here — the
+    panel does the same in ``accept()`` — and the recompute after
+    it keeps BaseFeature on the original (probe7). No transaction
+    is opened here — the GUI panel owns the transaction.
+    """
+    lp = doc.addObject("PartDesign::LinearPattern", "LinearPattern")
+    body.addObject(lp)
+    if original is not None:
+        lp.Originals = [original]
+    if direction is not None:
+        lp.Direction = (direction[0], [direction[1]])
+    lp.Mode = mode
+    if mode == "Spacing":
+        lp.Offset = float(size)
+    else:
+        lp.Length = float(size)
+    lp.Occurrences = int(occurrences)
+    lp.Reversed = bool(reversed_)
+    body.Tip = lp
+    doc.recompute()
+    return lp
+
+
+def create_guided_polar_pattern(doc, body, original, axis,
+                                mode="Extent", size=360.0,
+                                occurrences=3, reversed_=False):
+    """Create a PolarPattern on ``original`` about ``axis`` (an
+    (object, subname) ref — sketch N_Axis / H_Axis / V_Axis, an
+    origin axis, or a model edge; NOT a model face — stock goes
+    Invalid on a face axis, probe5) and recompute.
+
+    The headless mirror of what the guided Pattern panel commits
+    in Circular mode: stock ``PartDesign::PolarPattern``,
+    ``Originals = [original]``, ``Axis = axis``, ``Mode`` 'Extent'
+    (``Angle = size``) or 'Spacing' (``Offset = size``),
+    ``Occurrences``, ``Reversed``. Tip handling is the LinearPattern
+    mirror (see ``create_guided_linear_pattern``).
+    """
+    pp = doc.addObject("PartDesign::PolarPattern", "PolarPattern")
+    body.addObject(pp)
+    if original is not None:
+        pp.Originals = [original]
+    if axis is not None:
+        pp.Axis = (axis[0], [axis[1]])
+    pp.Mode = mode
+    if mode == "Spacing":
+        pp.Offset = float(size)
+    else:
+        pp.Angle = float(size)
+    pp.Occurrences = int(occurrences)
+    pp.Reversed = bool(reversed_)
+    body.Tip = pp
+    doc.recompute()
+    return pp
 
 
 # ---------------------------------------------------------------------------
@@ -5781,7 +5931,8 @@ if Gui is not None and QtWidgets is not None:
                      "hole": GuidedHolePanel,
                      "fillet": GuidedFilletPanel,
                      "chamfer": GuidedChamferPanel,
-                     "shell": GuidedShellPanel}.get(kind)
+                     "shell": GuidedShellPanel,
+                     "pattern": GuidedPatternPanel}.get(kind)
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Modern guided panel: unknown panel kind %r — cannot "
@@ -11180,6 +11331,1712 @@ if Gui is not None and QtWidgets is not None:
         def IsActive(self):
             return True
 
+    class GuidedPatternPanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::LinearPattern /
+        PartDesign::PolarPattern (Piece 10b).
+
+        The second of the Piece 10 second wave (Shell / Pattern /
+        Mirror / Loft / Sweep, one per piece, same shell). ONE panel
+        with a mode switch (Rectangular / Circular) driving the two
+        stock features through their public properties.
+
+        Behaviour:
+
+        * The dialog opens EMPTY: Feature "Select", Direction
+          "Select", OK GREYED until the input is valid. It never
+          errors on incomplete input — it waits (recording §4 C-5).
+          The feature to pattern and the direction/axis are picked
+          INSIDE the panel, in the canvas (recording C-3/C-1: NO
+          default direction/axis — the row sits on "Select" until
+          picked). The Feature row is armed at open, so the first
+          canvas click picks the feature; a successful feature pick
+          auto-arms the Direction row.
+        * Feature pick: a canvas face/edge click on the solid picks
+          the Body feature that owns that solid (normally the Tip);
+          a tree click on any Body PartDesign feature picks that
+          feature (mid-chain patterning works in stock — probe4:
+          patterning the Pocket under a valid Chamfer builds,
+          935 mm^3). A sketch pick is refused inline.
+        * Direction pick (rectangular) / axis pick (circular): a
+          straight model edge or a model face in the canvas (a face
+          gives its normal — LinearPattern only; a face is NOT a
+          valid PolarPattern axis, probe5, so circular mode refuses
+          it inline), an origin axis line, or a standard axis from
+          the list (the original feature's sketch H/V axes — plus
+          its normal axis in circular mode — and the Body X/Y/Z
+          axes; sketch axes are not clickable in the canvas, the
+          P2 axis-combo pattern). A curved edge is refused inline.
+        * Count + spacing params with live preview from the first
+          keystroke; the Occurrences field takes focus when the
+          selection becomes valid (P1 QA SF-4). Mode switch
+          Rectangular <-> Circular replaces the feature object
+          (LinearPattern <-> PolarPattern, the Pad<->Pocket flip
+          pattern); the count carries over, the size resets to the
+          new mode's default, a face direction is dropped on the
+          way to circular (it cannot be an axis).
+        * THE headline check is GEOMETRIC, not validity: a pattern
+          whose copies all miss the solid (or coincide with the
+          original) leaves the volume exactly at the base volume
+          while the feature stays valid (probes p10b_probe2/7: no
+          Direction / no Originals / Occurrences 0 are all valid
+          with the base shape), so the panel reads the volume
+          delta (``pattern_delta_volume``) and greys OK with the
+          reason inline ("the copies add nothing"). Count < 2 and
+          a zero/negative size are refused the same way (stock
+          treats Occurrences 1 as a valid no-op and Length/Offset
+          0 as Invalid — the panel says so before OK). With live
+          preview off the check is stale, so OK stays usable and
+          ``accept()`` recomputes and refuses with the reason
+          inline (the P2 precedent) — never a silent failure
+          either way.
+        * Tip handling (probes p10b_probe5/6/7): ``body.addObject``
+          does NOT advance the Tip for a Transformed feature
+          (unlike DressUp), so the panel keeps the Tip on the base
+          solid while open — canvas picks land on the base solid
+          directly, no Tip-pick map-back is needed, and the
+          pattern shows as the translucent preview — and sets
+          ``body.Tip = pattern`` in ``accept()`` before the base
+          commit (safe: BaseFeature stays the original across
+          recomputes; Cancel aborts the transaction, which
+          restores the Tip).
+        * No profile section, no region list, no gap section: a
+          Pattern picks a feature and a direction, not a sketch.
+          The panel never leaves for sketch edit (the Piece 5
+          snapshot carries mode + original + direction + params
+          anyway, and the kind-map entry "pattern" exists).
+        * A second direction (``Direction2``) is NOT offered in
+          v1: single-direction only (recorded follow-up).
+        * Timeline Edit falls back to the stock panel (no
+          ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent).
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Modern Pattern"
+            self._panel_kind = "pattern"
+            self._feature_kind = feature.TypeId
+            # Shared-base profile state (no sketch is ever picked,
+            # but the base helpers read these — keep them None/[]).
+            self.sketch = None
+            self._subs = []
+            self._edit_sketch = None  # no sketch edit from this panel
+            # The feature to pattern (a Body PartDesign feature) and
+            # the direction/axis ref (object, subname-string).
+            self._original = None
+            self._direction = None
+            # Burst guard for the direction row (see _on_canvas_pick):
+            # (target Name, subname, monotonic time) of the feature
+            # pick that auto-armed the row, or None.
+            self._suppress_direction_pick = None
+            # Rectangular (LinearPattern) or Circular (PolarPattern).
+            self._mode = ("circ" if feature.TypeId
+                          == "PartDesign::PolarPattern" else "rect")
+            # Size mode: "Spacing" or "Extent" (both stock modes).
+            if self._mode == "circ":
+                self._size_mode = "Extent"
+            else:
+                self._size_mode = "Spacing"
+            # The base solid, cached at open: the Body Tip before
+            # this pattern (the pattern's BaseFeature once it
+            # computes — ``body.addObject`` leaves BaseFeature None
+            # for a Transformed feature, probe5, so the Tip at open
+            # is the source of truth, not the feature property).
+            try:
+                tip = body.Tip
+            except Exception:
+                tip = None
+            if tip is not None and tip is not feature:
+                self._base_obj = tip
+            else:
+                try:
+                    self._base_obj = feature.BaseFeature
+                except Exception:
+                    self._base_obj = None
+            # Sketches hidden while picking (see
+            # _apply_pick_visibility): a sketch region would win the
+            # pick over a solid face at the same screen point
+            # (measured Dec 5, P6b). Sketch axes come from the list,
+            # not the canvas, so hiding costs nothing here.
+            self._hidden_sketches_for_pick = []
+            # Pick rows (architect SF-3): both rows pick ON the
+            # solid, so the solid stays VISIBLE for both.
+            self._register_pick_row("feature", hide_solid=False)
+            self._register_pick_row("direction", hide_solid=False)
+            self._build_form()
+            self._set_pick_row("feature")
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            self._apply_pick_visibility()
+            # Visibility re-assert timer (see
+            # _reassert_base_visible): the timeline strip's 500 ms
+            # poll rolls the Tip forward to this panel's fresh
+            # pattern and hides the base shortly after open (and
+            # again after every mode switch, which creates a new
+            # feature); the picks are made on the base, so re-assert
+            # it until teardown.
+            try:
+                self._vis_timer = QtCore.QTimer()
+                self._vis_timer.timeout.connect(
+                    self._reassert_base_visible)
+                self._vis_timer.start(700)
+            except Exception:
+                self._vis_timer = None
+
+        # -- base solid -------------------------------------------------
+        def _base(self):
+            """The feature whose solid the pattern transforms (the
+            Body Tip before this pattern), cached at open (see
+            __init__): the pattern's own BaseFeature is None until
+            its first recompute, so the live property cannot be
+            the source of truth."""
+            if self._base_obj is not None:
+                return self._base_obj
+            try:
+                return self.feature.BaseFeature
+            except Exception:
+                return None
+
+        def _base_shape(self):
+            base = self._base()
+            if base is None:
+                return None
+            try:
+                shape = base.Shape
+            except Exception:
+                return None
+            if shape is None or shape.isNull():
+                return None
+            return shape
+
+        def _base_volume(self):
+            shape = self._base_shape()
+            if shape is None:
+                return None
+            try:
+                return float(shape.Volume)
+            except Exception:
+                return None
+
+        # -- pick visibility (sketches hidden, solid shown) ------------
+        def _apply_pick_visibility(self):
+            """Base solid policy, plus sketch hiding for both rows.
+
+            Both pick rows pick ON the solid (a feature face/edge,
+            a direction edge/face), so the body's sketches are
+            hidden while either row is current — a sketch region
+            would win the pick over a solid face at the same screen
+            point (measured Dec 5, P6b). Sketch axes are picked
+            from the list, not the canvas, so hiding costs nothing.
+            """
+            super()._apply_pick_visibility()
+            self._hide_body_sketches_for_pick()
+
+        def _hide_body_sketches_for_pick(self):
+            for sk in find_sketches(self.doc, self.body):
+                try:
+                    vobj = sk.ViewObject
+                    if vobj is None:
+                        continue
+                    if any(o is sk for o, _w in
+                           self._hidden_sketches_for_pick):
+                        continue
+                    if vobj.Visibility:
+                        self._hidden_sketches_for_pick.append(
+                            (sk, True))
+                        vobj.Visibility = False
+                except Exception:
+                    pass
+
+        def _restore_hidden_sketches_for_pick(self):
+            for obj, was_visible in self._hidden_sketches_for_pick:
+                try:
+                    if obj.ViewObject is not None:
+                        obj.ViewObject.Visibility = bool(was_visible)
+                except Exception:
+                    pass
+            self._hidden_sketches_for_pick = []
+
+        def _show_solid_for_pick(self):
+            """Force the BASE solid visible for a show-row.
+
+            The base implementation reads
+            ``feature.BaseFeature`` — None for a pattern until its
+            first recompute (probe5), so it is a no-op for this
+            panel at open, exactly when the feature pick needs the
+            solid. The panel's base is the Body Tip cached at open
+            (``self._base()``); show that instead, recording the
+            pre-panel state for teardown as the base does. The
+            timeline strip's 500 ms poll rolls the Tip forward to
+            this panel's fresh pattern and hides every non-Tip
+            solid, so visibility is also re-asserted by the
+            _vis_timer until teardown.
+            """
+            if self._pick_rows.get(self._current_pick_row, False):
+                return
+            try:
+                base = self._base()
+            except Exception:
+                base = None
+            if base is None:
+                return
+            try:
+                vobj = base.ViewObject
+                if vobj is None:
+                    return
+                if not any(o is base for o, _w in self._shown_for_pick):
+                    self._shown_for_pick.append(
+                        (base, bool(vobj.Visibility)))
+                    vobj.Visibility = True
+                    # P2 dbg5 dance: the set sticks synchronously
+                    # but the next Gui.updateGui() flips it back
+                    # once (the body view provider enforces "only
+                    # the Tip is visible"); flush, then re-assert.
+                    try:
+                        Gui.updateGui()
+                    except Exception:
+                        pass
+                vobj.Visibility = True
+            except Exception:
+                pass
+
+        def _stop_vis_timer(self):
+            try:
+                if getattr(self, "_vis_timer", None) is not None:
+                    self._vis_timer.stop()
+            except Exception:
+                pass
+
+        def _reassert_base_visible(self):
+            """Re-assert the base solid's visibility once per tick.
+
+            The timeline strip polls every 500 ms; its
+            poll_correct sees this panel's fresh pattern as a new
+            post-Tip solid, rolls the Tip forward to it, and
+            _apply_tip_visibility then hides every non-Tip solid
+            — including the base the picks are made on. The same
+            hide fires again after a mode switch (new feature) and
+            after any scalar param change. The poll re-seeds after
+            each correction, so in steady state this is a no-op
+            set; while the panel is open it keeps the pick surface
+            visible. Stops itself when the panel closes or is no
+            longer the active panel.
+            """
+            if getattr(self, "_closed", True):
+                self._stop_vis_timer()
+                return
+            try:
+                if (_active_panel is not None
+                        and _active_panel is not self):
+                    self._stop_vis_timer()
+                    return
+            except Exception:
+                pass
+            if self._pick_rows.get(self._current_pick_row, False):
+                return  # a hide-row is current; never force shown
+            try:
+                base = self._base()
+                if base is None:
+                    return
+                vobj = base.ViewObject
+                if vobj is not None and not vobj.Visibility:
+                    vobj.Visibility = True
+            except Exception:
+                pass
+
+        def _teardown(self, restore_hidden=True):
+            # Stop the visibility re-assert timer first: no more
+            # forced visibility once the panel is gone.
+            self._stop_vis_timer()
+            # Never leave the body's sketches hidden after the
+            # panel closes (both pick rows hide them while picking).
+            self._restore_hidden_sketches_for_pick()
+            super()._teardown(restore_hidden=restore_hidden)
+
+        # -- form -------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Modern Pattern</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which Body
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Feature row — Modern: "Feature Select" until picked.
+            # A canvas face/edge click picks the feature owning
+            # that solid; a tree click picks any Body feature.
+            layout.addWidget(QtWidgets.QLabel("Feature to pattern:"))
+            pick_row = QtWidgets.QHBoxLayout()
+            self.feature_btn = QtWidgets.QPushButton("Select")
+            # The shared base calls this widget profile_btn (see
+            # _update_profile_button, overridden below) — keep the
+            # alias so no base helper ever sees a missing attribute.
+            self.profile_btn = self.feature_btn
+            self.feature_btn.setToolTip(
+                "Click a face in the canvas — the feature that owns "
+                "that solid is patterned — or click a feature in the "
+                "tree to pattern an earlier feature.")
+            self.feature_btn.clicked.connect(self._on_feature_button)
+            pick_row.addWidget(self.feature_btn, 1)
+            self.feature_clear_btn = QtWidgets.QPushButton("Clear")
+            self.feature_clear_btn.setToolTip(
+                "Clear the feature selection.")
+            self.feature_clear_btn.clicked.connect(
+                self._on_clear_feature)
+            pick_row.addWidget(self.feature_clear_btn)
+            layout.addLayout(pick_row)
+            # The shared snapshot code reads operation_combo, and
+            # the shared profile helpers read clear_btn — keep the
+            # aliases so no base helper ever sees a missing attribute.
+            self.clear_btn = self.feature_clear_btn
+
+            # Direction / axis row — "Select" until picked (no
+            # default direction, recording C-1).
+            self.direction_label_widget = QtWidgets.QLabel(
+                "Direction:" if self._mode == "rect" else "Axis:")
+            layout.addWidget(self.direction_label_widget)
+            dir_row = QtWidgets.QHBoxLayout()
+            self.direction_btn = QtWidgets.QPushButton("Select")
+            self.direction_btn.setToolTip(
+                "Click a straight edge or a face in the canvas — a "
+                "face gives its normal (rectangular only) — or pick "
+                "a standard axis from the list below.")
+            self.direction_btn.clicked.connect(
+                self._on_direction_button)
+            dir_row.addWidget(self.direction_btn, 1)
+            self.direction_clear_btn = QtWidgets.QPushButton("Clear")
+            self.direction_clear_btn.setToolTip(
+                "Clear the direction selection.")
+            self.direction_clear_btn.clicked.connect(
+                self._on_clear_direction)
+            dir_row.addWidget(self.direction_clear_btn)
+            layout.addLayout(dir_row)
+
+            # Standard direction / axis list (P2 axis-combo pattern):
+            # sketch axes are not clickable in the canvas.
+            std_row = QtWidgets.QHBoxLayout()
+            std_row.addWidget(QtWidgets.QLabel("Standard axis:"))
+            self.direction_combo = QtWidgets.QComboBox()
+            self.direction_combo.setToolTip(
+                "The original feature's sketch axes and the Body "
+                "X/Y/Z axes — these cannot be clicked in the canvas, "
+                "so pick them here.")
+            self.direction_combo.currentIndexChanged.connect(
+                self._on_direction_combo)
+            std_row.addWidget(self.direction_combo, 1)
+            layout.addLayout(std_row)
+
+            # Selection readout — what is picked.
+            self.selection_label = QtWidgets.QLabel()
+            self.selection_label.setWordWrap(True)
+            layout.addWidget(self.selection_label)
+
+            # Mode row — one panel, two stock features.
+            mode_row = QtWidgets.QHBoxLayout()
+            mode_row.addWidget(QtWidgets.QLabel("Mode:"))
+            self.mode_combo = QtWidgets.QComboBox()
+            self.mode_combo.addItems(["Rectangular", "Circular"])
+            self.mode_combo.setCurrentIndex(
+                1 if self._mode == "circ" else 0)
+            self.mode_combo.setToolTip(
+                "Rectangular drives PartDesign::LinearPattern, "
+                "Circular drives PartDesign::PolarPattern. Switching "
+                "replaces the feature; the count carries over.")
+            self.mode_combo.currentIndexChanged.connect(
+                self._on_mode_changed)
+            mode_row.addWidget(self.mode_combo, 1)
+            layout.addLayout(mode_row)
+
+            # Operation row — a Pattern is always a pattern; the
+            # combo exists (disabled, single entry) so the shared
+            # snapshot code, which reads operation_combo, keeps
+            # working.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(["Pattern"])
+            self.operation_combo.setEnabled(False)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            # Parameters — Occurrences 3 pre-filled; size pre-filled
+            # from the feature's stock default for the current mode.
+            layout.addWidget(QtWidgets.QLabel("Pattern:"))
+            grid = QtWidgets.QGridLayout()
+
+            grid.addWidget(QtWidgets.QLabel("Type:"), 0, 0)
+            self.type_combo = QtWidgets.QComboBox()
+            self.type_combo.addItems(["Spacing", "Extent"])
+            self.type_combo.setCurrentIndex(
+                0 if self._size_mode == "Spacing" else 1)
+            self.type_combo.currentIndexChanged.connect(
+                self._on_size_mode_changed)
+            grid.addWidget(self.type_combo, 0, 1)
+
+            self.size_label = QtWidgets.QLabel("Spacing:")
+            grid.addWidget(self.size_label, 1, 0)
+            self.size_spin = QtWidgets.QDoubleSpinBox()
+            self.size_spin.setRange(0.0, 100000.0)
+            self.size_spin.setDecimals(3)
+            self.size_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.size_spin, 1, 1)
+
+            grid.addWidget(QtWidgets.QLabel("Occurrences:"), 2, 0)
+            self.occurrences_spin = QtWidgets.QSpinBox()
+            self.occurrences_spin.setRange(0, 100)
+            self.occurrences_spin.setValue(3)
+            self.occurrences_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.occurrences_spin, 2, 1)
+
+            layout.addLayout(grid)
+
+            self.reversed_check = QtWidgets.QCheckBox("Reversed")
+            self.reversed_check.setToolTip(
+                "Flip the pattern to the other side of the "
+                "direction / axis.")
+            self.reversed_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.reversed_check)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+
+            layout.addStretch(1)
+
+            self.form = form
+            self._plane_entries = []  # (label, (obj, subname))
+            self._direction_entries = []  # (label, axis_ref)
+            self._update_size_row()
+            self._refresh_direction_combo()
+
+        # -- selection text / buttons -----------------------------------
+        def _selection_text(self):
+            parts = []
+            if self._original is not None:
+                try:
+                    parts.append("Feature: %s"
+                                 % self._original.Label)
+                except Exception:
+                    parts.append("Feature: ?")
+            else:
+                parts.append("Feature: —")
+            if self._direction is not None:
+                parts.append("%s: %s"
+                             % ("Axis" if self._mode == "circ"
+                                else "Direction",
+                                self._direction_label(
+                                    self._direction)))
+            else:
+                parts.append("%s: —"
+                             % ("Axis" if self._mode == "circ"
+                                else "Direction"))
+            return " · ".join(parts)
+
+        def _update_profile_button(self):
+            """The feature button follows the selection (the shared
+            base's version is profile/sketch shaped, so this panel
+            overrides it — no region list or gap section exists
+            here, and the shared refresh helpers guard on the
+            missing widgets)."""
+            if self._original is None:
+                self.feature_btn.setText("Select")
+            else:
+                try:
+                    self.feature_btn.setText(self._original.Label)
+                except Exception:
+                    self.feature_btn.setText("1 selected")
+            self.feature_clear_btn.setEnabled(
+                self._original is not None)
+
+        def _same_obj(self, a, b):
+            """True when ``a`` and ``b`` are the same document
+            object. FreeCAD returns a fresh Python wrapper per
+            fetch, so ``is`` / ``==`` on the wrappers is False for
+            the same object (P8) — compare by Name."""
+            if a is None or b is None:
+                return False
+            try:
+                return a.Name == b.Name
+            except Exception:
+                return False
+
+        def _update_direction_button(self):
+            if self._direction is None:
+                self.direction_btn.setText("Select")
+            else:
+                self.direction_btn.setText(
+                    self._direction_label(self._direction))
+            self.direction_clear_btn.setEnabled(
+                self._direction is not None)
+            # Keep the list in step with a canvas pick: a standard
+            # axis shows its entry, a canvas edge/face resets to
+            # the placeholder (the P2 axis-combo pattern).
+            try:
+                idx = 0
+                for i, (_label, ref) in enumerate(
+                        self._direction_entries):
+                    if (ref is not None and self._direction is not None
+                            and self._same_obj(ref[0],
+                                               self._direction[0])
+                            and ref[1] == self._direction[1]):
+                        idx = i
+                        break
+                self._applying = True
+                try:
+                    self.direction_combo.setCurrentIndex(idx)
+                finally:
+                    self._applying = False
+            except Exception:
+                pass
+
+        def _sync_region_selection(self):
+            """Mirror the panel's feature selection into the 3D view,
+            so the patterned feature highlights exactly like a
+            canvas click (and Clear clears the highlight). The
+            observer echo is suppressed with ``_applying`` — the
+            pick handlers return early on it. (The base version
+            mirrors a sketch profile; this panel has none, so it is
+            overridden.)"""
+            if Gui is None:
+                return
+            self._applying = True
+            try:
+                try:
+                    Gui.Selection.clearSelection()
+                except Exception:
+                    pass
+                if self._original is not None:
+                    try:
+                        Gui.Selection.addSelection(self._original)
+                    except Exception:
+                        pass
+            finally:
+                self._applying = False
+
+        # -- original feature's sketch (standard-axis candidates) -------
+        def _original_sketch(self):
+            """The profile sketch of the original feature, if it has
+            one (Pad / Pocket / Revolution / Hole) — its H/V axes
+            (and normal axis, circular mode) are standard-direction
+            candidates. Dress-ups have none."""
+            if self._original is None:
+                return None
+            try:
+                sketch, _subs, _binder = _profile_link_parts(
+                    self._original)
+            except Exception:
+                return None
+            return sketch
+
+        # -- direction refs ----------------------------------------------
+        def _direction_label(self, ref):
+            """Display label for a direction/axis ref."""
+            if ref is None:
+                return "Select"
+            try:
+                obj, sub = ref
+            except Exception:
+                return "?"
+            if sub == "N_Axis":
+                return "Sketch normal axis"
+            try:
+                return axis_label(ref, self.doc, self.body,
+                                  self._original_sketch())
+            except Exception:
+                pass
+            try:
+                return "%s of %s" % (sub or "axis", obj.Label)
+            except Exception:
+                return "?"
+
+        def _direction_ref_ok(self, ref):
+            """True when ``ref`` (object, subname-string) is a usable
+            direction (rectangular) or axis (circular).
+
+            A face is valid ONLY in rectangular mode (a face is not
+            a valid PolarPattern axis — probe5 goes Invalid).
+            Sketch H/V/N axes and origin lines are valid in both
+            modes; a model/sketch edge must be straight
+            (``resolve_axis`` — an arc or curve edge has no single
+            direction).
+            """
+            if ref is None:
+                return False
+            try:
+                obj, sub = ref
+            except Exception:
+                return False
+            if obj is None or not isinstance(sub, str):
+                return False
+            try:
+                if obj.isDerivedFrom("App::Line"):
+                    return True
+                if obj.isDerivedFrom("Sketcher::SketchObject"):
+                    if sub in ("H_Axis", "V_Axis", "N_Axis"):
+                        return True
+                    if sub.startswith("Edge"):
+                        return resolve_axis(ref) is not None
+                    return False
+                if sub.startswith("Edge"):
+                    return resolve_axis(ref) is not None
+                if sub.startswith("Face"):
+                    if self._mode == "circ":
+                        return False
+                    try:
+                        return obj.getSubObject(sub) is not None
+                    except Exception:
+                        return False
+            except Exception:
+                return False
+            return False
+
+        def _refresh_direction_combo(self):
+            """Rebuild the standard-direction list (the original's
+            sketch axes appear once a feature is picked; the normal
+            axis only in circular mode)."""
+            self._applying = True
+            try:
+                sketch = self._original_sketch()
+                entries = [("Standard axis…", None)]
+                entries += axis_candidates(self.doc, self.body,
+                                           sketch)
+                if self._mode == "circ" and sketch is not None:
+                    entries.append(("Sketch normal axis",
+                                    (sketch, "N_Axis")))
+                self._direction_entries = entries
+                self.direction_combo.clear()
+                for label, _ref in entries:
+                    self.direction_combo.addItem(label)
+                self._update_direction_button()
+            finally:
+                self._applying = False
+
+        def _on_direction_combo(self, index):
+            if self._applying:
+                return
+            if index <= 0 or index >= len(self._direction_entries):
+                # Placeholder: arm canvas picking.
+                self._on_direction_button()
+                return
+            self._direction = self._direction_entries[index][1]
+            self._set_pick_row("direction")
+            self._sync_feature()
+            self._update_direction_button()
+            self._update_ok_button()
+            self._refresh_status()
+            self._focus_count_if_valid()
+
+        # -- pick-row buttons --------------------------------------------
+        def _on_feature_button(self):
+            self._set_pick_row("feature")
+            self.status_label.setText(
+                "Click a face in the canvas — the feature that owns "
+                "that solid is patterned — or click a feature in the "
+                "tree to pattern an earlier feature.")
+
+        def _on_direction_button(self):
+            self._set_pick_row("direction")
+            self.status_label.setText(
+                "Click a straight edge or a face in the canvas for "
+                "the %s — a face gives its normal%s — or pick a "
+                "standard axis from the list below."
+                % ("axis" if self._mode == "circ" else "direction",
+                   " (rectangular only)" if self._mode == "rect"
+                   else "; a face cannot be an axis"))
+
+        def _on_clear_feature(self):
+            if self._original is None:
+                return
+            self._original = None
+            self._refresh_direction_combo()
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_clear_direction(self):
+            if self._direction is None:
+                return
+            self._direction = None
+            self._sync_feature()
+            self._update_direction_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the picked feature and direction belonged to
+            the old Body's solid — drop them with the profile (the
+            feature re-syncs empty in _retarget_body)."""
+            super()._clear_input_for_body_change()
+            self._original = None
+            self._direction = None
+            try:
+                self._refresh_direction_combo()
+            except Exception:
+                pass
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
+
+        # -- feature replacement (mode switch) ---------------------------
+        def _replace_feature(self, kind, body=None):
+            """Replace the panel's feature object for a mode switch:
+            ``kind`` "rect" -> LinearPattern, "circ" ->
+            PolarPattern. The count carries over; the size resets to
+            the new mode's default — including the size MODE
+            (Rectangular defaults to Spacing, Circular to Extent;
+            leaving Spacing active on a fresh PolarPattern showed
+            a 120 deg step instead of the 360 deg angle) —
+            ``_update_size_row`` reads the fresh feature's stock
+            default for that mode; a face direction is dropped on
+            the way to circular — it cannot be an axis (probe5)."""
+            old = self.feature
+            try:
+                if old is not None:
+                    try:
+                        old.ViewObject.showPreview(False)
+                    except Exception:
+                        pass
+                    self.doc.removeObject(old.Name)
+            except Exception:
+                pass
+            if kind == "circ":
+                feat = self.doc.addObject(
+                    "PartDesign::PolarPattern", "PolarPattern")
+                self._mode = "circ"
+            else:
+                feat = self.doc.addObject(
+                    "PartDesign::LinearPattern", "LinearPattern")
+                self._mode = "rect"
+            if body is None:
+                body = self.body
+            body.addObject(feat)
+            self._set_feature(feat)  # notifies listeners (SF-4)
+            self._feature_kind = feat.TypeId
+            # The size mode resets to the new mode's default (see
+            # the docstring): _update_size_row reads the fresh
+            # feature's stock default for the CURRENT _size_mode,
+            # so the mode must move first.
+            self._size_mode = ("Extent" if kind == "circ"
+                               else "Spacing")
+            if (kind == "circ" and self._direction is not None
+                    and self._direction[1].startswith("Face")):
+                self._direction = None
+            try:
+                self.direction_label_widget.setText(
+                    "Axis:" if self._mode == "circ" else "Direction:")
+            except Exception:
+                pass
+            self._update_size_row()
+            self._refresh_direction_combo()
+            self._apply_params()
+            try:
+                feat.ViewObject.showPreview(True)
+            except Exception:
+                pass
+
+        def _on_mode_changed(self, index):
+            if self._applying:
+                return
+            if not hasattr(self, "mode_combo"):
+                return
+            kind = "circ" if index == 1 else "rect"
+            if kind == self._mode:
+                return
+            self._replace_feature(kind)
+            self._update_direction_button()
+            self._update_ok_button()
+            self._refresh_status()
+            self._focus_count_if_valid()
+
+        # -- size row ------------------------------------------------------
+        def _size_value_for_current(self):
+            """The feature's stored value for the current mode/size
+            mode (the stock default on a fresh feature) — so
+            flipping Spacing/Extent or Rectangular/Circular shows
+            the value that mode actually uses, instead of carrying
+            the other mode's number across."""
+            if self.feature is None:
+                return None
+            try:
+                if self._mode == "rect":
+                    if self._size_mode == "Spacing":
+                        return float(self.feature.Offset)
+                    return float(self.feature.Length)
+                if self._size_mode == "Spacing":
+                    return float(self.feature.Offset)
+                return float(self.feature.Angle)
+            except Exception:
+                return None
+
+        def _update_size_row(self):
+            """Size label / unit / range for the current mode and
+            size mode, with the spin showing the stored value for
+            that combination."""
+            if self._mode == "rect":
+                if self._size_mode == "Spacing":
+                    label, suffix = "Spacing:", " mm"
+                else:
+                    label, suffix = "Extent:", " mm"
+                self.size_spin.setRange(0.0, 100000.0)
+            else:
+                if self._size_mode == "Spacing":
+                    # Stock accepts a negative polar step (probe8:
+                    # -90 deg builds, 920 mm^3); the spin allows it
+                    # and validity decides.
+                    label, suffix = "Step:", " deg"
+                    self.size_spin.setRange(-360.0, 360.0)
+                else:
+                    label, suffix = "Angle:", " deg"
+                    self.size_spin.setRange(0.0, 360.0)
+            try:
+                self.size_label.setText(label)
+            except Exception:
+                pass
+            try:
+                self.size_spin.setSuffix(suffix)
+            except Exception:
+                pass
+            value = self._size_value_for_current()
+            if value is None:
+                if self._mode == "rect":
+                    value = 10.0 if self._size_mode == "Spacing" else 100.0
+                else:
+                    value = 120.0 if self._size_mode == "Spacing" else 360.0
+            self._applying = True
+            try:
+                # Keep the type combo on the size mode (the mode
+                # switch resets _size_mode — the combo must follow,
+                # or it shows the other mode's name).
+                self.type_combo.setCurrentIndex(
+                    0 if self._size_mode == "Spacing" else 1)
+                self.size_spin.setValue(float(value))
+            finally:
+                self._applying = False
+
+        def _on_size_mode_changed(self, index):
+            if self._applying:
+                return
+            self._size_mode = "Extent" if index == 1 else "Spacing"
+            self._update_size_row()
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _size_ok(self):
+            """The size param is in range for the current mode: a
+            zero/negative linear size cannot build (probe3: Offset
+            0 / -3 go Invalid), a zero polar angle cannot build
+            (probe2: Angle 0 Invalid), a zero polar step cannot
+            build — but a negative polar step CAN (probe8), so only
+            zero is refused there."""
+            try:
+                size = float(self.size_spin.value())
+            except Exception:
+                return False
+            if self._mode == "circ" and self._size_mode == "Spacing":
+                return size != 0.0
+            return size > 0.0
+
+        # -- picks ---------------------------------------------------------
+        def _after_pick_change(self):
+            """Sync + status after the selection changed; focus the
+            Occurrences field when the panel becomes valid (P1 QA
+            SF-4), so typing goes straight there — no extra click
+            on the field, and the counted flow is honest."""
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_direction_button()
+            self._update_ok_button()
+            self._refresh_status()
+            self._focus_count_if_valid()
+
+        def _focus_count_if_valid(self):
+            if self._is_valid():
+                try:
+                    self.occurrences_spin.setFocus()
+                except Exception:
+                    pass
+
+        def _try_feature_pick(self, target, sub):
+            """Apply a feature pick; True when the original changed.
+
+            Any Part::Feature in this Body is patternable (a canvas
+            face/edge click names the feature owning that solid —
+            normally the Tip; a tree click names the feature
+            directly). The pattern itself and sketches are refused
+            inline by the caller.
+            """
+            if self._same_obj(target, self.feature):
+                self.status_label.setText(
+                    "That is the pattern itself — pick the feature "
+                    "to pattern.")
+                return False
+            if not self.body.hasObject(target):
+                self.status_label.setText(
+                    "That feature belongs to another Body — pick a "
+                    "feature in %s." % self.body.Label)
+                return False
+            if self._same_obj(self._original, target):
+                return False  # already the original
+            self._original = target
+            return True
+
+        def _try_direction_pick(self, target, sub):
+            """Apply a direction/axis pick; True when it changed."""
+            if target.isDerivedFrom("App::Line"):
+                ref = (target, "")
+            elif isinstance(sub, str) and sub.startswith("Edge"):
+                ref = (target, sub)
+            elif isinstance(sub, str) and sub.startswith("Face"):
+                ref = (target, sub)
+            else:
+                return False
+            if (self._direction is not None
+                    and self._same_obj(self._direction[0], ref[0])
+                    and self._direction[1] == ref[1]):
+                return False  # already the direction
+            if not self._direction_ref_ok(ref):
+                if (isinstance(sub, str) and sub.startswith("Face")
+                        and self._mode == "circ"):
+                    self.status_label.setText(
+                        "A face cannot be a circular-pattern axis — "
+                        "pick a straight edge or a standard axis.")
+                elif isinstance(sub, str) and sub.startswith("Edge"):
+                    self.status_label.setText(
+                        "That edge cannot be a pattern direction — "
+                        "pick a straight edge (a line, not an arc or "
+                        "curve).")
+                else:
+                    self.status_label.setText(
+                        "That cannot be a pattern direction — pick a "
+                        "straight edge, a face, or a standard axis.")
+                return False
+            self._direction = ref
+            return True
+
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            if self._current_pick_row == "direction":
+                # Direction / axis row.
+                # Queued selection notifications arrive after a pick
+                # (probe p10b_probe_cancel): the panel's own mirror
+                # re-selection (the whole original, no subelement)
+                # and picks on the pattern's own preview shape (it
+                # shows the base shape once the feature recomputes,
+                # coincident with the Pocket) both land here as
+                # direction picks. Neither is a user direction pick
+                # — ignore them silently, so the status the real
+                # pick set survives.
+                if self._same_obj(target, self.feature):
+                    return
+                if sub == "" and self._same_obj(target, self._original):
+                    return
+                # Burst guard (set when a feature pick auto-arms
+                # this row): the same click's late notification
+                # carries the identical (target, sub) — ignore it
+                # for 0.35 s so it does not count as the direction
+                # pick; a deliberate re-click is later.
+                try:
+                    sup = getattr(self, "_suppress_direction_pick",
+                                  None)
+                    if sup is not None:
+                        import time as _time
+                        if (target.Name == sup[0] and sub == sup[1]
+                                and _time.monotonic() - sup[2] < 0.35):
+                            return
+                except Exception:
+                    pass
+                if target.isDerivedFrom("Sketcher::SketchObject"):
+                    if sub.startswith("Edge"):
+                        if self._try_direction_pick(target, sub):
+                            self._after_pick_change()
+                        return
+                    self.status_label.setText(
+                        "Pick an edge of the solid for the %s — a "
+                        "sketch region is not a direction. Sketch "
+                        "axes are in the list below."
+                        % ("axis" if self._mode == "circ"
+                           else "direction"))
+                    return
+                if (sub.startswith("Edge") or sub.startswith("Face")
+                        or target.isDerivedFrom("App::Line")):
+                    if self._try_direction_pick(target, sub):
+                        self._after_pick_change()
+                    return
+                if sub == "" and target.isDerivedFrom(
+                        "Part::Feature"):
+                    self.status_label.setText(
+                        "Click an edge or a face of the solid for "
+                        "the %s — not the whole solid."
+                        % ("axis" if self._mode == "circ"
+                           else "direction"))
+                    return
+                self.status_label.setText(
+                    "Pick a straight edge or a face for the %s."
+                    % ("axis" if self._mode == "circ"
+                       else "direction"))
+                return
+            # Feature row (also the default when no row is armed).
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                self.status_label.setText(
+                    "Pick a feature of the solid — not a sketch.")
+                return
+            if target.isDerivedFrom("App::Line"):
+                self.status_label.setText(
+                    "Pick a feature of the solid — not an axis.")
+                return
+            if target.isDerivedFrom("Part::Feature"):
+                if self._try_feature_pick(target, sub):
+                    self._refresh_direction_combo()
+                    self._after_pick_change()
+                    # Auto-arm the Direction row: the next canvas
+                    # click is the direction (Modern's flow: pick
+                    # the feature, then it asks for the direction).
+                    self._set_pick_row("direction")
+                    # Burst guard: one canvas click delivers several
+                    # pick notifications (press + release, plus the
+                    # pattern's own coincident face once it
+                    # recomputes), and the late ones arrive AFTER
+                    # this row switch — the same (target, sub)
+                    # would then count as the direction pick, so
+                    # the row would leave "Select" without a
+                    # deliberate direction pick. Suppress that one
+                    # identical pick for 0.35 s (the burst lands
+                    # within milliseconds; a deliberate re-click
+                    # on the same face is later).
+                    try:
+                        import time as _time
+                        self._suppress_direction_pick = (
+                            target.Name, sub, _time.monotonic())
+                    except Exception:
+                        self._suppress_direction_pick = None
+                return
+            self.status_label.setText(
+                "Pick a feature in %s." % self.body.Label)
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            if self._current_pick_row == "direction":
+                if (self._direction is not None
+                        and self._same_obj(target, self._direction[0])
+                        and sub == self._direction[1]):
+                    self._direction = None
+                    self._sync_feature()
+                    self._update_direction_button()
+                    self._update_ok_button()
+                    self._refresh_status()
+                return
+            if (self._original is not None
+                    and self._same_obj(target, self._original)):
+                self._original = None
+                self._refresh_direction_combo()
+                self._sync_feature()
+                self._sync_region_selection()
+                self._update_profile_button()
+                self._update_ok_button()
+                self._refresh_status()
+
+        # -- feature sync --------------------------------------------------
+        def _resolved_operation(self):
+            """("Pattern", False) — a pattern replicates a feature;
+            it is not a Cut, so the preview is the solid colour,
+            not red."""
+            return ("Pattern", False)
+
+        def _pattern_delta(self):
+            """Signed volume change (pattern - base) in mm^3 for the
+            current params, or None when there is no base, no
+            original/direction, or the pattern does not build (see
+            ``pattern_delta_volume`` — the build test is geometric,
+            not validity: a pattern with no Direction stays valid
+            with the base shape)."""
+            base = self._base()
+            if base is None:
+                return None
+            if self._original is None or self._direction is None:
+                return None
+            return pattern_delta_volume(self.feature, base)
+
+        def _write_direction(self):
+            """Write the direction/axis link to the feature (the
+            property name differs per mode)."""
+            if self.feature is None:
+                return
+            prop = "Axis" if self._mode == "circ" else "Direction"
+            try:
+                if self._direction is None:
+                    setattr(self.feature, prop, None)
+                else:
+                    setattr(self.feature, prop,
+                            (self._direction[0],
+                             [self._direction[1]]))
+            except Exception:
+                pass
+
+        def _sync_feature(self):
+            """Make the feature object match the panel's input.
+
+            Always a LinearPattern / PolarPattern — the panel's
+            params ARE the feature's params, so there is no feature
+            replacement here (the mode switch is the only
+            replacement, in ``_replace_feature``). With no original
+            yet there is nothing to compute: write the links and
+            return WITHOUT recomputing, so a pattern with no
+            Originals does not log a spurious error — and its
+            stale shape is never shown as a preview (probe7 G: an
+            Originals-less recompute keeps the last patterned
+            shape). With an original but no direction yet, the
+            recompute is safe (Direction None is valid with the
+            base shape, probe7 F) and shows the un-patterned solid.
+            """
+            if self.feature is None:
+                return
+            if self._original is None:
+                try:
+                    self.feature.Originals = []
+                except Exception:
+                    pass
+                try:
+                    self._write_direction()
+                except Exception:
+                    pass
+                self._apply_preview_color()
+                return
+            self._apply_params()
+            self._apply_preview_color()
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _apply_params(self):
+            if self.feature is None:
+                return
+            try:
+                self.feature.Originals = (
+                    [self._original]
+                    if self._original is not None else [])
+            except Exception:
+                pass
+            self._write_direction()
+            try:
+                size = float(self.size_spin.value())
+                if self._mode == "rect":
+                    self.feature.Mode = self._size_mode
+                    if self._size_mode == "Spacing":
+                        self.feature.Offset = size
+                    else:
+                        self.feature.Length = size
+                else:
+                    self.feature.Mode = self._size_mode
+                    if self._size_mode == "Spacing":
+                        self.feature.Offset = size
+                    else:
+                        self.feature.Angle = size
+            except Exception:
+                pass
+            try:
+                self.feature.Occurrences = int(
+                    self.occurrences_spin.value())
+            except Exception:
+                pass
+            try:
+                self.feature.Reversed = bool(
+                    self.reversed_check.isChecked())
+            except Exception:
+                pass
+
+        def _is_valid(self):
+            if self._base() is None:
+                return False
+            if self._original is None:
+                return False
+            if self._direction is None:
+                return False
+            try:
+                if int(self.occurrences_spin.value()) < 2:
+                    return False
+            except Exception:
+                return False
+            if not self._size_ok():
+                return False
+            # The headline check: the pattern must build AND change
+            # the solid. Read the GEOMETRIC result, never the
+            # feature's validity alone — a pattern with no copies
+            # in the solid stays valid with the BASE shape still
+            # attached (probes p10b_probe2/7), so a validity read
+            # would let OK commit a pattern that did nothing.
+            # Gated on live preview: with recompute off the
+            # geometry is stale, so OK stays usable and accept()
+            # recomputes and refuses (the P2 precedent) — never a
+            # silent failure either way.
+            if self.recompute_check.isChecked():
+                try:
+                    if self.feature is None:
+                        return False
+                    if not self.feature.isValid():
+                        return False
+                except Exception:
+                    return False
+                try:
+                    delta = self._pattern_delta()
+                    if delta is None:
+                        return False
+                    base_vol = self._base_volume()
+                    tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+                    if abs(delta) <= tol:
+                        return False
+                except Exception:
+                    return False
+            return True
+
+        def _build_failure_reason(self):
+            """(builds, reason): the accept-time geometric check.
+            ``builds`` False with the reason the panel reports
+            inline when the pattern did not build (or built to
+            nothing) — the recompute-off backstop, where the
+            live-preview check in ``_is_valid`` could not run."""
+            try:
+                if self.feature is None or not self.feature.isValid():
+                    return (False,
+                            "The pattern cannot be built with these "
+                            "settings — try different values.")
+            except Exception:
+                return (False,
+                        "The pattern cannot be built with these "
+                        "settings — try different values.")
+            try:
+                delta = self._pattern_delta()
+            except Exception:
+                delta = None
+            if delta is None:
+                return (False,
+                        "The pattern cannot be built with these "
+                        "settings — try different values.")
+            try:
+                base_vol = self._base_volume()
+                tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+            except Exception:
+                tol = 1e-6
+            if abs(delta) <= tol:
+                return (False,
+                        "The copies add nothing — they fall outside "
+                        "the solid (or coincide with the original). "
+                        "Change the spacing or direction.")
+            return (True, "")
+
+        def _refresh_status(self):
+            # Piece 9: no profile sketch here (feature + direction
+            # only), so the broken-profile early return is a no-op —
+            # kept for the shared shape (a future profiled panel
+            # inherits it).
+            if self._refresh_status_broken():
+                return
+            mode_name = ("Circular" if self._mode == "circ"
+                         else "Rectangular")
+            dir_name = ("Axis" if self._mode == "circ"
+                        else "Direction")
+            self.operation_label.setText(
+                "Operation: Pattern (%s — replicates the picked "
+                "feature)" % mode_name)
+            self.selection_label.setText(self._selection_text())
+            base = self._base()
+            try:
+                count = int(self.occurrences_spin.value())
+            except Exception:
+                count = 0
+            size = self.size_spin.value()
+            if base is None:
+                msgs = ["No solid to pattern yet — extrude a solid "
+                        "first; there is no feature to pattern."]
+            elif self._original is None:
+                msgs = ["Pick a feature in the canvas — the dialog "
+                        "waits here until you do."]
+            elif self._direction is None:
+                article = ("an" if dir_name == "Axis" else "a")
+                msgs = ["Pick %s %s — an edge or a face in the canvas, "
+                        "or a standard axis from the list below."
+                        % (article, dir_name.lower())]
+            elif count < 2:
+                msgs = ["Occurrences must be at least 2 — one copy "
+                        "is no pattern."]
+            elif not self._size_ok():
+                if self._mode == "circ" and self._size_mode == "Spacing":
+                    msgs = ["The polar step must not be 0 — the "
+                            "pattern cannot be built with step 0."]
+                elif self._mode == "circ":
+                    msgs = ["The angle must be more than 0 — the "
+                            "pattern cannot be built with angle 0."]
+                elif self._size_mode == "Spacing":
+                    msgs = ["The spacing must be more than 0 mm — "
+                            "the pattern cannot be built with "
+                            "spacing 0."]
+                else:
+                    msgs = ["The extent must be more than 0 mm — "
+                            "the pattern cannot be built with "
+                            "extent 0."]
+            elif not self.recompute_check.isChecked():
+                msgs = ["Live preview is off — the pattern is not "
+                        "checked until OK; the preview shows the "
+                        "last recompute."]
+            else:
+                delta = self._pattern_delta()
+                if delta is None:
+                    msgs = ["The pattern cannot be built with these "
+                            "settings — try different values."]
+                elif abs(delta) <= 1e-6 * max(
+                        1.0, abs(self._base_volume() or 0.0)):
+                    msgs = ["The copies add nothing — they fall "
+                            "outside the solid (or coincide with the "
+                            "original). Change the spacing or "
+                            "direction."]
+                else:
+                    if delta < 0:
+                        change = "removes %.1f mm³" % (-delta)
+                    else:
+                        change = "adds %.1f mm³" % delta
+                    size_name = {
+                        ("rect", "Spacing"): "spacing %.3g mm",
+                        ("rect", "Extent"): "extent %.3g mm",
+                        ("circ", "Spacing"): "step %.3g deg",
+                        ("circ", "Extent"): "angle %.3g deg",
+                    }[(self._mode, self._size_mode)] % size
+                    msgs = ["Pattern · %s · %d copies · %s — %s — "
+                            "adjust the values, the preview updates "
+                            "as you type."
+                            % (mode_name, count, size_name, change)]
+            self.status_label.setText(" ".join(msgs))
+            vol = pad_volume(self.feature) if self.feature is not None else None
+            if base is None:
+                self.volume_label.setText(
+                    "Volume: — (no solid to pattern yet)")
+            elif self._original is None or self._direction is None:
+                self.volume_label.setText("Volume: —")
+            elif not self.recompute_check.isChecked():
+                if vol is not None:
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³ (stale — live preview off)"
+                        % vol)
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (live preview off)")
+            else:
+                delta = self._pattern_delta()
+                if delta is None:
+                    self.volume_label.setText(
+                        "Volume: — (pattern cannot be built with "
+                        "these settings)")
+                elif abs(delta) <= 1e-6 * max(
+                        1.0, abs(self._base_volume() or 0.0)):
+                    self.volume_label.setText(
+                        "Volume: — (the copies add nothing)")
+                elif vol is not None:
+                    if delta < 0:
+                        change = "removes %.1f mm³" % (-delta)
+                    else:
+                        change = "adds %.1f mm³" % delta
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³ (%d copies · %s)"
+                        % (vol, count, change))
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (pattern cannot be built with "
+                        "these settings)")
+            self._update_profile_button()
+            self._update_direction_button()
+            self._update_ok_button()
+
+        def accept(self):
+            """OK, with the refusal reason said inline — and the Tip
+            advanced to the pattern before the base commit.
+
+            The base accept() recomputes and refuses when the
+            feature is invalid (the recompute-off backstop — with
+            live preview off, validity is stale, so OK stays usable
+            and accept() is what catches a bad pattern). But a
+            pattern whose copies add nothing stays VALID (probes
+            p10b_probe2/7), so the base backstop cannot catch it —
+            the check here runs FIRST, geometrically: sync +
+            recompute, then refuse with the reason inline when the
+            pattern did not build (or built to nothing). Only then
+            is ``body.Tip`` set to the pattern (probe7: safe once
+            the pattern is valid — BaseFeature stays the original
+            across recomputes — and Cancel aborts the transaction,
+            which restores the Tip). If the base commit then
+            refuses, the Tip is restored.
+            """
+            if (self._original is not None
+                    and self._direction is not None
+                    and self._size_ok()):
+                try:
+                    self._sync_feature()
+                except Exception:
+                    pass
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+                try:
+                    builds, reason = self._build_failure_reason()
+                except Exception:
+                    builds, reason = True, ""
+                if not builds:
+                    try:
+                        self.status_label.setText(reason)
+                    except Exception:
+                        pass
+                    return False
+                try:
+                    self.body.Tip = self.feature
+                except Exception:
+                    pass
+            ret = super().accept()
+            if not ret:
+                try:
+                    if self._base_obj is not None:
+                        self.body.Tip = self._base_obj
+                except Exception:
+                    pass
+            return ret
+
+        def reject(self):
+            """Cancel: the base abort may not remove the feature.
+
+            The timeline strip's 500 ms poll opens+commits its own
+            "Tip forward" transaction while this panel's
+            transaction is open; FreeCAD then treats the panel's
+            transaction as committed (probe p10b_probe_txn: an
+            inner open+commit makes a later outer abort a no-op),
+            so the base abortTransaction removes nothing and the
+            pattern would leak. Verify the feature is gone after
+            the base reject and remove it explicitly when it
+            survived, restoring the Tip to the base solid. (The
+            already-torn-down / sketch-leave paths keep the
+            feature deliberately — never remove there.)
+            """
+            torn_down = bool(getattr(self, "_torn_down", False))
+            leaving = bool(getattr(self, "_leaving_for_sketch", False))
+            ret = super().reject()
+            if torn_down or leaving:
+                return ret
+            try:
+                feat = self.feature
+                if (feat is not None
+                        and self.doc.getObject(feat.Name) is not None):
+                    self.doc.removeObject(feat.Name)
+                    try:
+                        if self._base_obj is not None:
+                            self.body.Tip = self._base_obj
+                    except Exception:
+                        pass
+                    try:
+                        self.doc.recompute()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            return ret
+
+        def _snapshot_params(self):
+            try:
+                direction = None
+                if self._direction is not None:
+                    direction = [self._direction[0].Name,
+                                 self._direction[1]]
+            except Exception:
+                direction = None
+            return {
+                "mode": self._mode,
+                "size_mode": self._size_mode,
+                "size": self.size_spin.value(),
+                "occurrences": self.occurrences_spin.value(),
+                "reversed": bool(self.reversed_check.isChecked()),
+                "original": (self._original.Name
+                             if self._original is not None else None),
+                "direction": direction,
+            }
+
+        def _restore_params(self, params):
+            try:
+                self.occurrences_spin.setValue(
+                    int(params.get("occurrences", 3)))
+            except Exception:
+                pass
+            try:
+                self.reversed_check.setChecked(
+                    bool(params.get("reversed", False)))
+            except Exception:
+                pass
+            # Mode replace FIRST: it resets the size spin to the
+            # fresh feature's stock default, so the restored size
+            # below is not overwritten by it.
+            mode = params.get("mode", "rect")
+            if ((mode == "circ") != (self._mode == "circ")):
+                try:
+                    self._replace_feature(mode)
+                except Exception:
+                    pass
+            try:
+                size_mode = params.get("size_mode", "Spacing")
+                idx = self.type_combo.findText(size_mode)
+                if idx >= 0:
+                    self.type_combo.setCurrentIndex(idx)
+                    self._size_mode = size_mode
+            except Exception:
+                pass
+            # Now the size row follows the restored size mode, and
+            # only then is the restored size written (it would be
+            # reset by _update_size_row, which reads the feature's
+            # stored value).
+            try:
+                self._update_size_row()
+            except Exception:
+                pass
+            try:
+                self.size_spin.setValue(float(params.get("size", 10.0)))
+            except Exception:
+                pass
+            try:
+                idx = self.mode_combo.findText(
+                    "Circular" if self._mode == "circ"
+                    else "Rectangular")
+                if idx >= 0:
+                    self._applying = True
+                    try:
+                        self.mode_combo.setCurrentIndex(idx)
+                    finally:
+                        self._applying = False
+            except Exception:
+                pass
+            try:
+                orig_name = params.get("original")
+                self._original = (self.doc.getObject(orig_name)
+                                  if orig_name else None)
+            except Exception:
+                self._original = None
+            try:
+                direction = params.get("direction")
+                if direction:
+                    obj = self.doc.getObject(direction[0])
+                    self._direction = (
+                        (obj, direction[1]) if obj is not None
+                        else None)
+                else:
+                    self._direction = None
+            except Exception:
+                self._direction = None
+            try:
+                self._refresh_direction_combo()
+            except Exception:
+                pass
+
+        def _focus_param_field(self):
+            try:
+                self.occurrences_spin.setFocus()
+            except Exception:
+                pass
+
+
+    class ModernPatternCommand:
+        """Guided Pattern — Modern-style pattern driving
+        PartDesign::LinearPattern (rectangular) or
+        ::PolarPattern (circular)."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Modern Pattern…",
+                "ToolTip": "Guided pattern: pick a feature in the "
+                           "canvas, then a direction or axis, with "
+                           "the count and spacing live. Drives "
+                           "PartDesign::LinearPattern / "
+                           "::PolarPattern.",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Modern_Pattern"):
+                return
+            doc = ensure_document()
+            body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3): no feature, no
+            # direction — both are picked in-canvas inside the
+            # panel. The LinearPattern is uncomputed until both are
+            # picked; recomputing now would only show the base
+            # shape. The Tip stays on the base solid while the panel
+            # is open (probe5: body.addObject does NOT advance the
+            # Tip for a Transformed feature) — the panel sets
+            # body.Tip = pattern in accept().
+            doc.openTransaction("Modern Pattern")
+            try:
+                lp = doc.addObject("PartDesign::LinearPattern",
+                                   "LinearPattern")
+                body.addObject(lp)
+                lp.Mode = "Spacing"
+                lp.Offset = 10.0
+                lp.Occurrences = 3
+                # No Originals, no Direction yet, no recompute: the
+                # pattern is uncomputed until a feature and a
+                # direction are picked.
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Modern_Pattern: could not create the "
+                    "LinearPattern (%s)\n" % exc)
+                raise
+            panel = GuidedPatternPanel(doc, body, lp)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
+
+
     class ModernRevolveCommand:
         """Guided Revolve — Modern-style revolve driving
         PartDesign::Revolution (Join / New Body) or ::Groove (Cut)."""
@@ -11246,3 +13103,5 @@ else:
     GuidedChamferPanel = None
     ModernShellCommand = None
     GuidedShellPanel = None
+    ModernPatternCommand = None
+    GuidedPatternPanel = None
