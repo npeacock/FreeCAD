@@ -16,7 +16,8 @@ which OVERRIDES the original plan wording where they conflict:
 * The profile is picked INSIDE the panel, in the canvas: clicking a
   sketch region selects exactly that region ("1 selected"); several
   clicks accumulate ("N selected"). Never the whole sketch, never
-  from a list, never pre-selected beforehand.
+  pre-selected beforehand. (Piece 3 adds the region list in the panel
+  as a second pick path — the same regions, checkable, with areas.)
 * Operation is AUTO-DETECTED from intersection: New Body when the new
   volume touches nothing, Join when it touches without overlapping
   (shared face / edge — QA SF-2, Modern's three-way rule), Cut when it
@@ -58,6 +59,18 @@ Dec 5): Groove with IDENTICAL parameters cuts exactly the interval
 Revolution with those parameters adds — no Pocket-style mirror
 mapping is needed; ``_apply_params`` writes the same Type/Angle/
 Angle2/Reversed/Midplane to either feature.
+
+Piece 3 (region picker, ``sketch_regions`` + the panel region list)
+closes the plan's §9 pick-chain risk: the ``SoSketchFaces`` /
+``getElementPicked`` chain was verified LIVE (P1 gate: a canvas click
+returns ``('Sketch', ['InternalFace1'])``; P3 re-verifies it for two
+distinct regions plus an open line). The panel lists the profile
+sketch's closed regions (one row per ``InternalFaceN``, with its
+area) and lets the user check one, several, or all — in the panel
+or in the canvas, both ways staying in sync through the 3D-view
+selection. Open geometry never appears in the list and can never
+break a region pick; "All regions" selects every region explicitly
+(never the whole sketch), so an open line is still ignored.
 """
 
 import FreeCAD as App
@@ -321,6 +334,49 @@ def profile_faces(sketch, subs=None):
     except Exception:
         pass
     return faces
+
+
+def sketch_regions(sketch):
+    """Closed regions of a sketch: [(subname, area), ...].
+
+    One entry per closed wire, named ``InternalFaceN`` in the order
+    of ``InternalShape.Faces`` (verified headless, P3: a 10x10 +
+    20x10 sketch reports areas [100, 200] both through
+    ``InternalShape.Faces`` and through
+    ``getSubObject("InternalFaceN")``). The name is resolved through
+    ``getSubObject``, never assumed from the face order alone, so the
+    returned names are exactly the ones a Pad/Revolution
+    ``Profile = (sketch, [names])`` accepts. Open geometry yields no
+    face and is ignored by construction; a regular line through a
+    region splits it, a construction line does not (recording §4.9 —
+    both verified headless, P3 core). Returns [] for a sketch with no
+    closed wire (``InternalShape`` null) or no sketch at all.
+    """
+    regions = []
+    if sketch is None:
+        return regions
+    try:
+        shape = sketch.InternalShape
+    except Exception:
+        return regions
+    if shape is None or shape.isNull():
+        return regions
+    try:
+        count = len(shape.Faces)
+    except Exception:
+        return regions
+    for i in range(1, count + 1):
+        name = "InternalFace%d" % i
+        try:
+            face = sketch.getSubObject(name)
+        except Exception:
+            face = None
+        if face is not None and hasattr(face, "Area"):
+            try:
+                regions.append((name, float(face.Area)))
+            except Exception:
+                pass
+    return regions
 
 
 def tool_interval(length, length2, type_, reversed_, midplane):
@@ -905,8 +961,9 @@ if Gui is not None and QtWidgets is not None:
         per-pick-row policy, accept/reject guards, and the feature
         identity contract.  It also owns the behaviour every panel
         shares verbatim: the profile pick/unpick (region clicks in
-        the canvas, whole-sketch via tree click), the profile section
-        (plane picker, "New sketch", "Edit sketch…"), the standard
+        the canvas, whole-sketch via tree click, P3 checkable region
+        list with per-region areas), the profile section (plane
+        picker, "New sketch", "Edit sketch…"), the standard
         OK/Cancel buttons, the parameter-change hook, and the red
         Cut / solid Join preview colour — subclasses own only their
         own rows, params, operation resolution and feature sync.
@@ -1248,6 +1305,9 @@ if Gui is not None and QtWidgets is not None:
             else:
                 self.profile_btn.setText("%d selected" % n)
             self.clear_btn.setEnabled(n > 0)
+            # P3: the region list follows every profile change —
+            # canvas pick, list pick, Clear, tree click.
+            self._refresh_region_list()
 
         def _on_profile_button(self):
             self._set_pick_row("profile")
@@ -1260,10 +1320,204 @@ if Gui is not None and QtWidgets is not None:
             self.sketch = None
             self._subs = []
             self._sync_feature()
+            # P3: Clear also clears the canvas highlight — without
+            # this the region stays selected in the 3D view while the
+            # panel profile is empty (stale highlight, P1/P2 wart).
+            self._sync_region_selection()
             self._hide_solid_for_pick()
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
+
+        # -- P3 region list (shared by every guided panel) ------------
+        # The panel lists the profile sketch's closed regions (one row
+        # per InternalFaceN, with its area) and lets the user check
+        # one, several, or all — in the panel or in the canvas, both
+        # ways staying in sync through the 3D-view selection. Open
+        # geometry never appears here (sketch_regions only returns
+        # closed wires), so a list pick can never fail on an open
+        # line. "All regions" selects every region EXPLICITLY (as
+        # subs, never the whole sketch), so an open line in the
+        # sketch is still ignored — the whole-sketch Pad would fail
+        # on it (corpus step 07, S9).
+        def _create_region_section(self):
+            """Build the region-list section; subclasses insert the
+            returned container in ``_build_form()`` after the
+            Profiles row. Creates ``self.region_list`` and
+            ``self.region_all_btn``; the list is rebuilt by
+            ``_refresh_region_list()`` on every profile change (via
+            ``_update_profile_button``)."""
+            container = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(container)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(QtWidgets.QLabel("Regions:"))
+            self.region_list = QtWidgets.QListWidget()
+            self.region_list.setMaximumHeight(110)
+            self.region_list.setToolTip(
+                "Closed regions of the profile sketch. Check one, "
+                "several, or all — open geometry never appears here, "
+                "so picking a region can never fail on an open line.")
+            self.region_list.itemChanged.connect(
+                self._on_region_item_changed)
+            layout.addWidget(self.region_list)
+            row = QtWidgets.QHBoxLayout()
+            self.region_all_btn = QtWidgets.QPushButton("All regions")
+            self.region_all_btn.setToolTip(
+                "Select every closed region (as explicit regions, so "
+                "an open line in the sketch is still ignored).")
+            self.region_all_btn.clicked.connect(self._on_region_all)
+            row.addWidget(self.region_all_btn)
+            row.addStretch(1)
+            layout.addLayout(row)
+            return container
+
+        def _refresh_region_list(self):
+            """Rebuild the region list from the profile sketch."""
+            region_list = getattr(self, "region_list", None)
+            if region_list is None:
+                return
+            all_btn = getattr(self, "region_all_btn", None)
+            try:
+                region_list.blockSignals(True)
+                region_list.clear()
+                if self.sketch is None:
+                    item = QtWidgets.QListWidgetItem(
+                        "No sketch selected — click a region in the "
+                        "canvas or a sketch in the tree.")
+                    item.setFlags(QtCore.Qt.NoItemFlags)
+                    region_list.addItem(item)
+                    if all_btn is not None:
+                        all_btn.setEnabled(False)
+                    return
+                regions = sketch_regions(self.sketch)
+                if not regions:
+                    item = QtWidgets.QListWidgetItem(
+                        "No closed regions in this sketch — draw a "
+                        "closed profile (Edit sketch…).")
+                    item.setFlags(QtCore.Qt.NoItemFlags)
+                    region_list.addItem(item)
+                    if all_btn is not None:
+                        all_btn.setEnabled(False)
+                    return
+                # Whole-sketch mode (subs empty) covers every region,
+                # so every row shows checked; toggling one narrows
+                # the profile to explicit subs (see
+                # _on_region_item_changed).
+                whole = not self._subs
+                for name, area in regions:
+                    try:
+                        num = int(name[len("InternalFace"):])
+                    except Exception:
+                        num = name
+                    item = QtWidgets.QListWidgetItem(
+                        "Region %s — %.1f mm²" % (num, area))
+                    item.setData(QtCore.Qt.UserRole, name)
+                    item.setFlags(item.flags()
+                                  | QtCore.Qt.ItemIsUserCheckable)
+                    item.setCheckState(
+                        QtCore.Qt.Checked
+                        if (whole or name in self._subs)
+                        else QtCore.Qt.Unchecked)
+                    region_list.addItem(item)
+                if all_btn is not None:
+                    all_btn.setEnabled(True)
+            finally:
+                region_list.blockSignals(False)
+
+        def _on_region_item_changed(self, item):
+            """A region row was checked/unchecked in the panel list."""
+            if self._applying or self._closed:
+                return
+            if self.sketch is None:
+                return
+            try:
+                sub = item.data(QtCore.Qt.UserRole)
+            except Exception:
+                return
+            if not isinstance(sub, str) or not sub.startswith(
+                    "InternalFace"):
+                return
+            checked = item.checkState() == QtCore.Qt.Checked
+            regions = [name for name, _area in
+                       sketch_regions(self.sketch)]
+            if sub not in regions:
+                return
+            if checked:
+                if self._subs and sub not in self._subs:
+                    self._subs.append(sub)
+                # Whole-sketch mode already includes every region;
+                # a check there is a no-op.
+            else:
+                if self._subs:
+                    if sub in self._subs:
+                        self._subs.remove(sub)
+                    if not self._subs:
+                        # Last region unchecked: no profile left.
+                        self.sketch = None
+                else:
+                    # Whole-sketch mode: unchecking one region
+                    # narrows the profile to every region except it.
+                    self._subs = [name for name in regions
+                                  if name != sub]
+            self._set_pick_row("profile")
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            # Revolve shows sketch H/V axes once a profile sketch
+            # exists; a list pick that drops the sketch must refresh
+            # that list too. Extrude has no axis combo.
+            if hasattr(self, "_refresh_axis_combo"):
+                self._refresh_axis_combo()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_region_all(self):
+            """Select every closed region, explicitly (never the whole
+            sketch — see the section header)."""
+            if self._applying or self._closed or self.sketch is None:
+                return
+            regions = [name for name, _area in
+                       sketch_regions(self.sketch)]
+            if not regions:
+                return
+            self._subs = list(regions)
+            self._set_pick_row("profile")
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            if hasattr(self, "_refresh_axis_combo"):
+                self._refresh_axis_combo()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _sync_region_selection(self):
+            """Mirror the panel profile into the 3D-view selection, so
+            a region picked in the list highlights in the canvas
+            exactly like a canvas click (and Clear clears the
+            highlight). The observer echo is suppressed with
+            ``_applying`` — the subclass pick handlers return early
+            on it — and selection notifications are synchronous, so
+            the guard covers the whole call."""
+            if Gui is None:
+                return
+            self._applying = True
+            try:
+                try:
+                    Gui.Selection.clearSelection()
+                except Exception:
+                    pass
+                if self.sketch is not None:
+                    try:
+                        if self._subs:
+                            for sub in self._subs:
+                                Gui.Selection.addSelection(self.sketch,
+                                                         sub)
+                        else:
+                            Gui.Selection.addSelection(self.sketch)
+                    except Exception:
+                        pass
+            finally:
+                self._applying = False
 
         def _refresh_profile_section(self):
             self._applying = True
@@ -1552,6 +1806,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_profile)
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
+            layout.addWidget(self._create_region_section())
 
             plane_row = QtWidgets.QHBoxLayout()
             plane_row.addWidget(QtWidgets.QLabel("New sketch on:"))
@@ -1656,6 +1911,11 @@ if Gui is not None and QtWidgets is not None:
             if self._try_profile_pick(target, sub):
                 self._restore_hidden_for_pick()
                 self._sync_feature()
+                # P3: keep every picked region highlighted in the
+                # canvas — a plain canvas click would otherwise leave
+                # only the last-clicked region selected in the view
+                # while the panel holds several.
+                self._sync_region_selection()
                 self._update_profile_button()
                 self._update_ok_button()
                 self._refresh_status()
@@ -1687,6 +1947,8 @@ if Gui is not None and QtWidgets is not None:
             if not self._try_profile_unpick(target, sub):
                 return
             self._sync_feature()
+            # P3: drop the unpicked region's canvas highlight.
+            self._sync_region_selection()
             if self.sketch is None:
                 self._hide_solid_for_pick()
             self._update_profile_button()
@@ -2097,6 +2359,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_profile)
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
+            layout.addWidget(self._create_region_section())
 
             plane_row = QtWidgets.QHBoxLayout()
             plane_row.addWidget(QtWidgets.QLabel("New sketch on:"))
@@ -2349,6 +2612,9 @@ if Gui is not None and QtWidgets is not None:
                 if self._try_profile_pick(target, sub):
                     self._restore_hidden_for_pick()
                     self._sync_feature()
+                    # P3: keep every picked region highlighted (see
+                    # the Extrude panel).
+                    self._sync_region_selection()
                     self._update_profile_button()
                     self._refresh_axis_combo()
                     self._update_ok_button()
@@ -2378,6 +2644,8 @@ if Gui is not None and QtWidgets is not None:
                 if not self._try_profile_unpick(target, sub):
                     return
                 self._sync_feature()
+                # P3: drop the unpicked region's canvas highlight.
+                self._sync_region_selection()
                 if self.sketch is None:
                     self._hide_solid_for_pick()
                 self._update_profile_button()
