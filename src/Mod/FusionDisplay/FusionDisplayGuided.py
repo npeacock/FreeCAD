@@ -1510,6 +1510,89 @@ def sketch_regions(sketch):
     return regions
 
 
+def route_click_to_sketch_region(panel, pnt):
+    """Route a canvas click on a solid to the sketch region under it.
+
+    QA SF-3: on a hide-row (profile row) the user clicks a sketch
+    region, but the ray hits the solid sitting on top of the sketch
+    first, so the pick lands on a Pad face and the panel has to
+    recover. Instead, intersect the view ray through the click
+    point with each candidate sketch's plane and test the hit
+    against the sketch's regions — the click then lands on the
+    region directly (verified in probe3: a (5, 5, 10) Pad-face
+    click routes to InternalFace1, ``isInside`` True).
+
+    Candidates: the panel's current sketch first, then the other
+    sketches of the panel's Body. Returns (sketch, region_name) or
+    None when no region contains the hit. Read-only geometry
+    queries only — safe to call inside the pick notification.
+    """
+    if panel is None or pnt is None:
+        return None
+    try:
+        point = App.Vector(pnt)
+    except Exception:
+        return None
+    # View direction (the direction the camera looks); fall back to
+    # an orthogonal projection when the view is unavailable.
+    direction = None
+    try:
+        view = Gui.ActiveDocument.ActiveView
+        direction = App.Vector(view.getViewDirection())
+        if direction.Length < 1e-9:
+            direction = None
+        else:
+            direction.normalize()
+    except Exception:
+        direction = None
+    # Candidate sketches: the panel's own first, then the Body's.
+    sketches = []
+    try:
+        current = getattr(panel, "sketch", None)
+        if current is not None:
+            sketches.append(current)
+        doc = getattr(panel, "doc", None)
+        body = getattr(panel, "body", None)
+        if doc is not None:
+            for sk in find_sketches(doc, body):
+                if all(s is not sk for s in sketches):
+                    sketches.append(sk)
+    except Exception:
+        return None
+    for sk in sketches:
+        try:
+            placement = sk.Placement
+            base = placement.Base
+            normal = placement.Rotation.multVec(App.Vector(0, 0, 1))
+            hit = None
+            if direction is not None:
+                denom = direction.dot(normal)
+                if abs(denom) >= 1e-9:
+                    t = (base - point).dot(normal) / denom
+                    if t >= 0:
+                        hit = point + direction * t
+            if hit is None:
+                # Ray parallel to the plane (or the plane behind the
+                # click point): project the click point onto the
+                # plane along the plane normal instead.
+                hit = point - normal * (point - base).dot(normal)
+            for name, _area in sketch_regions(sk):
+                try:
+                    face = sk.getSubObject(name)
+                except Exception:
+                    face = None
+                if face is None:
+                    continue
+                try:
+                    if face.isInside(hit, 1e-4, True):
+                        return (sk, name)
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return None
+
+
 def region_edges(sketch, subname):
     """Edge subnames of the closed wire behind ``InternalFaceN``.
 
@@ -4092,8 +4175,31 @@ if Gui is not None and QtWidgets is not None:
             target = self._resolve_target(doc, obj)
             if target is None:
                 return
-            self._queue_notification(
-                "pick", target, sub if isinstance(sub, str) else "", pnt)
+            sub = sub if isinstance(sub, str) else ""
+            # QA SF-3: on a hide-row the click should land on the
+            # sketch region, not the solid on top of it. A face pick
+            # on a hide-row is routed through the click point to the
+            # region under it; a pick that is already a sketch
+            # region (or a non-face pick) is left alone. A routing
+            # failure falls back to the original pick.
+            try:
+                if (sub.startswith("Face")
+                        and getattr(panel, "_pick_rows", {}).get(
+                            getattr(panel, "_current_pick_row", None),
+                            False)):
+                    is_sketch = False
+                    try:
+                        is_sketch = target.isDerivedFrom(
+                            "Sketcher::SketchObject")
+                    except Exception:
+                        pass
+                    if not is_sketch:
+                        routed = route_click_to_sketch_region(panel, pnt)
+                        if routed is not None:
+                            target, sub = routed
+            except Exception:
+                pass
+            self._queue_notification("pick", target, sub, pnt)
 
         def removeSelection(self, doc, obj, sub):
             # NOTE (P6c): FreeCAD calls this with THREE arguments
