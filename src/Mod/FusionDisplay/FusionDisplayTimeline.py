@@ -1616,6 +1616,17 @@ class TimelineStrip(object):
         )
 
     def refresh(self):
+        # Piece 9: a sketch edit started outside any guided panel
+        # (browser / timeline double-click) arms the flow return
+        # here — the strip's 500 ms poll is the watcher that sees a
+        # sketch enter edit.  Cheap, state-based no-op when nothing
+        # is in edit; guarded, never breaks the UI.  Runs before the
+        # signature early-return below so it fires on every tick.
+        try:
+            import FusionDisplayGuided as _Guided
+            _Guided.arm_flow_return_if_sketch_editing()
+        except Exception:
+            pass
         body, features = self._current()
         # Piece 2 poll catch: an edit made outside the strip (property
         # editor, tree) closes its own transaction before any poll sees

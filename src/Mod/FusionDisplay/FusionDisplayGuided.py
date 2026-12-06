@@ -538,6 +538,122 @@ def _hole_face_parts(sketch):
     return (obj.Name, subs[0])
 
 
+# Piece 9: sketch editing inside the flow — the profile-link break
+# signal and the sketch's consumers.
+#
+# Measured (probe1/probe3, Dec 6): deleting the geometry of a profiled
+# region breaks the feature's element-map link — the stored Profile sub
+# becomes ``?InternalFaceN`` and the feature goes invalid.  But
+# RE-WRITING the plain sub name (exactly what the panel's
+# ``_set_feature_profile`` does on every sync) silently HEALS the link
+# to the RENUMBERED region (probe3: CoM (5,5) -> (25,5), same area, same
+# volume — nothing in the volume betrays it).  So the break must be
+# detected from the STORED link BEFORE any rewrite, never from a
+# re-resolved name: ``stored_profile_link_broken`` reads the feature's
+# stored Profile subs for the ``?`` prefix.  A legitimate rework does
+# NOT trip it: deleting an arc and redrawing it — identical or with a
+# different radius — keeps the link intact and the feature follows
+# (probe2, Q4b/Q4c: valid, no ``?``, volume follows).  The signal is
+# therefore the element map's verdict, not a shape fingerprint (a
+# fingerprint would false-positive on exactly that rework).
+def stored_profile_link_broken(feature):
+    """The broken sub name behind ``feature``'s stored Profile link,
+    or None when the link resolves.
+
+    Reads the STORED subs (``?``-prefixed when the element map could
+    not resolve them after a sketch change) — never
+    ``sketch.getSubObject``, which re-resolves the bare name to
+    whatever region now holds it (probe3).  A ShapeBinder profile is
+    checked through its Support the same way.  Headless-safe: pure
+    App-level reads, used by the P9 core gate.
+    """
+    if feature is None:
+        return None
+    try:
+        prof = feature.Profile
+    except Exception:
+        return None
+    if prof is None:
+        return None
+    obj = prof[0] if isinstance(prof, tuple) else prof
+    raw_subs = list(prof[1]) if isinstance(prof, tuple) and len(prof) > 1 else []
+    if obj is None:
+        return None
+    try:
+        if obj.isDerivedFrom("PartDesign::ShapeBinder"):
+            try:
+                support = obj.Support
+            except Exception:
+                return None
+            if support is None:
+                return None
+            if isinstance(support, tuple):
+                support = list(support)
+            subs = []
+            if isinstance(support, list):
+                for entry in support:
+                    if isinstance(entry, tuple) and len(entry) > 1:
+                        subs.extend(list(entry[1]))
+            for sub in subs:
+                if isinstance(sub, str) and sub.startswith("?"):
+                    return sub.lstrip("?")
+            return None
+    except Exception:
+        pass
+    for sub in raw_subs:
+        if isinstance(sub, str) and sub.startswith("?"):
+            return sub.lstrip("?")
+    return None
+
+
+def sketch_consumers(sketch):
+    """PartDesign features consuming ``sketch`` as their profile, in
+    Body Group order (all Bodies in the document — a cross-Body
+    consumer via ShapeBinder counts too).  Headless-safe; used by the
+    P9 core gate and the browser/timeline flow return.
+    """
+    consumers = []
+    if sketch is None:
+        return consumers
+    try:
+        doc = sketch.Document
+    except Exception:
+        return consumers
+    if doc is None:
+        return consumers
+    for body in get_bodies(doc):
+        try:
+            group = list(body.Group)
+        except Exception:
+            group = []
+        for obj in group:
+            if obj is sketch:
+                continue
+            try:
+                if not obj.isDerivedFrom("PartDesign::Feature"):
+                    continue
+            except Exception:
+                continue
+            try:
+                s2, _subs2, _binder2 = _profile_link_parts(obj)
+            except Exception:
+                continue
+            if s2 is not None and s2.Name == sketch.Name:
+                consumers.append(obj)
+    return consumers
+
+
+def flow_return_target(sketch):
+    """The feature the flow returns to after a sketch edit: the LAST
+    consumer in Body order (the latest feature the sketch feeds), or
+    the sketch itself when nothing consumes it.  Headless-safe.
+    """
+    consumers = sketch_consumers(sketch)
+    if consumers:
+        return consumers[-1]
+    return sketch
+
+
 def edit_snapshot_for_feature(feature):
     """Build the Piece 5 snapshot for EDITING ``feature`` in its
     guided panel (Piece 8), from the feature's live values — or
@@ -2601,6 +2717,29 @@ if Gui is not None and QtWidgets is not None:
         ``_allow_mid_panel_commit = False`` (or preserve a copy of
         the original feature) before any mid-panel commit can happen.
 
+        Piece 9 resolves the edit-path sketch leave the same way the
+        create path leaves (P5), with one guard: the leave is allowed
+        ONLY while the feature has NOT been replaced during this edit
+        session (``_edit_session_replaced_feature`` — the session's
+        opening feature is recorded in
+        ``_edit_original_feature_name``).  A leave commits the edit
+        session so far — the sketch round-trip is a commit point, as
+        on the create path — and the return opens a FRESH edit
+        session, so Cancel after returning restores to the
+        sketch-entry state, not the pre-edit state; a leave after a
+        flip is refused inline (OK or Cancel first, then edit the
+        sketch from the browser/timeline).  The same guard covers
+        "New sketch" on the edit path: creating a sketch opens a
+        transaction, and opening one COMMITS the active edit
+        transaction (measured, probe1 — FreeCAD transactions do not
+        nest), so an unguarded New-sketch would commit a flip
+        implicitly.  A profile link broken by a sketch edit is
+        detected from the STORED link before any rewrite
+        (``stored_profile_link_broken`` — a rewrite would silently
+        heal it to the renumbered region, probe3); the panel refuses
+        to rewrite it (``_set_feature_profile``) and says so loudly
+        instead of failing silently.
+
         Hide-while-picking (architect SF-3): the solid is hidden only
         for pick rows that need it. Register each row with
         ``_register_pick_row(name, hide_solid)`` — sketch/profile
@@ -2670,6 +2809,15 @@ if Gui is not None and QtWidgets is not None:
             # feature's own Body, hides the Body picker, and runs
             # inside one edit transaction.
             self._is_edit = False
+            # Piece 9: the feature this edit session opened on (set
+            # by _reopen_guided_panel on the edit path) — the SF-4
+            # guard predicate compares the live feature against it.
+            self._edit_original_feature_name = None
+            self._profile_pick_explicit = False  # P9: set by
+            # _try_profile_pick / the binder offer accept — an explicit
+            # user re-pick of the profile, which is the documented fix
+            # for a broken link (it may rewrite the same region name
+            # after the geometry was restored).
             self._hidden_for_pick = []  # (obj, was_visible) hidden
             self._shown_for_pick = []  # (obj, was_visible) forced visible
             # Piece 4 gap markers: the Coin node on the sketch root,
@@ -2732,7 +2880,11 @@ if Gui is not None and QtWidgets is not None:
             """Commit the panel's feature transaction (mid-panel sketch
             creation).  Returns False — and logs a warning — when
             mid-panel commits are disallowed (the P8 edit path, see
-            the class docstring); callers must handle that case."""
+            the class docstring); callers must handle that case.
+            Piece 9: the edit-path sketch LEAVE does not use this
+            helper — it does its own guarded commit (see
+            ``_leave_for_sketch_edit``), allowed only while the
+            feature has not been replaced this session."""
             if not self._allow_mid_panel_commit:
                 App.Console.PrintWarning(
                     "Fusion guided panel: mid-panel commit refused "
@@ -2745,6 +2897,77 @@ if Gui is not None and QtWidgets is not None:
                     pass
                 self._txn_open = False
                 self._feature_committed = True
+            return True
+
+        # -- Piece 9: edit-session replacement guard + broken profile --
+        def _edit_session_replaced_feature(self):
+            """True when this edit session replaced the feature object
+            (a Pad <-> Pocket / Revolution <-> Groove flip through the
+            operation combo) — the SF-4 guard predicate.  False on the
+            create path (no original to protect) and whenever the
+            session opened on the live feature."""
+            if not getattr(self, "_is_edit", False):
+                return False
+            orig = getattr(self, "_edit_original_feature_name", None)
+            if orig is None or self.feature is None:
+                return False
+            return self.feature.Name != orig
+
+        def _profile_broken_reason(self):
+            """A message naming why the panel's profile link is broken,
+            or None when it is intact.  The check reads the FEATURE's
+            stored link (``stored_profile_link_broken`` — the
+            element-map ``?`` after a sketch edit removed geometry the
+            feature uses) and, for a whole-sketch profile, whether any
+            closed wire is left.  It deliberately does NOT fire on a
+            merely-invalid feature: other panels report their own
+            invalidity (too-large radius, Pocket removing nothing) and
+            this message must not override them.  A legitimate rework
+            (arc deleted and redrawn, probe2) keeps the link intact
+            and returns None here.  Panels with no profile sketch
+            (Fillet/Chamfer) always return None."""
+            sketch = getattr(self, "sketch", None)
+            if sketch is None or getattr(self, "feature", None) is None:
+                return None
+            subs = list(getattr(self, "_subs", None) or [])
+            if subs:
+                broken = stored_profile_link_broken(self.feature)
+                if broken is not None:
+                    return ("The sketch edit removed geometry this "
+                            "feature uses — region “%s” no longer "
+                            "resolves. Re-pick a region, or Cancel."
+                            % broken)
+                return None
+            # Whole-sketch profile: deliberately None. An open wire
+            # here is the P4 gap flow's own case (its status names
+            # the open wire and shows the Gap section with
+            # coordinates) — a "no closed wire" message from here
+            # would override that status and hide the gap detail
+            # (regression, P4 GUI 94/95, Dec 6). The P9 loud-failure
+            # mechanism is the element-map ``?`` on region subs
+            # above; a whole-sketch profile with no closed wire is
+            # already loud through the normal invalidity path (OK
+            # greyed, gap status).
+
+        def _refresh_status_broken(self):
+            """When the profile link is broken, say so loudly in the
+            status line and grey OK (via ``_update_ok_button``) —
+            instead of the panel's normal status, which would show the
+            renumbered region's area as if nothing had happened
+            (probe3).  Returns True when it handled the status (the
+            caller returns early); False when the link is intact."""
+            reason = self._profile_broken_reason()
+            if reason is None:
+                return False
+            try:
+                self.status_label.setText(reason)
+            except Exception:
+                pass
+            try:
+                self.volume_label.setText("Volume: — (profile broken)")
+            except Exception:
+                pass
+            self._update_ok_button()
             return True
 
         # -- hide solid while picking (architect SF-3) -----------------
@@ -2864,7 +3087,12 @@ if Gui is not None and QtWidgets is not None:
             btn = _find_ok_button()
             if btn is not None:
                 try:
-                    btn.setEnabled(self._is_valid())
+                    # Piece 9: a profile link broken by a sketch edit
+                    # greys OK in every panel — the panel must not
+                    # commit a feature whose profile no longer resolves.
+                    btn.setEnabled(self._is_valid()
+                                   and self._profile_broken_reason()
+                                   is None)
                 except Exception:
                     pass
 
@@ -2906,6 +3134,20 @@ if Gui is not None and QtWidgets is not None:
                         # narrows it to that region.
                         self._subs = [sub]
                 else:
+                    # P9: already selected — but when the feature's
+                    # stored link is broken, re-picking the same
+                    # region IS the fix: it re-writes the link,
+                    # healing it to the region that is there now
+                    # (the panel's automatic syncs refuse that write,
+                    # so without this the single-region case would
+                    # have no working fix path). Treat it as a
+                    # change so the caller syncs with the explicit
+                    # flag set.
+                    if (getattr(self, "feature", None) is not None
+                            and stored_profile_link_broken(
+                                self.feature) is not None):
+                        self._profile_pick_explicit = True
+                        return True
                     return False  # already selected
             elif sub == "":
                 # Whole sketch (e.g. tree click).
@@ -2919,6 +3161,11 @@ if Gui is not None and QtWidgets is not None:
             else:
                 return False
             self._edit_sketch = target
+            # P9: an explicit user pick — the documented fix for a
+            # broken profile link — may rewrite even the same region
+            # (after the geometry was restored); automatic syncs
+            # never set this flag.
+            self._profile_pick_explicit = True
             return True
 
         def _try_profile_unpick(self, target, sub):
@@ -3102,6 +3349,8 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             self._restore_hidden_for_pick()
+            # P9: accepting the binder offer is an explicit user pick.
+            self._profile_pick_explicit = True
             self._sync_feature()
             self._sync_region_selection()
             self._update_profile_button()
@@ -3136,9 +3385,52 @@ if Gui is not None and QtWidgets is not None:
             ShapeBinder when one carries a cross-Body sketch, else
             ``(sketch, subs)`` / the whole sketch. Every panel's
             ``_apply_params`` goes through here so the binder is the
-            single source of the profile link."""
+            single source of the profile link.
+
+            Piece 9: when the feature's STORED link is already broken
+            (``?`` — a sketch edit removed geometry it uses) AND the
+            panel would write the SAME link back, the write is
+            REFUSED. Re-writing the plain sub name silently heals the
+            link to the renumbered region (probe3: the other region,
+            same area, same volume — nothing betrays it), so the
+            broken ``?`` is left in place for the panel to report
+            loudly. The comparison strips the ``?`` first: the stored
+            subs read ``["?InternalFace1"]`` while the panel holds
+            ``["InternalFace1"]`` — without the strip the guard never
+            fires (gate failure, Dec 6: the panel healed the link and
+            OK stayed enabled). Re-picking a different profile still
+            writes — the re-pick is the fix, and the intended link
+            then differs from the stored one. An EXPLICIT user re-pick
+            (``_profile_pick_explicit``) also writes, even of the same
+            region: after the user restores the deleted geometry the
+            region exists again and the re-pick is the informed heal.
+            Automatic syncs (return, parameter change) never set the
+            flag and stay refused."""
             if self.feature is None or self.sketch is None:
                 return
+            explicit_pick = getattr(self, "_profile_pick_explicit", False)
+            self._profile_pick_explicit = False
+            try:
+                if (not explicit_pick
+                        and stored_profile_link_broken(self.feature)
+                        is not None):
+                    cur_sketch, cur_subs, cur_binder = \
+                        _profile_link_parts(self.feature)
+                    stored = [s[1:] if s.startswith("?") else s
+                              for s in cur_subs]
+                    same = (cur_sketch is not None
+                            and cur_sketch.Name == self.sketch.Name
+                            and sorted(stored) == sorted(list(self._subs))
+                            and ((cur_binder is None
+                                  and self._binder is None)
+                                 or (cur_binder is not None
+                                     and self._binder is not None
+                                     and cur_binder.Name
+                                     == self._binder.Name)))
+                    if same:
+                        return
+            except Exception:
+                pass
             try:
                 if self._binder is not None:
                     self._sync_shape_binder()
@@ -3970,7 +4262,31 @@ if Gui is not None and QtWidgets is not None:
             # Commit the feature transaction first so the new sketch is
             # NOT part of it and survives a later Cancel (base helper;
             # refused on the P8 edit path — see GuidedPanelBase).
-            self._commit_feature_transaction()
+            # Piece 9, edit path: the same SF-4 guard as the leave —
+            # creating the sketch opens a transaction, which would
+            # implicitly COMMIT the edit session (FreeCAD transactions
+            # do not nest, probe1), so a flip in this session must
+            # refuse here too. Otherwise the commit is explicit, and
+            # the leave that follows opens a fresh edit session on
+            # return (the sketch round-trip is a commit point).
+            if getattr(self, "_is_edit", False):
+                if self._edit_session_replaced_feature():
+                    self.status_label.setText(
+                        "Cannot create a sketch — the feature was "
+                        "replaced (%s → %s) in this edit session. OK "
+                        "or Cancel first, then create the sketch."
+                        % (self._edit_original_feature_name,
+                           self.feature.Name))
+                    return
+                if self._txn_open:
+                    try:
+                        self.doc.commitTransaction()
+                    except Exception:
+                        pass
+                    self._txn_open = False
+                    self._feature_committed = True
+            else:
+                self._commit_feature_transaction()
             try:
                 self.doc.openTransaction("Fusion New Sketch")
                 sk = create_sketch(self.doc, self.body, support)
@@ -4108,6 +4424,10 @@ if Gui is not None and QtWidgets is not None:
                 self._restore_params(state.get("params") or {})
             finally:
                 self._applying = False
+            # Piece 9: the return notes that the pre-sketch edits are
+            # committed (edit path only — see _leave_for_sketch_edit).
+            self._edit_round_trip_note = bool(
+                state.get("edit_round_trip"))
             self._finish_restore()
 
         def _restore_params(self, params):
@@ -4131,6 +4451,21 @@ if Gui is not None and QtWidgets is not None:
             self._sync_region_selection()
             self._sync_feature()
             self._refresh_status()
+            if (getattr(self, "_edit_round_trip_note", False)
+                    and self._profile_broken_reason() is None):
+                # Piece 9: one-time note on the returned edit panel —
+                # the pre-sketch edits are committed, so Cancel
+                # restores to the sketch-entry state, not the pre-edit
+                # state.  Not appended when the profile is broken: the
+                # breakage message outranks it.
+                try:
+                    self.status_label.setText(
+                        self.status_label.text()
+                        + " Note: edits made before the sketch "
+                        "round-trip are already committed.")
+                except Exception:
+                    pass
+                self._edit_round_trip_note = False
             if self._is_valid():
                 self._focus_param_field()
 
@@ -4167,18 +4502,55 @@ if Gui is not None and QtWidgets is not None:
             return: on sketch-edit close the panel is re-created on
             the SAME feature object with its state restored.
 
-            Returns False when the leave is refused (the P8 edit path
-            disallows mid-panel commits) — the panel stays open.
+            Returns False when the leave is refused — the panel stays
+            open.  Piece 9 resolves the P8 limitation ("Edit sketch…"
+            from an edit panel was refused by the SF-4 guard): the
+            leave is now ALLOWED on the edit path, but only while the
+            feature has NOT been replaced during this session.  A
+            leave commits the edit session so far — the sketch
+            round-trip is a commit point, as on the create path — and
+            the return opens a FRESH edit session, so Cancel after
+            returning restores to the sketch-entry state, not the
+            pre-edit state.  A leave after a Pad <-> Pocket flip is
+            refused inline instead: committing then would make the
+            original feature unrecoverable (architect SF-4), so the
+            user OKs or Cancels first and edits the sketch from the
+            browser/timeline.
             """
             if sk is None:
                 return False
-            if not self._commit_feature_transaction():
-                self.status_label.setText(
-                    "Cannot open the sketch from here — the feature "
-                    "must stay uncommitted on this path. Close the "
-                    "panel first.")
-                return False
-            snapshot = self._snapshot_state()
+            if getattr(self, "_is_edit", False):
+                if self._edit_session_replaced_feature():
+                    self.status_label.setText(
+                        "Cannot open the sketch — the feature was "
+                        "replaced (%s → %s) in this edit session. OK "
+                        "or Cancel first, then edit the sketch from "
+                        "the browser or timeline."
+                        % (self._edit_original_feature_name,
+                           self.feature.Name))
+                    return False
+                # Guarded commit of the session so far (the generic
+                # helper refuses on the edit path by design — this
+                # commit is the guarded one).  The snapshot carries
+                # "edit" so the return opens a fresh edit session.
+                if self._txn_open:
+                    try:
+                        self.doc.commitTransaction()
+                    except Exception:
+                        pass
+                    self._txn_open = False
+                    self._feature_committed = True
+                snapshot = self._snapshot_state()
+                snapshot["edit"] = True
+                snapshot["edit_round_trip"] = True
+            else:
+                if not self._commit_feature_transaction():
+                    self.status_label.setText(
+                        "Cannot open the sketch from here — the feature "
+                        "must stay uncommitted on this path. Close the "
+                        "panel first.")
+                    return False
+                snapshot = self._snapshot_state()
             _arm_sketch_return(snapshot)
             self._leaving_for_sketch = True
             # closeDialog() does NOT call reject() (P1, verified live):
@@ -4272,6 +4644,16 @@ if Gui is not None and QtWidgets is not None:
             if self._closed:
                 return False
             if not self._is_valid():
+                self._refresh_status()
+                return False
+            # Piece 9: a profile link broken by a sketch edit refuses
+            # OK too. With live preview off the feature has not
+            # recomputed yet, so this pre-sync check may not see the
+            # break — but accept() recomputes below and the
+            # post-recompute validity check refuses with the reason
+            # inline instead. Either way the dialog stays open and
+            # the broken link is never committed.
+            if self._profile_broken_reason() is not None:
                 self._refresh_status()
                 return False
             self._sync_feature()
@@ -4676,6 +5058,14 @@ if Gui is not None and QtWidgets is not None:
                     pass
 
         def _replace_feature(self, kind, body):
+            # Piece 9: never replace the feature while its profile
+            # link is broken — the new object would profile from the
+            # renumbered region (probe3) and the loud failure would
+            # silently become a wrong feature. The panel stays on the
+            # old feature with the breakage message until the user
+            # re-picks a profile or Cancels.
+            if self._profile_broken_reason() is not None:
+                return
             old = self.feature
             try:
                 if old is not None:
@@ -4782,6 +5172,11 @@ if Gui is not None and QtWidgets is not None:
             return True
 
         def _refresh_status(self):
+            # Piece 9: a profile link broken by a sketch edit says so
+            # loudly instead of the normal status (which would show
+            # the renumbered region's area as if nothing happened).
+            if self._refresh_status_broken():
+                return
             op, auto = self._resolved_operation()
             op_names = {"Join": "Join", "Cut": "Cut", "NewBody": "New Body"}
             if self.sketch is None:
@@ -5005,6 +5400,201 @@ if Gui is not None and QtWidgets is not None:
                 pass
             _return_watcher = None
 
+    # -- Piece 9: sketch-edit flow return (browser / timeline entry) --
+    # A sketch edit started OUTSIDE any guided panel (browser
+    # double-click, timeline) has no panel to return to — so the
+    # return target is the FLOW: the feature that uses the sketch
+    # (``flow_return_target`` — the last consumer), selected with the
+    # timeline refreshed, the feature recomputed, no re-selection.
+    # Arming is lazy: the timeline strip's 500 ms poll calls
+    # ``arm_flow_return_if_sketch_editing`` whenever it sees a sketch
+    # in edit and no P5 watcher / guided panel owns the return — the
+    # same QTimer-poll pattern as the P5 watcher, and the same
+    # 15-minute arming timeout.  The return never asserts a
+    # workbench: stock sketch-edit close already restores the one
+    # the user left from (measured, P5).  ``LAST_FLOW_RETURN`` is the
+    # gate-readable record of the last return (like the timeline's
+    # LAST_POLL_CORRECTION).
+    _flow_watcher = None
+    LAST_FLOW_RETURN = {}
+
+    class _SketchFlowReturnWatcher:
+        """QTimer poll for the end of a sketch edit started outside a
+        guided panel (Piece 9).  Armed only once the sketch has been
+        observed in edit, so it fires on the edit END (plus the
+        sketch task dialog closing) and never at arm time."""
+
+        _POLL_MS = 200
+        _ARM_TIMEOUT_S = 900.0
+
+        def __init__(self, snapshot):
+            self.snapshot = snapshot
+            self._armed_at = time.time()
+            self._timer = QtCore.QTimer()
+            self._timer.timeout.connect(self._tick)
+            self._timer.start(self._POLL_MS)
+
+        def stop(self):
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+            global _flow_watcher
+            if _flow_watcher is self:
+                _flow_watcher = None
+
+        def _tick(self):
+            try:
+                if time.time() - self._armed_at > self._ARM_TIMEOUT_S:
+                    App.Console.PrintWarning(
+                        "Fusion sketch edit: flow return timed out — "
+                        "the feature is unchanged, re-select it\\n")
+                    self.stop()
+                    return
+                doc = App.getDocument(self.snapshot["doc"])
+            except Exception:
+                self.stop()
+                return
+            if doc is None:
+                self.stop()
+                return
+            try:
+                active = App.ActiveDocument
+                if active is None or active.Name != doc.Name:
+                    return
+                gui_doc = Gui.ActiveDocument
+                in_edit = (gui_doc.getInEdit()
+                           if gui_doc is not None else None)
+            except Exception:
+                in_edit = None
+            if in_edit is not None:
+                return  # still editing
+            try:
+                dlg = Gui.Control.activeTaskDialog()
+            except Exception:
+                dlg = None
+            if dlg is not None:
+                return  # the sketch dialog is still closing
+            self.stop()
+            flow_return_for_sketch(self.snapshot)
+
+    def flow_return_armed():
+        """True while a Piece 9 flow-return watcher is armed."""
+        return _flow_watcher is not None
+
+    def arm_flow_return_if_sketch_editing():
+        """Arm the flow return when a sketch is in edit and nobody
+        owns the return yet.  Called from the timeline strip's poll
+        (Fusion mode): arms only when no P5 return watcher is armed
+        (a panel left for the sketch — it owns the return) and no
+        guided panel is open (a setEdit while one is open blocks,
+        P5).  Returns True when it armed.  Never raises.
+        """
+        global _flow_watcher
+        try:
+            if _flow_watcher is not None:
+                return False
+            if _return_watcher is not None:
+                return False
+            if guided_panel_open():
+                return False
+            gui_doc = Gui.ActiveDocument
+            in_edit = (gui_doc.getInEdit()
+                       if gui_doc is not None else None)
+            if in_edit is None:
+                return False
+            obj = getattr(in_edit, "Object", None)
+            if obj is None:
+                return False
+            if not obj.isDerivedFrom("Sketcher::SketchObject"):
+                return False
+            doc = App.ActiveDocument
+            if doc is None or doc.Name != obj.Document.Name:
+                return False
+            _flow_watcher = _SketchFlowReturnWatcher(
+                {"doc": doc.Name, "sketch": obj.Name})
+            return True
+        except Exception:
+            return False
+
+    def flow_return_for_sketch(snapshot):
+        """Return to the flow after a browser/timeline sketch edit:
+        recompute, select the feature that uses the sketch (the last
+        consumer — or the sketch itself when nothing consumes it),
+        refresh the timeline strip if it exists.  A consumer left
+        invalid by the edit fails LOUD: a console warning, the
+        invalid consumer as the return target (so the user lands on
+        the broken feature), and the record in LAST_FLOW_RETURN.
+        Returns True when a return happened."""
+        try:
+            doc = App.getDocument(snapshot["doc"])
+        except Exception:
+            doc = None
+        if doc is None:
+            return False
+        sketch = doc.getObject(snapshot["sketch"])
+        if sketch is None:
+            return False
+        try:
+            doc.recompute()
+        except Exception:
+            pass
+        consumers = sketch_consumers(sketch)
+        broken = []
+        volumes = {}
+        for feat in consumers:
+            try:
+                if not feat.isValid():
+                    broken.append(feat.Name)
+            except Exception:
+                pass
+            try:
+                volumes[feat.Name] = (float(feat.Shape.Volume)
+                                      if feat.isValid() else None)
+            except Exception:
+                volumes[feat.Name] = None
+        target = consumers[-1] if consumers else sketch
+        if broken:
+            # Land on the FIRST broken consumer, not the last one.
+            try:
+                first_broken = doc.getObject(broken[0])
+                if first_broken is not None:
+                    target = first_broken
+            except Exception:
+                pass
+        LAST_FLOW_RETURN.clear()
+        LAST_FLOW_RETURN.update({
+            "doc": doc.Name,
+            "sketch": sketch.Name,
+            "target": target.Name,
+            "consumers": [c.Name for c in consumers],
+            "broken": list(broken),
+            "volumes": volumes,
+        })
+        try:
+            suspended = _suspend_selection_switching()
+            try:
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(target)
+            finally:
+                _resume_selection_switching(suspended)
+        except Exception:
+            pass
+        try:
+            import FusionDisplayTimeline as Timeline
+            strip = Timeline.timeline_strip()
+            if strip is not None:
+                strip.refresh()
+        except Exception:
+            pass
+        if broken:
+            App.Console.PrintWarning(
+                "Fusion sketch edit: the sketch edit left feature(s) "
+                "%s invalid — the edit removed geometry they use. "
+                "The flow returned to %s.\\n"
+                % (", ".join(broken), target.Name))
+        return True
+
     def _reopen_guided_panel(snapshot):
         """Re-open a guided panel on sketch-edit close (Piece 5) or
         for timeline Edit (Piece 8): the SAME feature object, the
@@ -5025,7 +5615,16 @@ if Gui is not None and QtWidgets is not None:
         mid-panel commits combined with replacement).  OK commits
         the edit as a single undo step; Cancel aborts it, restoring
         the original values — and the original feature object after
-        a Pad<->Pocket / Revolution<->Groove flip."""
+        a Pad<->Pocket / Revolution<->Groove flip.
+
+        Piece 9: a snapshot that ALSO carries ``"edit_round_trip"``
+        is the return from a sketch edit left from an edit panel
+        (``_leave_for_sketch_edit`` committed the session so far, so
+        the "edit transaction" opened here is a FRESH session and
+        Cancel restores to the sketch-entry state, not the pre-edit
+        state).  Either way the panel records the feature it opened
+        on (``_edit_original_feature_name``) for the SF-4 guard.
+        """
         kind = snapshot.get("panel")
         panel_cls = {"extrude": GuidedExtrudePanel,
                      "revolve": GuidedRevolvePanel,
@@ -5088,6 +5687,9 @@ if Gui is not None and QtWidgets is not None:
             panel._feature_committed = False
             panel._allow_mid_panel_commit = False
             panel._is_edit = True
+            # Piece 9: the feature this edit session opened on — the
+            # SF-4 guard predicate for a sketch leave / New sketch.
+            panel._edit_original_feature_name = snapshot["feature"]
         else:
             # The feature was committed when leaving for sketch edit;
             # the restored session makes no transaction (see the
@@ -5693,6 +6295,14 @@ if Gui is not None and QtWidgets is not None:
                     pass
 
         def _replace_feature(self, kind, body):
+            # Piece 9: never replace the feature while its profile
+            # link is broken — the new object would profile from the
+            # renumbered region (probe3) and the loud failure would
+            # silently become a wrong feature. The panel stays on the
+            # old feature with the breakage message until the user
+            # re-picks a profile or Cancels.
+            if self._profile_broken_reason() is not None:
+                return
             old = self.feature
             try:
                 if old is not None:
@@ -5800,6 +6410,10 @@ if Gui is not None and QtWidgets is not None:
             return True
 
         def _refresh_status(self):
+            # Piece 9: a profile link broken by a sketch edit says so
+            # loudly instead of the normal status.
+            if self._refresh_status_broken():
+                return
             op, auto = self._resolved_operation()
             op_names = {"Join": "Join", "Cut": "Cut", "NewBody": "New Body"}
             # Angle 2 is live only for the two-angle type.
@@ -6334,6 +6948,10 @@ if Gui is not None and QtWidgets is not None:
             return True
 
         def _refresh_status(self):
+            # Piece 9: a profile link broken by a sketch edit says so
+            # loudly instead of the normal status.
+            if self._refresh_status_broken():
+                return
             # Depth / Midplane are live only for the Dimension type.
             bounded = self._pocket_type() == "Length"
             self.depth_spin.setEnabled(bounded)
@@ -7295,6 +7913,10 @@ if Gui is not None and QtWidgets is not None:
             return True
 
         def _refresh_status(self):
+            # Piece 9: a profile link broken by a sketch edit says so
+            # loudly instead of the normal status.
+            if self._refresh_status_broken():
+                return
             # Depth is live only for the Dimension type.
             bounded = self._hole_type() == "Dimension"
             self.depth_spin.setEnabled(bounded)
@@ -8294,6 +8916,11 @@ if Gui is not None and QtWidgets is not None:
             return True
 
         def _refresh_status(self):
+            # Piece 9: no profile sketch here (edges/faces only), so
+            # the broken-profile early return is a no-op — kept for
+            # the shared shape (a future profiled panel inherits it).
+            if self._refresh_status_broken():
+                return
             self.operation_label.setText(
                 "Operation: Fillet (rounds the selected edges)")
             self.selection_label.setText(self._selection_text())
@@ -9275,6 +9902,11 @@ if Gui is not None and QtWidgets is not None:
             return True
 
         def _refresh_status(self):
+            # Piece 9: no profile sketch here (edges/faces only), so
+            # the broken-profile early return is a no-op — kept for
+            # the shared shape (a future profiled panel inherits it).
+            if self._refresh_status_broken():
+                return
             self.operation_label.setText(
                 "Operation: Chamfer (bevels the selected edges at 45°)")
             self.selection_label.setText(self._selection_text())
