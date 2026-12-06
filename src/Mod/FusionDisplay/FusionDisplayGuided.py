@@ -90,7 +90,25 @@ construction, so the profile closes on the closed wire that is
 left). Both fixes keep the profile picked — no re-selection — and
 OK stays greyed until the profile is closable. The gap section
 lives in the shared base, so Extrude and Revolve get it together.
+
+Piece 5 (sketch creation inside the flow) closes the plan's §1(c)
+jump-back for the sketch round-trip: "New sketch" creates the sketch
+and enters sketch edit at once, "Edit sketch…" leaves for the
+sketch, and closing the sketch editor returns STRAIGHT to the
+feature panel — the sketch already the profile, the feature object
+the SAME object (no delete-recreate churn, architect SF-4), the
+panel's params/operation/axis restored, no re-selection. The panel
+MUST be torn down before setEdit (calling setEdit while a guided
+panel is open blocks indefinitely — measured Dec 5, probe_p5a; the
+P1 teardown-first path works), so the return re-creates the panel
+from a state snapshot and re-opens it via a QTimer watcher that
+polls getInEdit() until the sketch edit has been seen and ended.
+The restored panel runs outside a transaction (option (a) — the
+same as a P1 session after a mid-panel sketch creation), with the
+feature marked committed so its Cancel still removes the feature.
 """
+
+import time
 
 import FreeCAD as App
 import Part
@@ -1277,6 +1295,9 @@ if Gui is not None and QtWidgets is not None:
             # Wording of the shared "New sketch" / "Edit sketch…"
             # messages; subclasses override before _build_form().
             self._command_name = "Fusion"
+            # Panel kind for the Piece 5 return snapshot ("extrude" /
+            # "revolve"); subclasses override before _build_form().
+            self._panel_kind = "panel"
             self._switching_suspended = _suspend_selection_switching()
             self._observer = _GuidedPickObserver(self)
             try:
@@ -1529,6 +1550,17 @@ if Gui is not None and QtWidgets is not None:
             else:
                 self.profile_btn.setText("%d selected" % n)
             self.clear_btn.setEnabled(n > 0)
+            # Piece 5: "Edit sketch…" follows the profile — a sketch
+            # picked by tree/canvas click sets _edit_sketch, but only
+            # _refresh_profile_section (New sketch) re-enabled the
+            # button, so it stayed disabled after a pick (measured in
+            # the P5 gate: Edit sketch… silently did nothing).
+            edit_btn = getattr(self, "edit_sketch_btn", None)
+            if edit_btn is not None:
+                try:
+                    edit_btn.setEnabled(self._edit_sketch is not None)
+                except Exception:
+                    pass
             # P3: the region list follows every profile change —
             # canvas pick, list pick, Clear, tree click.
             self._refresh_region_list()
@@ -2056,24 +2088,176 @@ if Gui is not None and QtWidgets is not None:
                     sk.ViewObject.Visibility = True
             except Exception:
                 pass
-            self._refresh_profile_section()
-            self.status_label.setText(
-                "Sketch created on %s — press “Edit sketch…” to draw "
-                "it, then run %s again and click the region in the "
-                "canvas." % (label, self._command_name))
-            self._refresh_status()
+            # Piece 5: the new sketch IS the profile, and sketch edit
+            # opens at once — closing the sketch returns to this panel
+            # with the sketch already the profile (no re-selection).
+            self.sketch = sk
+            self._subs = []
+            if not self._leave_for_sketch_edit(sk):
+                # The leave was refused (the P8 edit path) — the panel
+                # stays open with the sketch created but unedited.
+                self._refresh_profile_section()
+                self.status_label.setText(
+                    "Sketch created on %s — press “Edit sketch…” to "
+                    "draw it." % label)
+                self._refresh_status()
 
         def _on_edit_sketch(self):
             sk = self._edit_sketch or self.sketch
             if sk is None:
                 return
-            # Commit the feature so it survives leaving the panel, then
-            # close the dialog and enter sketch edit.  Returning
-            # straight to this panel is Piece 5; for now the user
-            # re-runs the command when the sketch is ready.
-            self._commit_feature_transaction()
+            # Piece 5: leave for sketch edit; closing the sketch
+            # returns straight to this panel with the (edited) sketch
+            # already the profile — no re-running the command, no
+            # re-selection.  The feature was committed on leaving and
+            # the restored panel drives the same object.
+            self._leave_for_sketch_edit(sk)
+
+        # -- Piece 5: sketch round-trip (snapshot / leave / restore) ---
+        # The panel MUST be torn down before setEdit: calling setEdit
+        # while a guided panel is open blocks indefinitely (measured
+        # Dec 5, probe_p5a — the call never returns; the P1
+        # teardown-first path works).  So the return re-creates the
+        # panel from a snapshot (below) and re-opens it via the
+        # module-level QTimer watcher (see _SketchReturnWatcher).
+        # The FEATURE OBJECT is never snapshotted — it survives the
+        # round-trip (committed before leaving) and the restored panel
+        # drives the SAME object (architect SF-4 identity contract:
+        # no delete-recreate churn).
+        def _snapshot_state(self):
+            """Serialisable snapshot of the panel's state, taken when
+            leaving for sketch edit so the panel can be re-created
+            with its state restored on return.  Subclasses add their
+            params via ``_snapshot_params``."""
+            try:
+                wb = Gui.activeWorkbench()
+                wb_name = (wb.name() if callable(getattr(wb, "name", None))
+                           else str(wb))
+            except Exception:
+                wb_name = None
+            return {
+                "panel": self._panel_kind,
+                "command": self._command_name,
+                "wb": wb_name,
+                "doc": self.doc.Name,
+                "body": self.body.Name,
+                "feature": (self.feature.Name
+                            if self.feature is not None else None),
+                "sketch": (self.sketch.Name
+                           if self.sketch is not None else None),
+                "subs": list(self._subs),
+                "operation": self.operation_combo.currentText(),
+                "recompute": bool(self.recompute_check.isChecked()),
+                "params": self._snapshot_params(),
+            }
+
+        def _snapshot_params(self):
+            """Subclass hook: the panel's own params as a dict."""
+            return {}
+
+        def _restore_state(self, state):
+            """Apply a snapshot from ``_snapshot_state`` to this panel
+            (freshly constructed on the same feature object).  The
+            base applies the shared keys; subclasses apply their
+            params via ``_restore_params``; the base then finishes
+            (profile highlight, pick visibility, feature sync,
+            status).  All widget writes run under ``_applying`` so no
+            half-restored change handler fires mid-restore."""
+            self._applying = True
+            try:
+                if state.get("sketch"):
+                    try:
+                        self.sketch = self.doc.getObject(state["sketch"])
+                    except Exception:
+                        self.sketch = None
+                else:
+                    self.sketch = None
+                self._subs = list(state.get("subs") or [])
+                self._edit_sketch = self.sketch
+                try:
+                    idx = self.operation_combo.findText(
+                        state.get("operation") or "Automatic")
+                    if idx >= 0:
+                        self.operation_combo.setCurrentIndex(idx)
+                except Exception:
+                    pass
+                try:
+                    self.recompute_check.setChecked(
+                        bool(state.get("recompute", True)))
+                except Exception:
+                    pass
+                self._restore_params(state.get("params") or {})
+            finally:
+                self._applying = False
+            self._finish_restore()
+
+        def _restore_params(self, params):
+            """Subclass hook: apply the ``params`` dict from a snapshot."""
+            pass
+
+        def _finish_restore(self):
+            """Finish a state restore: profile UI + highlight, pick
+            visibility, feature sync, status, param focus."""
+            self._update_profile_button()
+            if hasattr(self, "_refresh_axis_combo"):
+                self._refresh_axis_combo()
+            # The profile is picked, so the solid returns (it was
+            # hidden while picking, before the sketch round-trip).
+            self._restore_hidden_for_pick()
+            self._sync_region_selection()
+            self._sync_feature()
+            self._refresh_status()
+            if self._is_valid():
+                self._focus_param_field()
+
+        def _focus_param_field(self):
+            """Subclass hook: focus the param field once the restored
+            panel is valid (P1 QA SF-4: typing goes straight there)."""
+            pass
+
+        def _post_show_refresh(self):
+            """After showDialog: the task view has built the buttons
+            (grey OK) and the panel is visible — so the param focus
+            set during restore, which a not-yet-shown widget drops,
+            is (re-)applied here (P5 gate: the Length field had no
+            focus after the return).  The focus itself goes through a
+            short delay: a singleShot(0) can still fire before the
+            widget is shown, and setFocus on a hidden widget is a
+            no-op; 100 ms later the dialog is up."""
+            if self._closed:
+                return
+            self._update_ok_button()
+            try:
+                QtCore.QTimer.singleShot(100, self._refocus_param_field)
+            except Exception:
+                pass
+
+        def _refocus_param_field(self):
+            if self._closed:
+                return
+            if self._is_valid():
+                self._focus_param_field()
+
+        def _leave_for_sketch_edit(self, sk):
+            """Leave the panel for sketch edit (Piece 5) and arm the
+            return: on sketch-edit close the panel is re-created on
+            the SAME feature object with its state restored.
+
+            Returns False when the leave is refused (the P8 edit path
+            disallows mid-panel commits) — the panel stays open.
+            """
+            if sk is None:
+                return False
+            if not self._commit_feature_transaction():
+                self.status_label.setText(
+                    "Cannot open the sketch from here — the feature "
+                    "must stay uncommitted on this path. Close the "
+                    "panel first.")
+                return False
+            snapshot = self._snapshot_state()
+            _arm_sketch_return(snapshot)
             self._leaving_for_sketch = True
-            # closeDialog() does NOT call reject() (verified live):
+            # closeDialog() does NOT call reject() (P1, verified live):
             # tear down explicitly here, or this panel's selection
             # observer stays registered with deleted widgets and
             # throws on every later canvas click.
@@ -2088,6 +2272,9 @@ if Gui is not None and QtWidgets is not None:
                 App.Console.PrintWarning(
                     "%s: could not open sketch edit (%s)\n"
                     % (self._command_name, exc))
+                _disarm_sketch_return()
+                return False
+            return True
 
         # -- shared TaskDialog protocol + preview -----------------------
         def getStandardButtons(self):
@@ -2230,6 +2417,7 @@ if Gui is not None and QtWidgets is not None:
         def __init__(self, doc, body, feature):
             super().__init__(doc, body, feature)
             self._command_name = "Fusion Extrude"
+            self._panel_kind = "extrude"
             self._feature_kind = ("Pocket" if feature.TypeId
                                   == "PartDesign::Pocket" else "Pad")
             # Profile state: Fusion picks regions in-canvas; the panel
@@ -2309,8 +2497,9 @@ if Gui is not None and QtWidgets is not None:
             plane_row.addWidget(self.plane_combo, 1)
             self.new_sketch_btn = QtWidgets.QPushButton("New sketch")
             self.new_sketch_btn.setToolTip(
-                "Create a sketch on the chosen plane. Draw it, then "
-                "click its region in the canvas.")
+                "Create a sketch on the chosen plane and draw it — "
+                "closing the sketch returns here with the sketch "
+                "already the profile.")
             self.new_sketch_btn.clicked.connect(self._on_new_sketch)
             plane_row.addWidget(self.new_sketch_btn)
             layout.addLayout(plane_row)
@@ -2318,9 +2507,8 @@ if Gui is not None and QtWidgets is not None:
             self.edit_sketch_btn = QtWidgets.QPushButton("Edit sketch…")
             self.edit_sketch_btn.setToolTip(
                 "Close this panel (the extrude stays) and open the "
-                "sketch to draw. Run Fusion Extrude again when the "
-                "sketch is ready — returning straight to this panel "
-                "is Piece 5.")
+                "sketch to draw. Closing the sketch returns to this "
+                "panel with the sketch already the profile.")
             self.edit_sketch_btn.clicked.connect(self._on_edit_sketch)
             layout.addWidget(self.edit_sketch_btn)
 
@@ -2659,6 +2847,47 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
 
+        # -- Piece 5: param snapshot / restore -------------------------
+        def _snapshot_params(self):
+            return {
+                "type": self.type_combo.currentText(),
+                "length": self.length_spin.value(),
+                "length2": self.length2_spin.value(),
+                "reversed": bool(self.reversed_check.isChecked()),
+                "midplane": bool(self.midplane_check.isChecked()),
+            }
+
+        def _restore_params(self, params):
+            try:
+                idx = self.type_combo.findText(
+                    params.get("type") or "Dimension")
+                if idx >= 0:
+                    self.type_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            try:
+                self.length_spin.setValue(float(params.get("length", 10.0)))
+            except Exception:
+                pass
+            try:
+                self.length2_spin.setValue(
+                    float(params.get("length2", 10.0)))
+            except Exception:
+                pass
+            try:
+                self.reversed_check.setChecked(
+                    bool(params.get("reversed", False)))
+                self.midplane_check.setChecked(
+                    bool(params.get("midplane", False)))
+            except Exception:
+                pass
+
+        def _focus_param_field(self):
+            try:
+                self.length_spin.setFocus()
+            except Exception:
+                pass
+
 
     def _open_guided_panel(command_name):
         """Re-entry guard shared by the ``Fusion_*`` commands (QA SF-1
@@ -2687,6 +2916,166 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             _active_panel = None
+        return True
+
+    # -- Piece 5: sketch return watcher ----------------------------------
+    # Armed by GuidedPanelBase._leave_for_sketch_edit with the panel's
+    # state snapshot; polls getInEdit() until the sketch edit has been
+    # SEEN and has ENDED, then re-opens the panel on the same feature
+    # object.  The watcher must see the edit start first: the ticks
+    # between arming and setEdit would otherwise fire it at once.
+    _return_watcher = None
+
+    class _SketchReturnWatcher:
+        """QTimer poll for the end of a sketch edit started from a
+        guided panel (Piece 5).  Fires only after the sketch has been
+        observed in edit AND the edit has ended AND the sketch task
+        dialog has closed.  Disarms itself on fire, on a missing
+        document, or after a generous arming timeout (15 min — a
+        sketch session can be long; after that the user re-runs the
+        command, nothing is lost: feature and sketch are committed)."""
+
+        _POLL_MS = 200
+        _ARM_TIMEOUT_S = 900.0
+
+        def __init__(self, snapshot):
+            self.snapshot = snapshot
+            self._saw_edit = False
+            self._armed_at = time.time()
+            self._timer = QtCore.QTimer()
+            self._timer.timeout.connect(self._tick)
+            self._timer.start(self._POLL_MS)
+
+        def stop(self):
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+            global _return_watcher
+            if _return_watcher is self:
+                _return_watcher = None
+
+        def _tick(self):
+            try:
+                if time.time() - self._armed_at > self._ARM_TIMEOUT_S:
+                    App.Console.PrintWarning(
+                        "Fusion guided panel: sketch return timed out "
+                        "— re-run the command to continue the feature\n")
+                    self.stop()
+                    return
+                doc = App.getDocument(self.snapshot["doc"])
+            except Exception:
+                self.stop()
+                return
+            if doc is None:
+                self.stop()
+                return
+            try:
+                # Another document may be active (the user switched
+                # away mid-edit) — wait for ours to come back.
+                active = App.ActiveDocument
+                if active is None or active.Name != doc.Name:
+                    return
+                gui_doc = Gui.ActiveDocument
+                in_edit = (gui_doc.getInEdit()
+                           if gui_doc is not None else None)
+            except Exception:
+                in_edit = None
+            if in_edit is not None:
+                self._saw_edit = True
+                return
+            if not self._saw_edit:
+                return  # setEdit has not happened yet
+            try:
+                dlg = Gui.Control.activeTaskDialog()
+            except Exception:
+                dlg = None
+            if dlg is not None:
+                return  # the sketch dialog is still closing
+            self.stop()
+            _reopen_guided_panel(self.snapshot)
+
+    def _arm_sketch_return(snapshot):
+        global _return_watcher
+        if _return_watcher is not None:
+            try:
+                _return_watcher.stop()
+            except Exception:
+                pass
+        _return_watcher = _SketchReturnWatcher(snapshot)
+
+    def _disarm_sketch_return():
+        global _return_watcher
+        if _return_watcher is not None:
+            try:
+                _return_watcher.stop()
+            except Exception:
+                pass
+            _return_watcher = None
+
+    def _reopen_guided_panel(snapshot):
+        """Re-open a guided panel on sketch-edit close (Piece 5): the
+        SAME feature object, the snapshot's state restored, the
+        workbench it left from restored too (plan §1(c)).
+
+        The restored panel runs OUTSIDE a transaction (option (a) —
+        the same as a P1 session after a mid-panel sketch creation:
+        the feature transaction was already committed on leaving, so
+        there is nothing to commit and nothing to abort).  Its
+        ``_feature_committed`` is set so Cancel still removes the
+        feature (reject(): no txn to abort, explicit remove)."""
+        kind = snapshot.get("panel")
+        panel_cls = {"extrude": GuidedExtrudePanel,
+                     "revolve": GuidedRevolvePanel}.get(kind)
+        if panel_cls is None:
+            App.Console.PrintWarning(
+                "Fusion guided panel: unknown panel kind %r — cannot "
+                "return to the feature panel\n" % (kind,))
+            return False
+        if not _open_guided_panel(snapshot.get("command") or "Fusion"):
+            return False
+        try:
+            doc = App.getDocument(snapshot["doc"])
+        except Exception:
+            doc = None
+        if doc is None:
+            return False
+        body = doc.getObject(snapshot["body"])
+        feature = doc.getObject(snapshot["feature"])
+        if body is None or feature is None:
+            App.Console.PrintWarning(
+                "Fusion guided panel: the Body or feature is gone — "
+                "cannot return to the feature panel\n")
+            return False
+        global _active_panel
+        try:
+            panel = panel_cls(doc, body, feature)
+        except Exception as exc:  # noqa: BLE001 - report, don't strand
+            App.Console.PrintError(
+                "Fusion guided panel: could not re-open the panel "
+                "(%s)\n" % exc)
+            return False
+        # The feature was committed when leaving for sketch edit; the
+        # restored session makes no transaction (see the docstring).
+        panel._txn_open = False
+        panel._feature_committed = True
+        try:
+            panel._restore_state(snapshot)
+        except Exception as exc:  # noqa: BLE001 - open empty, don't strand
+            App.Console.PrintWarning(
+                "Fusion guided panel: state restore failed (%s) — the "
+                "panel opens empty\n" % exc)
+        if snapshot.get("wb"):
+            try:
+                Gui.activateWorkbench(snapshot["wb"])
+            except Exception:
+                pass
+        _active_panel = panel
+        Gui.Control.showDialog(panel)
+        try:
+            QtCore.QTimer.singleShot(0, panel._post_show_refresh)
+        except Exception:
+            pass
         return True
 
     class FusionExtrudeCommand:
@@ -2782,6 +3171,7 @@ if Gui is not None and QtWidgets is not None:
         def __init__(self, doc, body, feature):
             super().__init__(doc, body, feature)
             self._command_name = "Fusion Revolve"
+            self._panel_kind = "revolve"
             self._feature_kind = ("Groove" if feature.TypeId
                                   == "PartDesign::Groove"
                                   else "Revolution")
@@ -2859,8 +3249,9 @@ if Gui is not None and QtWidgets is not None:
             plane_row.addWidget(self.plane_combo, 1)
             self.new_sketch_btn = QtWidgets.QPushButton("New sketch")
             self.new_sketch_btn.setToolTip(
-                "Create a sketch on the chosen plane. Draw it, then "
-                "click its region in the canvas.")
+                "Create a sketch on the chosen plane and draw it — "
+                "closing the sketch returns here with the sketch "
+                "already the profile.")
             self.new_sketch_btn.clicked.connect(self._on_new_sketch)
             plane_row.addWidget(self.new_sketch_btn)
             layout.addLayout(plane_row)
@@ -2868,9 +3259,8 @@ if Gui is not None and QtWidgets is not None:
             self.edit_sketch_btn = QtWidgets.QPushButton("Edit sketch…")
             self.edit_sketch_btn.setToolTip(
                 "Close this panel (the revolve stays) and open the "
-                "sketch to draw. Run Fusion Revolve again when the "
-                "sketch is ready — returning straight to this panel "
-                "is Piece 5.")
+                "sketch to draw. Closing the sketch returns to this "
+                "panel with the sketch already the profile.")
             self.edit_sketch_btn.clicked.connect(self._on_edit_sketch)
             layout.addWidget(self.edit_sketch_btn)
 
@@ -3387,6 +3777,59 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_axis_button()
             self._update_ok_button()
+
+        # -- Piece 5: param snapshot / restore -------------------------
+        def _snapshot_params(self):
+            return {
+                "type": self.type_combo.currentText(),
+                "angle": self.angle_spin.value(),
+                "angle2": self.angle2_spin.value(),
+                "reversed": bool(self.reversed_check.isChecked()),
+                "midplane": bool(self.midplane_check.isChecked()),
+                "axis": ((self.axis[0].Name, self.axis[1])
+                         if self.axis is not None else None),
+            }
+
+        def _restore_params(self, params):
+            try:
+                idx = self.type_combo.findText(
+                    params.get("type") or "Angle")
+                if idx >= 0:
+                    self.type_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            try:
+                self.angle_spin.setValue(float(params.get("angle", 360.0)))
+            except Exception:
+                pass
+            try:
+                self.angle2_spin.setValue(float(params.get("angle2", 0.0)))
+            except Exception:
+                pass
+            try:
+                self.reversed_check.setChecked(
+                    bool(params.get("reversed", False)))
+                self.midplane_check.setChecked(
+                    bool(params.get("midplane", False)))
+            except Exception:
+                pass
+            axis = params.get("axis")
+            if axis:
+                try:
+                    obj = self.doc.getObject(axis[0])
+                    if obj is not None:
+                        self.axis = (obj, axis[1])
+                    else:
+                        self.axis = None
+                except Exception:
+                    self.axis = None
+            self._update_axis_button()
+
+        def _focus_param_field(self):
+            try:
+                self.angle_spin.setFocus()
+            except Exception:
+                pass
 
     class FusionRevolveCommand:
         """Guided Revolve — Fusion-style revolve driving
