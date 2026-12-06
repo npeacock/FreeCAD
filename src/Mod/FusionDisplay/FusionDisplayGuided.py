@@ -405,6 +405,60 @@ the inside-solid fixture — probe2 §3) but NOT built in v1
 (no ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent); the
 kind-map entry "loft" exists for the snapshot round-trip.
 
+Piece 10e (guided Sweep, ``Fusion_Sweep``) drives the stock
+``PartDesign::AdditivePipe`` through its public properties,
+subclassing ``GuidedPanelBase`` — the fifth of the Piece 10 second
+wave, ONE panel, no mode switch (a sweep has no numeric parameters
+in v1; ``Mode`` / ``Transition`` are pinned to their stock defaults
+'Standard' / 'Transformed' — probes show both build the same
+cylinder on the measured cases). The App mechanism was verified by
+execution on the 26.3 binary (probes p10e_probe–p10e_probe2, Dec 6):
+``Profile`` is a LinkSub naming the profile sketch (whole sketch),
+``Spine`` is a LinkSub naming the path sketch (single open edge,
+sub "Edge1" — every Spine form works: "Edge1", "", [], plain
+object, probe §3); ``Mode`` is 'Standard' / 'Fixed' / 'Frenet' /
+'Auxiliary' / 'Binormal', ``Transition`` is 'Transformed' /
+'Right corner' / 'Round corner'. ``body.addObject`` DOES advance
+the Tip for an AdditivePipe (unlike a Transformed feature), so
+``BaseFeature`` is set at creation — the previous Tip, or None for
+a first-feature sweep in an empty body — and the panel caches it at
+open. Stock traps the panel handles: a Pipe with only a Profile
+goes Invalid ('No spine linked', probe §2) and with only a Spine
+goes Invalid ('A fatal error occurred when making the pipe', probe
+§3), so the panel never recomputes until BOTH are picked; a cleared
+Pipe recomputed goes Invalid with the STALE shape still attached
+(probe §12 — read validity, never the shape, the Fillet pattern);
+a sweep along a path in the profile plane stays VALID with volume
+exactly 0.0 (probe2 §5b — so the headline check is geometric: the
+sweep must build AND change the volume, the P6a Pocket precedent);
+an open profile goes Invalid (probe §6). The central stock finding
+is the re-anchor (probe2 §5): stock ignores where the spine
+actually is and sweeps from the profile along the spine's
+direction — a path starting at z=5 sweeps z=0..20, a path offset
+to x=10 still sweeps at x=0 — so the panel checks the
+spine-to-profile-face distance itself and refuses a path that does
+not touch the profile face (the check is deliberately against the
+FACE, not the plane: a path crossing the plane at x=10 while the
+profile sits at the origin crosses the plane but misses the face,
+probe2 §5c). Region subs are NOT honored (probe §4: IF1 on a
+2-region sketch sweeps 2 solids, 502.65 mm³, not one region's
+251.33) — so the panel picks WHOLE sketches only and refuses
+multi-region profiles inline, and the P3 region picker does NOT
+apply to Sweep; a multi-edge path sketch is refused too (probe
+§11b: a 2-edge whole-sketch spine sweeps only the first leg,
+125.66 mm³, not the 251.33 mm³ two-leg sweep). A model edge as the
+spine is stock-proven (probe §8) but NOT offered in v1 (needs a
+pick-mode switch — recorded follow-up). Subtractive pipe is
+stock-proven too (``PartDesign::SubtractivePipe``, 1748.67 mm³
+through a 2000 mm³ block — probe §10) but NOT built in v1
+(recorded follow-up). The panel opens EMPTY with the Profile and
+Path rows on "Select" and OK greyed; the profile is picked first
+and auto-arms the Path row (the Mirror precedent); the solid is
+hidden while picking (the P1/P2 profile-row pattern). Timeline
+Edit falls back to the stock panel (no ``_GUIDED_EDIT_KIND``
+entry — the P10a Shell precedent); the kind-map entry "sweep"
+exists for the snapshot round-trip.
+
 Piece 8 (Fusion mode shell) assembles the mode around the guided
 panels: the task strip carries the guided commands (see
 ``FusionDisplayTaskStrip.COMMAND_SECTIONS``), the timeline strip's
@@ -2788,6 +2842,223 @@ def create_guided_loft(doc, body, profiles):
     body.Tip = loft
     doc.recompute()
     return loft
+
+
+def sweep_profile_reason(body, sketch):
+    """None when ``sketch`` can be a Sweep profile, else the inline
+    refusal reason — the pick-time rule the guided Sweep panel
+    enforces (and the headless core gate pins).
+
+    A Sweep profiles the WHOLE sketch: region subs are not honored
+    by stock (probe §4: ``(sk, ["InternalFace1"])`` on a 2-region
+    sketch sweeps 2 solids, 502.65 mm³, not the 251.33 mm³ of the
+    one region), so a sketch with anything but exactly one closed
+    region is refused, not narrowed. A stray open line breaks a
+    profile even via ``InternalFace1`` (probe §6 — an open profile
+    goes Invalid, 'A fatal error occurred when making the pipe');
+    construction geometry is ignored (``open_endpoints`` skips
+    construction, P4). Cross-Body sketches are refused (no
+    ShapeBinder offer in v1 — recorded follow-up, the P7 pattern
+    unbuilt for Sweep). The rule is the Loft rule
+    (``loft_profile_reason``) with sweep wording.
+    """
+    if sketch is None:
+        return "Pick a sketch as a sweep profile."
+    try:
+        if body is not None and not body.hasObject(sketch):
+            return ("That sketch belongs to another Body — pick a "
+                    "sketch in %s."
+                    % (body.Label if body is not None else "this Body"))
+    except Exception:
+        pass
+    try:
+        regions = sketch_regions(sketch)
+    except Exception:
+        regions = []
+    if len(regions) == 0:
+        return ("That sketch has no closed region — a sweep profile "
+                "needs exactly one closed region.")
+    if len(regions) != 1:
+        return ("That sketch has %d closed regions — a sweep profile "
+                "needs exactly one (a region pick does not restrict "
+                "a sweep: stock sweeps the whole sketch)."
+                % len(regions))
+    try:
+        if open_endpoints(sketch):
+            return ("That sketch has open geometry — close the wire "
+                    "first (a stray open line breaks the sweep).")
+    except Exception:
+        pass
+    return None
+
+
+def sweep_path_reason(body, sketch):
+    """None when ``sketch`` can be a Sweep path, else the inline
+    refusal reason — the pick-time rule the guided Sweep panel
+    enforces (and the headless core gate pins).
+
+    A Sweep path is ONE open edge: exactly one non-construction
+    edge, and it must not be closed. A multi-edge sketch is refused
+    (probe §11b: a 2-edge whole-sketch spine sweeps only the first
+    leg, 125.66 mm³ of the 251.33 mm³ two-leg sweep, so the panel
+    refuses rather than silently building half a sweep). A closed
+    loop (a circle) is refused — closed-loop paths are not in v1.
+    Cross-Body sketches are refused (no ShapeBinder offer in v1).
+    Construction geometry is not in the sketch Shape, so
+    ``Shape.Edges`` is already the non-construction edge list.
+    """
+    if sketch is None:
+        return "Pick a sketch as a sweep path."
+    try:
+        if body is not None and not body.hasObject(sketch):
+            return ("That sketch belongs to another Body — pick a "
+                    "sketch in %s."
+                    % (body.Label if body is not None else "this Body"))
+    except Exception:
+        pass
+    try:
+        shape = sketch.Shape
+        edges = [] if shape is None or shape.isNull() else shape.Edges
+    except Exception:
+        edges = []
+    if len(edges) == 0:
+        return ("That sketch has no path geometry — a sweep path "
+                "needs a single open line or curve.")
+    if len(edges) != 1:
+        return ("That sketch has %d edges — a sweep path needs "
+                "exactly one open edge (stock sweeps only the first "
+                "edge of a multi-edge path sketch, so the panel "
+                "refuses it rather than building half a sweep)."
+                % len(edges))
+    try:
+        if edges[0].isClosed():
+            return ("That sketch is a closed loop — a sweep path "
+                    "needs an open line or curve (closed-loop paths "
+                    "are not in this panel yet).")
+    except Exception:
+        pass
+    return None
+
+
+def sweep_spine_meets_profile_reason(profile_sketch, spine_sketch):
+    """None when the spine (path) sketch's single edge touches the
+    profile sketch's closed region, else the inline refusal reason.
+
+    The piece's central stock finding (probe2 §5): stock re-anchors
+    the sweep to the profile and ignores where the spine actually
+    is — a path starting at z=5 sweeps z=0..20, a path offset to
+    x=10 still sweeps at x=0 — so a path that does not touch the
+    profile face would silently build a tube somewhere the user did
+    not ask for. The check is the spine-edge-to-profile-face
+    distance (``distToShape``); a path that crosses the profile
+    PLANE at x=10 while the profile sits at the origin crosses the
+    plane but misses the face (probe2 §5c), so the check is
+    deliberately against the FACE, not the plane. The tolerance
+    (1e-4 mm) is float noise, not a design gap: a genuine miss is
+    millimetres. Returns None (do not block) when the geometry
+    cannot be read — the volume-delta check is the backstop then.
+    """
+    if profile_sketch is None or spine_sketch is None:
+        return None
+    try:
+        faces = profile_faces(profile_sketch)
+    except Exception:
+        faces = []
+    if not faces:
+        return None
+    try:
+        shape = spine_sketch.Shape
+        edges = [] if shape is None or shape.isNull() else shape.Edges
+    except Exception:
+        edges = []
+    if len(edges) != 1:
+        return None
+    try:
+        dist = float(edges[0].distToShape(faces[0])[0])
+    except Exception:
+        return None
+    if dist <= 1e-4:
+        return None
+    return ("The path does not meet the profile — the sweep would "
+            "start at the profile, not on the path. Pick a path "
+            "that touches the profile face.")
+
+
+def sweep_delta_volume(feature, base):
+    """Signed volume change (sweep - base) in mm^3 for a
+    ``PartDesign::AdditivePipe`` ``feature`` against ``base`` (the
+    feature whose solid it sweeps onto — normally the pipe's
+    BaseFeature), or the sweep's own volume when ``base`` is None
+    (a first-feature sweep in an empty body has no base to delta
+    against), or None when the sweep does not build.
+
+    The panel's headline geometric check: a sweep along a path in
+    the profile plane stays VALID with volume exactly 0.0 (probe2
+    §5b), while the feature itself stays valid — so the panel reads
+    the volume, never validity alone (the P6a Pocket precedent). A
+    sweep that builds has a non-zero delta (or, with no base, a
+    non-zero volume); a cleared pipe recomputed goes Invalid with
+    the STALE shape still attached (probe §12), so ``isValid()``
+    False reads as None here and the panel never reads a delta
+    without both inputs picked.
+    """
+    if feature is None:
+        return None
+    try:
+        if not feature.isValid():
+            return None
+    except Exception:
+        return None
+    try:
+        fshape = feature.Shape
+        if fshape is None or fshape.isNull():
+            return None
+        fvol = float(fshape.Volume)
+    except Exception:
+        return None
+    if base is None:
+        return fvol
+    try:
+        bshape = base.Shape
+        if bshape is None or bshape.isNull():
+            return None
+        return fvol - float(bshape.Volume)
+    except Exception:
+        return None
+
+
+def create_guided_sweep(doc, body, profile, spine):
+    """Create an AdditivePipe on ``profile`` + ``spine`` — each a
+    (object, subname-string) ref or a plain object — and recompute.
+
+    The headless mirror of what the guided Sweep panel commits:
+    stock ``PartDesign::AdditivePipe``, ``Profile`` = the profile
+    sketch (whole sketch, sub ""), ``Spine`` = the path sketch
+    (single open edge, sub "Edge1"), ``Mode`` / ``Transition`` at
+    their stock defaults ('Standard' / 'Transformed' — probes show
+    both build the same cylinder on the measured cases).
+    ``body.addObject`` DOES advance the Tip for an AdditivePipe
+    (probes §1/§2/§9 — unlike a Transformed feature, whose Tip
+    stays put), so ``BaseFeature`` is already the previous Tip at
+    creation; the Tip is set explicitly here anyway, as the panel
+    does in ``accept()``. No transaction is opened here — the GUI
+    panel owns the transaction.
+
+    Both refs are needed for a buildable sweep: with only one set,
+    the links are still written and the recompute still runs,
+    demonstrating the stock traps (profile-only → Invalid, 'No
+    spine linked', probe §2; spine-only → Invalid, 'A fatal error
+    occurred when making the pipe', probe §3).
+    """
+    pipe = doc.addObject("PartDesign::AdditivePipe", "Pipe")
+    body.addObject(pipe)
+    if profile is not None:
+        pipe.Profile = profile
+    if spine is not None:
+        pipe.Spine = spine
+    body.Tip = pipe
+    doc.recompute()
+    return pipe
 
 
 # ---------------------------------------------------------------------------
@@ -6215,7 +6486,8 @@ if Gui is not None and QtWidgets is not None:
                      "shell": GuidedShellPanel,
                      "pattern": GuidedPatternPanel,
                      "mirror": GuidedMirrorPanel,
-                     "loft": GuidedLoftPanel}.get(kind)
+                     "loft": GuidedLoftPanel,
+                     "sweep": GuidedSweepPanel}.get(kind)
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Fusion guided panel: unknown panel kind %r — cannot "
@@ -15466,6 +15738,1112 @@ if Gui is not None and QtWidgets is not None:
             self._profiles = profiles
 
 
+    class GuidedSweepPanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::AdditivePipe (Piece 10e).
+
+        The fifth of the Piece 10 second wave (Shell / Pattern /
+        Mirror / Loft / Sweep, one per piece, same shell). ONE panel,
+        no mode switch: a sweep has no numeric parameters in v1 (only
+        Profile / Spine, and Mode / Transition are pinned to their
+        stock defaults 'Standard' / 'Transformed' — probes show both
+        build the same cylinder on the measured cases).
+
+        Behaviour:
+
+        * The dialog opens EMPTY: Profile "Select", Path "Select",
+          OK GREYED until the input is valid. It never errors on
+          incomplete input — it waits (recording §4 C-5). The
+          profile and the path are picked INSIDE the panel, in the
+          canvas (recording C-3): the profile first, then the path
+          (the order shown in the panel — a profile pick auto-arms
+          the Path row, the Mirror precedent). OK stays greyed until
+          BOTH are picked.
+        * Profile rule (the Loft finding, by analogy — probe §4):
+          a Sweep profiles the WHOLE sketch. Region subs are NOT
+          honored by stock (``(sk, ["InternalFace1"])`` on a
+          2-region sketch sweeps 2 solids, 502.65 mm³, not the
+          251.33 mm³ of the one region), so the P3 region picker
+          does NOT apply to Sweep: a canvas region click picks the
+          whole sketch, and a sketch with anything but exactly one
+          closed region is refused inline. A stray open line breaks
+          a profile even via ``InternalFace1`` (probe §6 — open
+          profile goes Invalid, 'A fatal error occurred when making
+          the pipe'). Cross-Body sketches are refused inline (no
+          ShapeBinder offer in v1 — recorded follow-up). Face
+          profiles are NOT offered in v1 (recorded follow-up).
+        * Path rule (probe §11b): a Sweep path is ONE open edge.
+          A multi-edge path sketch is refused inline — stock sweeps
+          only the first leg of a 2-edge whole-sketch spine
+          (125.66 mm³, not 251.33), so the panel refuses rather
+          than silently building half a sweep. A closed loop is
+          refused (not a path in v1). A model edge as the path is
+          stock-proven (probe §8) but NOT offered in v1 — it needs
+          a pick-mode switch (recorded follow-up).
+        * The path must MEET the profile (probe2 §5 — the piece's
+          central stock finding): stock re-anchors the sweep to the
+          profile and ignores where the spine actually is — a path
+          starting at z=5 sweeps z=0..20, a path offset to x=10
+          still sweeps at x=0 — so a path that does not touch the
+          profile face would silently build a tube somewhere the
+          user did not ask for. The panel therefore checks the
+          spine-to-profile-face distance
+          (``sweep_spine_meets_profile_reason``) at pick time and
+          in ``_is_valid``: a path that misses the profile is
+          refused inline and greys OK. The check is stricter than
+          the brief's "intersects the profile plane" wording on
+          purpose — a path crossing the plane at x=10 while the
+          profile sits at the origin crosses the plane but misses
+          the face, and stock would still re-anchor (probe2 §5c).
+        * Live preview from the second pick (the swept solid shown
+          once profile + path are set); the preview is the SOLID
+          colour (a sweep adds a solid — it is not a Cut — so no
+          red, the Pattern/Mirror/Loft precedent). The solid is
+          hidden while picking (the P1/P2 profile-row pattern — a
+          solid face would win the pick over a sketch region at the
+          same screen point). When the path misses the profile the
+          panel does NOT recompute (the re-anchored tube stock
+          would build is not what the user asked for — showing it
+          would contradict the refusal), so the preview stays empty
+          and the panel text is the source of truth.
+        * THE headline check is GEOMETRIC, not validity: a sweep
+          along a path in the profile plane stays VALID with volume
+          exactly 0.0 (probe2 §5b — a flat degenerate solid), so
+          the panel reads the volume delta
+          (``sweep_delta_volume``) and greys OK with the reason
+          inline ("the sweep adds nothing"). A pipe with only a
+          Profile goes Invalid ('No spine linked', probe §2), and
+          with only a Spine goes Invalid ('A fatal error occurred
+          when making the pipe', probe §3), so the panel never
+          recomputes until BOTH are picked; a cleared pipe
+          recomputed goes Invalid with the STALE shape still
+          attached (probe §12 — read validity, never the shape,
+          the Fillet pattern). With live preview off the check is
+          stale, so OK stays usable and ``accept()`` recomputes and
+          refuses with the reason inline (the P2 precedent) — never
+          a silent failure either way. An invalid sweep reports the
+          stock status string inline when it has one ('No spine
+          linked', 'A fatal error occurred when making the pipe').
+        * Tip handling (probes §1/§2/§9): ``body.addObject`` DOES
+          advance the Tip for an AdditivePipe (unlike a Transformed
+          feature), so ``BaseFeature`` is set at creation — the
+          previous Tip, or None for a first-feature sweep in an
+          empty body — and the panel caches it at open. A first
+          feature sweep is the normal case: no base solid is
+          needed, and the headline check reads the sweep's own
+          volume.
+        * No profile section, no region list, no gap section: a
+          Sweep picks whole sketches, not regions. The panel never
+          leaves for sketch edit (no "New sketch" inline in v1 —
+          recorded follow-up; the Piece 5 snapshot carries the
+          profile + path anyway, and the kind-map entry "sweep"
+          exists).
+        * Timeline Edit falls back to the stock panel (no
+          ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent).
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Fusion Sweep"
+            self._panel_kind = "sweep"
+            self._feature_kind = feature.TypeId
+            # Shared-base profile state (the profile half of the
+            # panel — the base helpers read these, so keep them in
+            # sync with _profile).
+            self.sketch = None
+            self._subs = []
+            self._edit_sketch = None  # no sketch edit from this panel
+            # The profile: (sketch, subname-string), whole sketch
+            # (sub "" — region subs are not honored by stock, see
+            # the class docstring). The path: (sketch, "Edge1") —
+            # the sketch's single open edge.
+            self._profile = None
+            self._path = None
+            # The base solid, cached at open: the pipe's BaseFeature
+            # is already set at creation (``body.addObject`` advances
+            # the Tip for an AdditivePipe — probes §1/§2/§9 — so the
+            # previous Tip is the BaseFeature), or None for a
+            # first-feature sweep in an empty body, which is the
+            # normal case and needs no base at all.
+            try:
+                self._base_obj = feature.BaseFeature
+            except Exception:
+                self._base_obj = None
+            # Pick rows (architect SF-3): both rows pick ON sketches,
+            # so the solid stays HIDDEN for both (a solid face would
+            # win the pick over a sketch region / path line at the
+            # same screen point — measured Dec 5, P6b).
+            self._register_pick_row("profile", hide_solid=True)
+            self._register_pick_row("path", hide_solid=True)
+            self._build_form()
+            self._set_pick_row("profile")
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            self._apply_pick_visibility()
+
+        # -- base solid -------------------------------------------------
+        def _base(self):
+            """The feature whose solid the sweep builds onto (the Body
+            Tip before this sweep), cached at open (see __init__); the
+            pipe's own BaseFeature is already set at creation, so the
+            live property agrees — the cache only guards against a
+            link-clearing quirk (the Fillet/Chamfer precedent). None
+            for a first-feature sweep in an empty body."""
+            if self._base_obj is not None:
+                return self._base_obj
+            try:
+                return self.feature.BaseFeature
+            except Exception:
+                return None
+
+        def _base_shape(self):
+            base = self._base()
+            if base is None:
+                return None
+            try:
+                shape = base.Shape
+            except Exception:
+                return None
+            if shape is None or shape.isNull():
+                return None
+            return shape
+
+        def _base_volume(self):
+            shape = self._base_shape()
+            if shape is None:
+                return None
+            try:
+                return float(shape.Volume)
+            except Exception:
+                return None
+
+        # -- form -------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Fusion Sweep</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which Body
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Profile row — Fusion: "Select" until picked. The
+            # profile is picked first; a pick auto-arms the Path
+            # row (the Mirror precedent).
+            layout.addWidget(QtWidgets.QLabel("Profile:"))
+            pick_row = QtWidgets.QHBoxLayout()
+            self.profile_btn = QtWidgets.QPushButton("Select")
+            self.profile_btn.setToolTip(
+                "Click a sketch region in the canvas — or click a "
+                "sketch in the tree — to pick it as the sweep "
+                "profile. A sweep profiles the whole sketch: the "
+                "sketch needs exactly one closed region.")
+            self.profile_btn.clicked.connect(self._on_profile_button)
+            pick_row.addWidget(self.profile_btn, 1)
+            self.profile_clear_btn = QtWidgets.QPushButton("Clear")
+            self.profile_clear_btn.setToolTip(
+                "Clear the sweep profile.")
+            self.profile_clear_btn.clicked.connect(
+                self._on_clear_profile)
+            pick_row.addWidget(self.profile_clear_btn)
+            layout.addLayout(pick_row)
+            # The shared snapshot code reads operation_combo, and the
+            # shared profile helpers read clear_btn — keep the alias
+            # so no base helper ever sees a missing attribute.
+            self.clear_btn = self.profile_clear_btn
+
+            # Path row — picked second, in the canvas (click the
+            # path line) or the tree. One open edge only.
+            layout.addWidget(QtWidgets.QLabel("Path:"))
+            path_row = QtWidgets.QHBoxLayout()
+            self.path_btn = QtWidgets.QPushButton("Select")
+            self.path_btn.setToolTip(
+                "Click the path line in the canvas — or click a "
+                "path sketch in the tree — to pick it as the sweep "
+                "path. The path is one open line or curve, and it "
+                "must touch the profile.")
+            self.path_btn.clicked.connect(self._on_path_button)
+            path_row.addWidget(self.path_btn, 1)
+            self.path_clear_btn = QtWidgets.QPushButton("Clear")
+            self.path_clear_btn.setToolTip("Clear the sweep path.")
+            self.path_clear_btn.clicked.connect(self._on_clear_path)
+            path_row.addWidget(self.path_clear_btn)
+            layout.addLayout(path_row)
+
+            # Selection readout — what is picked.
+            self.selection_label = QtWidgets.QLabel()
+            self.selection_label.setWordWrap(True)
+            layout.addWidget(self.selection_label)
+
+            # Operation row — a Sweep is always a sweep; the combo
+            # exists (disabled, single entry) so the shared snapshot
+            # code, which reads operation_combo, keeps working.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(["Sweep"])
+            self.operation_combo.setEnabled(False)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+
+            layout.addStretch(1)
+
+            self.form = form
+
+        # -- selection text / buttons -----------------------------------
+        def _selection_text(self):
+            parts = []
+            if self._profile is not None:
+                obj, _sub = self._profile
+                try:
+                    regions = sketch_regions(obj)
+                    area = regions[0][1] if regions else None
+                except Exception:
+                    area = None
+                try:
+                    label = obj.Label
+                except Exception:
+                    label = "?"
+                if area is not None:
+                    parts.append("Profile: %s (%.1f mm²)"
+                                 % (label, area))
+                else:
+                    parts.append("Profile: %s" % label)
+            else:
+                parts.append("Profile: —")
+            if self._path is not None:
+                obj, _sub = self._path
+                try:
+                    length = obj.Shape.Edges[0].Length
+                except Exception:
+                    length = None
+                try:
+                    label = obj.Label
+                except Exception:
+                    label = "?"
+                if length is not None:
+                    parts.append("Path: %s (%.1f mm)"
+                                 % (label, length))
+                else:
+                    parts.append("Path: %s" % label)
+            else:
+                parts.append("Path: —")
+            return " · ".join(parts)
+
+        def _update_profile_button(self):
+            """Both pick buttons follow the selection (the shared
+            base's version is profile/sketch shaped, so this panel
+            overrides it — no region list or gap section exists
+            here, and the shared refresh helpers guard on the
+            missing widgets)."""
+            if self._profile is None:
+                self.profile_btn.setText("Select")
+            else:
+                try:
+                    self.profile_btn.setText(self._profile[0].Label)
+                except Exception:
+                    self.profile_btn.setText("Profile")
+            self.profile_clear_btn.setEnabled(
+                self._profile is not None)
+            if self._path is None:
+                self.path_btn.setText("Select")
+            else:
+                try:
+                    self.path_btn.setText(self._path[0].Label)
+                except Exception:
+                    self.path_btn.setText("Path")
+            self.path_clear_btn.setEnabled(self._path is not None)
+
+        def _same_obj(self, a, b):
+            """True when ``a`` and ``b`` are the same document
+            object. FreeCAD returns a fresh Python wrapper per
+            fetch, so ``is`` / ``==`` on the wrappers is False for
+            the same object (P8) — compare by Name."""
+            if a is None or b is None:
+                return False
+            try:
+                return a.Name == b.Name
+            except Exception:
+                return False
+
+        def _sync_region_selection(self):
+            """Mirror the panel's picks into the 3D view, so the
+            picked profile and path highlight exactly like canvas
+            clicks (and Clear clears the highlight). The observer
+            echo is suppressed with ``_applying`` — the pick handlers
+            return early on it. (The base version mirrors a single
+            sketch profile; this panel holds a profile AND a path,
+            so it is overridden.)"""
+            if Gui is None:
+                return
+            self._applying = True
+            try:
+                try:
+                    Gui.Selection.clearSelection()
+                except Exception:
+                    pass
+                for ref in (self._profile, self._path):
+                    if ref is None:
+                        continue
+                    try:
+                        Gui.Selection.addSelection(ref[0])
+                    except Exception:
+                        pass
+            finally:
+                self._applying = False
+
+        # -- pick-row buttons --------------------------------------------
+        def _on_profile_button(self):
+            self._set_pick_row("profile")
+            self.status_label.setText(
+                "Click a sketch region in the canvas — or click a "
+                "sketch in the tree — to pick it as the sweep "
+                "profile.")
+
+        def _on_path_button(self):
+            self._set_pick_row("path")
+            self.status_label.setText(
+                "Click the path line in the canvas — or click a "
+                "path sketch in the tree — to pick it as the sweep "
+                "path.")
+
+        def _on_clear_profile(self):
+            if self._profile is None:
+                return
+            self._profile = None
+            self.sketch = None
+            self._subs = []
+            # Re-arm the Profile row: the next pick is the profile
+            # again (without this the cleared pick would land on the
+            # still-armed Path row and be refused as a path).
+            self._set_pick_row("profile")
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_clear_path(self):
+            if self._path is None:
+                return
+            self._path = None
+            # Re-arm the Path row (see _on_clear_profile).
+            self._set_pick_row("path")
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the picked profile and path belonged to the
+            old Body — drop them with the profile (the feature
+            re-syncs empty in _retarget_body)."""
+            super()._clear_input_for_body_change()
+            self._profile = None
+            self._path = None
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
+
+        # -- picks ---------------------------------------------------------
+        def _after_pick_change(self):
+            """Sync + status after the selection changed. No param
+            field takes focus here (a sweep has no numeric params) —
+            the counted flow is open, pick, pick, OK."""
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _meet_reason(self):
+            """The pick-time / validity reason the path does not meet
+            the profile, or None when the two picks meet (or when
+            fewer than two are picked — nothing to check yet). The
+            check reads the SKETCHES, not the feature, so it works
+            with live preview off too."""
+            if self._profile is None or self._path is None:
+                return None
+            return sweep_spine_meets_profile_reason(
+                self._profile[0], self._path[0])
+
+        def _try_profile_pick(self, target, sub):
+            """Apply a profile pick; True when the profile changed.
+
+            Any sketch in this Body with exactly one closed region
+            and no open (non-construction) geometry is a profile —
+            a canvas region click (``InternalFaceN``) or a tree
+            click (sub ``""``) both name the WHOLE sketch, since a
+            region sub does not restrict a sweep (probe §4). A
+            sketch already the profile is a no-op (and sets no
+            message — a late burst echo of the same click must not
+            overwrite the status the real pick set, P10b/P10c). A
+            sketch failing the rule is refused inline with the
+            reason (``sweep_profile_reason``). A different sketch
+            replaces the profile. When a path is already picked,
+            the new profile must meet it, or the pick is refused
+            with the meet reason.
+            """
+            if not target.isDerivedFrom("Sketcher::SketchObject"):
+                return False
+            if (self._profile is not None
+                    and self._same_obj(self._profile[0], target)):
+                return False  # already the profile
+            reason = sweep_profile_reason(self.body, target)
+            if reason is not None:
+                self.status_label.setText(reason)
+                return False
+            if self._path is not None:
+                meet = sweep_spine_meets_profile_reason(
+                    target, self._path[0])
+                if meet is not None:
+                    self.status_label.setText(meet)
+                    return False
+            self._profile = (target, "")
+            self.sketch = target
+            self._subs = []
+            return True
+
+        def _try_path_pick(self, target, sub):
+            """Apply a path pick; True when the path changed.
+
+            Any sketch in this Body with exactly one open
+            (non-construction) edge is a path — a canvas click on
+            the line (``Edge1`` / ``Vertex1``) or a tree click (sub
+            ``""``) both name the WHOLE sketch, and the stored sub
+            is always "Edge1" (the sketch's single edge — the form
+            the probes verify). A sketch already the path is a
+            no-op (and sets no message — a late burst echo of the
+            same click must not overwrite the status the real pick
+            set, P10b/P10c). A sketch failing the rule is refused
+            inline with the reason (``sweep_path_reason``). A
+            different sketch replaces the path. When a profile is
+            already picked, the new path must meet it, or the pick
+            is refused with the meet reason.
+            """
+            if not target.isDerivedFrom("Sketcher::SketchObject"):
+                return False
+            if (self._path is not None
+                    and self._same_obj(self._path[0], target)):
+                return False  # already the path
+            reason = sweep_path_reason(self.body, target)
+            if reason is not None:
+                self.status_label.setText(reason)
+                return False
+            if self._profile is not None:
+                meet = sweep_spine_meets_profile_reason(
+                    self._profile[0], target)
+                if meet is not None:
+                    self.status_label.setText(meet)
+                    return False
+            self._path = (target, "Edge1")
+            return True
+
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            # Silently ignore picks on the panel's own sweep: once it
+            # recomputes, its preview face is coincident with the
+            # base/profile geometry and a late notification of the
+            # click can land on it (the P10b burst) — it is not a
+            # profile or path pick and must not overwrite the status
+            # the real pick set.
+            if self._same_obj(target, self.feature):
+                return
+            if self._current_pick_row == "path":
+                # Path row.
+                # Silently ignore a pick of the CURRENT PROFILE with
+                # no subelement: the panel's own re-selection
+                # (``_sync_region_selection`` re-adds the profile
+                # whole after every pick change) is delivered as a
+                # queued notification AFTER the row switch, so it
+                # lands here as a path pick — and the profile circle
+                # is a closed loop, so without this guard it would
+                # overwrite the status with a "closed loop" refusal
+                # for a click the user never made (the P10c Mirror
+                # precedent: the same guard for the mirrored
+                # original). A deliberate canvas click on the
+                # profile carries a subelement (InternalFace1 /
+                # Edge1) and still gets its refusal below.
+                if (sub == "" and self._profile is not None
+                        and self._same_obj(target, self._profile[0])):
+                    return
+                # Burst guard (set when a profile pick auto-arms
+                # this row): the same click's late notification
+                # carries the identical (target, sub) — ignore it
+                # for 1.5 s so it does not count as the path pick;
+                # a deliberate re-click is later. The delivery is
+                # NOT within milliseconds: GUI run 2 (P10c) showed
+                # the echo arriving 0.44 s after the feature pick
+                # — past the original 0.35 s window — because
+                # time.sleep() does not pump the event loop, so the
+                # queued notification is only delivered at the next
+                # qWait/updateGui. 1.5 s covers the observed 0.44 s
+                # echo with margin; a deliberate same-sketch
+                # re-click inside the window is swallowed once and
+                # works on retry.
+                try:
+                    sup = getattr(self, "_suppress_path_pick",
+                                  None)
+                    if sup is not None:
+                        import time as _time
+                        if (target.Name == sup[0] and sub == sup[1]
+                                and _time.monotonic() - sup[2] < 1.5):
+                            return
+                except Exception:
+                    pass
+                if target.isDerivedFrom("Sketcher::SketchObject"):
+                    if self._try_path_pick(target, sub):
+                        self._after_pick_change()
+                    return
+                if (target.isDerivedFrom("App::Plane")
+                        or getattr(target, "TypeId", "")
+                        == "PartDesign::Plane"):
+                    self.status_label.setText(
+                        "Pick a path sketch for the sweep — not a "
+                        "plane.")
+                    return
+                if target.isDerivedFrom("App::Line"):
+                    self.status_label.setText(
+                        "Pick a path sketch for the sweep — not an "
+                        "axis.")
+                    return
+                if sub.startswith("Edge"):
+                    self.status_label.setText(
+                        "Model edges are not in this panel yet — "
+                        "pick a path sketch (a model-edge path is "
+                        "stock-proven, recorded as a follow-up).")
+                    return
+                if sub.startswith("Face"):
+                    self.status_label.setText(
+                        "Pick a path sketch for the sweep — not a "
+                        "model face.")
+                    return
+                if sub == "" and target.isDerivedFrom("Part::Feature"):
+                    self.status_label.setText(
+                        "Pick a path sketch in %s — click the path "
+                        "line in the canvas or the sketch in the "
+                        "tree." % self.body.Label)
+                    return
+                self.status_label.setText(
+                    "Pick a path sketch in %s for the sweep."
+                    % self.body.Label)
+                return
+            # Profile row (also the default when no row is armed).
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                if sub.startswith("Edge") or sub.startswith("Vertex"):
+                    self.status_label.setText(
+                        "Click inside the sketch region — not on its "
+                        "edge — to pick it as a sweep profile.")
+                    return
+                if self._try_profile_pick(target, sub):
+                    self._after_pick_change()
+                    # Auto-arm the Path row: the next canvas click
+                    # is the path (Fusion's flow: pick the profile,
+                    # then it asks for the path).
+                    self._set_pick_row("path")
+                    # Burst guard: one canvas click delivers several
+                    # pick notifications (press + release, plus the
+                    # sweep's own coincident face once it
+                    # recomputes), and the late ones arrive AFTER
+                    # this row switch — the same (target, sub)
+                    # would then count as the path pick, so the
+                    # row would leave "Select" without a deliberate
+                    # path pick. Suppress that one identical pick
+                    # for 1.5 s (the P10c Mirror precedent — the
+                    # echo arrives ~0.44 s late; a deliberate
+                    # re-click on the same sketch is later).
+                    try:
+                        import time as _time
+                        self._suppress_path_pick = (
+                            target.Name, sub, _time.monotonic())
+                    except Exception:
+                        self._suppress_path_pick = None
+                return
+            if (target.isDerivedFrom("App::Plane")
+                    or getattr(target, "TypeId", "")
+                    == "PartDesign::Plane"):
+                self.status_label.setText(
+                    "Pick a sketch as a sweep profile — not a plane.")
+                return
+            if target.isDerivedFrom("App::Line"):
+                self.status_label.setText(
+                    "Pick a sketch as a sweep profile — not an axis.")
+                return
+            if sub.startswith("Face"):
+                self.status_label.setText(
+                    "Face profiles are not in this panel yet — pick "
+                    "a sketch (a face sweep is stock-proven, "
+                    "recorded as a follow-up).")
+                return
+            if sub.startswith("Edge"):
+                self.status_label.setText(
+                    "Pick a sketch as a sweep profile — not a model "
+                    "edge.")
+                return
+            if sub == "" and target.isDerivedFrom("Part::Feature"):
+                self.status_label.setText(
+                    "Pick a sketch as a sweep profile — click a "
+                    "sketch in the canvas or the tree.")
+                return
+            self.status_label.setText(
+                "Pick a sketch in %s as a sweep profile."
+                % self.body.Label)
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            if not target.isDerivedFrom("Sketcher::SketchObject"):
+                return
+            changed = False
+            if (self._profile is not None
+                    and self._same_obj(self._profile[0], target)):
+                self._profile = None
+                self.sketch = None
+                self._subs = []
+                changed = True
+            if (self._path is not None
+                    and self._same_obj(self._path[0], target)):
+                self._path = None
+                changed = True
+            if changed:
+                self._after_pick_change()
+
+        # -- feature sync --------------------------------------------------
+        def _resolved_operation(self):
+            """("Sweep", False) — a sweep adds a solid along the path;
+            it is not a Cut, so the preview is the solid colour,
+            not red (the Pattern/Mirror/Loft precedent)."""
+            return ("Sweep", False)
+
+        def _sweep_delta(self):
+            """Signed volume change (sweep - base) in mm^3 for the
+            current profile + path, or the sweep's own volume when
+            there is no base (a first-feature sweep), or None when
+            fewer than both are picked or the sweep does not build
+            (see ``sweep_delta_volume`` — the build test is
+            geometric, not validity: a sweep along a path in the
+            profile plane stays valid with volume exactly 0.0)."""
+            if self._profile is None or self._path is None:
+                return None
+            return sweep_delta_volume(self.feature, self._base())
+
+        def _sync_feature(self):
+            """Make the feature object match the panel's input.
+
+            Always an AdditivePipe — the panel's picks ARE the
+            feature's params, so there is no feature replacement
+            here. With fewer than both inputs there is nothing to
+            compute: write the links and return WITHOUT recomputing,
+            so a pipe with only a Profile does not go Invalid ('No
+            spine linked', probe §2) and a pipe with only a Spine
+            does not go Invalid (probe §3) — and a cleared pipe does
+            not go Invalid with a stale shape (probe §12 — the
+            shared stale-preview wart; the panel text is the source
+            of truth). The same no-recompute branch applies when
+            the path does not meet the profile: the re-anchored
+            tube stock would build is not what the user asked for,
+            so the panel shows no preview rather than a misleading
+            one. Only with both inputs set AND meeting does the
+            recompute run and the preview show the swept solid.
+            """
+            if self.feature is None:
+                return
+            # Restore BaseFeature if stock ever cleared it (the
+            # Fillet/Chamfer precedent: clearing a link can clear
+            # BaseFeature — the panel caches the base at open).
+            try:
+                if (self._base_obj is not None
+                        and self.feature.BaseFeature is None):
+                    self.feature.BaseFeature = self._base_obj
+            except Exception:
+                pass
+            if self._profile is None or self._path is None \
+                    or self._meet_reason() is not None:
+                try:
+                    if self._profile is not None:
+                        obj, sub = self._profile
+                        self.feature.Profile = (obj, [sub])
+                    else:
+                        self.feature.Profile = None
+                except Exception:
+                    pass
+                try:
+                    if self._path is not None:
+                        obj, sub = self._path
+                        self.feature.Spine = (obj, [sub])
+                    else:
+                        self.feature.Spine = None
+                except Exception:
+                    pass
+                self._apply_preview_color()
+                return
+            self._apply_params()
+            self._apply_preview_color()
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _apply_params(self):
+            if self.feature is None:
+                return
+            try:
+                obj, sub = self._profile
+                self.feature.Profile = (obj, [sub])
+            except Exception:
+                pass
+            try:
+                obj, sub = self._path
+                self.feature.Spine = (obj, [sub])
+            except Exception:
+                pass
+
+        def _is_valid(self):
+            if self._profile is None or self._path is None:
+                return False
+            # The path must meet the profile: stock re-anchors the
+            # sweep to the profile when it does not (probe2 §5),
+            # so a missed path would silently build in the wrong
+            # place. This check reads the sketches, so it holds
+            # with live preview off too.
+            if self._meet_reason() is not None:
+                return False
+            # The headline check: the sweep must build AND change the
+            # volume. Read the GEOMETRIC result, never the feature's
+            # validity alone — a sweep along a path in the profile
+            # plane stays valid with volume exactly 0.0 (probe2
+            # §5b), so a validity read would let OK commit a sweep
+            # that built nothing. Gated on live preview: with
+            # recompute off the geometry is stale, so OK stays
+            # usable and accept() recomputes and refuses (the P2
+            # precedent) — never a silent failure either way.
+            if self.recompute_check.isChecked():
+                try:
+                    if self.feature is None:
+                        return False
+                    if not self.feature.isValid():
+                        return False
+                except Exception:
+                    return False
+                try:
+                    delta = self._sweep_delta()
+                    if delta is None:
+                        return False
+                    base_vol = self._base_volume()
+                    tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+                    if abs(delta) <= tol:
+                        return False
+                except Exception:
+                    return False
+            return True
+
+        def _build_failure_reason(self):
+            """(builds, reason): the accept-time geometric check.
+            ``builds`` False with the reason the panel reports
+            inline when the sweep did not build (or built to
+            nothing, or the path misses the profile) — the
+            recompute-off backstop, where the live-preview check in
+            ``_is_valid`` could not run."""
+            try:
+                meet = self._meet_reason()
+            except Exception:
+                meet = None
+            if meet is not None:
+                return (False, meet)
+            try:
+                if self.feature is None or not self.feature.isValid():
+                    status = ""
+                    try:
+                        status = self.feature.getStatusString()
+                    except Exception:
+                        status = ""
+                    if status and status != "Valid":
+                        return (False,
+                                "The sweep cannot be built with these "
+                                "inputs — %s." % status)
+                    return (False,
+                            "The sweep cannot be built with these "
+                            "inputs — try different sketches.")
+            except Exception:
+                return (False,
+                        "The sweep cannot be built with these "
+                        "inputs — try different sketches.")
+            try:
+                delta = self._sweep_delta()
+            except Exception:
+                delta = None
+            if delta is None:
+                return (False,
+                        "The sweep cannot be built with these "
+                        "inputs — try different sketches.")
+            try:
+                base_vol = self._base_volume()
+                tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+            except Exception:
+                tol = 1e-6
+            if abs(delta) <= tol:
+                return (False,
+                        "The sweep adds nothing — the path may run in "
+                        "the profile plane, or the sweep cannot be "
+                        "built with these inputs. Pick a different "
+                        "path.")
+            return (True, "")
+
+        def _refresh_status(self):
+            # Piece 9: the broken-profile early return — kept for the
+            # shared shape (the profile half of this panel is a
+            # single sketch, like the profiled panels).
+            if self._refresh_status_broken():
+                return
+            self.operation_label.setText(
+                "Operation: Sweep (sweeps the profile along the "
+                "path)")
+            self.selection_label.setText(self._selection_text())
+            if self._profile is None:
+                msgs = ["Pick a profile in the canvas — a sketch "
+                        "with exactly one closed region. Click a "
+                        "sketch region, or click a sketch in the "
+                        "tree."]
+            elif self._path is None:
+                msgs = ["Pick a path — a sketch with a single open "
+                        "line or curve that touches the profile. "
+                        "Click the path line in the canvas, or click "
+                        "the sketch in the tree."]
+            elif self._meet_reason() is not None:
+                msgs = [self._meet_reason()]
+            elif not self.recompute_check.isChecked():
+                msgs = ["Live preview is off — the sweep is not "
+                        "checked until OK; the preview shows the "
+                        "last recompute."]
+            else:
+                delta = self._sweep_delta()
+                if delta is None:
+                    _builds, reason = self._build_failure_reason()
+                    msgs = [reason]
+                elif abs(delta) <= 1e-6 * max(
+                        1.0, abs(self._base_volume() or 0.0)):
+                    msgs = ["The sweep adds nothing — the path may "
+                            "run in the profile plane, or the sweep "
+                            "cannot be built with these inputs. Pick "
+                            "a different path."]
+                else:
+                    if self._base() is None:
+                        change = "Volume %.1f mm³" % delta
+                    elif delta < 0:
+                        change = "removes %.1f mm³" % (-delta)
+                    else:
+                        change = "adds %.1f mm³" % delta
+                    msgs = ["Sweep · %s — pick another input to "
+                            "change it; the preview updates as you "
+                            "pick." % change]
+            self.status_label.setText(" ".join(msgs))
+            vol = (pad_volume(self.feature)
+                   if self.feature is not None else None)
+            if self._profile is None or self._path is None:
+                self.volume_label.setText("Volume: —")
+            elif self._meet_reason() is not None:
+                self.volume_label.setText(
+                    "Volume: — (the path does not meet the profile)")
+            elif not self.recompute_check.isChecked():
+                if vol is not None:
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³ (stale — live preview off)"
+                        % vol)
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (live preview off)")
+            else:
+                delta = self._sweep_delta()
+                if delta is None:
+                    self.volume_label.setText(
+                        "Volume: — (sweep cannot be built with these "
+                        "inputs)")
+                elif abs(delta) <= 1e-6 * max(
+                        1.0, abs(self._base_volume() or 0.0)):
+                    self.volume_label.setText(
+                        "Volume: — (the sweep adds nothing)")
+                elif vol is not None:
+                    if self._base() is None:
+                        change = ""
+                    elif delta < 0:
+                        change = " (removes %.1f mm³)" % (-delta)
+                    else:
+                        change = " (adds %.1f mm³)" % delta
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³%s" % (vol, change))
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (sweep cannot be built with these "
+                        "inputs)")
+            self._update_profile_button()
+            self._update_ok_button()
+
+        def accept(self):
+            """OK, with the refusal reason said inline — and the Tip
+            advanced to the sweep before the base commit.
+
+            The base accept() recomputes and refuses when the
+            feature is invalid (the recompute-off backstop — with
+            live preview off, validity is stale, so OK stays usable
+            and accept() is what catches a bad sweep). But a sweep
+            whose path runs in the profile plane stays VALID with
+            volume exactly 0.0 (probe2 §5b), so the base backstop
+            cannot catch it — and a path that misses the profile
+            builds a valid re-anchored tube in stock (probe2 §5),
+            so validity cannot catch that either — the check here
+            runs FIRST, geometrically: sync + recompute, then refuse
+            with the reason inline when the sweep did not build (or
+            built to nothing, or the path misses the profile). Only
+            then is ``body.Tip`` set to the sweep (safe once the
+            sweep is valid — and the Tip is already the sweep, since
+            ``body.addObject`` advances it for an AdditivePipe;
+            Cancel aborts the transaction, which restores the Tip).
+            If the base commit then refuses, the Tip is restored.
+            """
+            if self._profile is not None and self._path is not None:
+                try:
+                    self._sync_feature()
+                except Exception:
+                    pass
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+                try:
+                    builds, reason = self._build_failure_reason()
+                except Exception:
+                    builds, reason = True, ""
+                if not builds:
+                    try:
+                        self.status_label.setText(reason)
+                    except Exception:
+                        pass
+                    return False
+                try:
+                    self.body.Tip = self.feature
+                except Exception:
+                    pass
+            ret = super().accept()
+            if not ret:
+                try:
+                    if self._base_obj is not None:
+                        self.body.Tip = self._base_obj
+                except Exception:
+                    pass
+            return ret
+
+        def reject(self):
+            """Cancel: the base abort may not remove the feature.
+
+            The timeline strip's 500 ms poll opens+commits its own
+            "Tip forward" transaction while this panel's
+            transaction is open; FreeCAD then treats the panel's
+            transaction as committed (probe p10b_probe_txn: an
+            inner open+commit makes a later outer abort a no-op),
+            so the base abortTransaction removes nothing and the
+            sweep would leak. Verify the feature is gone after
+            the base reject and remove it explicitly when it
+            survived, restoring the Tip to the base solid (or to
+            None for a first-feature sweep in an empty body). (The
+            already-torn-down / sketch-leave paths keep the
+            feature deliberately — never remove there.)
+            """
+            torn_down = bool(getattr(self, "_torn_down", False))
+            leaving = bool(getattr(self, "_leaving_for_sketch", False))
+            ret = super().reject()
+            if torn_down or leaving:
+                return ret
+            try:
+                feat = self.feature
+                if (feat is not None
+                        and self.doc.getObject(feat.Name) is not None):
+                    self.doc.removeObject(feat.Name)
+                    try:
+                        if self._base_obj is not None:
+                            self.body.Tip = self._base_obj
+                        else:
+                            self.body.Tip = None
+                    except Exception:
+                        pass
+                    try:
+                        self.doc.recompute()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            return ret
+
+        def _snapshot_params(self):
+            try:
+                return {"profile": [self._profile[0].Name,
+                                    self._profile[1]]
+                        if self._profile is not None else None,
+                        "path": [self._path[0].Name, self._path[1]]
+                        if self._path is not None else None}
+            except Exception:
+                return {"profile": None, "path": None}
+
+        def _restore_params(self, params):
+            try:
+                prof = params.get("profile")
+                if prof:
+                    obj = self.doc.getObject(prof[0])
+                    if obj is not None:
+                        self._profile = (
+                            obj, prof[1]
+                            if isinstance(prof[1], str) else "")
+                        self.sketch = obj
+                        self._subs = []
+            except Exception:
+                pass
+            try:
+                path = params.get("path")
+                if path:
+                    obj = self.doc.getObject(path[0])
+                    if obj is not None:
+                        self._path = (
+                            obj, path[1]
+                            if isinstance(path[1], str) else "Edge1")
+            except Exception:
+                pass
+
+
     class FusionMirrorCommand:
         """Guided Mirror — Fusion-style mirror driving
         PartDesign::Mirrored."""
@@ -15576,6 +16954,65 @@ if Gui is not None and QtWidgets is not None:
         def IsActive(self):
             return True
 
+    class FusionSweepCommand:
+        """Guided Sweep — Fusion-style sweep driving
+        PartDesign::AdditivePipe."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Fusion Sweep\u2026",
+                "ToolTip": "Guided sweep: pick a profile sketch in "
+                           "the canvas, then a path sketch (one open "
+                           "line or curve that touches the profile), "
+                           "with a live preview. Drives "
+                           "PartDesign::AdditivePipe.",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Fusion_Sweep"):
+                return
+            doc = ensure_document()
+            body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3): no profile, no
+            # path — both are picked in-canvas inside the panel, the
+            # profile first (it auto-arms the Path row). The
+            # AdditivePipe is uncomputed until both are picked; a
+            # recompute now would only log errors (probe §2: a Pipe
+            # with only a Profile goes Invalid, 'No spine linked';
+            # probe §3: with only a Spine it goes Invalid too).
+            # Unlike a Transformed feature, body.addObject DOES
+            # advance the Tip for an AdditivePipe (probes §1/§2/§9),
+            # so the Tip is the pipe while the panel is open and
+            # BaseFeature is the previous Tip (or None for a
+            # first-feature sweep) — the panel caches it at open.
+            doc.openTransaction("Fusion Sweep")
+            try:
+                pipe = doc.addObject("PartDesign::AdditivePipe",
+                                     "Pipe")
+                body.addObject(pipe)
+                # No Profile, no Spine yet, no recompute: the pipe
+                # is uncomputed until a profile and a path are
+                # picked.
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Fusion_Sweep: could not create the "
+                    "AdditivePipe (%s)\n" % exc)
+                raise
+            panel = GuidedSweepPanel(doc, body, pipe)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
+
     class FusionRevolveCommand:
         """Guided Revolve — Fusion-style revolve driving
         PartDesign::Revolution (Join / New Body) or ::Groove (Cut)."""
@@ -15648,3 +17085,5 @@ else:
     GuidedMirrorPanel = None
     FusionLoftCommand = None
     GuidedLoftPanel = None
+    FusionSweepCommand = None
+    GuidedSweepPanel = None
