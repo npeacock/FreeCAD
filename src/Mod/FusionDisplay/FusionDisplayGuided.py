@@ -236,6 +236,42 @@ separate Body object" checkbox; on OK the feature is re-created in
 a new Body via the same binder (``_move_feature_to_new_body``) and
 the old Body's Tip reverts.
 
+Piece 10a (guided Shell, ``Fusion_Shell``) drives the stock
+``PartDesign::Thickness`` through its public properties,
+subclassing ``GuidedPanelBase`` — the first of the Piece 10 second
+wave (Shell / Pattern / Mirror / Loft / Sweep, one per piece, same
+shell). The App mechanism was verified by execution on the 26.3
+binary (probes p10a_probe–p10a_probe4, Dec 6): the wall thickness
+is the ``Value`` property (there is no ``Thickness`` property;
+``Value`` defaults to 1.0 and may be set before ``Base``); ``Base``
+is a LinkSub naming the feature to shell plus the face subnames to
+remove; ``Mode`` defaults to 'Skin', ``Join`` to 'Arc',
+``Reversed`` to True (inward shell — the Fusion behaviour; setting
+Reversed=False flips to a different 23-face geometry, so the panel
+pins all three). A too-large thickness does NOT go Invalid: the
+feature stays valid=True, State Up-to-date, with the BASE solid
+still attached (t=6 on the 10 mm block: vol 1000, 6 faces), so the
+panel's headline check is geometric — a shell that builds has
+strictly less volume than its base; a failed shell keeps the base
+volume exactly (see ``shell_removed_volume``). A Shell with no Base
+is "valid" with the base shape, so the panel never recomputes one
+(the Fillet pattern). The panel opens EMPTY with the Faces row on
+"Select" and OK greyed; faces are picked INSIDE the panel, in the
+canvas (clicks accumulate; an edge pick is refused inline — a shell
+removes whole faces), with the solid force-shown for the pick row
+(the P6b face-row pattern). Once the Shell is valid its own Tip
+covers the pick point (P6b bug 10), so later picks land on the Tip
+and are mapped back to the base faces geometrically
+(``shell_face_to_base``, an alias of ``fillet_face_to_base``). A
+thickness the shell cannot be built with is reported inline ("too
+large for the solid — try a smaller thickness") and greys OK;
+with live preview off, ``accept()`` recomputes and refuses with
+the same reason inline (the base backstop cannot catch it — the
+feature stays valid — so the Shell panel checks geometrically
+before letting the base commit). Inside/outside direction is NOT
+offered in v1 (recorded follow-up); the panel always shells
+inward.
+
 Piece 8 (Fusion mode shell) assembles the mode around the guided
 panels: the task strip carries the guided commands (see
 ``FusionDisplayTaskStrip.COMMAND_SECTIONS``), the timeline strip's
@@ -2208,6 +2244,119 @@ def chamfer_face_to_base(picked_face, base_shape, tol=1e-4):
     the adjacent base face planes and maps to nothing).
     """
     return fillet_face_to_base(picked_face, base_shape)
+
+
+
+def shell_face_to_base(picked_face, base_shape, tol=1e-4):
+    """Alias of ``fillet_face_to_base`` for the Shell panel.
+
+    The mapping is geometry-generic (a picked face maps back to the
+    base face its parameter centre lies on; a shell-generated face
+    — an inner cavity face, offset ``thickness`` inward — lies off
+    every base face plane and maps to nothing) — it is not
+    fillet-specific, so the Shell panel calls it by its own name.
+    """
+    return fillet_face_to_base(picked_face, base_shape, tol)
+
+
+def shell_removed_volume(body, base, subs, thickness, feature=None):
+    """Cavity volume (base - shelled) in mm^3 for a Shell with
+    ``subs`` (face subnames to remove) at ``thickness`` on ``base``
+    (the feature whose faces the subs name), or None when there is
+    no base solid, no subs, or the shell does not build.
+
+    THE BUILD TEST IS GEOMETRIC, not ``isValid()``: stock
+    ``PartDesign::Thickness`` reports valid=True with the BASE
+    solid still attached when the thickness is too large (probes
+    p10a_probe / p10a_probe4, Dec 6: t=6 on the 10 mm block stays
+    valid, State Up-to-date, vol 1000, 6 faces), so validity alone
+    would let a failed shell pass as built. A shell that builds
+    removes the cavity, so its volume is strictly below the base
+    volume; a failed shell keeps the base volume exactly (the shape
+    is the base solid). ``isValid()`` is still read first — an
+    invalid feature with a stale good shape would lie the other
+    way. When ``feature`` is given it is the live Thickness
+    (already synced by the panel). Without a feature a scratch
+    Thickness is built, measured, and removed again (the Tip is
+    restored by the recompute after removal).
+    """
+    if base is None or not subs:
+        return None
+    try:
+        base_shape = base.Shape
+        if base_shape is None or base_shape.isNull():
+            return None
+        base_vol = float(base_shape.Volume)
+    except Exception:
+        return None
+    th = feature
+    scratch = False
+    if th is None:
+        try:
+            doc = base.Document
+            th = doc.addObject("PartDesign::Thickness", "ThicknessScratch")
+            body.addObject(th)
+            scratch = True
+        except Exception:
+            return None
+    try:
+        if scratch:
+            th.Base = (base, list(subs))
+            th.Value = float(thickness)
+            th.Mode = "Skin"
+            th.Join = "Arc"
+            th.Reversed = True
+            base.Document.recompute()
+        if not th.isValid():
+            return None
+        try:
+            if th.Shape is None or th.Shape.isNull():
+                return None
+            vol = float(th.Shape.Volume)
+        except Exception:
+            return None
+        if vol >= base_vol - 1e-9 * max(1.0, base_vol):
+            return None
+        return base_vol - vol
+    finally:
+        if scratch:
+            try:
+                doc = base.Document
+                doc.removeObject(th.Name)
+                doc.recompute()
+            except Exception:
+                pass
+
+
+def create_guided_shell(doc, body, base, subs, thickness=1.0):
+    """Create a Thickness on ``base`` with ``subs`` (face subnames
+    to remove) at ``thickness`` and recompute.
+
+    The headless mirror of what the guided Shell panel commits:
+    stock ``PartDesign::Thickness``, ``Base = (base, subs)``,
+    ``Value = thickness``. ``body.addObject`` sets the Thickness's
+    BaseFeature to the Body's current Tip (verified in the core
+    gate: it is ``base`` when ``base`` is the Tip). ``Mode``,
+    ``Join`` and ``Reversed`` are pinned to the stock defaults
+    ('Skin' / 'Arc' / True — probes p10a_probe3/4: Reversed=False
+    flips to a different 23-face geometry, so the panel never
+    leaves them to chance). No transaction is opened here — the GUI
+    panel owns the transaction; the headless corpus calls this
+    directly. An empty ``subs`` leaves Base unset and the
+    Thickness uncomputed (no spurious error — a no-Base Thickness
+    is "valid" with the base shape (probe p10a_probe — the Fillet
+    pattern), so the panel never recomputes one).
+    """
+    th = doc.addObject("PartDesign::Thickness", "Thickness")
+    body.addObject(th)
+    if base is not None and subs:
+        th.Base = (base, list(subs))
+    th.Value = float(thickness)
+    th.Mode = "Skin"
+    th.Join = "Arc"
+    th.Reversed = True
+    doc.recompute()
+    return th
 
 
 # ---------------------------------------------------------------------------
@@ -5631,7 +5780,8 @@ if Gui is not None and QtWidgets is not None:
                      "pocket": GuidedPocketPanel,
                      "hole": GuidedHolePanel,
                      "fillet": GuidedFilletPanel,
-                     "chamfer": GuidedChamferPanel}.get(kind)
+                     "chamfer": GuidedChamferPanel,
+                     "shell": GuidedShellPanel}.get(kind)
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Fusion guided panel: unknown panel kind %r — cannot "
@@ -10114,6 +10264,922 @@ if Gui is not None and QtWidgets is not None:
         def IsActive(self):
             return True
 
+    class GuidedShellPanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::Thickness (Piece 10a).
+
+        The first of the Piece 10 second wave (Shell / Pattern /
+        Mirror / Loft / Sweep, one per piece, same shell).
+        Behaviour:
+
+        * The dialog opens EMPTY: Faces "Select", OK GREYED until
+          the input is valid.  It never errors on incomplete input
+          — it waits (recording §4 C-5).  The faces to remove are
+          picked INSIDE the panel, in the canvas: clicks accumulate
+          (several faces); an edge pick is refused inline — a shell
+          removes whole faces, not edges.
+        * Pick row (the P6b face-row pattern): the solid stays
+          VISIBLE for the pick (the faces are ON it), the body's
+          sketches are hidden (a sketch region would win the pick
+          over a solid face at the same screen point — measured
+          Dec 5, P6b), and a 250 ms timer re-asserts the solid's
+          visibility against the Body view provider's "only the
+          Tip is visible" enforcement.
+        * Tip-pick mapping: once the Shell is valid its own Tip
+          covers the pick point (P6b bug 10), so later picks land
+          on the Tip and are mapped back to the base faces
+          geometrically (``shell_face_to_base``).  A pick on a
+          shell (cavity) face itself maps to nothing and is
+          refused inline ("that face is part of the shell itself
+          — pick a face of the original solid").
+        * Thickness 1.0 pre-filled (the stock default — the
+          ``Value`` property) with live preview from the first
+          keystroke; the preview is the SOLID colour (a shell
+          hollows the solid — it is not a Cut, so no red).
+          Thickness field takes focus when the selection becomes
+          valid (P1 QA SF-4).
+        * The headline check is GEOMETRIC, not validity: a
+          thickness the shell cannot be built with (too large for
+          the solid — or thickness 0) is reported inline ("too
+          large for the solid — try a smaller thickness") and
+          greys OK, instead of failing only as a Report-view
+          recompute error.  Stock ``PartDesign::Thickness`` stays
+          valid=True with the BASE solid still attached when the
+          thickness is too large (probes p10a_probe /
+          p10a_probe4: t=6 on the 10 mm block stays valid, State
+          Up-to-date, vol 1000, 6 faces), so the panel reads the
+          volume, never validity alone (see
+          ``shell_removed_volume``).  Clearing Base (no selection)
+          also clears BaseFeature — stock derives it from the
+          Base link, and re-setting Base does NOT restore it
+          (probe p10a_probe §Base-clearing, Dec 6) — so the panel
+          caches the base at open and restores BaseFeature after
+          a Clear, or a later re-pick could never re-set Base
+          (the Clear-then-re-pick brick — the P6c Fillet finding,
+          reproduced for Thickness).  With live preview off the
+          geometric check is stale, so OK stays usable and
+          ``accept()`` recomputes and refuses with the reason
+          inline (the P2 precedent — but the base backstop cannot
+          catch it, the feature stays valid, so the Shell panel
+          checks geometrically before letting the base commit) —
+          never a silent failure either way.
+        * No profile section, no region list, no gap section: a
+          Shell picks faces on a solid, not a sketch.  The panel
+          never leaves for sketch edit (the Piece 5 snapshot
+          carries thickness + face list anyway, and the kind-map
+          entry "shell" exists).
+        * Inside/outside direction is NOT offered in v1: the
+          panel pins Reversed=True (inward shell, the Fusion
+          behaviour), Mode='Skin', Join='Arc' in Activated.
+          Setting Reversed=False flips to a different 23-face
+          geometry (probe p10a_probe3), so it is never left to
+          chance.  Inside/outside is a recorded follow-up.
+        * Shared-base fix this panel relies on (found by the P6c
+          gate): FreeCAD calls the pick observer's
+          ``removeSelection`` with THREE arguments (doc, obj, sub)
+          — unlike ``addSelection``, there is no click point — so
+          the old four-argument signature raised TypeError on every
+          unpick and no panel's ``_on_canvas_unpick`` ever fired.
+          The signature is corrected in the base; Ctrl-click unpick
+          works for every guided panel.  Verified present before
+          building this piece.
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Fusion Shell"
+            self._panel_kind = "shell"
+            # Always a Thickness — no feature replacement ever happens,
+            # so _feature_kind never changes after this.
+            self._feature_kind = "Thickness"
+            # Shared-base profile state (no sketch is ever picked,
+            # but the base helpers read these — keep them None/[]).
+            self.sketch = None
+            self._subs = []  # always [] for a Shell (no profile)
+            self._edit_sketch = None  # no sketch edit from this panel
+            # Face state: subnames on the base feature
+            # (feature.BaseFeature).  A face sub removes that face;
+            # the rest of the solid becomes a wall of the given
+            # thickness (stock accepts the face sub directly — probe
+            # p10a_probe: Base=(pad, ["Face6"]) at t=1 gives 424).
+            self._faces = []
+            # The base solid, cached at open (see _base): setting
+            # Base=None also clears BaseFeature (stock: it is
+            # derived from the Base link — probe p10a_probe, Dec 6),
+            # so the panel keeps its own reference and restores
+            # BaseFeature after a Clear, or a later re-pick could
+            # never re-set Base.
+            try:
+                self._base_obj = feature.BaseFeature
+            except Exception:
+                self._base_obj = None
+            # Sketches hidden while the pick row is current (see
+            # _apply_pick_visibility): (sketch, was_visible).
+            self._hidden_sketches_for_pick = []
+            # Timer that re-asserts the solid's visibility while
+            # the pick row is current (see _apply_pick_visibility).
+            self._pick_row_timer = None
+            # Pick rows (architect SF-3): the single faces row keeps
+            # the solid VISIBLE (the faces are ON the solid).
+            self._register_pick_row("faces", hide_solid=False)
+            self._build_form()
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            # The pick row wants the solid visible (a show-row):
+            # force the BaseFeature visible so its faces are
+            # clickable — the P2 axis-row / P6b face-row pattern.
+            self._apply_pick_visibility()
+
+        def _apply_pick_visibility(self):
+            """Base solid policy, plus sketch visibility per row.
+
+            Measured Dec 5 (P6b minimal probe): with the Pad's
+            sketch visible, a canvas click at the centre of the top
+            face returns the sketch's InternalFace1, not Face6 —
+            the sketch region wins the pick over the solid face at
+            the same screen point.  So the pick row hides the
+            body's sketches (the faces are ON the solid, the
+            sketches are only in the way).  Record/restore
+            discipline mirrors _shown_for_pick/_hidden_for_pick.
+            """
+            super()._apply_pick_visibility()
+            if self._pick_rows.get(self._current_pick_row, False):
+                self._stop_pick_row_timer()
+                self._restore_hidden_sketches_for_pick()
+                self._show_body_sketches()
+            else:
+                self._hide_body_sketches_for_pick()
+                self._start_pick_row_timer()
+
+        def _start_pick_row_timer(self):
+            """Re-assert the solid's visibility while the pick row
+            is current (250 ms).
+
+            Measured Dec 5 (P6b visibility probe): _show_solid_
+            for_pick sets the BaseFeature visible at panel open,
+            but the Body view provider re-enforces "only the Tip
+            is visible" ~0.3 s later, on the next view update —
+            the P2 "one-shot flip, then the set sticks" finding
+            does NOT hold for these panels (the flip fires after
+            the synchronous re-assert, so by click time the Pad is
+            invisible and the face is unpickable; the gate's one
+            Face6 success was timing luck).  The timer re-asserts
+            after the enforcement has fired; a set made after the
+            enforcement sticks (P2 dbg4), and the timer keeps it
+            true through any later recompute-triggered enforcement
+            while the panel is open.  It stops on teardown, so it
+            never fights the post-OK display.
+            """
+            if self._pick_row_timer is not None:
+                return
+            try:
+                timer = QtCore.QTimer()
+                timer.setInterval(250)
+                timer.timeout.connect(self._reaffirm_pick_row_visibility)
+                timer.start()
+                self._pick_row_timer = timer
+            except Exception:
+                self._pick_row_timer = None
+
+        def _stop_pick_row_timer(self):
+            timer = self._pick_row_timer
+            self._pick_row_timer = None
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception:
+                    pass
+
+        def _reaffirm_pick_row_visibility(self):
+            if self._closed or self._torn_down:
+                self._stop_pick_row_timer()
+                return
+            if self._pick_rows.get(self._current_pick_row, False):
+                self._stop_pick_row_timer()
+                return
+            try:
+                base = self.feature.BaseFeature
+            except Exception:
+                base = None
+            if base is None:
+                return
+            try:
+                vobj = base.ViewObject
+                if vobj is not None and not vobj.Visibility:
+                    vobj.Visibility = True
+            except Exception:
+                pass
+
+        def _hide_body_sketches_for_pick(self):
+            for sk in find_sketches(self.doc, self.body):
+                try:
+                    vobj = sk.ViewObject
+                    if vobj is None:
+                        continue
+                    if any(o is sk for o, _w in
+                           self._hidden_sketches_for_pick):
+                        continue
+                    if vobj.Visibility:
+                        self._hidden_sketches_for_pick.append(
+                            (sk, True))
+                        vobj.Visibility = False
+                except Exception:
+                    pass
+
+        def _restore_hidden_sketches_for_pick(self):
+            for obj, was_visible in self._hidden_sketches_for_pick:
+                try:
+                    if obj.ViewObject is not None:
+                        obj.ViewObject.Visibility = bool(was_visible)
+                except Exception:
+                    pass
+            self._hidden_sketches_for_pick = []
+
+        def _show_body_sketches(self):
+            for sk in find_sketches(self.doc, self.body):
+                try:
+                    if sk.ViewObject is not None:
+                        sk.ViewObject.Visibility = True
+                except Exception:
+                    pass
+
+        def _teardown(self, restore_hidden=True):
+            # Never leave the body's sketches hidden after the
+            # panel closes (the pick row hides them while picking).
+            self._stop_pick_row_timer()
+            self._restore_hidden_sketches_for_pick()
+            super()._teardown(restore_hidden=restore_hidden)
+
+        # -- form -------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Fusion Shell</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which Body
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Faces row — Fusion: "Faces Select" until picked.
+            # Clicks accumulate; a picked face is removed and the
+            # rest of the solid becomes a wall.
+            layout.addWidget(QtWidgets.QLabel("Faces to remove:"))
+            pick_row = QtWidgets.QHBoxLayout()
+            self.pick_btn = QtWidgets.QPushButton("Select")
+            # The shared base calls this widget profile_btn (see
+            # _update_profile_button, overridden below) — keep the
+            # alias so no base helper ever sees a missing attribute.
+            self.profile_btn = self.pick_btn
+            self.pick_btn.setToolTip(
+                "Click faces in the canvas — several clicks "
+                "accumulate. A picked face is removed; the rest of "
+                "the solid becomes a wall of the given thickness.")
+            self.pick_btn.clicked.connect(self._on_pick_button)
+            pick_row.addWidget(self.pick_btn, 1)
+            self.clear_btn = QtWidgets.QPushButton("Clear")
+            self.clear_btn.setToolTip(
+                "Clear the face selection.")
+            self.clear_btn.clicked.connect(self._on_clear_selection)
+            pick_row.addWidget(self.clear_btn)
+            layout.addLayout(pick_row)
+
+            # Selection readout — what is picked.
+            self.selection_label = QtWidgets.QLabel()
+            self.selection_label.setWordWrap(True)
+            layout.addWidget(self.selection_label)
+
+            # Operation row — a Shell is always a shell; the combo
+            # exists (disabled, single entry) so the shared snapshot
+            # code, which reads operation_combo, keeps working.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(["Shell"])
+            self.operation_combo.setEnabled(False)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            # Parameters — Thickness 1.0 pre-filled (the stock
+            # default, the Value property).
+            layout.addWidget(QtWidgets.QLabel("Shell:"))
+            grid = QtWidgets.QGridLayout()
+
+            grid.addWidget(QtWidgets.QLabel("Thickness:"), 0, 0)
+            self.thickness_spin = QtWidgets.QDoubleSpinBox()
+            self.thickness_spin.setRange(0.0, 100000.0)
+            self.thickness_spin.setValue(1.0)
+            self.thickness_spin.setSuffix(" mm")
+            self.thickness_spin.setDecimals(3)
+            self.thickness_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.thickness_spin, 0, 1)
+
+            layout.addLayout(grid)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+
+            layout.addStretch(1)
+
+            self.form = form
+            self._plane_entries = []  # (label, (obj, subname))
+
+        def _base(self):
+            """The feature whose faces the subs name (the
+            Shell's BaseFeature — the Body Tip before this
+            feature), or None when there is no solid yet.
+
+            The cached object from panel open (see __init__):
+            setting Base=None clears the feature's BaseFeature,
+            so the live property cannot be the source of truth
+            after a Clear — the cache is.
+            """
+            if self._base_obj is not None:
+                return self._base_obj
+            try:
+                return self.feature.BaseFeature
+            except Exception:
+                return None
+
+        def _base_shape(self):
+            base = self._base()
+            if base is None:
+                return None
+            try:
+                shape = base.Shape
+            except Exception:
+                return None
+            if shape is None or shape.isNull():
+                return None
+            return shape
+
+        def _selection_text(self):
+            if not self._faces:
+                return "Faces: —"
+            if len(self._faces) == 1:
+                return "Faces: 1 face (%s)" % self._faces[0]
+            return ("Faces: %d faces (%s)"
+                    % (len(self._faces), ", ".join(self._faces)))
+
+        def _update_profile_button(self):
+            """The pick button follows the selection (the shared
+            base's version is profile/sketch shaped, so this panel
+            overrides it — no region list or gap section exists
+            here, and the shared refresh helpers guard on the
+            missing widgets)."""
+            if not self._faces:
+                self.pick_btn.setText("Select")
+            elif len(self._faces) == 1:
+                self.pick_btn.setText("1 selected")
+            else:
+                self.pick_btn.setText("%d selected" % len(self._faces))
+            self.clear_btn.setEnabled(bool(self._faces))
+
+        def _sync_region_selection(self):
+            """Mirror the panel's face selection into the 3D view,
+            so a picked face highlights in the canvas exactly like
+            a canvas click (and Clear clears the highlight). The
+            observer echo is suppressed with ``_applying`` — the
+            pick handlers return early on it — and selection
+            notifications are synchronous, so the guard covers the
+            whole call.  (The base version mirrors a sketch
+            profile; this panel has none, so it is overridden.)"""
+            if Gui is None:
+                return
+            self._applying = True
+            try:
+                try:
+                    Gui.Selection.clearSelection()
+                except Exception:
+                    pass
+                base = self._base()
+                if base is not None:
+                    for sub in list(self._faces):
+                        try:
+                            Gui.Selection.addSelection(base, sub)
+                        except Exception:
+                            pass
+            finally:
+                self._applying = False
+
+        def _on_pick_button(self):
+            self._set_pick_row("faces")
+            self.status_label.setText(
+                "Click a face in the canvas — several clicks "
+                "accumulate; a picked face is removed and the rest "
+                "of the solid becomes a wall.")
+
+        def _on_clear_selection(self):
+            if not self._faces:
+                return
+            self._faces = []
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the picked faces belonged to the old Body's
+            solid — drop them with the profile (the feature
+            re-syncs to an empty Base in _retarget_body)."""
+            super()._clear_input_for_body_change()
+            self._faces = []
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
+
+        def _add_face(self, face_sub):
+            """Add one face sub; True when the selection changed."""
+            if face_sub in self._faces:
+                return False
+            self._faces.append(face_sub)
+            return True
+
+        def _remove_face(self, face_sub):
+            if face_sub in self._faces:
+                self._faces.remove(face_sub)
+                return True
+            return False
+
+        def _after_pick_change(self):
+            """Sync + status after the selection changed; focus the
+            Thickness field when the panel becomes valid (P1 QA SF-4),
+            so typing goes straight there — no extra click on the
+            field, and the counted flow is honestly 4 actions
+            (open, click, type, OK)."""
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+            if self._is_valid():
+                try:
+                    self.thickness_spin.setFocus()
+                except Exception:
+                    pass
+
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            base = self._base()
+            if base is None:
+                self.status_label.setText(
+                    "No solid to shell yet — extrude a solid first; "
+                    "there are no faces to remove.")
+                return
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                self.status_label.setText(
+                    "Pick a face of the solid — not a sketch.")
+                return
+            base_name = getattr(base, "Name", None)
+            feat_name = getattr(self.feature, "Name", None)
+            target_name = getattr(target, "Name", None)
+            changed = False
+            if target_name == base_name:
+                # Direct pick on the base solid: the sub names the
+                # base face itself.
+                if sub.startswith("Face"):
+                    changed = self._add_face(sub)
+                elif sub.startswith("Edge"):
+                    self.status_label.setText(
+                        "Pick a face of the solid — a shell removes "
+                        "whole faces, not edges.")
+                    return
+                elif sub == "":
+                    self.status_label.setText(
+                        "Click a face of the solid — not the whole "
+                        "solid.")
+                    return
+                else:
+                    self.status_label.setText(
+                        "Pick a face of the solid.")
+                    return
+            elif target_name == feat_name:
+                # Tip pick: the Shell is valid, so its own shelled
+                # solid covers the pick point (P6b bug 10) — map the
+                # picked face back to the base geometrically.
+                try:
+                    shape = self.feature.Shape
+                except Exception:
+                    shape = None
+                if shape is None or shape.isNull():
+                    return
+                if sub.startswith("Face"):
+                    try:
+                        picked = shape.getElement(sub)
+                    except Exception:
+                        picked = None
+                    name = shell_face_to_base(
+                        picked, self._base_shape())
+                    if name:
+                        changed = self._add_face(name)
+                    else:
+                        self.status_label.setText(
+                            "That face is part of the shell itself "
+                            "— pick a face of the original solid.")
+                        return
+                else:
+                    return
+            elif (target.isDerivedFrom("Part::Feature")
+                    and self.body.hasObject(target)):
+                self.status_label.setText(
+                    "Pick a face of the current solid — not an "
+                    "earlier feature.")
+                return
+            else:
+                self.status_label.setText(
+                    "Pick a face of the solid.")
+                return
+            if not changed:
+                return
+            self._after_pick_change()
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            base = self._base()
+            if base is None:
+                return
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                return
+            base_name = getattr(base, "Name", None)
+            feat_name = getattr(self.feature, "Name", None)
+            target_name = getattr(target, "Name", None)
+            changed = False
+            if target_name == base_name:
+                if sub.startswith("Face"):
+                    changed = self._remove_face(sub)
+                else:
+                    return
+            elif target_name == feat_name:
+                try:
+                    shape = self.feature.Shape
+                except Exception:
+                    shape = None
+                if shape is None or shape.isNull():
+                    return
+                if sub.startswith("Face"):
+                    try:
+                        picked = shape.getElement(sub)
+                    except Exception:
+                        picked = None
+                    name = shell_face_to_base(
+                        picked, self._base_shape())
+                    if name:
+                        changed = self._remove_face(name)
+                    else:
+                        return
+                else:
+                    return
+            else:
+                return
+            if not changed:
+                return
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _resolved_operation(self):
+            """("Shell", False) — a Shell hollows the solid; it is
+            not a Cut, so the preview is the solid colour, not red."""
+            return ("Shell", False)
+
+        def _removed_volume(self):
+            """Cavity volume (base - shelled) in mm^3 for the current
+            params, or None when there is no base, no selection, or
+            the shell does not build (see shell_removed_volume —
+            the build test is geometric, not validity: a too-large
+            thickness leaves the feature Valid with the base solid
+            still attached)."""
+            base = self._base()
+            if base is None:
+                return None
+            if not self._faces:
+                return None
+            return shell_removed_volume(
+                self.body, base, list(self._faces),
+                self.thickness_spin.value(), feature=self.feature)
+
+        def _sync_feature(self):
+            """Make the feature object match the panel's input.
+
+            Always a Thickness — the panel's params ARE the
+            Thickness's params, so there is no feature replacement
+            here.  With no faces yet there is nothing to compute:
+            clear the Base and return WITHOUT recomputing, so a
+            Thickness with no Base does not log a spurious error
+            (and its base shape is never shown as a preview).
+            """
+            if not self._faces:
+                try:
+                    self.feature.Base = None
+                except Exception:
+                    pass
+                # Setting Base=None also clears BaseFeature (stock:
+                # it is derived from the Base link — probe
+                # p10a_probe, Dec 6), and re-setting Base later
+                # does NOT restore it.  Restore it from the cached
+                # base now, or the panel loses its solid and a later
+                # re-pick can never re-set Base (the Clear-then-
+                # re-pick brick).
+                if self._base_obj is not None:
+                    try:
+                        self.feature.BaseFeature = self._base_obj
+                    except Exception:
+                        pass
+                self._apply_preview_color()
+                return
+            self._apply_params()
+            self._apply_preview_color()
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _apply_params(self):
+            if self.feature is None:
+                return
+            base = self._base()
+            if base is not None:
+                try:
+                    self.feature.Base = (base, list(self._faces))
+                except Exception:
+                    pass
+            try:
+                self.feature.Value = float(
+                    self.thickness_spin.value())
+            except Exception:
+                pass
+
+        def _is_valid(self):
+            if self._base() is None:
+                return False
+            if not self._faces:
+                return False
+            if self.thickness_spin.value() <= 0.0:
+                return False
+            # The headline check: the shell must build with this
+            # thickness.  Read the GEOMETRIC result, never the
+            # feature's validity alone — a too-large thickness
+            # leaves the feature Valid with the BASE solid still
+            # attached (probes p10a_probe / p10a_probe4: t=6 on the
+            # block stays valid, State Up-to-date, vol 1000), so a
+            # validity read would let OK commit a shell that did
+            # not build.  Gated on live preview: with recompute off
+            # the geometry is stale, so OK stays usable and
+            # accept() recomputes and refuses (the P2 precedent) —
+            # never a silent failure either way.
+            if self.recompute_check.isChecked():
+                try:
+                    if self._removed_volume() is None:
+                        return False
+                except Exception:
+                    return False
+            return True
+
+        def _refresh_status(self):
+            # Piece 9: no profile sketch here (faces only), so
+            # the broken-profile early return is a no-op — kept for
+            # the shared shape (a future profiled panel inherits it).
+            if self._refresh_status_broken():
+                return
+            self.operation_label.setText(
+                "Operation: Shell (removes the selected faces; the "
+                "rest becomes a wall)")
+            self.selection_label.setText(self._selection_text())
+            base = self._base()
+            thickness = self.thickness_spin.value()
+            if base is None:
+                msgs = ["No solid to shell yet — extrude a solid "
+                        "first; there are no faces to remove."]
+            elif not self._faces:
+                msgs = ["Pick a face in the canvas — the dialog "
+                        "waits here until you do."]
+            elif thickness <= 0.0:
+                msgs = ["Thickness must be more than 0 mm — the "
+                        "shell cannot be built with thickness 0."]
+            elif not self.recompute_check.isChecked():
+                msgs = ["Live preview is off — the thickness is not "
+                        "checked until OK; the preview shows the "
+                        "last recompute."]
+            else:
+                removed = self._removed_volume()
+                if removed is None:
+                    msgs = ["Thickness %.1f mm is too large for the "
+                            "solid — the shell cannot be built. Try "
+                            "a smaller thickness."
+                            % thickness]
+                else:
+                    msgs = ["Shell · Thickness %.3g mm · %s — "
+                            "removes %.1f mm³ — adjust the thickness, "
+                            "the preview updates as you type."
+                            % (thickness,
+                               self._selection_text()[len("Faces: "):],
+                               removed)]
+            self.status_label.setText(" ".join(msgs))
+            vol = pad_volume(self.feature) if self.feature is not None else None
+            if base is None:
+                self.volume_label.setText(
+                    "Volume: — (no solid to shell yet)")
+            elif not self._faces:
+                self.volume_label.setText("Volume: —")
+            elif not self.recompute_check.isChecked():
+                if vol is not None:
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³ (stale — live preview off)"
+                        % vol)
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (live preview off)")
+            else:
+                removed = self._removed_volume()
+                if removed is None:
+                    self.volume_label.setText(
+                        "Volume: — (shell cannot be built with these "
+                        "settings)")
+                elif vol is not None:
+                    self.volume_label.setText("Volume: %.1f mm³" % vol)
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (shell cannot be built with these "
+                        "settings)")
+            self._update_profile_button()
+            self._update_ok_button()
+
+        def accept(self):
+            """OK, with the refusal reason said inline.
+
+            The base accept() recomputes and refuses when the
+            feature is invalid (the recompute-off backstop — with
+            live preview off, validity is stale, so OK stays
+            usable and accept() is what catches a bad thickness).  But a
+            too-large Thickness stays VALID (probes p10a_probe /
+            p10a_probe4), so the base backstop cannot catch it —
+            the check here runs FIRST, geometrically: sync +
+            recompute, then refuse with the reason inline when the
+            shell did not build.  Without it, OK with live preview
+            off would silently commit a shell that kept the base
+            solid.
+            """
+            if self._faces and self.thickness_spin.value() > 0.0:
+                try:
+                    self._sync_feature()
+                except Exception:
+                    pass
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+                try:
+                    builds = self._removed_volume() is not None
+                except Exception:
+                    builds = True
+                if not builds:
+                    try:
+                        self.status_label.setText(
+                            "Thickness %.1f mm is too large for the "
+                            "solid — the shell cannot be built. Try "
+                            "a smaller thickness."
+                            % self.thickness_spin.value())
+                    except Exception:
+                        pass
+                    return False
+            ret = super().accept()
+            if ret:
+                return ret
+            if not self._faces:
+                return ret
+            if self.thickness_spin.value() <= 0.0:
+                return ret
+            try:
+                if self._removed_volume() is None:
+                    self.status_label.setText(
+                        "Thickness %.1f mm is too large for the "
+                        "solid — the shell cannot be built. Try a "
+                        "smaller thickness."
+                        % self.thickness_spin.value())
+            except Exception:
+                pass
+            return ret
+
+        def _snapshot_params(self):
+            return {
+                "thickness": self.thickness_spin.value(),
+                "faces": list(self._faces),
+            }
+
+        def _restore_params(self, params):
+            try:
+                self.thickness_spin.setValue(
+                    float(params.get("thickness", 1.0)))
+            except Exception:
+                pass
+            try:
+                self._faces = list(params.get("faces") or [])
+            except Exception:
+                self._faces = []
+
+        def _focus_param_field(self):
+            try:
+                self.thickness_spin.setFocus()
+            except Exception:
+                pass
+
+
+    class FusionShellCommand:
+        """Guided Shell — Fusion-style shell driving PartDesign::Thickness."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Fusion Shell…",
+                "ToolTip": "Guided shell: pick faces in the canvas "
+                           "to remove — the rest of the solid becomes "
+                           "a wall of the given thickness — with the "
+                           "thickness live. Drives "
+                           "PartDesign::Thickness.",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Fusion_Shell"):
+                return
+            doc = ensure_document()
+            body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3): no faces — they
+            # are picked in-canvas inside the panel. The Thickness
+            # is uncomputed until a face is picked; recomputing now
+            # would only show the base shape.
+            doc.openTransaction("Fusion Shell")
+            try:
+                th = doc.addObject("PartDesign::Thickness", "Thickness")
+                body.addObject(th)
+                th.Value = 1.0
+                # v1 shells inward only (the Fusion behaviour):
+                # Mode 'Skin', Join 'Arc', Reversed True are the
+                # stock defaults (probe p10a_probe4) and are pinned
+                # here so the panel never depends on a default —
+                # Reversed=False flips to a different 23-face
+                # geometry (probe p10a_probe3). Inside/outside is a
+                # recorded follow-up, not built here.
+                th.Mode = "Skin"
+                th.Join = "Arc"
+                th.Reversed = True
+                # No Base yet, no recompute: the Thickness has no
+                # faces to remove until the user picks them.
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Fusion_Shell: could not create the Thickness (%s)\n"
+                    % exc)
+                raise
+            panel = GuidedShellPanel(doc, body, th)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
+
     class FusionRevolveCommand:
         """Guided Revolve — Fusion-style revolve driving
         PartDesign::Revolution (Join / New Body) or ::Groove (Cut)."""
@@ -10178,3 +11244,5 @@ else:
     GuidedFilletPanel = None
     FusionChamferCommand = None
     GuidedChamferPanel = None
+    FusionShellCommand = None
+    GuidedShellPanel = None
