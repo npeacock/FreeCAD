@@ -6789,9 +6789,18 @@ if Gui is not None and QtWidgets is not None:
         _POLL_MS = 200
         _ARM_TIMEOUT_S = 900.0
 
-        def __init__(self, snapshot):
+        def __init__(self, snapshot, saw_edit=False):
             self.snapshot = snapshot
-            self._saw_edit = False
+            # Armed with the edit already observed (architect final
+            # SF-2): the only arm site (_leave_for_sketch_edit) calls
+            # Gui.ActiveDocument.setEdit synchronously right after
+            # arming — and disarms if setEdit fails — so the edit is
+            # already open by the time any tick can run. A 200 ms
+            # poll can otherwise miss a short session entirely (the
+            # edit opens AND closes between two ticks, _saw_edit
+            # stays False, the watcher waits out its 15 min timeout
+            # and the panel never returns).
+            self._saw_edit = saw_edit
             self._armed_at = time.time()
             self._timer = QtCore.QTimer()
             self._timer.timeout.connect(self._tick)
@@ -6853,7 +6862,9 @@ if Gui is not None and QtWidgets is not None:
                 _return_watcher.stop()
             except Exception:
                 pass
-        _return_watcher = _SketchReturnWatcher(snapshot)
+        # saw_edit=True: the leave path enters edit synchronously
+        # right after this call (see _SketchReturnWatcher).
+        _return_watcher = _SketchReturnWatcher(snapshot, saw_edit=True)
 
     def _disarm_sketch_return():
         global _return_watcher
@@ -19707,20 +19718,20 @@ if Gui is not None and QtWidgets is not None:
     class _SplitPlaneReturnWatcher:
         """QTimer poll for the end of the P11 panel opened from the
         P12 panel's inline "create offset plane" offer (Piece 12).
-        Fires only after the P11 dialog has been observed open AND
-        has then closed — the ticks between the P12 close and the
-        P11 open would otherwise fire it at once (the P5
-        sketch-return watcher pattern). On fire it re-opens
-        Modern_SplitBody with the new plane (if one was created)
-        already the tool, via _SPLIT_BODY_PRESET. Gives up silently
-        after 60 s (the P11 panel never opened, or the document
-        closed)."""
+        Armed only after the P11 panel is verified open (the arm
+        site type-checks the active panel), so the watcher starts
+        with the panel already seen open and fires when it closes —
+        a 250 ms poll can otherwise miss a short session entirely
+        (architect final SF-2, same race as the P5 sketch-return
+        watcher). On fire it re-opens Modern_SplitBody with the new
+        plane (if one was created) already the tool, via
+        _SPLIT_BODY_PRESET. Gives up with a warning after 60 s (the
+        P11 panel never opened, or the document closed)."""
 
         def __init__(self):
             self._timer = QtCore.QTimer()
             self._timer.setInterval(250)
             self._timer.timeout.connect(self._tick)
-            self._seen_open = False
             self._ticks = 0
 
         def start(self):
@@ -19736,20 +19747,20 @@ if Gui is not None and QtWidgets is not None:
 
         def _tick(self):
             self._ticks += 1
-            if self._ticks > 240:  # 60 s: give up silently
+            if self._ticks > 240:  # 60 s: give up with a warning
+                App.Console.PrintWarning(
+                    "Modern_SplitBody: offset-plane return timed out "
+                    "— re-run Modern_SplitBody to continue the split\n")
                 self.stop()
                 return
             try:
                 dlg = Gui.Control.activeTaskDialog()
             except Exception:
                 dlg = None
-            if not self._seen_open:
-                if dlg is not None:
-                    self._seen_open = True
-                return
             if dlg is not None:
                 return
-            # The P11 panel closed.
+            # The P11 panel closed (it was verified open at arm time
+            # — see _launch_offset_plane_for_split).
             self.stop()
             _reopen_split_body_after_offset_plane()
 
