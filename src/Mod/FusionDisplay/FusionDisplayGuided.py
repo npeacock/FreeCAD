@@ -106,6 +106,41 @@ polls getInEdit() until the sketch edit has been seen and ended.
 The restored panel runs outside a transaction (option (a) — the
 same as a P1 session after a mid-panel sketch creation), with the
 feature marked committed so its Cancel still removes the feature.
+
+Piece 6a (guided Pocket, ``Fusion_Pocket``) drives the stock
+``PartDesign::Pocket`` through its public properties, subclassing
+``GuidedPanelBase`` — the first of the four Piece 6 commands
+(Pocket, Hole, Fillet, Chamfer, one per piece, same shell). The
+panel is the standalone Pocket command, not a duplicate of the P1
+Cut path (which creates a Pocket only as the Cut flavour of
+Extrude): it opens EMPTY with the profile on "Select" and OK
+greyed, accepts an already-used sketch as its profile without
+re-prompting (sketch reuse, plan §1(b) — the same sketch that drove
+the Pad drives the Pocket), and shows the cut DIRECTION in the
+panel ("cuts 5.0 mm above/below the sketch plane") with the
+Reversed control visible. The Dec 5 finding is the headline: a
+Pocket cuts -normal by default, so on the corpus geometry (sketch
+at z=0, solid above) the stock default removes NOTHING — and stock
+PartDesign calls that valid (measured Dec 5: Length 5, Reversed
+False leaves 1000 mm³, feature valid). The panel therefore computes
+the removed volume geometrically (tool ∩ base, see
+``pocket_removed_volume``) and, when it is zero, says so inline
+("This direction removes nothing — flip Reversed to cut the other
+way") and greys OK instead of silently succeeding; flipping
+Reversed clears the warning and the cut proceeds. The panel
+defaults Reversed ON, so the canonical case cuts into the solid —
+the same direction the P1 Cut path already produces for that
+geometry. Type list is Dimension / Through all: Pocket
+"?TwoLengths" is invalid on 26.3 in every SideType combination
+("Resulting fused extrusion is null", measured Dec 5), so no
+two-sided Pocket is offered in v1; the P1 helper
+``pocket_params_for_interval`` still returns the "TwoLengths"
+string for that case, which is NOT in the Pocket enum — a latent
+P1 Cut-path wart (the Type write raises inside a blanket
+try/except, so a Two-dimensions Cut keeps stale params), recorded
+here, not fixed here: no Pocket param set expresses a two-sided
+cut on stock 26.3, so the fix belongs with the two-sided Pocket,
+not in this piece.
 """
 
 import time
@@ -762,6 +797,177 @@ def pocket_params_for_interval(lo, hi):
     if hi == 0.0:
         return ("Length", -lo, 0.0, False, False)
     return ("TwoLengths", -lo, hi, False, False)
+
+
+# ---------------------------------------------------------------------------
+# Piece 6a core: guided Pocket — cut interval / removed volume (GUI-optional)
+# ---------------------------------------------------------------------------
+
+def pocket_cut_interval(length, length2, type_, reversed_, midplane):
+    """(lo, hi) along the sketch normal that a Pocket with these
+    params actually removes, or None for an unbounded / unbuildable
+    type.
+
+    Pocket cuts -normal by default (Dec 5 finding — the trap this
+    piece surfaces): Length extends -normal, Reversed flips it to
+    +normal; Midplane splits Length either side.  This is the inverse
+    of ``pocket_params_for_interval`` (which maps a Pad interval to
+    Pocket params); the two agree on every case the panel offers.
+    "ThroughAll" is unbounded, so it returns None — use
+    ``pocket_tool_shape`` with a base shape for that case.
+    "?TwoLengths" returns None too: stock 26.3 cannot build such a
+    Pocket at all ("Resulting fused extrusion is null", measured
+    Dec 5 in every SideType combination), so there is no interval a
+    panel could honestly show for it.
+    """
+    length = float(length)
+    if type_ == "ThroughAll":
+        return None
+    if type_ != "Length":
+        return None
+    if midplane:
+        return (-length / 2.0, length / 2.0)
+    if reversed_:
+        return (0.0, length)
+    return (-length, 0.0)
+
+
+def pocket_tool_shape(sketch, subs, length, length2=0.0, type_="Length",
+                      reversed_=False, midplane=False, base_shape=None):
+    """The tool solid a Pocket with these params would remove.
+
+    Bounded types use the cut interval (see pocket_cut_interval)
+    via the shared ``tool_shape`` builder, translated to the
+    interval.  "ThroughAll" extrudes the profile through the base
+    solid's whole extent along the sketch normal in the cut
+    direction (Reversed False cuts -normal, True +normal — measured
+    Dec 5), so the removed volume is computable even though the
+    extent is unbounded.  Returns None when there is no tool (no
+    profile faces, no base for ThroughAll, empty interval).
+    """
+    if type_ == "ThroughAll":
+        faces = profile_faces(sketch, subs)
+        if not faces or base_shape is None:
+            return None
+        try:
+            normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
+        except Exception:
+            normal = App.Vector(0, 0, 1)
+        try:
+            origin = sketch.Placement.Base
+            bbox = base_shape.BoundBox
+            corners = [
+                App.Vector(x, y, z)
+                for x in (bbox.XMin, bbox.XMax)
+                for y in (bbox.YMin, bbox.YMax)
+                for z in (bbox.ZMin, bbox.ZMax)
+            ]
+            dots = [(c - origin).dot(normal) for c in corners]
+            lo = min(dots) - 1.0
+            hi = max(dots) + 1.0
+        except Exception:
+            return None
+        if reversed_:
+            span_lo, span_hi = 0.0, hi
+        else:
+            span_lo, span_hi = lo, 0.0
+        if span_hi - span_lo <= 0.0:
+            return None
+        solids = []
+        for face in faces:
+            try:
+                solid = face.extrude(normal * (span_hi - span_lo))
+            except Exception:
+                continue
+            if abs(span_lo) > 1e-9:
+                try:
+                    solid.translate(normal * span_lo)
+                except Exception:
+                    pass
+            solids.append(solid)
+        if not solids:
+            return None
+        tool = solids[0]
+        for extra in solids[1:]:
+            try:
+                tool = tool.fuse(extra)
+            except Exception:
+                pass
+        return tool
+    interval = pocket_cut_interval(length, length2, type_, reversed_,
+                                   midplane)
+    if interval is None:
+        return None
+    lo, hi = interval
+    if hi - lo <= 0.0:
+        return None
+    tool = tool_shape(sketch, subs, hi - lo, 0.0, "Length",
+                      False, False)
+    if tool is None:
+        return None
+    if abs(lo) > 1e-9:
+        try:
+            normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
+        except Exception:
+            normal = App.Vector(0, 0, 1)
+        try:
+            tool.translate(normal * lo)
+        except Exception:
+            pass
+    return tool
+
+
+def pocket_removed_volume(body, sketch, subs, length, length2=0.0,
+                          type_="Length", reversed_=False, midplane=False,
+                          feature=None):
+    """Volume in mm^3 the Pocket params would remove from the Body's
+    existing solid, 0.0 when the tool misses it entirely, None when
+    there is no solid to cut or no tool to cut with.
+
+    This is the panel's headline check (Piece 6a): a Pocket whose
+    tool misses the solid removes NOTHING yet stays valid in stock
+    PartDesign (measured Dec 5: Length 5, Reversed False on the
+    corpus solid leaves 1000 mm^3, feature valid) — the panel must
+    say so instead of silently succeeding.  Computed geometrically
+    (tool ∩ base), so it does not depend on the feature's recompute
+    state or the live-preview flag.
+    """
+    base_shape = _base_shape(body, feature)
+    if base_shape is None:
+        return None
+    tool = pocket_tool_shape(sketch, subs, length, length2, type_,
+                             reversed_, midplane, base_shape)
+    if tool is None:
+        return None
+    try:
+        common = tool.common(base_shape)
+        if common is None or common.isNull():
+            return 0.0
+        return float(common.Volume)
+    except Exception:
+        return None
+
+
+def create_guided_pocket(doc, body, sketch, depth=5.0, reversed_=True):
+    """Create a Pocket on ``sketch`` in ``body`` and recompute.
+
+    The headless mirror of what the guided Pocket panel commits:
+    stock ``PartDesign::Pocket``, ``Profile = sketch``, Type Length,
+    Length ``depth``, Reversed ``reversed_`` (default True — the
+    panel default, cutting +normal into the corpus solid; stock
+    Reversed False cuts -normal, away from it).  No transaction is
+    opened here — the GUI panel owns the transaction; the headless
+    corpus calls this directly.
+    """
+    pocket = doc.addObject("PartDesign::Pocket", "Pocket")
+    body.addObject(pocket)
+    if sketch is not None:
+        pocket.Profile = sketch
+    pocket.Type = "Length"
+    pocket.Length = float(depth)
+    pocket.Reversed = bool(reversed_)
+    doc.recompute()
+    return pocket
 
 
 # ---------------------------------------------------------------------------
@@ -3026,7 +3232,8 @@ if Gui is not None and QtWidgets is not None:
         feature (reject(): no txn to abort, explicit remove)."""
         kind = snapshot.get("panel")
         panel_cls = {"extrude": GuidedExtrudePanel,
-                     "revolve": GuidedRevolvePanel}.get(kind)
+                     "revolve": GuidedRevolvePanel,
+                     "pocket": GuidedPocketPanel}.get(kind)
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Fusion guided panel: unknown panel kind %r — cannot "
@@ -3831,6 +4038,546 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
+    class GuidedPocketPanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::Pocket (Piece 6a).
+
+        The standalone Guided Pocket command — not a duplicate of
+        the P1 Cut path (which creates a Pocket only as the Cut
+        flavour of Extrude).  Behaviour:
+
+        * The dialog opens EMPTY: Profiles "Select", OK GREYED until
+          the input is valid.  It never errors on incomplete input —
+          it waits (recording §4 C-5).  The profile is picked INSIDE
+          the panel, in the canvas (region click → InternalFaceN,
+          several clicks accumulate; whole-sketch via tree click) —
+          and an ALREADY-USED sketch is accepted as the profile
+          without re-prompting (plan §1(b): the same sketch that
+          drove the Pad drives the Pocket; only a genuinely
+          cross-Body sketch is refused, Piece 7).
+        * The cut DIRECTION is shown in the panel: which side of the
+          sketch plane the cut goes, with the Reversed control
+          visible next to it.  A Pocket cuts -normal by default
+          (Dec 5 finding), so the panel defaults Reversed ON — the
+          canonical case (sketch at z=0, solid above) cuts into the
+          solid, the same direction the P1 Cut path already produces
+          for that geometry.
+        * The headline check: the removed volume is computed
+          geometrically (tool ∩ base, see pocket_removed_volume) and
+          shown; when it is zero the panel says so inline ("This
+          direction removes nothing — flip Reversed to cut the other
+          way") and OK stays GREYED instead of silently succeeding
+          (stock PartDesign calls a no-op Pocket valid — measured
+          Dec 5).  Flipping Reversed clears the warning and the cut
+          proceeds.  With no solid to cut yet, OK is likewise greyed
+          with "No solid to cut yet — extrude a solid first".
+        * Type list is Dimension / Through all.  There is no
+          "Two dimensions": Pocket "?TwoLengths" is invalid on 26.3
+          in every SideType combination ("Resulting fused extrusion
+          is null", measured Dec 5), so no two-sided Pocket is
+          offered in v1.
+        * Live preview: the Pocket preview is RED (Cut), same as the
+          P1 Cut path; Depth/Type/Reversed/Midplane update it from
+          the first keystroke.  No feature replacement ever happens
+          (always a Pocket), so _feature_kind is constant.
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Fusion Pocket"
+            self._panel_kind = "pocket"
+            # Always a Pocket — no Pad <-> Pocket replacement as in
+            # Extrude, so _feature_kind never changes after this.
+            self._feature_kind = "Pocket"
+            # Profile state (shared base helpers own the mutation).
+            self.sketch = None
+            self._subs = []  # ["InternalFaceN", ...] or [] = whole sketch
+            self._edit_sketch = None  # sketch "Edit sketch…" opens
+            # Pick rows (architect SF-3): the profile row hides the
+            # solid while picking.
+            self._register_pick_row("profile", hide_solid=True)
+            self._build_form()
+            self._refresh_profile_section()
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            # Sketches must be visible to be clicked in the canvas
+            # (Fusion keeps the sketch visible beside the solid).
+            try:
+                for sk in find_sketches(self.doc, self.body):
+                    if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
+                        sk.ViewObject.Visibility = True
+            except Exception:
+                pass
+            # The existing solid would occlude the sketch regions in
+            # the canvas (its top face sits over them), so while no
+            # profile is picked yet the solid is hidden — the regions
+            # become visible and clickable. It returns the moment a
+            # profile is picked, or on Cancel / leaving for the sketch.
+            self._hide_solid_for_pick()
+
+        # -- form ---------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Fusion Pocket</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which Body
+            # it targeted (the picker itself is Piece 7's job).
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Profiles row — Fusion: "Profiles: Select" until picked.
+            layout.addWidget(QtWidgets.QLabel("Profiles:"))
+            prof_row = QtWidgets.QHBoxLayout()
+            self.profile_btn = QtWidgets.QPushButton("Select")
+            self.profile_btn.setToolTip(
+                "Click a sketch region in the canvas to select the "
+                "profile. Several clicks accumulate (\"N selected\"). "
+                "A sketch already used by another feature works — "
+                "it is reused, not re-prompted.")
+            self.profile_btn.clicked.connect(self._on_profile_button)
+            prof_row.addWidget(self.profile_btn, 1)
+            self.clear_btn = QtWidgets.QPushButton("Clear")
+            self.clear_btn.setToolTip("Clear the profile selection.")
+            self.clear_btn.clicked.connect(self._on_clear_profile)
+            prof_row.addWidget(self.clear_btn)
+            layout.addLayout(prof_row)
+            layout.addWidget(self._create_region_section())
+            layout.addWidget(self._create_gap_section())
+
+            plane_row = QtWidgets.QHBoxLayout()
+            plane_row.addWidget(QtWidgets.QLabel("New sketch on:"))
+            self.plane_combo = QtWidgets.QComboBox()
+            plane_row.addWidget(self.plane_combo, 1)
+            self.new_sketch_btn = QtWidgets.QPushButton("New sketch")
+            self.new_sketch_btn.setToolTip(
+                "Create a sketch on the chosen plane and draw it — "
+                "closing the sketch returns here with the sketch "
+                "already the profile.")
+            self.new_sketch_btn.clicked.connect(self._on_new_sketch)
+            plane_row.addWidget(self.new_sketch_btn)
+            layout.addLayout(plane_row)
+
+            self.edit_sketch_btn = QtWidgets.QPushButton("Edit sketch…")
+            self.edit_sketch_btn.setToolTip(
+                "Close this panel (the pocket stays) and open the "
+                "sketch to draw. Closing the sketch returns to this "
+                "panel with the sketch already the profile.")
+            self.edit_sketch_btn.clicked.connect(self._on_edit_sketch)
+            layout.addWidget(self.edit_sketch_btn)
+
+            # Operation row — a Pocket is always a Cut; the combo
+            # exists (disabled, single entry) so the shared snapshot
+            # code, which reads operation_combo, keeps working.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(["Cut"])
+            self.operation_combo.setEnabled(False)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            # Direction row — which way the cut goes, and what it
+            # removes.  This is the headline of the piece: the
+            # direction is SHOWN, not left to the stock default.
+            self.direction_label = QtWidgets.QLabel()
+            self.direction_label.setWordWrap(True)
+            layout.addWidget(self.direction_label)
+
+            # Parameters — Depth 5.0 pre-filled (the corpus pocket);
+            # Reversed ON by default so the canonical case cuts into
+            # the solid (see the class docstring).
+            layout.addWidget(QtWidgets.QLabel("Pocket:"))
+            grid = QtWidgets.QGridLayout()
+
+            grid.addWidget(QtWidgets.QLabel("Type:"), 0, 0)
+            self.type_combo = QtWidgets.QComboBox()
+            self.type_combo.addItems(["Dimension", "Through all"])
+            self.type_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.type_combo, 0, 1)
+
+            grid.addWidget(QtWidgets.QLabel("Depth:"), 1, 0)
+            self.depth_spin = QtWidgets.QDoubleSpinBox()
+            self.depth_spin.setRange(0.0, 100000.0)
+            self.depth_spin.setValue(5.0)
+            self.depth_spin.setSuffix(" mm")
+            self.depth_spin.setDecimals(3)
+            self.depth_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.depth_spin, 1, 1)
+
+            layout.addLayout(grid)
+
+            self.reversed_check = QtWidgets.QCheckBox("Reversed")
+            self.reversed_check.setChecked(True)
+            self.reversed_check.setToolTip(
+                "Which side of the sketch plane the cut goes. "
+                "Unchecked cuts below the sketch plane (−normal, "
+                "the stock default); checked cuts above it (+normal, "
+                "into the solid on the corpus geometry).")
+            self.reversed_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.reversed_check)
+            self.midplane_check = QtWidgets.QCheckBox("Midplane")
+            self.midplane_check.setToolTip(
+                "Split the depth either side of the sketch plane.")
+            self.midplane_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.midplane_check)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+            layout.addStretch(1)
+
+            self.form = form
+            self._plane_entries = []  # (label, (obj, subname))
+
+        # -- profile (shared behaviour lives in GuidedPanelBase) -------
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            if self._try_profile_pick(target, sub):
+                self._restore_hidden_for_pick()
+                self._sync_feature()
+                # P3: keep every picked region highlighted in the
+                # canvas — a plain canvas click would otherwise leave
+                # only the last-clicked region selected in the view
+                # while the panel holds several.
+                self._sync_region_selection()
+                self._update_profile_button()
+                self._update_ok_button()
+                self._refresh_status()
+                # QA SF-4: the Depth field takes focus when the profile
+                # becomes valid, so typing goes straight there — no extra
+                # click on the field, and the counted flow is honestly
+                # 4 actions (open, region click, type, OK).
+                if self._is_valid():
+                    try:
+                        self.depth_spin.setFocus()
+                    except Exception:
+                        pass
+                return
+            # Unconsumed: the base helper owns no message for edge
+            # subs, so the panel says it here.
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                if sub.startswith("Edge"):
+                    self.status_label.setText(
+                        "Pick a closed region (the face), not an edge — "
+                        "click inside the rectangle.")
+            elif target.isDerivedFrom("Part::Feature"):
+                self.status_label.setText(
+                    "Pick a sketch region, not a solid face — the "
+                    "profile comes from a sketch.")
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            if not self._try_profile_unpick(target, sub):
+                return
+            self._sync_feature()
+            # P3: drop the unpicked region's canvas highlight.
+            self._sync_region_selection()
+            if self.sketch is None:
+                self._hide_solid_for_pick()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        # -- operation + feature sync --------------------------------------
+        def _pocket_type(self):
+            type_map = {"Dimension": "Length",
+                        "Through all": "ThroughAll"}
+            return type_map.get(self.type_combo.currentText(), "Length")
+
+        def _resolved_operation(self):
+            """("Cut", False) — a Pocket is always a Cut."""
+            return ("Cut", False)
+
+        def _removed_volume(self):
+            """Volume the current params would remove (see
+            pocket_removed_volume): float, 0.0 when the tool misses
+            the solid, None when there is no solid or no tool."""
+            if self.sketch is None:
+                return None
+            return pocket_removed_volume(
+                self.body, self.sketch, self._subs,
+                self.depth_spin.value(), 0.0, self._pocket_type(),
+                self.reversed_check.isChecked(),
+                self.midplane_check.isChecked(),
+                feature=self.feature)
+
+        def _direction_text(self):
+            """(direction line, removed volume or None) for the
+            status area.  The direction is stated as a side of the
+            sketch plane, with the removed volume when it is known.
+            """
+            type_ = self._pocket_type()
+            depth = self.depth_spin.value()
+            reversed_ = self.reversed_check.isChecked()
+            midplane = self.midplane_check.isChecked()
+            if type_ == "ThroughAll":
+                if reversed_:
+                    text = ("Direction: through all, above the sketch "
+                            "plane (+normal)")
+                else:
+                    text = ("Direction: through all, below the sketch "
+                            "plane (−normal)")
+            elif midplane:
+                text = ("Direction: cuts %.1f mm each side of the "
+                        "sketch plane" % depth)
+            elif reversed_:
+                text = ("Direction: cuts %.1f mm above the sketch "
+                        "plane (+normal)" % depth)
+            else:
+                text = ("Direction: cuts %.1f mm below the sketch "
+                        "plane (−normal)" % depth)
+            return text, self._removed_volume()
+
+        def _sync_feature(self):
+            """Make the feature object match the panel's input.
+
+            Always a Pocket — the panel's params ARE the Pocket's
+            params (no Pad/Pocket mirroring as in Extrude's Cut
+            path), so there is no feature replacement here.  With no
+            profile yet there is nothing to compute: apply the
+            preview colour and return WITHOUT recomputing, so a
+            Pocket with no profile does not log a spurious error.
+            """
+            if self.sketch is None:
+                self._apply_preview_color()
+                return
+            self._apply_params()
+            self._apply_preview_color()
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _apply_params(self):
+            if self.feature is None:
+                return
+            if self.sketch is not None:
+                try:
+                    if self._subs:
+                        self.feature.Profile = (self.sketch, list(self._subs))
+                    else:
+                        self.feature.Profile = self.sketch
+                except Exception:
+                    pass
+            try:
+                self.feature.Type = self._pocket_type()
+                self.feature.Length = float(self.depth_spin.value())
+                self.feature.Length2 = 0.0
+                self.feature.Reversed = bool(
+                    self.reversed_check.isChecked())
+                self.feature.Midplane = bool(
+                    self.midplane_check.isChecked())
+            except Exception:
+                pass
+
+        # -- parameters / live preview ------------------------------------
+        def _is_valid(self):
+            if self.sketch is None:
+                return False
+            if self._subs:
+                pass  # a region is closed by construction
+            elif not sketch_fully_closed(self.sketch):
+                return False
+            if (self._pocket_type() == "Length"
+                    and self.depth_spin.value() <= 0.0):
+                return False
+            # The headline check: the cut must remove something, and
+            # there must be a solid to cut.  Computed geometrically
+            # (tool ∩ base), so it holds with live preview off too —
+            # unlike P2's feature-validity check, this does not read
+            # the feature's recompute state.
+            removed = self._removed_volume()
+            if removed is None:
+                return False
+            if removed <= 1e-6:
+                return False
+            return True
+
+        def _refresh_status(self):
+            # Depth / Midplane are live only for the Dimension type.
+            bounded = self._pocket_type() == "Length"
+            self.depth_spin.setEnabled(bounded)
+            self.midplane_check.setEnabled(bounded)
+            self.operation_label.setText(
+                "Operation: Cut (pocket — removes material)")
+            if self.sketch is None:
+                if find_sketches(self.doc, self.body):
+                    msgs = ["Click a sketch region in the canvas to "
+                            "select the profile — the dialog waits here "
+                            "until you do."]
+                    if self._hidden_for_pick:
+                        msgs.append("The existing solid is hidden while "
+                                    "you pick, so the regions are visible.")
+                else:
+                    msgs = ["No sketch yet — pick a plane above and "
+                            "press “New sketch”, or draw a sketch first."]
+                self.direction_label.setText("Direction: —")
+            else:
+                if not self._subs and not sketch_fully_closed(self.sketch):
+                    msgs = ["Sketch “%s” has an open wire — the gap is "
+                            "named in the Gap section below, with "
+                            "one-click fixes; or pick a region instead."
+                            % self.sketch.Label]
+                    self.direction_label.setText("Direction: —")
+                else:
+                    faces = profile_faces(self.sketch, self._subs)
+                    area = sum(f.Area for f in faces) if faces else 0.0
+                    n = self._profile_count()
+                    msgs = ["%d profile%s · Area: %.1f mm² — adjust "
+                            "the depth, the preview updates as you type."
+                            % (n, "s" if n != 1 else "", area)]
+                    direction, removed = self._direction_text()
+                    if removed is None:
+                        self.direction_label.setText(
+                            direction + " — no solid to cut yet")
+                        msgs.append("No solid to cut yet — extrude a "
+                                    "solid first; the Pocket has nothing "
+                                    "to remove.")
+                    elif removed <= 1e-6:
+                        self.direction_label.setText(
+                            direction + " — removes nothing")
+                        msgs.append("This direction removes nothing — "
+                                    "flip Reversed to cut the other way.")
+                    else:
+                        self.direction_label.setText(
+                            "%s — removes %.1f mm³"
+                            % (direction, removed))
+            self.status_label.setText(" ".join(msgs))
+            vol = pad_volume(self.feature) if self.feature is not None else None
+            if self.sketch is not None and _base_shape(
+                    self.body, self.feature) is None:
+                # No solid to cut: the feature's own volume is the
+                # tool volume (measured Dec 5: an empty-body Pocket
+                # reports 500 mm³) — not a body volume, so say so.
+                self.volume_label.setText(
+                    "Volume: — (no solid to cut yet)")
+            elif vol is not None:
+                self.volume_label.setText("Volume: %.1f mm³" % vol)
+            elif self.sketch is not None:
+                self.volume_label.setText(
+                    "Volume: — (feature is not valid with these settings)")
+            else:
+                self.volume_label.setText("Volume: —")
+            self._update_profile_button()
+            self._update_ok_button()
+
+        # -- Piece 5: param snapshot / restore -------------------------
+        def _snapshot_params(self):
+            return {
+                "type": self.type_combo.currentText(),
+                "depth": self.depth_spin.value(),
+                "reversed": bool(self.reversed_check.isChecked()),
+                "midplane": bool(self.midplane_check.isChecked()),
+            }
+
+        def _restore_params(self, params):
+            try:
+                idx = self.type_combo.findText(
+                    params.get("type") or "Dimension")
+                if idx >= 0:
+                    self.type_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            try:
+                self.depth_spin.setValue(float(params.get("depth", 5.0)))
+            except Exception:
+                pass
+            try:
+                self.reversed_check.setChecked(
+                    bool(params.get("reversed", True)))
+                self.midplane_check.setChecked(
+                    bool(params.get("midplane", False)))
+            except Exception:
+                pass
+
+        def _focus_param_field(self):
+            try:
+                self.depth_spin.setFocus()
+            except Exception:
+                pass
+
+    class FusionPocketCommand:
+        """Guided Pocket — Fusion-style pocket driving
+        PartDesign::Pocket."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Fusion Pocket…",
+                "ToolTip": "Guided pocket: cuts a region you click "
+                           "in the canvas out of the solid, with the "
+                           "cut direction shown and a warning when "
+                           "the direction removes nothing. Drives "
+                           "PartDesign::Pocket.",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Fusion_Pocket"):
+                return
+            doc = ensure_document()
+            body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3): no profile — it
+            # is picked in-canvas inside the panel.  The Pocket is
+            # invalid until a profile is picked; recomputing now
+            # would only log a spurious error.
+            doc.openTransaction("Fusion Pocket")
+            try:
+                pocket = doc.addObject("PartDesign::Pocket", "Pocket")
+                body.addObject(pocket)
+                pocket.Length = 5.0
+                # Reversed ON: the canonical case (sketch at the
+                # bottom of the solid) cuts into the solid — the
+                # same direction the P1 Cut path produces there.
+                pocket.Reversed = True
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Fusion_Pocket: could not create the Pocket (%s)\n"
+                    % exc)
+                raise
+            panel = GuidedPocketPanel(doc, body, pocket)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
+
     class FusionRevolveCommand:
         """Guided Revolve — Fusion-style revolve driving
         PartDesign::Revolution (Join / New Body) or ::Groove (Cut)."""
@@ -3887,3 +4634,5 @@ else:
     GuidedExtrudePanel = None
     FusionRevolveCommand = None
     GuidedRevolvePanel = None
+    FusionPocketCommand = None
+    GuidedPocketPanel = None
