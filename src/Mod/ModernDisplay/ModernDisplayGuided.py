@@ -459,6 +459,40 @@ Edit falls back to the stock panel (no ``_GUIDED_EDIT_KIND``
 entry — the P10a Shell precedent); the kind-map entry "sweep"
 exists for the snapshot round-trip.
 
+Piece 11 (guided Offset Plane, ``Modern_OffsetPlane``) drives
+the stock ``PartDesign::Plane`` through its public properties,
+subclassing ``GuidedPanelBase`` — the CONSTRUCT offset plane from the
+Modern usage recording (§2, ~128-139 s, 5 clicks). The App mechanism
+was verified by execution on the 26.3 binary (probe p11_probe, Dec
+6): the datum plane is ``PartDesign::Plane``
+(``PartDesign::DatumPlane`` does NOT exist as a document object type);
+``AttachmentSupport`` = the picked face, ``MapMode`` = "FlatFace",
+``AttachmentOffset`` drives the offset. The sign rule is measured:
+FlatFace orients local +Z along the picked face's outward normal, so
+a Modern offset 0.50 in INTO the solid is a NEGATIVE local-Z offset
+(-12.7 mm) — the panel takes the distance as a positive number in
+inches and applies -distance, with a Flip checkbox reversing it; a
+naive +distance puts the plane outside the solid and the P12 split
+then removes nothing. ``body.addObject`` does NOT advance the Tip
+for a datum plane (unlike AdditivePipe/Loft), so the Tip stays the
+solid feature; the panel caches it at open and restores it on
+Cancel. An unattached plane is Valid (MapMode "Deactivated"), so the
+panel's validity check is panel state only (a face picked) — feature
+validity cannot gate it. The plane's Shape is an infinite plane (1
+face, area 8e+100, bbox ±1e100) — fine for attachment and UpToFace,
+but the visible size/colour in the 3D view is a live-GUI check
+(open Q-P11a). The panel opens EMPTY with the Plane row on "Select"
+and OK greyed; the face is picked in-canvas (the solid stays VISIBLE
+while picking — hide_solid=False, the opposite of the sketch
+panels); Distance defaults to 0.00 in and auto-focuses on the face
+pick (P1 QA SF-4), so typing moves the plane preview live per
+keystroke with no extra click — the v1 answer to recording §4 gap 7
+(in-canvas input at the cursor); no floating input widget is built.
+Timeline Edit falls back to the stock panel (no ``_GUIDED_EDIT_KIND``
+entry — the P10a Shell precedent); the kind-map entry "offsetplane"
+exists for the snapshot round-trip. The CONSTRUCT strip button goes
+live in this piece (Modify / Split Body stays reserved for P12).
+
 Piece 8 (Modern mode shell) assembles the mode around the guided
 panels: the task strip carries the guided commands (see
 ``ModernDisplayTaskStrip.COMMAND_SECTIONS``), the timeline strip's
@@ -3061,6 +3095,102 @@ def create_guided_sweep(doc, body, profile, spine):
     return pipe
 
 
+MM_PER_IN = 25.4
+
+
+def offset_plane_offset_mm(distance_in, flip=False):
+    """Signed local-Z AttachmentOffset in mm for a user distance in
+    inches. The sign rule (scope §1.1, measured): FlatFace orients
+    local +Z along the picked face's outward normal, so a Modern
+    offset INTO the solid is a NEGATIVE local-Z offset — the panel
+    takes the distance as a positive number and applies -distance;
+    Flip reverses it (positive, out of the solid)."""
+    try:
+        d = float(distance_in) * MM_PER_IN
+    except Exception:
+        d = 0.0
+    return d if flip else -d
+
+
+def offset_plane_face_reason(body, obj, sub):
+    """None when (obj, sub) is a usable offset-plane support — a
+    planar face of a solid feature in ``body`` — else the inline
+    refusal string the panel shows. The panel's own datum plane is
+    refused (its infinite GeomPlane face would pass the planar test,
+    but a plane cannot be offset from itself); sketches, edges,
+    vertices, whole-object picks, cross-Body faces and non-planar
+    faces are all refused with the reason, never a recompute error.
+    """
+    if obj is None:
+        return "Select a planar face in the canvas."
+    if getattr(obj, "TypeId", "") == "PartDesign::Plane":
+        return "Pick a model face — not a datum plane."
+    if obj.isDerivedFrom("Sketcher::SketchObject"):
+        return "Pick a model face — not a sketch."
+    if obj.isDerivedFrom("App::Plane") or obj.isDerivedFrom("App::Line"):
+        return "Pick a model face on the solid — not an origin plane or axis."
+    if not isinstance(sub, str) or not sub.startswith("Face"):
+        return "Click on a flat face — not an edge, a vertex, or the whole object."
+    try:
+        shape = obj.Shape
+    except Exception:
+        return "That object has no shape to pick a face from."
+    if shape is None or shape.isNull():
+        return "That object has no shape to pick a face from."
+    try:
+        idx = int(sub[4:])
+    except Exception:
+        return "Click on a flat face — not an edge, a vertex, or the whole object."
+    if idx < 1 or idx > len(shape.Faces):
+        return "That face does not exist on %s." % obj.Label
+    try:
+        surf = shape.Faces[idx - 1].Surface
+    except Exception:
+        return "That face cannot be read — pick another flat face."
+    if surf.TypeId != "Part::GeomPlane":
+        return "That face is not flat — pick a planar face."
+    # Body membership last: a face that is not flat is unusable in
+    # any Body, so the planar reason outranks the cross-Body one.
+    try:
+        # Compare by Name: FreeCAD returns a fresh Python wrapper
+        # per fetch, so ``is`` / ``==`` on wrappers is False for the
+        # same document object (P8).
+        in_body = any(o.Name == obj.Name for o in body.Group)
+    except Exception:
+        in_body = False
+    if not in_body:
+        return "That face belongs to another Body — pick a face in %s." % body.Label
+    return None
+
+
+def create_guided_offset_plane(doc, body, face_ref, distance_in=0.0,
+                               flip=False):
+    """Create a PartDesign::Plane in ``body`` offset from ``face_ref``
+    — (object, subname-string) — and recompute.
+
+    The headless mirror of what the guided Offset Plane panel
+    commits: stock ``PartDesign::Plane`` (``PartDesign::DatumPlane``
+    does NOT exist as a document object type — probe §1),
+    ``AttachmentSupport`` = the picked face, ``MapMode`` =
+    "FlatFace", ``AttachmentOffset.z`` = the signed offset
+    (``offset_plane_offset_mm`` — negative into the solid). The Body
+    Tip stays the solid feature: ``body.addObject`` does NOT advance
+    the Tip for a datum plane (probe §2 — unlike AdditivePipe/Loft,
+    whose addObject does). No transaction is opened here — the GUI
+    panel owns the transaction.
+    """
+    obj, sub = face_ref
+    if isinstance(sub, (list, tuple)):
+        sub = sub[0] if sub else ""
+    plane = doc.addObject("PartDesign::Plane", "Plane")
+    body.addObject(plane)
+    plane.AttachmentSupport = [(obj, [sub])]
+    plane.MapMode = "FlatFace"
+    plane.AttachmentOffset = App.Placement(
+        App.Vector(0, 0, offset_plane_offset_mm(distance_in, flip)),
+        App.Rotation())
+    doc.recompute()
+    return plane
 # ---------------------------------------------------------------------------
 # Piece 2 core: revolve axis / tool shape / operation (GUI-optional)
 # ---------------------------------------------------------------------------
@@ -6487,7 +6617,8 @@ if Gui is not None and QtWidgets is not None:
                      "pattern": GuidedPatternPanel,
                      "mirror": GuidedMirrorPanel,
                      "loft": GuidedLoftPanel,
-                     "sweep": GuidedSweepPanel}.get(kind)
+                     "sweep": GuidedSweepPanel,
+                     "offsetplane": GuidedOffsetPlanePanel}.get(kind)
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Modern guided panel: unknown panel kind %r — cannot "
@@ -16954,6 +17085,721 @@ if Gui is not None and QtWidgets is not None:
         def IsActive(self):
             return True
 
+    class GuidedOffsetPlanePanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::Plane (Piece 11).
+
+        The CONSTRUCT offset plane from the Modern usage recording
+        (§2 Offset plane, ~128-139 s, 5 clicks): CONSTRUCT menu →
+        Offset Plane → pick the block's end face (2x2 face
+        highlights blue; status bar "1 Profile | Area: 4.00 in^2")
+        → CONSTRUCTION GEOMETRY panel: Type Offset Plane, Method
+        Offset, Plane "1 selected", Extent Distance, Distance
+        0.00 in → drag/type to 0.50 in; the blue plane preview
+        moves live → OK. The plane stays visible (yellow).
+
+        Behaviour:
+
+        * The dialog opens EMPTY: Plane "Select", Distance 0.00 in,
+          OK GREYED until a planar face is picked (recording §4
+          C-3/C-5). It never errors on incomplete input — it waits.
+          The face is picked INSIDE the panel, in the canvas.
+        * Face rule: exactly one planar face of a solid feature in
+          this Body (``offset_plane_face_reason``). A non-planar
+          face (cylinder side, sphere), an edge/vertex pick, a
+          sketch, a datum plane, an origin plane/axis, a
+          whole-object pick, or a cross-Body face is refused inline
+          with the reason — never a recompute error. The panel's
+          own plane is silently ignored as a pick target: once it
+          recomputes, its preview face is coincident with the
+          picked face and a late notification of the click can land
+          on it (the P10b burst).
+        * Sign rule (scope §1.1, measured): FlatFace orients local
+          +Z along the picked face's outward normal, so a Modern
+          offset INTO the solid is a NEGATIVE local-Z offset. The
+          panel takes the distance as a positive number in inches
+          and applies -distance; the Flip checkbox reverses it. A
+          naive +distance would put the plane outside the solid
+          and the P12 split would then remove nothing.
+        * Distance: inches in the panel (Neal's model is in
+          inches), stored as mm (the P1/P2 convention). The field
+          auto-focuses on the face pick (P1 QA SF-4), so typing
+          moves the plane preview live per keystroke with no extra
+          click — the v1 answer to recording §4 gap 7 (in-canvas
+          input at the cursor); no floating input widget is built.
+        * Live preview from the face pick: the datum plane moves
+          per keystroke — the stock Attacher updates its Placement
+          synchronously on the property write, with no recompute
+          (measured, P11 probe), so the plane moves even with live
+          preview off; the recompute checkbox gates dependent
+          features only. The solid stays VISIBLE while picking
+          (hide_solid=False — a face pick needs the solid, the
+          opposite of the sketch panels).
+        * OK commits the PartDesign::Plane into the active Body;
+          the Body Tip stays the solid feature (``body.addObject``
+          does NOT advance the Tip for a datum plane, probe §2 —
+          unlike AdditivePipe/Loft). After OK the plane stays
+          visible and the flow stays open for the next command (P7
+          flow return — the next likely command is P12 Split Body).
+          Cancel removes the transient plane object and deletes
+          nothing the user had (the P10b reject-verification
+          pattern: the strip poll's inner transaction can make the
+          abort a no-op, so reject() verifies the removal).
+        * No profile section, no region list, no gap section, no
+          sketch edit from this panel: an offset plane picks a
+          model face, not a sketch. Timeline Edit falls back to
+          the stock panel (no ``_GUIDED_EDIT_KIND`` entry — the
+          P10a Shell precedent); the kind-map entry "offsetplane"
+          exists for the snapshot round-trip.
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Modern Offset Plane"
+            self._panel_kind = "offsetplane"
+            # Shared-base profile state (no sketch is ever picked
+            # here, but the base helpers read these — keep them
+            # None/empty so no profile section ever fires).
+            self.sketch = None
+            self._subs = []
+            self._edit_sketch = None  # no sketch edit from this panel
+            # The picked face: (object, subname-string), or None.
+            self._face = None
+            # The solid under edit, cached at open: the datum plane
+            # never becomes the Tip (probe §2), so the Tip at open
+            # is the solid the face belongs to — and the Tip reject()
+            # restores to.
+            try:
+                self._tip_obj = body.Tip
+            except Exception:
+                self._tip_obj = None
+            # The face pick needs the solid VISIBLE (hide_solid=
+            # False — the opposite of the sketch panels, where a
+            # solid face would win the pick over a sketch region).
+            self._register_pick_row("face", hide_solid=False)
+            self._build_form()
+            self._set_pick_row("face")
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            self._apply_pick_visibility()
+
+        # -- base solid -------------------------------------------------
+        def _base(self):
+            """The solid the face belongs to (the Body Tip cached at
+            open — the datum plane never becomes the Tip, probe §2,
+            so the live Tip agrees; the cache only guards against a
+            link-clearing quirk). None in an empty Body, where there
+            is no face to pick yet."""
+            if self._tip_obj is not None:
+                return self._tip_obj
+            try:
+                return self.body.Tip
+            except Exception:
+                return None
+
+        def _signed_offset_mm(self):
+            """The AttachmentOffset.z the panel writes for the
+            current distance + Flip (``offset_plane_offset_mm`` —
+            negative into the solid, Flip reverses it)."""
+            try:
+                dist = float(self.distance_spin.value())
+            except Exception:
+                dist = 0.0
+            try:
+                flip = bool(self.flip_check.isChecked())
+            except Exception:
+                flip = False
+            return offset_plane_offset_mm(dist, flip)
+
+        def _plane_z(self):
+            """The plane's current Placement z in mm, or None when
+            no face is picked yet (nothing placed)."""
+            if self._face is None or self.feature is None:
+                return None
+            try:
+                return float(self.feature.Placement.Base.z)
+            except Exception:
+                return None
+
+        # -- form -------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Modern Offset Plane</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which Body
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Plane row — Modern: "Select" until a planar face is
+            # picked in-canvas.
+            layout.addWidget(QtWidgets.QLabel("Plane:"))
+            pick_row = QtWidgets.QHBoxLayout()
+            self.plane_btn = QtWidgets.QPushButton("Select")
+            self.plane_btn.setToolTip(
+                "Click a flat face in the canvas to offset the "
+                "plane from it. The face highlights blue; the "
+                "status bar reports its area.")
+            self.plane_btn.clicked.connect(self._on_plane_button)
+            pick_row.addWidget(self.plane_btn, 1)
+            self.plane_clear_btn = QtWidgets.QPushButton("Clear")
+            self.plane_clear_btn.setToolTip(
+                "Clear the picked face.")
+            self.plane_clear_btn.clicked.connect(
+                self._on_clear_plane)
+            pick_row.addWidget(self.plane_clear_btn)
+            layout.addLayout(pick_row)
+            # The shared snapshot code reads operation_combo, and the
+            # shared profile helpers read clear_btn / profile_btn —
+            # keep the aliases so no base helper ever sees a missing
+            # attribute.
+            self.clear_btn = self.plane_clear_btn
+            self.profile_btn = self.plane_btn
+
+            # Distance row — inches in, mm stored (the P1/P2
+            # convention). Default 0.00 in: the plane sits on the
+            # picked face until a distance is typed.
+            dist_row = QtWidgets.QHBoxLayout()
+            dist_row.addWidget(QtWidgets.QLabel("Distance:"))
+            self.distance_spin = QtWidgets.QDoubleSpinBox()
+            self.distance_spin.setRange(0.0, 1000.0)
+            self.distance_spin.setValue(0.0)
+            self.distance_spin.setDecimals(2)
+            self.distance_spin.setSingleStep(0.1)
+            self.distance_spin.setSuffix(" in")
+            self.distance_spin.setToolTip(
+                "Offset from the picked face, into the solid. "
+                "Type to move the plane preview live; Flip "
+                "reverses the direction.")
+            self.distance_spin.valueChanged.connect(
+                self._on_params_changed)
+            dist_row.addWidget(self.distance_spin, 1)
+            layout.addLayout(dist_row)
+
+            # Flip — reverses the sign (out of the solid instead of
+            # into it). The sign rule is in the class docstring.
+            self.flip_check = QtWidgets.QCheckBox(
+                "Flip direction (offset out of the solid)")
+            self.flip_check.setToolTip(
+                "Unchecked, the distance goes INTO the solid from "
+                "the picked face (the Modern offset). Checked, it "
+                "goes out of the solid instead.")
+            self.flip_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.flip_check)
+
+            # Selection readout — what is picked.
+            self.selection_label = QtWidgets.QLabel()
+            self.selection_label.setWordWrap(True)
+            layout.addWidget(self.selection_label)
+
+            # Operation row — an Offset Plane is always an offset
+            # plane; the combo exists (disabled, single entry) so
+            # the shared snapshot code, which reads operation_combo,
+            # keeps working.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(["Offset Plane"])
+            self.operation_combo.setEnabled(False)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            # Plane position readout (a datum plane has no volume —
+            # the P1 volume label is repurposed: it shows where the
+            # plane sits, not how big a solid is).
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+
+            layout.addStretch(1)
+
+            self.form = form
+
+        # -- selection text / buttons -----------------------------------
+        def _selection_text(self):
+            if self._face is None:
+                return "Plane: —"
+            obj, sub = self._face
+            try:
+                idx = int(sub[4:])
+                area = float(obj.Shape.Faces[idx - 1].Area)
+            except Exception:
+                area = None
+            try:
+                label = obj.Label
+            except Exception:
+                label = "?"
+            if area is not None:
+                return ("Plane: %s %s (%.1f mm² · %.2f in²)"
+                        % (label, sub, area, area / 645.16))
+            return "Plane: %s %s" % (label, sub)
+
+        def _update_profile_button(self):
+            """The Plane button follows the pick (the shared base's
+            version is profile/sketch shaped, so this panel
+            overrides it — no region list or gap section exists
+            here)."""
+            if self._face is None:
+                self.plane_btn.setText("Select")
+            else:
+                try:
+                    self.plane_btn.setText(
+                        "%s %s" % (self._face[0].Label, self._face[1]))
+                except Exception:
+                    self.plane_btn.setText("Face")
+            self.plane_clear_btn.setEnabled(self._face is not None)
+
+        def _same_obj(self, a, b):
+            """True when ``a`` and ``b`` are the same document
+            object. FreeCAD returns a fresh Python wrapper per
+            fetch, so ``is`` / ``==`` on the wrappers is False for
+            the same object (P8) — compare by Name."""
+            if a is None or b is None:
+                return False
+            try:
+                return a.Name == b.Name
+            except Exception:
+                return False
+
+        def _sync_region_selection(self):
+            """Mirror the panel's pick into the 3D view, so the
+            picked face highlights blue exactly like a canvas click
+            (and Clear clears the highlight). The observer echo is
+            suppressed with ``_applying`` — and a late echo of the
+            same face is a no-op in ``_try_face_pick`` anyway (the
+            P10b/P10c burst)."""
+            if Gui is None:
+                return
+            self._applying = True
+            try:
+                try:
+                    Gui.Selection.clearSelection()
+                except Exception:
+                    pass
+                if self._face is not None:
+                    try:
+                        Gui.Selection.addSelection(
+                            self._face[0], self._face[1])
+                    except Exception:
+                        pass
+            finally:
+                self._applying = False
+
+        # -- pick-row buttons --------------------------------------------
+        def _on_plane_button(self):
+            self._set_pick_row("face")
+            self.status_label.setText(
+                "Click a flat face in the canvas to offset the "
+                "plane from it.")
+
+        def _on_clear_plane(self):
+            if self._face is None:
+                return
+            self._face = None
+            self._set_pick_row("face")
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the picked face belonged to the old Body —
+            drop it with the profile (the feature re-syncs empty in
+            _retarget_body)."""
+            super()._clear_input_for_body_change()
+            self._face = None
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
+
+        # -- picks ---------------------------------------------------------
+        def _after_pick_change(self):
+            """Sync + status after the selection changed. The
+            Distance field takes focus (P1 QA SF-4: typing goes
+            straight there, no click on the field) — the counted
+            flow is open, face click, type, OK."""
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+            self._focus_param_field()
+
+        def _try_face_pick(self, target, sub):
+            """Apply a face pick; True when the face changed.
+
+            Any planar face of a solid feature in this Body is a
+            support (``offset_plane_face_reason``). A face already
+            the support is a no-op (and sets no message — a late
+            burst echo of the same click must not overwrite the
+            status the real pick set, P10b/P10c). A face failing
+            the rule is refused inline with the reason. A different
+            face replaces the support.
+            """
+            if (self._face is not None
+                    and self._same_obj(self._face[0], target)
+                    and self._face[1] == sub):
+                return False  # already the face
+            reason = offset_plane_face_reason(self.body, target, sub)
+            if reason is not None:
+                self.status_label.setText(reason)
+                return False
+            self._face = (target, sub)
+            return True
+
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            # Silently ignore picks on the panel's own plane: once
+            # it recomputes, its preview face is coincident with the
+            # picked face and a late notification of the click can
+            # land on it (the P10b burst) — it is not a face pick
+            # and must not overwrite the status the real pick set.
+            if self._same_obj(target, self.feature):
+                return
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                self.status_label.setText(
+                    "Pick a model face — not a sketch.")
+                return
+            if getattr(target, "TypeId", "") == "PartDesign::Plane":
+                self.status_label.setText(
+                    "Pick a model face — not a datum plane.")
+                return
+            if (target.isDerivedFrom("App::Plane")
+                    or target.isDerivedFrom("App::Line")):
+                self.status_label.setText(
+                    "Pick a model face on the solid — not an origin "
+                    "plane or axis.")
+                return
+            if sub.startswith("Face"):
+                if self._try_face_pick(target, sub):
+                    self._after_pick_change()
+                return
+            if sub.startswith("Edge") or sub.startswith("Vertex"):
+                self.status_label.setText(
+                    "Click on a flat face — not an edge or a vertex.")
+                return
+            if sub == "" and target.isDerivedFrom("Part::Feature"):
+                self.status_label.setText(
+                    "Click a flat face on the solid — not the whole "
+                    "object.")
+                return
+            self.status_label.setText(
+                "Pick a planar face in %s." % self.body.Label)
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            if (self._face is not None
+                    and self._same_obj(self._face[0], target)):
+                self._face = None
+                self._after_pick_change()
+
+        # -- feature sync --------------------------------------------------
+        def _resolved_operation(self):
+            """("OffsetPlane", False) — an offset plane adds no solid
+            and removes none, so the preview is the solid colour,
+            not red (the Pattern/Mirror/Loft precedent)."""
+            return ("OffsetPlane", False)
+
+        def _sync_feature(self):
+            """Make the feature object match the panel's input.
+
+            With a face picked: AttachmentSupport = the face,
+            MapMode = "FlatFace", AttachmentOffset.z = the signed
+            distance (negative into the solid — the scope §1.1 sign
+            rule), then recompute when live preview is on. The plane
+            itself moves per keystroke either way: the stock Attacher
+            updates its Placement synchronously on the property
+            write, with no recompute (measured, P11 probe) — the
+            recompute only updates dependent features, so "live
+            preview off" never leaves the plane stale, only its
+            dependents. With no face: clear the
+            support (MapMode "Deactivated", offset zero) and do NOT
+            recompute — the plane sits unattached at the origin,
+            valid, waiting (an unattached plane is Valid, probe §2,
+            so there is no error to surface). The Tip guard is
+            cheap insurance: stock never advances the Tip to a datum
+            plane (probe §2), but if it ever did, the solid Tip is
+            restored here.
+            """
+            if self.feature is None:
+                return
+            if self._face is None:
+                try:
+                    self.feature.AttachmentSupport = []
+                except Exception:
+                    pass
+                try:
+                    self.feature.MapMode = "Deactivated"
+                except Exception:
+                    pass
+                try:
+                    self.feature.AttachmentOffset = App.Placement(
+                        App.Vector(0, 0, 0), App.Rotation())
+                except Exception:
+                    pass
+                self._apply_preview_color()
+                return
+            try:
+                obj, sub = self._face
+                self.feature.AttachmentSupport = [(obj, [sub])]
+            except Exception:
+                pass
+            try:
+                self.feature.MapMode = "FlatFace"
+            except Exception:
+                pass
+            try:
+                self.feature.AttachmentOffset = App.Placement(
+                    App.Vector(0, 0, self._signed_offset_mm()),
+                    App.Rotation())
+            except Exception:
+                pass
+            self._apply_preview_color()
+            try:
+                if (self.body.Tip is not None
+                        and self._same_obj(self.body.Tip, self.feature)
+                        and self._tip_obj is not None):
+                    self.body.Tip = self._tip_obj
+            except Exception:
+                pass
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _is_valid(self):
+            # Any planar face + any distance builds a valid plane
+            # (distance 0 puts it on the face); the check is panel
+            # state only — an unattached plane is Valid too (probe
+            # §2), so feature validity cannot gate this panel.
+            return self._face is not None
+
+        def _build_failure_reason(self):
+            """(builds, reason): the accept-time check. A face
+            picked always builds (any planar face + any distance is
+            a valid plane); without a face the panel refuses with
+            the reason inline — the recompute-off backstop, where
+            the live-preview check in ``_is_valid`` could not run
+            (here it is panel state, so the backstop is trivial)."""
+            if self._face is None:
+                return (False, "Select a planar face in the canvas.")
+            return (True, "")
+
+        def _refresh_status(self):
+            # Piece 9: the broken-profile early return — kept for
+            # the shared shape (this panel has no profile sketch,
+            # so the check always returns None here).
+            if self._refresh_status_broken():
+                return
+            self.operation_label.setText(
+                "Operation: Offset Plane (a datum plane offset from "
+                "a flat face)")
+            self.selection_label.setText(self._selection_text())
+            if self._face is None:
+                msgs = ["Select a planar face in the canvas — the "
+                        "plane is offset from that face."]
+            elif not self.recompute_check.isChecked():
+                # Measured (P11 probe): the Attacher moves the
+                # plane's Placement synchronously on the property
+                # write, with no recompute — so the plane DOES move
+                # with live preview off; only dependent features
+                # wait until OK. Say so, or the status lies.
+                msgs = ["Live preview is off — the plane still "
+                        "follows the distance (stock attachment), "
+                        "but dependent features do not update "
+                        "until OK."]
+            else:
+                dist = self.distance_spin.value()
+                z = self._plane_z()
+                direction = ("into the solid"
+                             if not self.flip_check.isChecked()
+                             else "out of the solid")
+                if z is None:
+                    msgs = ["Plane offset %.2f in from the face — "
+                            "type a distance to move it live."
+                            % dist]
+                else:
+                    msgs = ["Plane %.2f in %s — at z = %.1f mm. "
+                            "Type a distance to move it live; Flip "
+                            "reverses the direction."
+                            % (dist, direction, z)]
+            self.status_label.setText(" ".join(msgs))
+            z = self._plane_z()
+            if self._face is None:
+                self.volume_label.setText("Plane: —")
+            elif z is None:
+                self.volume_label.setText(
+                    "Plane: — (not placed yet)")
+            elif not self.recompute_check.isChecked():
+                self.volume_label.setText(
+                    "Plane: z = %.1f mm (live preview off — "
+                    "dependents stale)" % z)
+            else:
+                self.volume_label.setText("Plane: z = %.1f mm" % z)
+            self._update_profile_button()
+            self._update_ok_button()
+
+        def accept(self):
+            """OK, with the refusal reason said inline — and the Tip
+            left on the solid.
+
+            The base accept() recomputes and refuses when the
+            feature is invalid (the recompute-off backstop — with
+            live preview off, validity is stale, so OK stays usable
+            and accept() is what catches a bad plane). A datum plane
+            is Valid even unattached (probe §2), so validity alone
+            cannot catch a missing face — the check here runs FIRST,
+            on panel state: sync + recompute, then refuse with the
+            reason inline when no face is picked. Only then does the
+            base commit run. The Tip is already the solid (a datum
+            plane never becomes the Tip, probe §2); if the base
+            commit then refuses, the Tip is restored to the cached
+            solid.
+            """
+            if self._face is not None:
+                try:
+                    self._sync_feature()
+                except Exception:
+                    pass
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+                try:
+                    builds, reason = self._build_failure_reason()
+                except Exception:
+                    builds, reason = True, ""
+                if not builds:
+                    try:
+                        self.status_label.setText(reason)
+                    except Exception:
+                        pass
+                    return False
+            ret = super().accept()
+            if not ret:
+                try:
+                    if self._tip_obj is not None:
+                        self.body.Tip = self._tip_obj
+                except Exception:
+                    pass
+            return ret
+
+        def reject(self):
+            """Cancel: the base abort may not remove the feature.
+
+            The timeline strip's 500 ms poll opens+commits its own
+            "Tip forward" transaction while this panel's
+            transaction is open; FreeCAD then treats the panel's
+            transaction as committed (probe p10b_probe_txn: an
+            inner open+commit makes a later outer abort a no-op),
+            so the base abortTransaction removes nothing and the
+            plane would leak. Verify the feature is gone after
+            the base reject and remove it explicitly when it
+            survived, restoring the Tip to the cached solid. (The
+            already-torn-down / sketch-leave paths keep the
+            feature deliberately — never remove there; this panel
+            never leaves for sketch edit, so the leave branch is
+            dead by construction.)
+            """
+            torn_down = bool(getattr(self, "_torn_down", False))
+            leaving = bool(getattr(self, "_leaving_for_sketch", False))
+            ret = super().reject()
+            if torn_down or leaving:
+                return ret
+            try:
+                feat = self.feature
+                if (feat is not None
+                        and self.doc.getObject(feat.Name) is not None):
+                    self.doc.removeObject(feat.Name)
+                    try:
+                        if self._tip_obj is not None:
+                            self.body.Tip = self._tip_obj
+                    except Exception:
+                        pass
+                    try:
+                        self.doc.recompute()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            return ret
+
+        def _snapshot_params(self):
+            try:
+                return {"face": [self._face[0].Name, self._face[1]]
+                        if self._face is not None else None,
+                        "distance_in": float(
+                            self.distance_spin.value()),
+                        "flip": bool(self.flip_check.isChecked())}
+            except Exception:
+                return {"face": None, "distance_in": 0.0,
+                        "flip": False}
+
+        def _restore_params(self, params):
+            try:
+                face = params.get("face")
+                if face:
+                    obj = self.doc.getObject(face[0])
+                    if obj is not None:
+                        self._face = (
+                            obj, face[1]
+                            if isinstance(face[1], str) else "")
+            except Exception:
+                pass
+            try:
+                self.distance_spin.setValue(
+                    float(params.get("distance_in", 0.0)))
+            except Exception:
+                pass
+            try:
+                self.flip_check.setChecked(bool(params.get("flip", False)))
+            except Exception:
+                pass
+
+        def _focus_param_field(self):
+            """Focus the Distance field (P1 QA SF-4: typing goes
+            straight there once the face is picked)."""
+            try:
+                self.distance_spin.setFocus()
+                self.distance_spin.selectAll()
+            except Exception:
+                pass
+
+
     class ModernSweepCommand:
         """Guided Sweep — Modern-style sweep driving
         PartDesign::AdditivePipe."""
@@ -17001,6 +17847,59 @@ if Gui is not None and QtWidgets is not None:
                     "AdditivePipe (%s)\n" % exc)
                 raise
             panel = GuidedSweepPanel(doc, body, pipe)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
+
+    class ModernOffsetPlaneCommand:
+        """Guided Offset Plane — Modern-style offset plane driving
+        PartDesign::Plane."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Modern Offset Plane…",
+                "ToolTip": "Guided offset plane: pick a flat face in "
+                           "the canvas, type the distance into the "
+                           "solid, with a live preview. Drives "
+                           "PartDesign::Plane.",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Modern_OffsetPlane"):
+                return
+            doc = ensure_document()
+            body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3): no face picked
+            # — it is picked in-canvas inside the panel. The
+            # PartDesign::Plane is unattached until a face is picked;
+            # a recompute now would only place it at the origin (an
+            # unattached plane is Valid, probe §2 — no error, just a
+            # meaningless position). The Body Tip stays the solid
+            # feature: body.addObject does NOT advance the Tip for a
+            # datum plane (probe §2 — unlike AdditivePipe/Loft,
+            # whose addObject does).
+            doc.openTransaction("Modern Offset Plane")
+            try:
+                plane = doc.addObject("PartDesign::Plane", "Plane")
+                body.addObject(plane)
+                # No AttachmentSupport, no MapMode yet, no recompute:
+                # the plane is unattached until a face is picked.
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Modern_OffsetPlane: could not create the "
+                    "PartDesign::Plane (%s)\n" % exc)
+                raise
+            panel = GuidedOffsetPlanePanel(doc, body, plane)
             _active_panel = panel
             Gui.Control.showDialog(panel)
             # The task view builds the OK/Cancel buttons after
@@ -17087,3 +17986,5 @@ else:
     GuidedLoftPanel = None
     ModernSweepCommand = None
     GuidedSweepPanel = None
+    ModernOffsetPlaneCommand = None
+    GuidedOffsetPlanePanel = None

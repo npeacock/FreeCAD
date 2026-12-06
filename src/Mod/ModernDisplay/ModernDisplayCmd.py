@@ -1206,9 +1206,29 @@ def selection_status_text(sel_ex):
         singular, plural = _SUBELEMENT_KINDS.get(
             kind, ("subelement", "subelements")
         )
-        return "%d %s selected" % (
+        text = "%d %s selected" % (
             count, singular if count == 1 else plural
         )
+        if kind == "Face" and count == 1:
+            # P11 (recording §4 gap 8): Modern reports the live
+            # selection count AND area ("1 Profile | Area: 4.00
+            # in^2") — the A1 readout had the count only. A single
+            # picked face appends its area; multi-face picks keep
+            # the plain count (the A1 gate pins "2 faces selected",
+            # and a summed area over several faces would mislead).
+            try:
+                for sel in sel_ex:
+                    subs = sel.SubElementNames or []
+                    if not subs:
+                        continue
+                    idx = int(subs[0][4:])
+                    area = float(
+                        sel.Object.Shape.Faces[idx - 1].Area)
+                    text += " · Area: %.1f mm²" % area
+                    break
+            except Exception:
+                pass
+        return text
     return "%d subelements selected" % total_subs
 
 

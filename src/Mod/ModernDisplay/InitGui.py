@@ -167,6 +167,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_Sweep",
             ModernDisplayGuided.ModernSweepCommand(),
         )
+        Gui.addCommand(
+            "Modern_OffsetPlane",
+            ModernDisplayGuided.ModernOffsetPlaneCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -232,6 +236,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_Mirror",
                 "Modern_Loft",
                 "Modern_Sweep",
+                "Modern_OffsetPlane",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",
