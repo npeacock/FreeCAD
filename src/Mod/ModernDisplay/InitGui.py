@@ -143,6 +143,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_Fillet",
             ModernDisplayGuided.ModernFilletCommand(),
         )
+        Gui.addCommand(
+            "Modern_Chamfer",
+            ModernDisplayGuided.ModernChamferCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -202,6 +206,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_Pocket",
                 "Modern_Hole",
                 "Modern_Fillet",
+                "Modern_Chamfer",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",
