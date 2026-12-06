@@ -209,6 +209,34 @@ edges — try a smaller radius") and greys OK instead of failing
 only in the Report view. There is no tangent-chain option in
 stock (no such property on 26.3) — a picked edge fillets just
 that edge; Tangent Chain stays a recorded Modern parity gap.
+
+Piece 7 (flow return / no-jump-back) closes the plan §1(c) close
+behaviour in the shared ``GuidedPanelBase``, so all six panels get
+it: after OK/Cancel the selection stays on the new feature (or the
+surviving Tip), the workbench the panel opened from is
+re-asserted, and the timeline strip is refreshed to show it
+(``_return_to_flow``) — one ``runCommand`` then starts the next
+guided operation on the same Body with the previous feature as its
+base. The close itself was already clean; the jump-back that was
+left was the selection-switching observer: the first canvas click
+on the new solid after OK switched the ribbon to PartDesign
+(probe2, Dec 5). ``ModernDisplayCmd`` now keeps the user in
+Modern mode on PartDesign selections (the Modern ribbon already
+holds those tools) — the piece-(c) D3 gate is unaffected, it never
+selects a PartDesign object while Modern mode is active. Cross-Body
+profiles arrive via ShapeBinder (``region_edges`` /
+``create_shape_binder``): picking a sketch from another Body stages
+an inline "Use via ShapeBinder" offer; accepting it creates a
+``PartDesign::ShapeBinder`` in this Body (whole sketch, or the
+picked regions' edges — ``InternalFaceN`` is not a valid binder
+sub, measured Dec 5) and the feature profiles from the binder.
+New Body as a second Body object (Extrude/Revolve only): when the
+resolved operation is New Body the panel offers a "Create as a
+separate Body object" checkbox; on OK the feature is re-created in
+a new Body via the same binder (``_move_feature_to_new_body``) and
+the old Body's Tip reverts. A mid-panel Body picker is NOT in this
+piece — the panel shows its target Body and the stock path
+(activate a Body, run the command) targets another one.
 """
 
 import time
@@ -696,6 +724,83 @@ def sketch_regions(sketch):
             except Exception:
                 pass
     return regions
+
+
+def region_edges(sketch, subname):
+    """Edge subnames of the closed wire behind ``InternalFaceN``.
+
+    Piece 7 (ShapeBinder): a ``PartDesign::ShapeBinder`` resolves its
+    ``Support`` subs against the sketch's public ``Shape`` (wires /
+    edges only) — ``InternalFaceN`` is NOT a valid subname there
+    (\"Invalid shape name InternalFace2\", measured Dec 5, probe1), so
+    a region binder is built from the region's EDGES instead. The
+    match is geometric: a sketch edge belongs to the region when it
+    coincides with one of the face's edges (distance 0 and equal
+    length). Verified headless (probe3): region 1 -> Edge1..4,
+    region 2 -> Edge5..8 on a two-rectangle sketch. Returns [] for a
+    sketch with no such face or no sketch at all.
+    """
+    edges = []
+    if sketch is None:
+        return edges
+    try:
+        face = sketch.getSubObject(subname)
+    except Exception:
+        return edges
+    if face is None:
+        return edges
+    try:
+        face_edges = face.Edges
+        shape_edges = sketch.Shape.Edges
+    except Exception:
+        return edges
+    for i, edge in enumerate(shape_edges):
+        for fedge in face_edges:
+            try:
+                if (edge.distToShape(fedge)[0] <= 1e-7
+                        and abs(edge.Length - fedge.Length) <= 1e-7):
+                    edges.append("Edge%d" % (i + 1))
+                    break
+            except Exception:
+                pass
+    return edges
+
+
+def create_shape_binder(doc, body, sketch, subs=None):
+    """Create a ``PartDesign::ShapeBinder`` in ``body`` for ``sketch``.
+
+    Piece 7 (ShapeBinder): the clean cross-Body profile route (the
+    headless cross-Body Pad works with only an out-of-scope warning,
+    plan §1(b) — the binder is the route the flow offers). With
+    ``subs`` (region picks) the binder binds exactly those regions'
+    edges (``region_edges`` — ``InternalFaceN`` is not a valid binder
+    sub); without subs it binds the whole sketch. Verified headless
+    (probe2): a whole-sketch binder drives a Pad of 2000 mm^3 (both
+    regions), an edge-sub binder drives exactly 1000 mm^3, and a
+    binder of a point sketch drives a Hole of 901.8252 mm^3 — the
+    same volumes as the direct profiles. The binder follows sketch
+    edits through its ``Support`` link.
+    """
+    binder = doc.addObject("PartDesign::ShapeBinder", "ShapeBinder")
+    body.addObject(binder)
+    if subs:
+        edge_subs = []
+        for sub in subs:
+            for edge in region_edges(sketch, sub):
+                if edge not in edge_subs:
+                    edge_subs.append(edge)
+        binder.Support = [(sketch, edge_subs)]
+    else:
+        binder.Support = sketch
+    # Object-level recompute only: a whole-doc recompute here would
+    # also recompute the panel's profile-less feature and log a
+    # spurious "no profile" error (P1). The panel's normal sync
+    # recomputes the document right after.
+    try:
+        binder.recompute()
+    except Exception:
+        pass
+    return binder
 
 
 def tool_interval(length, length2, type_, reversed_, midplane):
@@ -2129,6 +2234,33 @@ if Gui is not None and QtWidgets is not None:
         FORCE the solid visible (``_show_solid_for_pick``, recording
         the original state in ``_shown_for_pick``) or a model-edge
         axis would be unpickable; teardown always un-forces it.
+
+        Flow return (Piece 7): after OK/Cancel the panel stays in
+        the flow instead of jumping back — ``accept()`` /
+        ``reject()`` call ``_return_to_flow`` (selection on the new
+        feature / surviving Tip, the opening workbench re-asserted,
+        the timeline strip refreshed), and the selection-switching
+        observer no longer switches away from Modern mode on a
+        PartDesign selection (the first canvas click on the new
+        solid after OK used to switch the ribbon to PartDesign —
+        probe2, Dec 5). One ``runCommand`` then starts the next
+        guided operation on the same Body with the previous feature
+        as its base. Cross-Body profiles arrive via ShapeBinder:
+        picking a sketch from another Body stages an inline offer
+        (``_offer_shape_binder``); accepting it creates a
+        ``PartDesign::ShapeBinder`` in this Body (whole sketch, or
+        the picked regions' edges — ``InternalFaceN`` is not a valid
+        binder sub) and the feature profiles from the binder, so
+        the sketch stays editable with all consumers following.
+        New Body as a second Body object (Extrude/Revolve only):
+        when the resolved operation is New Body the panel offers a
+        "Create as a separate Body object" checkbox; on OK the
+        feature is re-created in a new Body via the same binder
+        (``_move_feature_to_new_body``). A mid-panel Body picker is
+        NOT in this piece — the panel shows its target Body and the
+        stock path (activate a Body, run the command) targets
+        another one; switching the target mid-panel is a P8-shell
+        concern.
         """
 
         def __init__(self, doc, body, feature):
@@ -2163,6 +2295,21 @@ if Gui is not None and QtWidgets is not None:
             self._pick_rows = {}  # name -> hide_solid bool
             self._current_pick_row = None
             self._feature_listeners = []  # callbacks(new_feature)
+            # Piece 7 (ShapeBinder): the binder carrying a cross-Body
+            # profile sketch into this Body (None until the user
+            # accepts the offer), and the pending cross-Body pick the
+            # offer is staged for ((sketch, sub) or None).
+            self._binder = None
+            self._cross_body = None
+            # Piece 7 (flow return): the workbench the panel opened
+            # from — accept()/reject() re-assert it, so the close
+            # never drops the user back to another workbench.
+            self._open_wb = None
+            try:
+                import ModernDisplayCmd as _Cmd
+                self._open_wb = _Cmd._active_workbench_name()
+            except Exception:
+                pass
             # Wording of the shared "New sketch" / "Edit sketch…"
             # messages; subclasses override before _build_form().
             self._command_name = "Modern"
@@ -2347,16 +2494,16 @@ if Gui is not None and QtWidgets is not None:
             Owns only InternalFaceN / whole-sketch (sub "") picks on
             sketches.  Returns False without a message for anything
             else (an edge sub is P2's axis, not an error here) — the
-            caller decides what an unconsumed pick means.  Sets the
-            cross-Body message itself, since no other row owns it.
+            caller decides what an unconsumed pick means.  A
+            cross-Body sketch stages the Piece 7 ShapeBinder offer
+            instead of refusing (``_offer_shape_binder``) — the
+            profile is set only when the user accepts the offer.
             """
             if not target.isDerivedFrom("Sketcher::SketchObject"):
                 return False
             if sub.startswith("InternalFace"):
                 if not self.body.hasObject(target):
-                    self.status_label.setText(
-                        "That sketch belongs to another Body — cross-Body "
-                        "profiles arrive with ShapeBinder in Piece 7.")
+                    self._offer_shape_binder(target, sub)
                     return False
                 if self.sketch is not None and self.sketch != target:
                     # A region of another sketch replaces the profile.
@@ -2377,9 +2524,7 @@ if Gui is not None and QtWidgets is not None:
             elif sub == "":
                 # Whole sketch (e.g. tree click).
                 if not self.body.hasObject(target):
-                    self.status_label.setText(
-                        "That sketch belongs to another Body — cross-Body "
-                        "profiles arrive with ShapeBinder in Piece 7.")
+                    self._offer_shape_binder(target, sub)
                     return False
                 if self.sketch is target and not self._subs:
                     return False
@@ -2403,6 +2548,10 @@ if Gui is not None and QtWidgets is not None:
                 self._subs = []
             else:
                 return False
+            if self.sketch is None:
+                # Piece 7: unpicking the last region drops the
+                # ShapeBinder too — it only ever carried this profile.
+                self._drop_shape_binder()
             return True
 
         def _profile_count(self):
@@ -2448,6 +2597,9 @@ if Gui is not None and QtWidgets is not None:
         def _on_clear_profile(self):
             self.sketch = None
             self._subs = []
+            # Piece 7: Clear drops the ShapeBinder too — it only ever
+            # carried this profile.
+            self._drop_shape_binder()
             self._sync_feature()
             # P3: Clear also clears the canvas highlight — without
             # this the region stays selected in the 3D view while the
@@ -2457,6 +2609,325 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
+
+        # -- Piece 7: cross-Body profiles via ShapeBinder --------------
+        # Picking a sketch from another Body stages an inline offer
+        # instead of refusing (plan §1(b) — the headless cross-Body
+        # Pad works with only an out-of-scope warning, but the
+        # binder is the clean route). Accepting the offer creates a
+        # PartDesign::ShapeBinder in this Body for the sketch (whole
+        # sketch, or the picked regions' edges) and the feature
+        # profiles from the binder, so the sketch stays editable
+        # with all consumers following. The binder is created inside
+        # the panel's transaction, so Cancel's abort removes it; if
+        # the transaction was already committed mid-panel, reject()
+        # removes it explicitly.
+        def _create_binder_section(self):
+            """Build the ShapeBinder offer section; subclasses insert
+            the returned container in ``_build_form()`` after the
+            Profiles row. Hidden until a cross-Body sketch is picked.
+            Creates ``self.binder_label``, ``self.binder_use_btn``,
+            ``self.binder_dismiss_btn`` and ``self.binder_section``.
+            """
+            container = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(container)
+            layout.setContentsMargins(0, 0, 0, 0)
+            self.binder_label = QtWidgets.QLabel()
+            self.binder_label.setWordWrap(True)
+            layout.addWidget(self.binder_label)
+            row = QtWidgets.QHBoxLayout()
+            self.binder_use_btn = QtWidgets.QPushButton(
+                "Use via ShapeBinder")
+            self.binder_use_btn.setToolTip(
+                "Create a ShapeBinder in this Body for that sketch "
+                "and use it as the profile — the sketch stays "
+                "editable and the feature follows it.")
+            self.binder_use_btn.clicked.connect(
+                self._on_accept_shape_binder)
+            row.addWidget(self.binder_use_btn)
+            self.binder_dismiss_btn = QtWidgets.QPushButton("Dismiss")
+            self.binder_dismiss_btn.setToolTip(
+                "Keep the current profile — do not use that sketch.")
+            self.binder_dismiss_btn.clicked.connect(
+                self._on_dismiss_shape_binder)
+            row.addWidget(self.binder_dismiss_btn)
+            row.addStretch(1)
+            layout.addLayout(row)
+            container.setVisible(False)
+            self.binder_section = container
+            return container
+
+        def _offer_shape_binder(self, target, sub):
+            """Stage the ShapeBinder offer for a cross-Body pick."""
+            self._cross_body = (target, sub)
+            label = getattr(self, "binder_label", None)
+            if label is not None:
+                label.setText(
+                    "That sketch belongs to %s — use it via a "
+                    "ShapeBinder in %s, so the sketch stays editable "
+                    "and this feature follows it."
+                    % (target.Label, self.body.Label))
+            section = getattr(self, "binder_section", None)
+            if section is not None:
+                section.setVisible(True)
+            self.status_label.setText(
+                "That sketch belongs to another Body — use it via "
+                "ShapeBinder below, or pick a sketch in %s."
+                % self.body.Label)
+
+        def _on_dismiss_shape_binder(self):
+            """Dismiss the ShapeBinder offer; the profile is unchanged."""
+            self._cross_body = None
+            section = getattr(self, "binder_section", None)
+            if section is not None:
+                section.setVisible(False)
+            self.status_label.setText(
+                "Pick a sketch in %s for the profile."
+                % self.body.Label)
+
+        def _on_accept_shape_binder(self):
+            """Create the binder for the staged cross-Body pick and
+            make it the profile (one click from the offer)."""
+            if self._cross_body is None:
+                return
+            target, sub = self._cross_body
+            self._cross_body = None
+            section = getattr(self, "binder_section", None)
+            if section is not None:
+                section.setVisible(False)
+            try:
+                self._binder = create_shape_binder(
+                    self.doc, self.body, target,
+                    [sub] if sub.startswith("InternalFace") else None)
+            except Exception as exc:  # noqa: BLE001 - report inline
+                self.status_label.setText(
+                    "Could not create the ShapeBinder: %s" % exc)
+                return
+            self.sketch = target
+            self._subs = [sub] if sub.startswith("InternalFace") else []
+            self._edit_sketch = target
+            # The foreign sketch must stay visible for region
+            # highlights and list picks (own sketches are made
+            # visible in __init__; this one is not ours).
+            try:
+                if (hasattr(target, "ViewObject")
+                        and target.ViewObject is not None):
+                    target.ViewObject.Visibility = True
+            except Exception:
+                pass
+            self._restore_hidden_for_pick()
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+            if self._is_valid():
+                self._focus_param_field()
+
+        def _sync_shape_binder(self):
+            """Rebuild the binder's Support from the current profile
+            (whole sketch, or the picked regions' edges)."""
+            if self._binder is None or self.sketch is None:
+                return
+            try:
+                if self.doc.getObject(self._binder.Name) is None:
+                    self._binder = None
+                    return
+                if self._subs:
+                    edge_subs = []
+                    for sub in self._subs:
+                        for edge in region_edges(self.sketch, sub):
+                            if edge not in edge_subs:
+                                edge_subs.append(edge)
+                    self._binder.Support = [(self.sketch, edge_subs)]
+                else:
+                    self._binder.Support = self.sketch
+            except Exception:
+                pass
+
+        def _set_feature_profile(self):
+            """Write the panel's profile onto the feature: the
+            ShapeBinder when one carries a cross-Body sketch, else
+            ``(sketch, subs)`` / the whole sketch. Every panel's
+            ``_apply_params`` goes through here so the binder is the
+            single source of the profile link."""
+            if self.feature is None or self.sketch is None:
+                return
+            try:
+                if self._binder is not None:
+                    self._sync_shape_binder()
+                    self.feature.Profile = self._binder
+                elif self._subs:
+                    self.feature.Profile = (self.sketch,
+                                            list(self._subs))
+                else:
+                    self.feature.Profile = self.sketch
+            except Exception:
+                pass
+
+        def _drop_shape_binder(self):
+            """Remove the panel's ShapeBinder (if any) — used when the
+            profile is cleared/unpicked, or on Cancel after a
+            mid-panel commit. A no-op when there is no binder."""
+            if self._binder is None:
+                return
+            binder = self._binder
+            self._binder = None
+            try:
+                if self.doc.getObject(binder.Name) is not None:
+                    self.doc.removeObject(binder.Name)
+            except Exception:
+                pass
+
+        def _refresh_new_body_offer(self):
+            """Show the "separate Body object" checkbox only while
+            a profile is picked AND the resolved operation is New
+            Body (Extrude/Revolve only — the other panels have no
+            such checkbox). With no profile yet ``_resolved_operation``
+            defaults to New Body, which must NOT show the box — the
+            offer only makes sense once a disjoint profile exists."""
+            box = getattr(self, "new_body_check", None)
+            if box is None:
+                return
+            try:
+                op, _auto = self._resolved_operation()
+            except Exception:
+                op = None
+            try:
+                show = self.sketch is not None and op == "NewBody"
+                box.setVisible(show)
+                if not show:
+                    box.setChecked(False)
+            except Exception:
+                pass
+
+        def _new_body_requested(self):
+            """True when the panel offers the New-Body checkbox and
+            it is checked (Extrude/Revolve only)."""
+            box = getattr(self, "new_body_check", None)
+            if box is None:
+                return False
+            try:
+                return bool(box.isChecked())
+            except Exception:
+                return False
+
+        def _clone_feature_to_body(self, new_body, binder):
+            """Create the panel's feature in ``new_body`` with
+            ``binder`` as its profile (Piece 7 New-Body move).
+            Subclasses implement it (Extrude: Pad, Revolve:
+            Revolution, same params); the base returns None, so
+            panels without a clone keep the feature in this Body.
+            """
+            return None
+
+        def _move_feature_to_new_body(self):
+            """Move the panel's feature to a new Body object (Piece
+            7): create Body2, a ShapeBinder of the profile sketch in
+            it, and a clone of the feature there; remove the panel's
+            feature from this Body. Returns True when the move
+            happened (``self.feature``/``self.body`` now point at
+            the new Body); False when it did not (the original
+            feature is untouched). The caller owns the transaction:
+            inside the panel's open transaction the move is part of
+            it, otherwise the move opens and commits its own.
+            """
+            if self.sketch is None or self.feature is None:
+                return False
+            old_feature = self.feature
+            old_body = self.body
+            new_body = None
+            binder = None
+            new_feature = None
+            own_txn = False
+            try:
+                if not self._txn_open:
+                    self.doc.openTransaction("Modern New Body")
+                    own_txn = True
+                new_body = self.doc.addObject("PartDesign::Body", "Body")
+                self.doc.recompute()
+                binder = create_shape_binder(
+                    self.doc, new_body, self.sketch,
+                    list(self._subs) if self._subs else None)
+                new_feature = self._clone_feature_to_body(new_body, binder)
+                if new_feature is None:
+                    raise RuntimeError("no clone for this panel")
+                self.doc.recompute()
+                if not new_feature.isValid():
+                    raise RuntimeError("the new Body feature is invalid")
+                # The clone is good: drop the original. The old
+                # Body's Tip reverts to the previous feature.
+                self.doc.removeObject(old_feature.Name)
+                self.doc.recompute()
+                self._set_feature(new_feature)  # notifies listeners
+                self.body = new_body
+                self._feature_body = new_body
+                # The move binder belongs to the new feature's
+                # history now, not to the panel.
+                self._binder = None
+                if own_txn:
+                    self.doc.commitTransaction()
+                return True
+            except Exception as exc:  # noqa: BLE001 - warn, keep going
+                App.Console.PrintWarning(
+                    "Modern guided panel: could not create the "
+                    "second Body (%s) — keeping the feature in %s\n"
+                    % (exc, old_body.Label))
+                try:
+                    if own_txn:
+                        self.doc.abortTransaction()
+                    else:
+                        if new_feature is not None:
+                            self.doc.removeObject(new_feature.Name)
+                        if binder is not None:
+                            self.doc.removeObject(binder.Name)
+                        if new_body is not None:
+                            self.doc.removeObject(new_body.Name)
+                except Exception:
+                    pass
+                return False
+
+        def _return_to_flow(self, feature):
+            """Piece 7: after OK/Cancel, stay in the flow — the
+            selection stays on ``feature`` (the new feature, or the
+            surviving Tip), the workbench the panel opened from is
+            re-asserted, and the timeline strip is refreshed to show
+            it. Called AFTER teardown (which resumes selection
+            switching), so the selection change is made with
+            switching suspended again — selecting the feature
+            afterwards would otherwise switch the ribbon to
+            PartDesign (probe2: the first canvas click after OK did
+            exactly that). Never raises: the close must not fail
+            because the return did.
+            """
+            if Gui is None:
+                return
+            try:
+                suspended = _suspend_selection_switching()
+                try:
+                    if feature is not None:
+                        try:
+                            Gui.Selection.clearSelection()
+                            Gui.Selection.addSelection(feature)
+                        except Exception:
+                            pass
+                    if self._open_wb:
+                        try:
+                            Gui.activateWorkbench(self._open_wb)
+                        except Exception:
+                            pass
+                    try:
+                        import ModernDisplayTimeline as Timeline
+                        Timeline.ensure_timeline_dock()
+                        strip = Timeline.timeline_strip()
+                        if strip is not None:
+                            strip.refresh()
+                    except Exception:
+                        pass
+                finally:
+                    _resume_selection_switching(suspended)
+            except Exception:
+                pass
 
         # -- P3 region list (shared by every guided panel) ------------
         # The panel lists the profile sketch's closed regions (one row
@@ -3017,6 +3488,8 @@ if Gui is not None and QtWidgets is not None:
                 "sketch": (self.sketch.Name
                            if self.sketch is not None else None),
                 "subs": list(self._subs),
+                "binder": (self._binder.Name
+                           if self._binder is not None else None),
                 "operation": self.operation_combo.currentText(),
                 "recompute": bool(self.recompute_check.isChecked()),
                 "params": self._snapshot_params(),
@@ -3045,6 +3518,21 @@ if Gui is not None and QtWidgets is not None:
                     self.sketch = None
                 self._subs = list(state.get("subs") or [])
                 self._edit_sketch = self.sketch
+                # Piece 7: re-attach the ShapeBinder by name (the
+                # binder object survives the round-trip like the
+                # feature does), and return to the flow from the
+                # workbench the panel left — not the one active at
+                # construction (sketch edit leaves it in Sketcher).
+                if state.get("binder"):
+                    try:
+                        self._binder = self.doc.getObject(
+                            state["binder"])
+                    except Exception:
+                        self._binder = None
+                else:
+                    self._binder = None
+                if state.get("wb"):
+                    self._open_wb = state["wb"]
                 try:
                     idx = self.operation_combo.findText(
                         state.get("operation") or "Automatic")
@@ -3229,6 +3717,26 @@ if Gui is not None and QtWidgets is not None:
             if self.feature is None or not self.feature.isValid():
                 self._refresh_status()
                 return False
+            # Piece 7: New Body as a second Body object, when the
+            # user asked for it and the operation is New Body. A
+            # failed move keeps the feature in this Body (the move
+            # reports inline) and the OK proceeds.
+            if (self._new_body_requested()
+                    and self._resolved_operation()[0] == "NewBody"):
+                if not self._move_feature_to_new_body():
+                    try:
+                        self.status_label.setText(
+                            "Could not create the second Body — the "
+                            "feature stays in %s." % self.body.Label)
+                    except Exception:
+                        pass
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+                if self.feature is None or not self.feature.isValid():
+                    self._refresh_status()
+                    return False
             if self._txn_open:
                 try:
                     self.doc.commitTransaction()
@@ -3246,6 +3754,9 @@ if Gui is not None and QtWidgets is not None:
             # On OK the previous solid stays hidden behind the new Tip,
             # which is normal PartDesign display — do not restore it.
             self._teardown(restore_hidden=False)
+            # Piece 7: stay in the flow — selection on the new
+            # feature, opening workbench re-asserted, strip refreshed.
+            self._return_to_flow(self.feature)
             return True
 
         def reject(self):
@@ -3274,6 +3785,16 @@ if Gui is not None and QtWidgets is not None:
                     self.doc.recompute()
                 except Exception:
                     pass
+                # Piece 7: a binder created mid-panel was committed
+                # too — remove it, or it lingers with no consumer.
+                self._drop_shape_binder()
+            # Piece 7: stay in the flow — selection on the Tip that
+            # survived, opening workbench re-asserted, strip refreshed.
+            try:
+                tip = (self.body.Tip if self.body is not None else None)
+            except Exception:
+                tip = None
+            self._return_to_flow(tip)
             return True
 
     class GuidedExtrudePanel(GuidedPanelBase):
@@ -3335,8 +3856,8 @@ if Gui is not None and QtWidgets is not None:
 
             # Target Body (architect SF-5): when several Bodies exist
             # and none is active, active_body() silently picks the
-            # first — the panel shows which one it targeted (the
-            # picker itself is Piece 7's job).
+            # first — the panel shows which one it targeted (a
+            # mid-panel Body picker is a P8-shell follow-up).
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
@@ -3359,6 +3880,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_profile)
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
+            layout.addWidget(self._create_binder_section())
             layout.addWidget(self._create_region_section())
             layout.addWidget(self._create_gap_section())
 
@@ -3396,6 +3918,17 @@ if Gui is not None and QtWidgets is not None:
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
             layout.addWidget(self.operation_label)
+            # Piece 7: New Body as a second Body object — offered
+            # only when the resolved operation is New Body.
+            self.new_body_check = QtWidgets.QCheckBox(
+                "Create as a separate Body object")
+            self.new_body_check.setToolTip(
+                "When the new solid touches nothing, create it as a "
+                "second Body object (via a ShapeBinder of the profile "
+                "sketch) instead of a second solid in this Body.")
+            self.new_body_check.setChecked(False)
+            self.new_body_check.setVisible(False)
+            layout.addWidget(self.new_body_check)
 
             # Parameters
             layout.addWidget(QtWidgets.QLabel("Extrude:"))
@@ -3541,8 +4074,10 @@ if Gui is not None and QtWidgets is not None:
             panel's transaction.  "New Body" stays in this Body for
             Piece 1: the label/preview still say New Body (Modern
             semantics — a separate solid), but a second Body object
-            would need the profile sketch to move across Bodies
-            (Piece 7 ShapeBinder).  The earlier code created that
+            would need the profile sketch to move across Bodies —
+            Piece 7 does it as an opt-in on OK ("Create as a
+            separate Body object", via a ShapeBinder).
+            The earlier code created that
             Body when the Tip became valid — but the Tip IS this
             feature once it computes, so the check was
             self-referential: typing a length moved the Pad into a
@@ -3602,14 +4137,10 @@ if Gui is not None and QtWidgets is not None:
                 return
             type_ = self._pad_type()
             self.length2_spin.setEnabled(type_ == "TwoLengths")
-            if self.sketch is not None:
-                try:
-                    if self._subs:
-                        self.feature.Profile = (self.sketch, list(self._subs))
-                    else:
-                        self.feature.Profile = self.sketch
-                except Exception:
-                    pass
+            # Piece 7: the profile link goes through the shared
+            # helper — the ShapeBinder when one carries a
+            # cross-Body sketch, else (sketch, subs) / the sketch.
+            self._set_feature_profile()
             try:
                 if self._feature_kind == "Pocket":
                     lo, hi = tool_interval(
@@ -3638,6 +4169,27 @@ if Gui is not None and QtWidgets is not None:
                         self.midplane_check.isChecked())
             except Exception:
                 pass
+
+        def _clone_feature_to_body(self, new_body, binder):
+            """Clone this panel's Pad into ``new_body`` (Piece 7
+            New-Body move): same params, ``binder`` as the profile.
+            Returns None when the feature is not a Pad (a Pocket
+            cannot be a New Body — Cut implies intersection).
+            """
+            if self._feature_kind != "Pad":
+                return None
+            try:
+                feat = self.doc.addObject("PartDesign::Pad", "Pad")
+                new_body.addObject(feat)
+                feat.Profile = binder
+                feat.Type = self._pad_type()
+                feat.Length = float(self.length_spin.value())
+                feat.Length2 = float(self.length2_spin.value())
+                feat.Reversed = bool(self.reversed_check.isChecked())
+                feat.Midplane = bool(self.midplane_check.isChecked())
+                return feat
+            except Exception:
+                return None
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
@@ -3716,6 +4268,7 @@ if Gui is not None and QtWidgets is not None:
             else:
                 self.volume_label.setText("Volume: —")
             self._update_profile_button()
+            self._refresh_new_body_offer()
             self._update_ok_button()
 
         # -- Piece 5: param snapshot / restore -------------------------
@@ -4092,7 +4645,8 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(title)
 
             # Target Body (architect SF-5): the panel shows which Body
-            # it targeted (the picker itself is Piece 7's job).
+            # it targeted (a mid-panel Body picker is a
+            # P8-shell follow-up).
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
@@ -4115,6 +4669,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_profile)
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
+            layout.addWidget(self._create_binder_section())
             layout.addWidget(self._create_region_section())
             layout.addWidget(self._create_gap_section())
 
@@ -4181,6 +4736,17 @@ if Gui is not None and QtWidgets is not None:
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
             layout.addWidget(self.operation_label)
+            # Piece 7: New Body as a second Body object — offered
+            # only when the resolved operation is New Body.
+            self.new_body_check = QtWidgets.QCheckBox(
+                "Create as a separate Body object")
+            self.new_body_check.setToolTip(
+                "When the new solid touches nothing, create it as a "
+                "second Body object (via a ShapeBinder of the profile "
+                "sketch) instead of a second solid in this Body.")
+            self.new_body_check.setChecked(False)
+            self.new_body_check.setVisible(False)
+            layout.addWidget(self.new_body_check)
 
             # Parameters — Angle 360 pre-filled (recording: never
             # typed in either revolve); live preview per keystroke.
@@ -4454,7 +5020,8 @@ if Gui is not None and QtWidgets is not None:
             Revolution adds — unlike Pad/Pocket, no mirror mapping).
             "New Body" stays in this Body for Piece 2 (same as P1:
             a disjoint second solid is valid on 26.3; the second
-            Body object is Piece 7's job).  With no profile or no
+            Body object is Piece 7's opt-in New-Body checkbox).
+            With no profile or no
             axis yet there is nothing to compute: apply the preview
             colour and return WITHOUT recomputing, so a Revolution
             with no axis does not log a spurious error.
@@ -4506,14 +5073,10 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
-            if self.sketch is not None:
-                try:
-                    if self._subs:
-                        self.feature.Profile = (self.sketch, list(self._subs))
-                    else:
-                        self.feature.Profile = self.sketch
-                except Exception:
-                    pass
+            # Piece 7: the profile link goes through the shared
+            # helper — the ShapeBinder when one carries a
+            # cross-Body sketch, else (sketch, subs) / the sketch.
+            self._set_feature_profile()
             if self.axis is not None:
                 try:
                     obj, sub = self.axis
@@ -4531,6 +5094,35 @@ if Gui is not None and QtWidgets is not None:
                     self.midplane_check.isChecked())
             except Exception:
                 pass
+
+        def _clone_feature_to_body(self, new_body, binder):
+            """Clone this panel's Revolution into ``new_body``
+            (Piece 7 New-Body move): same params, ``binder`` as the
+            profile. The axis reference rides along unchanged — a
+            sketch/model axis from the old Body is a cross-Body link
+            of the same class as the profile (works headless with an
+            out-of-scope warning, probe3). Returns None when the
+            feature is not a Revolution (a Groove cannot be a New
+            Body — Cut implies intersection).
+            """
+            if self._feature_kind != "Revolution":
+                return None
+            try:
+                feat = self.doc.addObject("PartDesign::Revolution",
+                                          "Revolution")
+                new_body.addObject(feat)
+                feat.Profile = binder
+                if self.axis is not None:
+                    obj, sub = self.axis
+                    feat.ReferenceAxis = (obj, [sub])
+                feat.Type = self._revolve_type()
+                feat.Angle = float(self.angle_spin.value())
+                feat.Angle2 = float(self.angle2_spin.value())
+                feat.Reversed = bool(self.reversed_check.isChecked())
+                feat.Midplane = bool(self.midplane_check.isChecked())
+                return feat
+            except Exception:
+                return None
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
@@ -4651,6 +5243,7 @@ if Gui is not None and QtWidgets is not None:
                 self.volume_label.setText("Volume: —")
             self._update_profile_button()
             self._update_axis_button()
+            self._refresh_new_body_offer()
             self._update_ok_button()
 
         # -- Piece 5: param snapshot / restore -------------------------
@@ -4721,7 +5314,7 @@ if Gui is not None and QtWidgets is not None:
           and an ALREADY-USED sketch is accepted as the profile
           without re-prompting (plan §1(b): the same sketch that
           drove the Pad drives the Pocket; only a genuinely
-          cross-Body sketch is refused, Piece 7).
+          cross-Body sketch is offered via ShapeBinder (Piece 7).
         * The cut DIRECTION is shown in the panel: which side of the
           sketch plane the cut goes, with the Reversed control
           visible next to it.  A Pocket cuts -normal by default
@@ -4795,7 +5388,8 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(title)
 
             # Target Body (architect SF-5): the panel shows which Body
-            # it targeted (the picker itself is Piece 7's job).
+            # it targeted (a mid-panel Body picker is a
+            # P8-shell follow-up).
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
@@ -4820,6 +5414,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_profile)
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
+            layout.addWidget(self._create_binder_section())
             layout.addWidget(self._create_region_section())
             layout.addWidget(self._create_gap_section())
 
@@ -5049,14 +5644,10 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
-            if self.sketch is not None:
-                try:
-                    if self._subs:
-                        self.feature.Profile = (self.sketch, list(self._subs))
-                    else:
-                        self.feature.Profile = self.sketch
-                except Exception:
-                    pass
+            # Piece 7: the profile link goes through the shared
+            # helper — the ShapeBinder when one carries a
+            # cross-Body sketch, else (sketch, subs) / the sketch.
+            self._set_feature_profile()
             try:
                 self.feature.Type = self._pocket_type()
                 self.feature.Length = float(self.depth_spin.value())
@@ -5495,7 +6086,8 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(title)
 
             # Target Body (architect SF-5): the panel shows which Body
-            # it targeted (the picker itself is Piece 7's job).
+            # it targeted (a mid-panel Body picker is a
+            # P8-shell follow-up).
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
@@ -5549,6 +6141,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_profile)
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
+            layout.addWidget(self._create_binder_section())
 
             plane_row = QtWidgets.QHBoxLayout()
             plane_row.addWidget(QtWidgets.QLabel("New sketch on:"))
@@ -5792,6 +6385,8 @@ if Gui is not None and QtWidgets is not None:
             self._clear_face()
             self.sketch = None
             self._subs = []
+            # Piece 7: Clear drops the ShapeBinder too.
+            self._drop_shape_binder()
             self._sync_feature()
             self._sync_region_selection()
             # Back to the face row: the solid is visible for
@@ -5820,10 +6415,9 @@ if Gui is not None and QtWidgets is not None:
             if target.isDerivedFrom("Sketcher::SketchObject"):
                 if sub.startswith("Vertex"):
                     if not self.body.hasObject(target):
-                        self.status_label.setText(
-                            "That sketch belongs to another Body — "
-                            "cross-Body profiles arrive with "
-                            "ShapeBinder in Piece 7.")
+                        # Piece 7: a Hole uses the whole sketch, so
+                        # the offer is staged for the whole sketch.
+                        self._offer_shape_binder(target, "")
                         return
                     if self.sketch is target and not self._subs:
                         return
@@ -5993,14 +6587,12 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
-            if self.sketch is not None:
-                try:
-                    # A Hole always takes the WHOLE sketch — its
-                    # points are the centres; region subs are
-                    # meaningless here.
-                    self.feature.Profile = self.sketch
-                except Exception:
-                    pass
+            # Piece 7: the profile link goes through the shared
+            # helper — the ShapeBinder when one carries a
+            # cross-Body sketch, else the whole sketch (a Hole
+            # always takes the whole sketch; region subs are
+            # meaningless here).
+            self._set_feature_profile()
             try:
                 self.feature.DepthType = self._hole_type()
                 self.feature.Diameter = float(self.diameter_spin.value())
@@ -6507,7 +7099,8 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(title)
 
             # Target Body (architect SF-5): the panel shows which Body
-            # it targeted (the picker itself is Piece 7's job).
+            # it targeted (a mid-panel Body picker is a
+            # P8-shell follow-up).
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
@@ -7471,7 +8064,8 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(title)
 
             # Target Body (architect SF-5): the panel shows which Body
-            # it targeted (the picker itself is Piece 7's job).
+            # it targeted (a mid-panel Body picker is a
+            # P8-shell follow-up).
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
