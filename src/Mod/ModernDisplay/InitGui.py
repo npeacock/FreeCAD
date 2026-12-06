@@ -131,6 +131,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_Revolve",
             ModernDisplayGuided.ModernRevolveCommand(),
         )
+        Gui.addCommand(
+            "Modern_Pocket",
+            ModernDisplayGuided.ModernPocketCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -187,6 +191,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
             [
                 "Modern_Extrude",
                 "Modern_Revolve",
+                "Modern_Pocket",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",
