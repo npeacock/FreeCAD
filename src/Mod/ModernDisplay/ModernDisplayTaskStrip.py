@@ -39,10 +39,8 @@ the guided commands in Modern sections — Solid (Extrude / Revolve /
 Pocket / Hole / Fillet / Chamfer), Sketch (New sketch) — so the whole
 core model loop runs from the strip with no workbench menu at all.
 Construct (offset plane) is live since P11;
-Modify (split body) stays RESERVED for P12: its
-button is shown disabled until that piece lands,
-so the reservation is visible without faking the
-function.  The strip is still a strip, not true tabs (Q5).
+Modify (split body) is live since P12 — no
+reservations remain in the guided set.  The strip is still a strip, not true tabs (Q5).
 """
 
 import time
@@ -76,7 +74,7 @@ COMMAND_SECTIONS = (
                ("Chamfer", "Modern_Chamfer"))),
     ("Sketch", (("New sketch", "Sketcher_NewSketch"),)),
     ("Construct", (("Offset plane", "Modern_OffsetPlane"),)),
-    ("Modify", (("Split Body (P12)", None),)),
+    ("Modify", (("Split Body", "Modern_SplitBody"),)),
 )
 
 # Commands whose owning workbench must be loaded before they can run
@@ -363,8 +361,8 @@ class TaskStrip:
         """Piece 8: the guided-command sections under the task row
         (Solid / Sketch / Construct / Modify).  Solid runs the six
         guided commands; Sketch starts a new sketch; Construct
-        runs the offset plane (P11); Modify stays reserved for P12
-        and disabled until then.  Command buttons run their command
+        runs the offset plane (P11); Modify runs the split
+        body (P12).  Command buttons run their command
         directly — no workbench menu is involved in the core loop."""
         from PySide import QtWidgets
 
