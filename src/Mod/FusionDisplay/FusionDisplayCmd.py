@@ -1082,6 +1082,22 @@ class _SelectionSwitchObserver:
                 return
             if target == _active_workbench_name():
                 return
+            # Piece 7 (flow return): selecting a PartDesign object
+            # while the Fusion workbench is active does NOT switch
+            # away — the Fusion ribbon already holds those tools (the
+            # guided commands + the timeline strip), and the switch
+            # is the jump-back the flow removes (measured Dec 5,
+            # probe2: the first canvas click on the new solid after
+            # OK switched the ribbon to PartDesign). The user can
+            # still leave Fusion mode from the workbench menu; this
+            # only stops a selection from yanking them out of it.
+            # The piece-(c) D3 gate is unaffected: it never selects a
+            # PartDesign object while Fusion mode is active (its
+            # PartDesign leg selects the Body from the Part tab).
+            if (target == "PartDesignWorkbench"
+                    and _active_workbench_name()
+                    == "FusionDisplayWorkbench"):
+                return
             self._busy = True
             try:
                 Gui.activateWorkbench(target)
