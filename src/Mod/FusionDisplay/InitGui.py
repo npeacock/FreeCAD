@@ -143,6 +143,10 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion_Fillet",
             FusionDisplayGuided.FusionFilletCommand(),
         )
+        Gui.addCommand(
+            "Fusion_Chamfer",
+            FusionDisplayGuided.FusionChamferCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -202,6 +206,7 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "Fusion_Pocket",
                 "Fusion_Hole",
                 "Fusion_Fillet",
+                "Fusion_Chamfer",
                 "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",

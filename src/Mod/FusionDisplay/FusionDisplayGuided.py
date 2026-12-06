@@ -1500,6 +1500,115 @@ def create_guided_fillet(doc, body, base, subs, radius=1.0):
     return fil
 
 
+def chamfer_removed_volume(body, base, subs, size, feature=None):
+    """Signed volume change (base - chamfered) in mm^3 for a Chamfer
+    with ``subs`` (edge and/or face subnames) at ``size`` on
+    ``base`` (the feature whose edges/faces the subs name), or None
+    when there is no base solid, no subs, or the chamfer does not
+    build.
+
+    Positive = material removed (convex edge — the usual case);
+    negative = material added (concave edge).  When ``feature`` is
+    given it is the live Chamfer (already synced by the panel) and
+    its validity is read, never its stale shape: a too-large size
+    leaves the feature Invalid with the LAST GOOD shape still
+    attached (probe p6d_probe: s=10 on the block keeps the s=6 volume
+    820.0), so a delta read off the stale shape
+    would lie.  Without a feature a scratch Chamfer is built,
+    measured, and removed again (the Tip is restored by the
+    recompute after removal).
+    """
+    if base is None or not subs:
+        return None
+    try:
+        base_shape = base.Shape
+        if base_shape is None or base_shape.isNull():
+            return None
+        base_vol = float(base_shape.Volume)
+    except Exception:
+        return None
+    cham = feature
+    scratch = False
+    if cham is None:
+        try:
+            doc = base.Document
+            cham = doc.addObject("PartDesign::Chamfer", "ChamferScratch")
+            body.addObject(cham)
+            scratch = True
+        except Exception:
+            return None
+    try:
+        if scratch:
+            cham.Base = (base, list(subs))
+            cham.Size = float(size)
+            base.Document.recompute()
+        if not cham.isValid():
+            return None
+        try:
+            if cham.Shape is None or cham.Shape.isNull():
+                return None
+            return base_vol - float(cham.Shape.Volume)
+        except Exception:
+            return None
+    finally:
+        if scratch:
+            try:
+                doc = base.Document
+                doc.removeObject(cham.Name)
+                doc.recompute()
+            except Exception:
+                pass
+
+
+
+def create_guided_chamfer(doc, body, base, subs, size=1.0):
+    """Create a Chamfer on ``base`` with ``subs`` (edge and/or face
+    subnames) at ``size`` and recompute.
+
+    The headless mirror of what the guided Chamfer panel commits:
+    stock ``PartDesign::Chamfer``, ``Base = (base, subs)``, ``Size
+    = size``.  ``body.addObject`` sets the Chamfer's BaseFeature
+    to the Body's current Tip (verified in the core gate: it is
+    ``base`` when ``base`` is the Tip).  No transaction is opened
+    here — the GUI panel owns the transaction; the headless corpus
+    calls this directly.  A face sub in ``subs`` chamfers all its
+    edges (probe p6d_probe: identical volume to the expanded edge
+    list, 18.6667 mm^3 on the block); an empty ``subs`` leaves Base unset and the Chamfer
+    uncomputed (no spurious error — a no-Base Chamfer is INVALID with a null shape (probe
+    p6d_probe — unlike a Fillet, which is "valid" with a null
+    shape), so the panel never recomputes one).
+    """
+    cham = doc.addObject("PartDesign::Chamfer", "Chamfer")
+    body.addObject(cham)
+    if base is not None and subs:
+        cham.Base = (base, list(subs))
+    cham.Size = float(size)
+    doc.recompute()
+    return cham
+
+
+
+def chamfer_edge_to_base(picked_edge, base_shape, tol=1e-4):
+    """Alias of ``fillet_edge_to_base`` for the Chamfer panel.
+
+    The mapping is geometry-generic (a picked edge maps to the base
+    edge it lies on; a chamfer-generated edge lies ~size off the base
+    edges and maps to nothing) — it is not fillet-specific, so the
+    Chamfer panel calls it by its own name.
+    """
+    return fillet_edge_to_base(picked_edge, base_shape, tol)
+
+
+def chamfer_face_to_base(picked_face, base_shape, tol=1e-4):
+    """Alias of ``fillet_face_to_base`` for the Chamfer panel.
+
+    The mapping is geometry-generic (a trimmed original face maps
+    back to its base face; a chamfer face's centre sits ~0.7*size off
+    the adjacent base face planes and maps to nothing).
+    """
+    return fillet_face_to_base(picked_face, base_shape)
+
+
 # ---------------------------------------------------------------------------
 # Piece 2 core: revolve axis / tool shape / operation (GUI-optional)
 # ---------------------------------------------------------------------------
@@ -3791,7 +3900,8 @@ if Gui is not None and QtWidgets is not None:
                      "revolve": GuidedRevolvePanel,
                      "pocket": GuidedPocketPanel,
                      "hole": GuidedHolePanel,
-                     "fillet": GuidedFilletPanel}.get(kind)
+                     "fillet": GuidedFilletPanel,
+                     "chamfer": GuidedChamferPanel}.get(kind)
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Fusion guided panel: unknown panel kind %r — cannot "
@@ -7115,6 +7225,975 @@ if Gui is not None and QtWidgets is not None:
         def IsActive(self):
             return True
 
+    class GuidedChamferPanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::Chamfer (Piece 6d).
+
+        The standalone Guided Chamfer command — the last of the four
+        Piece 6 commands.  Behaviour:
+
+        * The dialog opens EMPTY: Edges/Faces "Select", OK GREYED
+          until the input is valid.  It never errors on incomplete
+          input — it waits (recording §4 C-5).  The edges/faces are
+          picked INSIDE the panel, in the canvas: clicks accumulate
+          (several edges, several faces, or a mix); a face pick
+          adds all its edges (recording Chamfer — the dome's rim
+          edge, ~9 s / 4 clicks).
+        * Pick row (the P6b face-row pattern): the solid stays
+          VISIBLE for the pick (the edges/faces are ON it), the
+          body's sketches are hidden (a sketch region would win
+          the pick over a solid face at the same screen point —
+          measured Dec 5, P6b), and a 250 ms timer re-asserts the
+          solid's visibility against the Body view provider's
+          "only the Tip is visible" enforcement.
+        * Tip-pick mapping: once the Chamfer is valid its own Tip
+          covers the pick point (P6b bug 10), so later picks land
+          on the Tip and are mapped back to the base edges/faces
+          geometrically (``chamfer_edge_to_base`` /
+          ``chamfer_face_to_base``).  A pick on the chamfer face itself
+          maps to nothing and is refused inline ("that edge/face
+          is part of the chamfer itself — pick a sharp edge/face").
+        * Size 1.0 pre-filled (the stock default) with live preview from the first keystroke.
+          The preview is the SOLID colour (a chamfer bevels edges
+          — it is not a Cut, so no red).
+        * The headline check: a size the chamfer cannot be built
+          with (too large for the selected edges — or size 0)
+          is reported inline ("too large for the selected edges
+          — try a smaller size") and greys OK, instead of
+          failing only as a Report-view recompute error.  The
+          check reads the feature's validity, never its shape:
+          a too-large size leaves the feature Invalid with the
+          LAST GOOD shape still attached (probe p6d_probe: s=10 keeps the s=6 volume 820.0), so a
+          volume read would lie.  Clearing Base (no selection)
+          also clears BaseFeature — stock derives it from the
+          Base link, and re-setting Base does NOT restore it
+          (probe p6d_probe §10, Dec 5) — so the panel caches the
+          base at open
+          and restores BaseFeature after a Clear, or a later
+          re-pick could never re-set Base (the Clear-then-re-pick
+          brick).  With live preview off the validity is stale, so
+          OK stays usable and ``accept()`` recomputes and refuses
+          (the P2 precedent) — never a silent failure either way.
+        * No profile section, no region list, no gap section: a
+          Chamfer picks edges/faces on a solid, not a sketch — the
+          shared refresh helpers guard on the missing widgets, so
+          omitting the sections is safe (as for the Hole).  The
+          panel never leaves for sketch edit, so the Piece 5
+          snapshot/restore is dead code here — but the kind map
+          entry ("chamfer") exists, and the snapshot carries the
+          size + edge/face lists.
+        * Shared-base fix this panel relies on (found by the P6c
+          gate): FreeCAD calls the pick observer's
+          ``removeSelection`` with THREE arguments (doc, obj, sub)
+          — unlike ``addSelection``, there is no click point — so
+          the old four-argument signature raised TypeError on every
+          unpick and no panel's ``_on_canvas_unpick`` ever fired.
+          The signature is corrected in the base; Ctrl-click unpick
+          works for every guided panel.  Verified present before
+          building this piece.
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Fusion Chamfer"
+            self._panel_kind = "chamfer"
+            # Always a Chamfer — no feature replacement ever happens,
+            # so _feature_kind never changes after this.
+            self._feature_kind = "Chamfer"
+            # Shared-base profile state (no sketch is ever picked,
+            # but the base helpers read these — keep them None/[]).
+            self.sketch = None
+            self._subs = []  # always [] for a Chamfer (no profile)
+            self._edit_sketch = None  # no sketch edit from this panel
+            # Edge/face state: subnames on the base feature
+            # (feature.BaseFeature).  A face sub chamfers all its
+            # edges (stock accepts it directly — see face_edges).
+            self._edges = []
+            self._faces = []
+            # The base solid, cached at open (see _base): setting
+            # Base=None also clears BaseFeature (stock: it is
+            # derived from the Base link — probe p6d_probe
+            # §10, Dec 5), so the panel keeps its own reference
+            # and restores
+            # BaseFeature after a Clear, or a later re-pick could
+            # never re-set Base.
+            try:
+                self._base_obj = feature.BaseFeature
+            except Exception:
+                self._base_obj = None
+            # Sketches hidden while the pick row is current (see
+            # _apply_pick_visibility): (sketch, was_visible).
+            self._hidden_sketches_for_pick = []
+            # Timer that re-asserts the solid's visibility while
+            # the pick row is current (see _apply_pick_visibility).
+            self._pick_row_timer = None
+            # Pick rows (architect SF-3): the single edges row keeps
+            # the solid VISIBLE (the edges/faces are ON the solid).
+            self._register_pick_row("edges", hide_solid=False)
+            self._build_form()
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            # The pick row wants the solid visible (a show-row):
+            # force the BaseFeature visible so its edges/faces are
+            # clickable — the P2 axis-row / P6b face-row pattern.
+            self._apply_pick_visibility()
+
+        # -- pick-row sketch visibility + solid re-assert ------------
+        def _apply_pick_visibility(self):
+            """Base solid policy, plus sketch visibility per row.
+
+            Measured Dec 5 (P6b minimal probe): with the Pad's
+            sketch visible, a canvas click at the centre of the top
+            face returns the sketch's InternalFace1, not Face6 —
+            the sketch region wins the pick over the solid face at
+            the same screen point.  So the pick row hides the
+            body's sketches (the edges/faces are ON the solid, the
+            sketches are only in the way).  Record/restore
+            discipline mirrors _shown_for_pick/_hidden_for_pick.
+            """
+            super()._apply_pick_visibility()
+            if self._pick_rows.get(self._current_pick_row, False):
+                self._stop_pick_row_timer()
+                self._restore_hidden_sketches_for_pick()
+                self._show_body_sketches()
+            else:
+                self._hide_body_sketches_for_pick()
+                self._start_pick_row_timer()
+
+        def _start_pick_row_timer(self):
+            """Re-assert the solid's visibility while the pick row
+            is current (250 ms).
+
+            Measured Dec 5 (P6b visibility probe): _show_solid_
+            for_pick sets the BaseFeature visible at panel open,
+            but the Body view provider re-enforces "only the Tip
+            is visible" ~0.3 s later, on the next view update —
+            the P2 "one-shot flip, then the set sticks" finding
+            does NOT hold for these panels (the flip fires after
+            the synchronous re-assert, so by click time the Pad is
+            invisible and the face is unpickable; the gate's one
+            Face6 success was timing luck).  The timer re-asserts
+            after the enforcement has fired; a set made after the
+            enforcement sticks (P2 dbg4), and the timer keeps it
+            true through any later recompute-triggered enforcement
+            while the panel is open.  It stops on teardown, so it
+            never fights the post-OK display.
+            """
+            if self._pick_row_timer is not None:
+                return
+            try:
+                timer = QtCore.QTimer()
+                timer.setInterval(250)
+                timer.timeout.connect(self._reaffirm_pick_row_visibility)
+                timer.start()
+                self._pick_row_timer = timer
+            except Exception:
+                self._pick_row_timer = None
+
+        def _stop_pick_row_timer(self):
+            timer = self._pick_row_timer
+            self._pick_row_timer = None
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception:
+                    pass
+
+        def _reaffirm_pick_row_visibility(self):
+            if self._closed or self._torn_down:
+                self._stop_pick_row_timer()
+                return
+            if self._pick_rows.get(self._current_pick_row, False):
+                self._stop_pick_row_timer()
+                return
+            try:
+                base = self.feature.BaseFeature
+            except Exception:
+                base = None
+            if base is None:
+                return
+            try:
+                vobj = base.ViewObject
+                if vobj is not None and not vobj.Visibility:
+                    vobj.Visibility = True
+            except Exception:
+                pass
+
+        def _hide_body_sketches_for_pick(self):
+            for sk in find_sketches(self.doc, self.body):
+                try:
+                    vobj = sk.ViewObject
+                    if vobj is None:
+                        continue
+                    if any(o is sk for o, _w in
+                           self._hidden_sketches_for_pick):
+                        continue
+                    if vobj.Visibility:
+                        self._hidden_sketches_for_pick.append(
+                            (sk, True))
+                        vobj.Visibility = False
+                except Exception:
+                    pass
+
+        def _restore_hidden_sketches_for_pick(self):
+            for obj, was_visible in self._hidden_sketches_for_pick:
+                try:
+                    if obj.ViewObject is not None:
+                        obj.ViewObject.Visibility = bool(was_visible)
+                except Exception:
+                    pass
+            self._hidden_sketches_for_pick = []
+
+        def _show_body_sketches(self):
+            for sk in find_sketches(self.doc, self.body):
+                try:
+                    if sk.ViewObject is not None:
+                        sk.ViewObject.Visibility = True
+                except Exception:
+                    pass
+
+        def _teardown(self, restore_hidden=True):
+            # Never leave the body's sketches hidden after the
+            # panel closes (the pick row hides them while picking).
+            self._stop_pick_row_timer()
+            self._restore_hidden_sketches_for_pick()
+            super()._teardown(restore_hidden=restore_hidden)
+
+        # -- form -------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Fusion Chamfer</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which Body
+            # it targeted (the picker itself is Piece 7's job).
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Edges/Faces row — Fusion: "Edges/Faces/Features
+            # Select" until picked.  Clicks accumulate; a face pick
+            # adds all its edges.
+            layout.addWidget(QtWidgets.QLabel("Edges/Faces:"))
+            pick_row = QtWidgets.QHBoxLayout()
+            self.pick_btn = QtWidgets.QPushButton("Select")
+            # The shared base calls this widget profile_btn (see
+            # _update_profile_button, overridden below) — keep the
+            # alias so no base helper ever sees a missing attribute.
+            self.profile_btn = self.pick_btn
+            self.pick_btn.setToolTip(
+                "Click edges or faces in the canvas — several clicks "
+                "accumulate. A face pick chamfers all its edges.")
+            self.pick_btn.clicked.connect(self._on_pick_button)
+            pick_row.addWidget(self.pick_btn, 1)
+            self.clear_btn = QtWidgets.QPushButton("Clear")
+            self.clear_btn.setToolTip(
+                "Clear the edge/face selection.")
+            self.clear_btn.clicked.connect(self._on_clear_selection)
+            pick_row.addWidget(self.clear_btn)
+            layout.addLayout(pick_row)
+
+            # Selection readout — what is picked, and how many edges
+            # that is (a face counts as all its edges).
+            self.selection_label = QtWidgets.QLabel()
+            self.selection_label.setWordWrap(True)
+            layout.addWidget(self.selection_label)
+
+            # Operation row — a Chamfer is always a chamfer; the combo
+            # exists (disabled, single entry) so the shared snapshot
+            # code, which reads operation_combo, keeps working.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(["Chamfer"])
+            self.operation_combo.setEnabled(False)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            # Parameters — Size 1.0 pre-filled (the corpus value;
+            # also the stock default).
+            layout.addWidget(QtWidgets.QLabel("Chamfer:"))
+            grid = QtWidgets.QGridLayout()
+
+            grid.addWidget(QtWidgets.QLabel("Size:"), 0, 0)
+            self.size_spin = QtWidgets.QDoubleSpinBox()
+            self.size_spin.setRange(0.0, 100000.0)
+            self.size_spin.setValue(1.0)
+            self.size_spin.setSuffix(" mm")
+            self.size_spin.setDecimals(3)
+            self.size_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.size_spin, 0, 1)
+
+            layout.addLayout(grid)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+            layout.addStretch(1)
+
+            self.form = form
+            self._plane_entries = []  # (label, (obj, subname))
+
+        # -- selection state --------------------------------------------
+        def _base(self):
+            """The feature whose edges/faces the subs name (the
+            Chamfer's BaseFeature — the Body Tip before this
+            feature), or None when there is no solid yet.
+
+            The cached object from panel open (see __init__):
+            setting Base=None clears the feature's BaseFeature,
+            so the live property cannot be the source of truth
+            after a Clear — the cache is.
+            """
+            if self._base_obj is not None:
+                return self._base_obj
+            try:
+                return self.feature.BaseFeature
+            except Exception:
+                return None
+
+        def _base_shape(self):
+            base = self._base()
+            if base is None:
+                return None
+            try:
+                shape = base.Shape
+            except Exception:
+                return None
+            if shape is None or shape.isNull():
+                return None
+            return shape
+
+        def _total_edges(self):
+            """How many edges the current selection chamfers: picked
+            edges plus every edge of every picked face."""
+            n = len(self._edges)
+            shape = self._base_shape()
+            if shape is not None:
+                for face_sub in self._faces:
+                    n += len(face_edges(shape, face_sub))
+            return n
+
+        def _selection_text(self):
+            if not self._edges and not self._faces:
+                return "Edges: —"
+            parts = []
+            if self._edges:
+                parts.append("%d edge%s (%s)"
+                             % (len(self._edges),
+                                "s" if len(self._edges) != 1 else "",
+                                ", ".join(self._edges)))
+            for face_sub in self._faces:
+                shape = self._base_shape()
+                n = (len(face_edges(shape, face_sub))
+                     if shape is not None else 0)
+                parts.append("1 face (%s — %d edge%s)"
+                             % (face_sub, n,
+                                "s" if n != 1 else ""))
+            total = self._total_edges()
+            return ("Edges: %s — %d edge%s total"
+                    % (" + ".join(parts), total,
+                       "s" if total != 1 else ""))
+
+        def _update_profile_button(self):
+            """The pick button follows the selection (the shared
+            base's version is profile/sketch shaped, so this panel
+            overrides it — no region list or gap section exists
+            here, and the shared refresh helpers guard on the
+            missing widgets)."""
+            total = self._total_edges()
+            if not self._edges and not self._faces:
+                self.pick_btn.setText("Select")
+            elif total == 1:
+                self.pick_btn.setText("1 selected")
+            else:
+                self.pick_btn.setText("%d selected" % total)
+            self.clear_btn.setEnabled(
+                bool(self._edges or self._faces))
+
+        def _sync_region_selection(self):
+            """Mirror the panel's edge/face selection into the 3D
+            view, so a picked edge highlights in the canvas exactly
+            like a canvas click (and Clear clears the highlight).
+            The observer echo is suppressed with ``_applying`` —
+            the pick handlers return early on it — and selection
+            notifications are synchronous, so the guard covers the
+            whole call.  (The base version mirrors a sketch
+            profile; this panel has none, so it is overridden.)"""
+            if Gui is None:
+                return
+            self._applying = True
+            try:
+                try:
+                    Gui.Selection.clearSelection()
+                except Exception:
+                    pass
+                base = self._base()
+                if base is not None:
+                    for sub in list(self._edges) + list(self._faces):
+                        try:
+                            Gui.Selection.addSelection(base, sub)
+                        except Exception:
+                            pass
+            finally:
+                self._applying = False
+
+        def _on_pick_button(self):
+            self._set_pick_row("edges")
+            self.status_label.setText(
+                "Click an edge or a face in the canvas — several "
+                "clicks accumulate; a face pick chamfers all its "
+                "edges.")
+
+        def _on_clear_selection(self):
+            if not self._edges and not self._faces:
+                return
+            self._edges = []
+            self._faces = []
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        # -- picks --------------------------------------------------------
+        def _add_edge(self, edge_sub):
+            """Add one edge sub; True when the selection changed."""
+            if edge_sub in self._edges:
+                return False
+            # Already covered by a picked face: the face chamfers it.
+            shape = self._base_shape()
+            if shape is not None:
+                for face_sub in self._faces:
+                    if edge_sub in face_edges(shape, face_sub):
+                        self.status_label.setText(
+                            "%s is already included in %s — the face "
+                            "chamfers it." % (edge_sub, face_sub))
+                        return False
+            self._edges.append(edge_sub)
+            return True
+
+        def _add_face(self, face_sub):
+            """Add one face sub; True when the selection changed.
+            Individually picked edges of that face are dropped —
+            the face chamfers them, and the Base stays clean."""
+            if face_sub in self._faces:
+                return False
+            shape = self._base_shape()
+            if shape is not None:
+                covered = set(face_edges(shape, face_sub))
+                self._edges = [e for e in self._edges
+                               if e not in covered]
+            self._faces.append(face_sub)
+            return True
+
+        def _remove_edge(self, edge_sub):
+            if edge_sub in self._edges:
+                self._edges.remove(edge_sub)
+                return True
+            return False
+
+        def _remove_face(self, face_sub):
+            if face_sub in self._faces:
+                self._faces.remove(face_sub)
+                return True
+            return False
+
+        def _after_pick_change(self):
+            """Sync + status after the selection changed; focus the
+            Size field when the panel becomes valid (P1 QA SF-4),
+            so typing goes straight there — no extra click on the
+            field, and the counted flow is honestly 4 actions
+            (open, click, type, OK)."""
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+            if self._is_valid():
+                try:
+                    self.size_spin.setFocus()
+                except Exception:
+                    pass
+
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            base = self._base()
+            if base is None:
+                self.status_label.setText(
+                    "No solid to chamfer yet — extrude a solid first; "
+                    "there are no edges to chamfer.")
+                return
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                self.status_label.setText(
+                    "Pick an edge or a face of the solid — not a "
+                    "sketch.")
+                return
+            base_name = getattr(base, "Name", None)
+            feat_name = getattr(self.feature, "Name", None)
+            target_name = getattr(target, "Name", None)
+            changed = False
+            if target_name == base_name:
+                # Direct pick on the base solid: the sub names the
+                # base edge/face itself.
+                if sub.startswith("Edge"):
+                    changed = self._add_edge(sub)
+                elif sub.startswith("Face"):
+                    changed = self._add_face(sub)
+                elif sub == "":
+                    self.status_label.setText(
+                        "Click an edge or a face of the solid — not "
+                        "the whole solid.")
+                    return
+                else:
+                    self.status_label.setText(
+                        "Pick an edge or a face of the solid.")
+                    return
+            elif target_name == feat_name:
+                # Tip pick: the Chamfer is valid, so its own chamfered
+                # solid covers the pick point (P6b bug 10) — map the
+                # picked edge/face back to the base geometrically.
+                try:
+                    shape = self.feature.Shape
+                except Exception:
+                    shape = None
+                if shape is None or shape.isNull():
+                    return
+                if sub.startswith("Edge"):
+                    try:
+                        picked = shape.getElement(sub)
+                    except Exception:
+                        picked = None
+                    names = chamfer_edge_to_base(
+                        picked, self._base_shape())
+                    if names:
+                        changed = self._add_edge(names[0])
+                    else:
+                        self.status_label.setText(
+                            "That edge is part of the chamfer itself "
+                            "— pick a sharp edge of the original "
+                            "solid.")
+                        return
+                elif sub.startswith("Face"):
+                    try:
+                        picked = shape.getElement(sub)
+                    except Exception:
+                        picked = None
+                    name = chamfer_face_to_base(
+                        picked, self._base_shape())
+                    if name:
+                        changed = self._add_face(name)
+                    else:
+                        self.status_label.setText(
+                            "That face is already chamfered — pick a "
+                            "sharp face of the original solid.")
+                        return
+                else:
+                    return
+            elif (target.isDerivedFrom("Part::Feature")
+                    and self.body.hasObject(target)):
+                self.status_label.setText(
+                    "Pick an edge or a face of the current solid — "
+                    "not an earlier feature.")
+                return
+            else:
+                self.status_label.setText(
+                    "Pick an edge or a face of the solid.")
+                return
+            if not changed:
+                return
+            self._after_pick_change()
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            base = self._base()
+            if base is None:
+                return
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                return
+            base_name = getattr(base, "Name", None)
+            feat_name = getattr(self.feature, "Name", None)
+            target_name = getattr(target, "Name", None)
+            changed = False
+            if target_name == base_name:
+                if sub.startswith("Edge"):
+                    changed = self._remove_edge(sub)
+                elif sub.startswith("Face"):
+                    changed = self._remove_face(sub)
+                else:
+                    return
+            elif target_name == feat_name:
+                try:
+                    shape = self.feature.Shape
+                except Exception:
+                    shape = None
+                if shape is None or shape.isNull():
+                    return
+                if sub.startswith("Edge"):
+                    try:
+                        picked = shape.getElement(sub)
+                    except Exception:
+                        picked = None
+                    names = chamfer_edge_to_base(
+                        picked, self._base_shape())
+                    if names:
+                        changed = self._remove_edge(names[0])
+                    else:
+                        return
+                elif sub.startswith("Face"):
+                    try:
+                        picked = shape.getElement(sub)
+                    except Exception:
+                        picked = None
+                    name = chamfer_face_to_base(
+                        picked, self._base_shape())
+                    if name:
+                        changed = self._remove_face(name)
+                    else:
+                        return
+                else:
+                    return
+            else:
+                return
+            if not changed:
+                return
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        # -- operation + feature sync --------------------------------------
+        def _resolved_operation(self):
+            """("Chamfer", False) — a Chamfer bevels edges; it is not
+            a Cut, so the preview is the solid colour, not red."""
+            return ("Chamfer", False)
+
+        def _removed_volume(self):
+            """Signed volume change (base - chamfered) in mm^3 for the
+            current params, or None when there is no base, no
+            selection, or the chamfer does not build (see
+            chamfer_removed_volume)."""
+            base = self._base()
+            if base is None:
+                return None
+            subs = list(self._edges) + list(self._faces)
+            if not subs:
+                return None
+            return chamfer_removed_volume(
+                self.body, base, subs, self.size_spin.value(),
+                feature=self.feature)
+
+        def _sync_feature(self):
+            """Make the feature object match the panel's input.
+
+            Always a Chamfer — the panel's params ARE the Chamfer's
+            params, so there is no feature replacement here.  With
+            no edges/faces yet there is nothing to compute: clear
+            the Base and return WITHOUT recomputing, so a Chamfer
+            with no Base does not log a spurious error (and its
+            null shape is never shown as a preview).
+            """
+            if not self._edges and not self._faces:
+                try:
+                    self.feature.Base = None
+                except Exception:
+                    pass
+                # Setting Base=None also clears BaseFeature (stock:
+                # it is derived from the Base link — probe
+                # p6d_probe §10, Dec 5), and re-setting Base later
+                # does NOT restore it.  Restore it from the cached
+                # base now, or the panel loses its solid and a later
+                # re-pick can never re-set Base (the Clear-then-
+                # re-pick brick).
+                if self._base_obj is not None:
+                    try:
+                        self.feature.BaseFeature = self._base_obj
+                    except Exception:
+                        pass
+                self._apply_preview_color()
+                return
+            self._apply_params()
+            self._apply_preview_color()
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _apply_params(self):
+            if self.feature is None:
+                return
+            base = self._base()
+            if base is not None:
+                try:
+                    self.feature.Base = (
+                        base, list(self._edges) + list(self._faces))
+                except Exception:
+                    pass
+            try:
+                self.feature.Size = float(self.size_spin.value())
+            except Exception:
+                pass
+
+        # -- parameters / live preview ------------------------------------
+        def _is_valid(self):
+            if self._base() is None:
+                return False
+            if not self._edges and not self._faces:
+                return False
+            if self.size_spin.value() <= 0.0:
+                return False
+            # The headline check: the chamfer must build with this
+            # size.  Read the feature's validity, never its
+            # shape — a too-large size leaves the feature Invalid
+            # with the LAST GOOD shape still attached, so a volume
+            # read would lie.  Gated on live preview: with
+            # recompute off the validity is stale, so OK stays
+            # usable and accept() recomputes and refuses (the P2
+            # precedent) — never a silent failure either way.
+            if self.recompute_check.isChecked():
+                try:
+                    if not self.feature.isValid():
+                        return False
+                except Exception:
+                    return False
+            return True
+
+        def _refresh_status(self):
+            self.operation_label.setText(
+                "Operation: Chamfer (bevels the selected edges at 45°)")
+            self.selection_label.setText(self._selection_text())
+            base = self._base()
+            size = self.size_spin.value()
+            if base is None:
+                msgs = ["No solid to chamfer yet — extrude a solid "
+                        "first; there are no edges to chamfer."]
+            elif not self._edges and not self._faces:
+                msgs = ["Pick an edge or a face in the canvas — the "
+                        "dialog waits here until you do."]
+            elif size <= 0.0:
+                msgs = ["Size must be more than 0 mm — the chamfer "
+                        "cannot be built with size 0."]
+            elif not self.recompute_check.isChecked():
+                msgs = ["Live preview is off — the size is not "
+                        "checked until OK; the preview shows the "
+                        "last recompute."]
+            else:
+                try:
+                    valid = self.feature.isValid()
+                except Exception:
+                    valid = False
+                if not valid:
+                    msgs = ["Size %.1f mm is too large for the "
+                            "selected edges — the chamfer cannot be "
+                            "built. Try a smaller size."
+                            % size]
+                else:
+                    removed = self._removed_volume()
+                    if removed is None:
+                        msgs = ["Chamfer · Size %.3g mm — the volume "
+                                "change could not be measured."
+                                % size]
+                    elif abs(removed) <= 1e-6:
+                        msgs = ["Chamfer · Size %.3g mm — the chamfer "
+                                "builds but changes nothing."
+                                % size]
+                    elif removed > 0.0:
+                        msgs = ["Chamfer · Size %.3g mm · %s — removes "
+                                "%.1f mm³ — adjust the size, the "
+                                "preview updates as you type."
+                                % (size,
+                                   self._selection_text()[len("Edges: "):],
+                                   removed)]
+                    else:
+                        msgs = ["Chamfer · Size %.3g mm · %s — adds "
+                                "%.1f mm³ (concave edge) — adjust "
+                                "the size, the preview updates as "
+                                "you type."
+                                % (size,
+                                   self._selection_text()[len("Edges: "):],
+                                   -removed)]
+            self.status_label.setText(" ".join(msgs))
+            vol = pad_volume(self.feature) if self.feature is not None else None
+            if base is None:
+                self.volume_label.setText(
+                    "Volume: — (no solid to chamfer yet)")
+            elif not self._edges and not self._faces:
+                self.volume_label.setText("Volume: —")
+            elif not self.recompute_check.isChecked():
+                if vol is not None:
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³ (stale — live preview off)"
+                        % vol)
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (live preview off)")
+            else:
+                try:
+                    valid = self.feature.isValid()
+                except Exception:
+                    valid = False
+                if not valid:
+                    self.volume_label.setText(
+                        "Volume: — (feature is not valid with these "
+                        "settings)")
+                elif vol is not None:
+                    self.volume_label.setText("Volume: %.1f mm³" % vol)
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (feature is not valid with these "
+                        "settings)")
+            self._update_profile_button()
+            self._update_ok_button()
+
+        def accept(self):
+            """OK, with the refusal reason said inline.
+
+            The base accept() recomputes and refuses when the
+            feature is invalid (the recompute-off backstop — with
+            live preview off, validity is stale, so OK stays
+            usable and accept() is what catches a too-large
+            size).  But the base refusal path calls
+            _refresh_status(), which reports "Live preview is off"
+            when recompute is off — hiding the reason the dialog
+            stayed open.  So on a refusal with edges/faces picked
+            and a positive size, when the feature is invalid,
+            say the reason here: the size is too large.
+            """
+            ret = super().accept()
+            if ret:
+                return ret
+            if not self._edges and not self._faces:
+                return ret
+            if self.size_spin.value() <= 0.0:
+                return ret
+            try:
+                valid = self.feature.isValid()
+            except Exception:
+                valid = True
+            if not valid:
+                try:
+                    self.status_label.setText(
+                        "Size %.1f mm is too large for the "
+                        "selected edges — the chamfer cannot be "
+                        "built. Try a smaller size."
+                        % self.size_spin.value())
+                except Exception:
+                    pass
+            return ret
+
+        # -- Piece 5: param snapshot / restore -------------------------
+        # The panel never leaves for sketch edit, so this is dead
+        # code in practice — but the snapshot carries the size +
+        # edge/face lists, and the kind map entry ("chamfer") exists,
+        # so a future leave/return path restores the panel exactly.
+        def _snapshot_params(self):
+            return {
+                "size": self.size_spin.value(),
+                "edges": list(self._edges),
+                "faces": list(self._faces),
+            }
+
+        def _restore_params(self, params):
+            try:
+                self.size_spin.setValue(
+                    float(params.get("size", 1.0)))
+            except Exception:
+                pass
+            try:
+                self._edges = list(params.get("edges") or [])
+            except Exception:
+                self._edges = []
+            try:
+                self._faces = list(params.get("faces") or [])
+            except Exception:
+                self._faces = []
+
+        def _focus_param_field(self):
+            try:
+                self.size_spin.setFocus()
+            except Exception:
+                pass
+
+    class FusionChamferCommand:
+        """Guided Chamfer — Fusion-style chamfer driving PartDesign::Chamfer."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Fusion Chamfer…",
+                "ToolTip": "Guided chamfer: pick edges or faces in the "
+                           "canvas — a face pick chamfers all its "
+                           "edges — with the size live. Drives "
+                           "PartDesign::Chamfer.",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Fusion_Chamfer"):
+                return
+            doc = ensure_document()
+            body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3): no edges, no
+            # faces — both are picked in-canvas inside the panel.
+            # The Chamfer is uncomputed until an edge/face is picked;
+            # recomputing now would only show a null shape.
+            doc.openTransaction("Fusion Chamfer")
+            try:
+                cham = doc.addObject("PartDesign::Chamfer", "Chamfer")
+                body.addObject(cham)
+                cham.Size = 1.0
+                # v1 is Equal distance only (the recording's type);
+                # Two distances / Distance and Angle are recorded
+                # follow-ups, not built here.
+                cham.ChamferType = "Equal distance"
+                # No Base yet, no recompute: the Chamfer has no edges
+                # to chamfer until the user picks them.
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Fusion_Chamfer: could not create the Chamfer (%s)\n"
+                    % exc)
+                raise
+            panel = GuidedChamferPanel(doc, body, cham)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
+
     class FusionRevolveCommand:
         """Guided Revolve — Fusion-style revolve driving
         PartDesign::Revolution (Join / New Body) or ::Groove (Cut)."""
@@ -7177,3 +8256,5 @@ else:
     GuidedHolePanel = None
     FusionFilletCommand = None
     GuidedFilletPanel = None
+    FusionChamferCommand = None
+    GuidedChamferPanel = None
