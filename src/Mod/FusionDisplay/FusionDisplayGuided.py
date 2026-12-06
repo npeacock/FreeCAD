@@ -141,6 +141,42 @@ try/except, so a Two-dimensions Cut keeps stale params), recorded
 here, not fixed here: no Pocket param set expresses a two-sided
 cut on stock 26.3, so the fix belongs with the two-sided Pocket,
 not in this piece.
+
+Piece 6b (guided Hole, ``Fusion_Hole``) drives the stock
+``PartDesign::Hole`` through its public properties, subclassing
+``GuidedPanelBase`` — the second of the four Piece 6 commands.
+The App mechanism was verified by execution on the 26.3 binary
+(probes p6b_probe / probe2 / probe3, Dec 5): the Hole's Profile
+is a sketch whose REGULAR ``Part.Point`` geometry are the hole
+centres (construction points are ignored, lines are ignored, an
+empty or construction-only sketch is invalid); it cuts -normal
+from the sketch plane by default (Reversed flips it to +normal),
+so a top-face sketch cuts into the solid and a bottom-face sketch
+cuts into air while staying valid — the same silent-no-op trap as
+the Pocket, and an off-solid centre is silently ignored too
+(two centres, one off-solid, valid at the one-hole volume). The
+panel therefore owns the whole flow: pick a FACE in the canvas
+(the solid stays visible for that row), and the panel creates a
+sketch on that face inline with a point at the face centre — the
+hole position is picked inside the panel, in the canvas, with
+nothing pre-selected and OK greyed until the input is valid; an
+existing sketch with points can be picked instead (tree click, or
+a canvas click on its point). Diameter + depth (+ Through all)
+with live preview from the first keystroke; the preview is RED
+(Cut, same as P1/P6a). DrillPoint is set Flat in v1 — the stock
+default is Angled (118 deg), which adds a cone past the depth, so
+Flat is what makes the panel's geometric removed volume exact
+(D5 d5 removes exactly 98.2 mm^3 Flat vs 108.0 Angled); Angled,
+threads, and counterbore/countersink (HoleCutType) are later
+refinements. The headline check is the P6a rule again: the
+removed volume is computed geometrically (fused tool ∩ base, see
+``hole_removed_volume``) and, when it is zero, the panel says so
+inline and greys OK instead of silently succeeding; a centre that
+removes nothing while others cut is named in the warning (OK
+stays enabled — the feature still does something). Reversed
+defaults OFF (the stock default, which already cuts into the
+solid on the canonical top-face geometry — unlike the Pocket,
+whose stock default cut away).
 """
 
 import time
@@ -971,6 +1007,239 @@ def create_guided_pocket(doc, body, sketch, depth=5.0, reversed_=True):
 
 
 # ---------------------------------------------------------------------------
+# Piece 6b core: guided Hole — centres / tool shape / removed volume
+# (GUI-optional)
+# ---------------------------------------------------------------------------
+
+def hole_points(sketch):
+    """[(x, y)] sketch-plane coords of the sketch's hole centres.
+
+    Only regular (non-construction) ``Part.Point`` geometry counts:
+    stock Hole drills exactly those — construction points are
+    ignored (probe2 H9: regular + construction -> only the regular
+    one drilled; H12: construction-only -> invalid), and lines or
+    other geometry in the same sketch are ignored too (H10).  An
+    empty list means the sketch has no hole centres at all.
+    """
+    points = []
+    if sketch is None:
+        return points
+    try:
+        geometries = sketch.Geometry
+    except Exception:
+        return points
+    for i, geo in enumerate(geometries):
+        try:
+            if not isinstance(geo, Part.Point):
+                continue
+        except Exception:
+            continue
+        try:
+            if sketch.getConstruction(i):
+                continue
+        except Exception:
+            pass
+        try:
+            points.append((float(geo.X), float(geo.Y)))
+        except Exception:
+            continue
+    return points
+
+
+def _hole_span(sketch, depth, type_, reversed_, base_shape):
+    """(length, cut-vector, normal) for a Hole's tool, or None when
+    the params describe no tool (unknown type, non-positive depth).
+
+    A Hole cuts -normal from the sketch plane by default (Reversed
+    False — probe H1/H8: a top-face sketch cuts down into the
+    solid, a bottom-face sketch cuts into air; Reversed flips it
+    to +normal).  "ThroughAll" spans from the sketch plane through
+    the base solid's whole extent in the cut direction (the Pocket
+    ThroughAll pattern, pocket_tool_shape), with a 1 mm floor so a
+    base that does not extend in the cut direction still yields a
+    tool — one that misses, so the removed volume reads 0.0 instead
+    of None.
+    """
+    try:
+        normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
+        origin = sketch.Placement.Base
+    except Exception:
+        normal = App.Vector(0, 0, 1)
+        origin = App.Vector(0, 0, 0)
+    cut = normal if reversed_ else normal * -1.0
+    if type_ == "ThroughAll":
+        if base_shape is None:
+            return None
+        try:
+            bbox = base_shape.BoundBox
+            corners = [
+                App.Vector(x, y, z)
+                for x in (bbox.XMin, bbox.XMax)
+                for y in (bbox.YMin, bbox.YMax)
+                for z in (bbox.ZMin, bbox.ZMax)
+            ]
+            dots = [(c - origin).dot(normal) for c in corners]
+            lo = min(dots) - 1.0
+            hi = max(dots) + 1.0
+        except Exception:
+            return None
+        length = hi if reversed_ else -lo
+        if length <= 0.0:
+            length = 1.0
+        return (length, cut, normal)
+    if type_ != "Dimension":
+        return None
+    if float(depth) <= 0.0:
+        return None
+    return (float(depth), cut, normal)
+
+
+def _hole_cylinder(sketch, x, y, diameter, length, cut, normal):
+    """One hole's cylinder: the circle at sketch-plane (x, y),
+    extruded ``length`` along ``cut`` (which starts at the sketch
+    plane, so a Dimension hole spans exactly the depth in the cut
+    direction)."""
+    radius = float(diameter) / 2.0
+    centre = sketch.Placement.multVec(App.Vector(x, y, 0))
+    circle = Part.makeCircle(radius, centre, normal)
+    face = Part.Face(Part.Wire(circle))
+    return face.extrude(cut * length)
+
+
+def hole_tool_shape(sketch, diameter, depth, type_="Dimension",
+                    reversed_=False, base_shape=None):
+    """The fused tool solid a Hole with these params would remove.
+
+    One cylinder per centre (see _hole_cylinder), fused — so the
+    tool is exact when holes overlap or break out of the solid.
+    Returns None when there are no centres, the diameter is not
+    positive, or the params describe no tool (see _hole_span).
+    """
+    points = hole_points(sketch)
+    if not points or float(diameter) <= 0.0:
+        return None
+    span = _hole_span(sketch, depth, type_, reversed_, base_shape)
+    if span is None:
+        return None
+    length, cut, normal = span
+    solids = []
+    for (x, y) in points:
+        try:
+            solids.append(_hole_cylinder(sketch, x, y, diameter,
+                                         length, cut, normal))
+        except Exception:
+            continue
+    if not solids:
+        return None
+    tool = solids[0]
+    for extra in solids[1:]:
+        try:
+            tool = tool.fuse(extra)
+        except Exception:
+            pass
+    return tool
+
+
+def hole_centre_volumes(body, sketch, diameter, depth, type_="Dimension",
+                        reversed_=False, feature=None):
+    """[(x, y, removed)] per centre: the volume that centre's hole
+    would remove from the Body's existing solid, 0.0 when that
+    centre misses the solid entirely (off the solid, or the cut
+    direction points away from it).  None when there is no solid
+    to cut or no tool at all.  This is the panel's per-centre
+    warning list — stock Hole silently ignores an off-solid centre
+    (probe H5: two centres, one off-solid, valid at the one-hole
+    volume), so the panel must name it instead.
+    """
+    base_shape = _base_shape(body, feature)
+    if base_shape is None:
+        return None
+    points = hole_points(sketch)
+    if not points or float(diameter) <= 0.0:
+        return None
+    span = _hole_span(sketch, depth, type_, reversed_, base_shape)
+    if span is None:
+        return None
+    length, cut, normal = span
+    out = []
+    for (x, y) in points:
+        try:
+            cyl = _hole_cylinder(sketch, x, y, diameter, length,
+                                 cut, normal)
+            common = cyl.common(base_shape)
+            if common is None or common.isNull():
+                vol = 0.0
+            else:
+                vol = float(common.Volume)
+        except Exception:
+            vol = 0.0
+        out.append((x, y, vol))
+    return out
+
+
+def hole_removed_volume(body, sketch, diameter, depth, type_="Dimension",
+                        reversed_=False, feature=None):
+    """Total volume in mm^3 the Hole params would remove from the
+    Body's existing solid, 0.0 when the tool misses it entirely,
+    None when there is no solid to cut or no tool to cut with.
+
+    The panel's headline check (Piece 6b, same rule as the P6a
+    Pocket): a Hole whose tool misses the solid removes NOTHING
+    yet stays valid in stock PartDesign (probe H8: a bottom-face
+    sketch cuts into air, valid at 1000 mm^3) — the panel must say
+    so instead of silently succeeding.  Computed geometrically
+    (fused tool ∩ base), so it does not depend on the feature's
+    recompute state or the live-preview flag, and it stays exact
+    when holes overlap or break out (a per-centre sum would
+    double-count both).
+    """
+    base_shape = _base_shape(body, feature)
+    if base_shape is None:
+        return None
+    tool = hole_tool_shape(sketch, diameter, depth, type_, reversed_,
+                           base_shape)
+    if tool is None:
+        return None
+    try:
+        common = tool.common(base_shape)
+        if common is None or common.isNull():
+            return 0.0
+        return float(common.Volume)
+    except Exception:
+        return None
+
+
+def create_guided_hole(doc, body, sketch, diameter=5.0, depth=5.0,
+                       reversed_=False):
+    """Create a Hole on ``sketch`` in ``body`` and recompute.
+
+    The headless mirror of what the guided Hole panel commits:
+    stock ``PartDesign::Hole``, ``Profile = sketch``, DepthType
+    Dimension, Diameter ``diameter``, Depth ``depth``, Reversed
+    ``reversed_`` (default False — the stock default, which cuts
+    -normal into the solid on the canonical top-face geometry).
+    DrillPoint is set Flat (the stock default is Angled, which
+    adds a 118-degree cone past the depth — probe H1/H7: D5 d5
+    removes 108.0 mm^3 Angled vs exactly 98.2 mm^3 Flat — so Flat
+    is what makes the panel's geometric removed volume exact; the
+    Angled drill point is a later refinement, not a silent
+    default).  No transaction is opened here — the GUI panel owns
+    the transaction; the headless corpus calls this directly.
+    """
+    hole = doc.addObject("PartDesign::Hole", "Hole")
+    body.addObject(hole)
+    if sketch is not None:
+        hole.Profile = sketch
+    hole.DepthType = "Dimension"
+    hole.Diameter = float(diameter)
+    hole.Depth = float(depth)
+    hole.DrillPoint = "Flat"
+    hole.Reversed = bool(reversed_)
+    doc.recompute()
+    return hole
+
+
+# ---------------------------------------------------------------------------
 # Piece 2 core: revolve axis / tool shape / operation (GUI-optional)
 # ---------------------------------------------------------------------------
 
@@ -1247,6 +1516,15 @@ if Gui is not None and QtWidgets is not None:
         getStandardButtons(); the panel finds it under the main window
         so OK can be greyed until the input is valid (Fusion's normal
         waiting state — recording §4 C-5).
+
+        Prefer a VISIBLE Ok button: after a sketch-edit round-trip
+        (P5) the pre-edit dialog's button box can linger invisible
+        under the main window, and findChildren() returns it first —
+        measured Dec 5 (Hole gate phase 6): the OK click then hits
+        an enabled-but-invisible button three times and the dialog
+        never closes, while accept() is never called.  Fall back to
+        the first Ok button found when none is visible, so the
+        pre-show greying (no box shown yet) keeps working.
         """
         try:
             mw = Gui.getMainWindow()
@@ -1254,11 +1532,19 @@ if Gui is not None and QtWidgets is not None:
             return None
         if mw is None:
             return None
+        first = None
         for box in mw.findChildren(QtWidgets.QDialogButtonBox):
             btn = box.button(QtWidgets.QDialogButtonBox.Ok)
-            if btn is not None:
+            if btn is None:
+                continue
+            if first is None:
+                first = btn
+            try:
+                if btn.isVisible():
+                    return btn
+            except Exception:
                 return btn
-        return None
+        return first
 
     def _suspend_selection_switching():
         """Suspend the piece-(c) selection-driven workbench switching
@@ -3233,7 +3519,8 @@ if Gui is not None and QtWidgets is not None:
         kind = snapshot.get("panel")
         panel_cls = {"extrude": GuidedExtrudePanel,
                      "revolve": GuidedRevolvePanel,
-                     "pocket": GuidedPocketPanel}.get(kind)
+                     "pocket": GuidedPocketPanel,
+                     "hole": GuidedHolePanel}.get(kind)
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Fusion guided panel: unknown panel kind %r — cannot "
@@ -4578,6 +4865,1023 @@ if Gui is not None and QtWidgets is not None:
         def IsActive(self):
             return True
 
+    class GuidedHolePanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::Hole (Piece 6b).
+
+        The standalone Guided Hole command — the second of the four
+        Piece 6 commands.  Behaviour:
+
+        * The dialog opens EMPTY: Face "Select", Profiles "Select",
+          OK GREYED until the input is valid.  It never errors on
+          incomplete input — it waits (recording §4 C-5).  The hole
+          position is picked INSIDE the panel, in the canvas.
+        * Face pick (the fast path): click a planar face of the
+          solid in the canvas — the solid stays VISIBLE for that
+          row (a show-row, the P2 axis pattern) — and the panel
+          creates a sketch on that face inline, attached FlatFace
+          (the P5 create_sketch pattern), with a single point at
+          the face centre.  The face is then the hole's position;
+          the sketch is the Hole's Profile.  Picking another face
+          is refused while one is set (Clear the face to pick
+          another — the auto sketch is NOT deleted on Clear, it
+          survives in the document and can be tree-picked back:
+          the P1 "don't delete user work" rule).
+        * Sketch pick (the manual path): an existing sketch with
+          points can be picked instead — tree click (the reliable
+          path), or a canvas click on one of its points (a Vertex
+          pick selects the whole sketch) where the pick lands.  A
+          Hole always uses the WHOLE sketch (its points are the
+          centres); region subs are dropped.  "New sketch" / "Edit
+          sketch…" are the shared P5 round-trip: draw or move
+          points, close, and the panel returns with the same
+          feature object and params restored.  Known limitation
+          (measured Dec 5, four probes): a canvas click on a point
+          sketch's Vertex does NOT land in the 26.3 debug GUI
+          under Xvfb — free and attached sketches, exact projected
+          point plus a +-9 px spiral, top view (0,0,-1), all miss
+          — while the same click on a sketch region, a solid face,
+          and a tree pick all land.  The Vertex dispatch stays (it
+          fires if a Vertex pick ever arrives), but the gate tests
+          the manual path by tree pick; the pick itself is a
+          Sketcher view-provider question, out of scope here.
+        * Diameter + depth (+ Through all) with live preview from
+          the first keystroke; the preview is RED (Cut, same as
+          the P1 Cut path and P6a).  DrillPoint is Flat in v1 (see
+          create_guided_hole): the stock Angled default adds a
+          cone past the depth, so Flat is what makes the removed
+          volume exact.  Reversed defaults OFF — the stock
+          default, which already cuts into the solid on the
+          canonical top-face geometry.
+        * The headline check (the P6a rule): the removed volume
+          is computed geometrically (fused tool ∩ base, see
+          hole_removed_volume) and shown; when it is zero the
+          panel says so inline ("This hole removes nothing — the
+          centre is off the solid, or the direction points away
+          from it (flip Reversed to cut the other way)") and OK
+          stays GREYED instead of silently succeeding (stock
+          PartDesign calls a no-op Hole valid — measured Dec 5:
+          a bottom-face sketch cuts into air, valid at 1000
+          mm^3).  A centre that removes nothing while others cut
+          is NAMED in the warning, with OK still enabled — the
+          feature still does something.  With no solid to cut
+          yet, OK is likewise greyed with "No solid to cut yet".
+        * No region list and no gap section: a Hole's profile is
+          points, not regions, and points have no gaps — the
+          shared refresh helpers guard on the missing widgets, so
+          omitting the sections is safe (verified by the gate:
+          no AttributeError on any profile change).
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Fusion Hole"
+            self._panel_kind = "hole"
+            # Always a Hole — no feature replacement ever happens,
+            # so _feature_kind never changes after this.
+            self._feature_kind = "Hole"
+            # Profile state (shared base helpers own the mutation).
+            self.sketch = None
+            self._subs = []  # always [] for a Hole (whole sketch)
+            self._edit_sketch = None  # sketch "Edit sketch…" opens
+            # Face state: (object, subname) of the picked face, and
+            # the sketch auto-created on it (if any).
+            self._face = None
+            self._face_sketch = None
+            # Sketches hidden while the face row is current (see
+            # _apply_pick_visibility): (sketch, was_visible).
+            self._hidden_sketches_for_face = []
+            # Timer that re-asserts the solid's visibility while
+            # the face row is current (see _apply_pick_visibility).
+            self._face_row_timer = None
+            # Pick rows (architect SF-3): the face row keeps the
+            # solid VISIBLE (the face is ON the solid); the profile
+            # row hides it.  The face row is registered first, so
+            # it is the current row on open.
+            self._register_pick_row("face", hide_solid=False)
+            self._register_pick_row("profile", hide_solid=True)
+            self._build_form()
+            self._refresh_profile_section()
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            # Sketches must be visible to be clicked in the canvas
+            # on the profile row (Fusion keeps the sketch visible
+            # beside the solid); the face row hides them again
+            # (see _apply_pick_visibility).
+            try:
+                for sk in find_sketches(self.doc, self.body):
+                    if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
+                        sk.ViewObject.Visibility = True
+            except Exception:
+                pass
+            # The face row wants the solid visible (a show-row):
+            # force the BaseFeature visible so its faces are
+            # clickable — the P2 axis-row pattern.
+            self._apply_pick_visibility()
+
+        # -- face-row sketch visibility ---------------------------------
+        def _apply_pick_visibility(self):
+            """Base solid policy, plus sketch visibility per row.
+
+            Measured Dec 5 (minimal probe): with the Pad's sketch
+            visible, a canvas click at the centre of the top face
+            returns the sketch's InternalFace1, not Face6 — the
+            sketch region wins the pick over the solid face at the
+            same screen point.  So the face row hides the body's
+            sketches (the face is ON the solid, the sketches are
+            only in the way), and the profile row shows them again
+            (they are the pick target there).  Record/restore
+            discipline mirrors _shown_for_pick/_hidden_for_pick.
+            """
+            super()._apply_pick_visibility()
+            if self._pick_rows.get(self._current_pick_row, False):
+                self._stop_face_row_timer()
+                self._restore_hidden_sketches_for_face()
+                self._show_body_sketches()
+            else:
+                self._hide_body_sketches_for_face()
+                self._start_face_row_timer()
+
+        def _start_face_row_timer(self):
+            """Re-assert the solid's visibility while the face row
+            is current (250 ms).
+
+            Measured Dec 5 (visibility probe): _show_solid_for_pick
+            sets the BaseFeature visible at panel open, but the
+            Body view provider re-enforces "only the Tip is
+            visible" ~0.3 s later, on the next view update — the
+            P2 "one-shot flip, then the set sticks" finding does
+            NOT hold for the Hole panel (the flip fires after the
+            synchronous re-assert, so by click time the Pad is
+            invisible and the face is unpickable; the gate's one
+            Face6 success was timing luck).  The timer re-asserts
+            after the enforcement has fired; a set made after the
+            enforcement sticks (P2 dbg4), and the timer keeps it
+            true through any later recompute-triggered enforcement
+            while the face row is current.  It stops the moment the
+            row switches to profile or the panel tears down, so it
+            never fights the profile row's hide.
+            """
+            if self._face_row_timer is not None:
+                return
+            try:
+                timer = QtCore.QTimer()
+                timer.setInterval(250)
+                timer.timeout.connect(self._reaffirm_face_row_visibility)
+                timer.start()
+                self._face_row_timer = timer
+            except Exception:
+                self._face_row_timer = None
+
+        def _stop_face_row_timer(self):
+            timer = self._face_row_timer
+            self._face_row_timer = None
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception:
+                    pass
+
+        def _reaffirm_face_row_visibility(self):
+            if self._closed or self._torn_down:
+                self._stop_face_row_timer()
+                return
+            if self._pick_rows.get(self._current_pick_row, False):
+                self._stop_face_row_timer()
+                return
+            try:
+                base = self.feature.BaseFeature
+            except Exception:
+                base = None
+            if base is None:
+                return
+            try:
+                vobj = base.ViewObject
+                if vobj is not None and not vobj.Visibility:
+                    vobj.Visibility = True
+            except Exception:
+                pass
+
+        def _hide_body_sketches_for_face(self):
+            for sk in find_sketches(self.doc, self.body):
+                try:
+                    vobj = sk.ViewObject
+                    if vobj is None:
+                        continue
+                    if any(o is sk for o, _w in
+                           self._hidden_sketches_for_face):
+                        continue
+                    if vobj.Visibility:
+                        self._hidden_sketches_for_face.append(
+                            (sk, True))
+                        vobj.Visibility = False
+                except Exception:
+                    pass
+
+        def _restore_hidden_sketches_for_face(self):
+            for obj, was_visible in self._hidden_sketches_for_face:
+                try:
+                    if obj.ViewObject is not None:
+                        obj.ViewObject.Visibility = bool(was_visible)
+                except Exception:
+                    pass
+            self._hidden_sketches_for_face = []
+
+        def _show_body_sketches(self):
+            for sk in find_sketches(self.doc, self.body):
+                try:
+                    if sk.ViewObject is not None:
+                        sk.ViewObject.Visibility = True
+                except Exception:
+                    pass
+
+        def _teardown(self, restore_hidden=True):
+            # Never leave the body's sketches hidden after the
+            # panel closes (the face row hides them while picking).
+            self._stop_face_row_timer()
+            self._restore_hidden_sketches_for_face()
+            super()._teardown(restore_hidden=restore_hidden)
+
+        # -- form ---------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Fusion Hole</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which Body
+            # it targeted (the picker itself is Piece 7's job).
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Face row — Fusion: "Face: Select" until picked.  The
+            # face is the fast path: the panel creates the centre
+            # sketch on it inline.
+            layout.addWidget(QtWidgets.QLabel("Face:"))
+            face_row = QtWidgets.QHBoxLayout()
+            self.face_btn = QtWidgets.QPushButton("Select")
+            self.face_btn.setToolTip(
+                "Click a planar face in the canvas — the panel "
+                "creates a sketch on it with a point at the face "
+                "centre, and that point is the hole centre.")
+            self.face_btn.clicked.connect(self._on_face_button)
+            face_row.addWidget(self.face_btn, 1)
+            self.face_clear_btn = QtWidgets.QPushButton("Clear")
+            self.face_clear_btn.setToolTip(
+                "Clear the face (the sketch created for it stays in "
+                "the document — pick it back from the tree).")
+            self.face_clear_btn.clicked.connect(self._on_clear_face)
+            face_row.addWidget(self.face_clear_btn)
+            layout.addLayout(face_row)
+
+            # Centre readout — where the hole goes, in sketch-plane
+            # coordinates, with the hole count.
+            self.centre_label = QtWidgets.QLabel()
+            self.centre_label.setWordWrap(True)
+            layout.addWidget(self.centre_label)
+
+            # Profiles row — the manual path: an existing sketch
+            # with points (tree click, or a canvas click on one of
+            # its points).  No region list and no gap section: a
+            # Hole's profile is points, not regions, and points
+            # have no gaps.
+            layout.addWidget(QtWidgets.QLabel("Profiles:"))
+            prof_row = QtWidgets.QHBoxLayout()
+            self.profile_btn = QtWidgets.QPushButton("Select")
+            self.profile_btn.setToolTip(
+                "Pick a sketch with points instead of a face: click "
+                "it in the tree, or click one of its points in the "
+                "canvas. A Hole always uses the whole sketch.")
+            self.profile_btn.clicked.connect(self._on_profile_button)
+            prof_row.addWidget(self.profile_btn, 1)
+            self.clear_btn = QtWidgets.QPushButton("Clear")
+            self.clear_btn.setToolTip("Clear the profile selection.")
+            self.clear_btn.clicked.connect(self._on_clear_profile)
+            prof_row.addWidget(self.clear_btn)
+            layout.addLayout(prof_row)
+
+            plane_row = QtWidgets.QHBoxLayout()
+            plane_row.addWidget(QtWidgets.QLabel("New sketch on:"))
+            self.plane_combo = QtWidgets.QComboBox()
+            plane_row.addWidget(self.plane_combo, 1)
+            self.new_sketch_btn = QtWidgets.QPushButton("New sketch")
+            self.new_sketch_btn.setToolTip(
+                "Create a sketch on the chosen plane and draw it — "
+                "closing the sketch returns here with the sketch "
+                "already the profile.")
+            self.new_sketch_btn.clicked.connect(self._on_new_sketch)
+            plane_row.addWidget(self.new_sketch_btn)
+            layout.addLayout(plane_row)
+
+            self.edit_sketch_btn = QtWidgets.QPushButton("Edit sketch…")
+            self.edit_sketch_btn.setToolTip(
+                "Close this panel (the hole stays) and open the "
+                "sketch to draw or move points. Closing the sketch "
+                "returns to this panel with the sketch already the "
+                "profile.")
+            self.edit_sketch_btn.clicked.connect(self._on_edit_sketch)
+            layout.addWidget(self.edit_sketch_btn)
+
+            # Operation row — a Hole is always a Cut; the combo
+            # exists (disabled, single entry) so the shared snapshot
+            # code, which reads operation_combo, keeps working.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(["Cut"])
+            self.operation_combo.setEnabled(False)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            # Direction row — which way the hole goes, and what it
+            # removes.  A Hole cuts -normal by default, so the
+            # stock default already cuts into the solid on the
+            # canonical top-face geometry (unlike the Pocket).
+            self.direction_label = QtWidgets.QLabel()
+            self.direction_label.setWordWrap(True)
+            layout.addWidget(self.direction_label)
+
+            # Parameters — Diameter 5.0 / Depth 5.0 pre-filled (the
+            # gate geometry); Reversed OFF by default (stock).
+            layout.addWidget(QtWidgets.QLabel("Hole:"))
+            grid = QtWidgets.QGridLayout()
+
+            grid.addWidget(QtWidgets.QLabel("Type:"), 0, 0)
+            self.type_combo = QtWidgets.QComboBox()
+            self.type_combo.addItems(["Dimension", "Through all"])
+            self.type_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.type_combo, 0, 1)
+
+            grid.addWidget(QtWidgets.QLabel("Diameter:"), 1, 0)
+            self.diameter_spin = QtWidgets.QDoubleSpinBox()
+            self.diameter_spin.setRange(0.0, 100000.0)
+            self.diameter_spin.setValue(5.0)
+            self.diameter_spin.setSuffix(" mm")
+            self.diameter_spin.setDecimals(3)
+            self.diameter_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.diameter_spin, 1, 1)
+
+            grid.addWidget(QtWidgets.QLabel("Depth:"), 2, 0)
+            self.depth_spin = QtWidgets.QDoubleSpinBox()
+            self.depth_spin.setRange(0.0, 100000.0)
+            self.depth_spin.setValue(5.0)
+            self.depth_spin.setSuffix(" mm")
+            self.depth_spin.setDecimals(3)
+            self.depth_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.depth_spin, 2, 1)
+
+            layout.addLayout(grid)
+
+            self.reversed_check = QtWidgets.QCheckBox("Reversed")
+            self.reversed_check.setChecked(False)
+            self.reversed_check.setToolTip(
+                "Which side of the sketch plane the hole goes. "
+                "Unchecked cuts below the sketch plane (−normal, "
+                "the stock default — into the solid on a top face); "
+                "checked cuts above it (+normal).")
+            self.reversed_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.reversed_check)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+            layout.addStretch(1)
+
+            self.form = form
+            self._plane_entries = []  # (label, (obj, subname))
+
+        # -- face (the fast path) ---------------------------------------
+        def _update_face_button(self):
+            if self._face is None:
+                self.face_btn.setText("Select")
+            else:
+                self.face_btn.setText(self._face[1])
+            self.face_clear_btn.setEnabled(self._face is not None)
+
+        def _on_face_button(self):
+            self._set_pick_row("face")
+            self.status_label.setText(
+                "Click a planar face in the canvas — the panel "
+                "creates a sketch on it with a point at the face "
+                "centre, and that point is the hole centre.")
+
+        def _clear_face(self):
+            """Detach the picked face.  The auto sketch itself is
+            NOT deleted: it is panel-created, but the user may have
+            added points to it — it survives in the document and
+            can be tree-picked back as a profile (the P1 "don't
+            delete user work" rule).  Does NOT switch pick rows;
+            the caller decides the row."""
+            if self._face is None:
+                return
+            self._face = None
+            if self._face_sketch is not None:
+                if self.sketch is self._face_sketch:
+                    self.sketch = None
+                    self._subs = []
+                    self._edit_sketch = None
+                self._face_sketch = None
+
+        def _on_clear_face(self):
+            if self._face is None:
+                return
+            self._clear_face()
+            self._sync_feature()
+            self._sync_region_selection()
+            # Back to the face row: the solid is visible for
+            # re-picking a face.
+            self._set_pick_row("face")
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _create_face_sketch(self, target, sub, face):
+            """Create the hole-centre sketch on the picked face:
+            attached FlatFace (the P5 create_sketch pattern) with
+            a single point at the face centre (face CenterOfMass
+            in sketch-local coords).  Commits the feature
+            transaction first, so the sketch survives a later
+            Cancel (the P1 mid-panel-commit rule).  Returns the
+            sketch, or None with an inline message."""
+            self._commit_feature_transaction()
+            try:
+                self.doc.openTransaction("Fusion Hole Sketch")
+                sk = create_sketch(self.doc, self.body, (target, sub))
+                try:
+                    com = face.CenterOfMass
+                    local = sk.Placement.inverse().multVec(com)
+                    sk.addGeometry(
+                        Part.Point(App.Vector(local.x, local.y, 0)),
+                        False)
+                except Exception as exc:  # noqa: BLE001 - warn, keep sketch
+                    App.Console.PrintWarning(
+                        "Fusion Hole: could not place the centre point "
+                        "(%s) — place one in the sketch.\n" % exc)
+                self.doc.commitTransaction()
+            except Exception as exc:  # noqa: BLE001 - report inline
+                try:
+                    self.doc.abortTransaction()
+                except Exception:
+                    pass
+                self.status_label.setText(
+                    "Could not create the sketch on %s: %s"
+                    % (sub, exc))
+                return None
+            try:
+                if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
+                    sk.ViewObject.Visibility = True
+            except Exception:
+                pass
+            return sk
+
+        def _try_face_pick(self, target, sub):
+            """Apply a face pick; True when the face changed.
+
+            Creates the hole sketch on the face (see
+            _create_face_sketch) and makes it the profile."""
+            if self._face is not None:
+                self.status_label.setText(
+                    "Face already set (%s) — Clear the face to pick "
+                    "another." % self._face[1])
+                return False
+            if not self.body.hasObject(target):
+                self.status_label.setText(
+                    "That face belongs to another Body — holes stay "
+                    "in this Body.")
+                return False
+            try:
+                face = target.Shape.getElement(sub)
+            except Exception:
+                return False
+            if face is None:
+                return False
+            try:
+                is_planar = face.Surface.TypeId == "Part::GeomPlane"
+            except Exception:
+                is_planar = False
+            if not is_planar:
+                self.status_label.setText(
+                    "That face isn't flat — pick a planar face for "
+                    "the hole.")
+                return False
+            sk = self._create_face_sketch(target, sub, face)
+            if sk is None:
+                return False
+            self._face = (target, sub)
+            self._face_sketch = sk
+            self.sketch = sk
+            self._subs = []
+            self._edit_sketch = sk
+            # The face is picked: the profile row is current now
+            # (the solid returns behind the new Tip; the face row
+            # has done its job until Clear).
+            self._set_pick_row("profile")
+            return True
+
+        # -- profile (shared behaviour lives in GuidedPanelBase) -------
+        def _on_clear_profile(self):
+            # Clearing the profile also detaches the face (it was
+            # only the profile's origin); the auto sketch itself
+            # survives — see _clear_face.
+            self._clear_face()
+            self.sketch = None
+            self._subs = []
+            self._sync_feature()
+            self._sync_region_selection()
+            # Back to the face row: the solid is visible for
+            # re-picking a face.
+            self._set_pick_row("face")
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_new_sketch(self):
+            # A hand-drawn sketch replaces the face path: the face
+            # is no longer the profile's origin.
+            self._clear_face()
+            super()._on_new_sketch()
+
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            # Profile: a sketch picked whole (tree click), by region
+            # (a sketch with closed regions), or by its point (a
+            # canvas click on a hole centre selects the sketch that
+            # owns it).  A Hole always uses the WHOLE sketch — its
+            # points are the centres — so any region subs the shared
+            # helper set are dropped right after.
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                if sub.startswith("Vertex"):
+                    if not self.body.hasObject(target):
+                        self.status_label.setText(
+                            "That sketch belongs to another Body — "
+                            "cross-Body profiles arrive with "
+                            "ShapeBinder in Piece 7.")
+                        return
+                    if self.sketch is target and not self._subs:
+                        return
+                    self.sketch = target
+                    self._subs = []
+                    self._edit_sketch = target
+                    picked = True
+                elif sub.startswith("InternalFace") or sub == "":
+                    picked = self._try_profile_pick(target, sub)
+                    if picked:
+                        self._subs = []
+                else:
+                    self.status_label.setText(
+                        "Pick a face for the hole, or a sketch with "
+                        "points — not a sketch edge.")
+                    return
+                if not picked:
+                    return
+                # A manually picked sketch replaces the face path:
+                # the face is no longer the profile's origin.
+                if self.sketch is not self._face_sketch:
+                    self._clear_face()
+                self._set_pick_row("profile")
+                self._restore_hidden_for_pick()
+                self._sync_feature()
+                # Keep the picked sketch highlighted in the canvas.
+                self._sync_region_selection()
+                self._update_profile_button()
+                self._update_ok_button()
+                self._refresh_status()
+                # QA SF-4: the Diameter field takes focus when the
+                # profile becomes valid, so typing goes straight
+                # there — no extra click on the field, and the
+                # counted flow is honestly 3 actions (open, face
+                # click, OK) with typing on top.
+                if self._is_valid():
+                    try:
+                        self.diameter_spin.setFocus()
+                    except Exception:
+                        pass
+                return
+            # Face: a planar face of a solid in this Body.
+            if (target.isDerivedFrom("Part::Feature")
+                    and sub.startswith("Face")):
+                if self._try_face_pick(target, sub):
+                    self._sync_feature()
+                    self._update_profile_button()
+                    self._update_ok_button()
+                    self._refresh_status()
+                    if self._is_valid():
+                        try:
+                            self.diameter_spin.setFocus()
+                        except Exception:
+                            pass
+                return
+            if target.isDerivedFrom("Part::Feature"):
+                self.status_label.setText(
+                    "Pick a planar face for the hole, or a sketch "
+                    "with points — not a solid edge.")
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            if not target.isDerivedFrom("Sketcher::SketchObject"):
+                # Face unpicks do nothing: the face stays until
+                # Clear — a Ctrl-click must not delete the hole's
+                # position out from under the panel.
+                return
+            if not self._try_profile_unpick(target, sub):
+                return
+            self._sync_feature()
+            # P3: drop the unpicked sketch's canvas highlight.
+            self._sync_region_selection()
+            if self.sketch is None:
+                # The profile is gone: the face (if it was the
+                # profile's origin) goes with it, and the face row
+                # is current again for re-picking.
+                self._clear_face()
+                self._set_pick_row("face")
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        # -- operation + feature sync --------------------------------------
+        def _hole_type(self):
+            type_map = {"Dimension": "Dimension",
+                        "Through all": "ThroughAll"}
+            return type_map.get(self.type_combo.currentText(), "Dimension")
+
+        def _resolved_operation(self):
+            """("Cut", False) — a Hole is always a Cut."""
+            return ("Cut", False)
+
+        def _removed_volume(self):
+            """Volume the current params would remove (see
+            hole_removed_volume): float, 0.0 when the tool misses
+            the solid, None when there is no solid or no tool."""
+            if self.sketch is None:
+                return None
+            return hole_removed_volume(
+                self.body, self.sketch, self.diameter_spin.value(),
+                self.depth_spin.value(), self._hole_type(),
+                self.reversed_check.isChecked(),
+                feature=self.feature)
+
+        def _centre_volumes(self):
+            """[(x, y, removed)] per centre (see
+            hole_centre_volumes), or None when there is no solid
+            or no tool."""
+            if self.sketch is None:
+                return None
+            return hole_centre_volumes(
+                self.body, self.sketch, self.diameter_spin.value(),
+                self.depth_spin.value(), self._hole_type(),
+                self.reversed_check.isChecked(),
+                feature=self.feature)
+
+        def _direction_text(self):
+            """(direction line, removed volume or None) for the
+            status area.  The direction is stated as a side of the
+            sketch plane, with the removed volume when it is known.
+            """
+            type_ = self._hole_type()
+            depth = self.depth_spin.value()
+            reversed_ = self.reversed_check.isChecked()
+            if type_ == "ThroughAll":
+                if reversed_:
+                    text = ("Direction: through all, above the sketch "
+                            "plane (+normal)")
+                else:
+                    text = ("Direction: through all, below the sketch "
+                            "plane (−normal)")
+            elif reversed_:
+                text = ("Direction: cuts %.1f mm above the sketch "
+                        "plane (+normal)" % depth)
+            else:
+                text = ("Direction: cuts %.1f mm below the sketch "
+                        "plane (−normal)" % depth)
+            return text, self._removed_volume()
+
+        def _sync_feature(self):
+            """Make the feature object match the panel's input.
+
+            Always a Hole — the panel's params ARE the Hole's
+            params, so there is no feature replacement here.  With
+            no profile yet there is nothing to compute: clear the
+            Profile (probe4: Profile=None is accepted) and return
+            WITHOUT recomputing, so a Hole with no profile does not
+            log a spurious error.
+            """
+            if self.sketch is None:
+                try:
+                    self.feature.Profile = None
+                except Exception:
+                    pass
+                self._apply_preview_color()
+                return
+            self._apply_params()
+            self._apply_preview_color()
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _apply_params(self):
+            if self.feature is None:
+                return
+            if self.sketch is not None:
+                try:
+                    # A Hole always takes the WHOLE sketch — its
+                    # points are the centres; region subs are
+                    # meaningless here.
+                    self.feature.Profile = self.sketch
+                except Exception:
+                    pass
+            try:
+                self.feature.DepthType = self._hole_type()
+                self.feature.Diameter = float(self.diameter_spin.value())
+                self.feature.Depth = float(self.depth_spin.value())
+                # Flat in v1: the stock Angled default adds a cone
+                # past the depth (probe H1/H7), so Flat is what
+                # makes the panel's geometric removed volume exact.
+                self.feature.DrillPoint = "Flat"
+                self.feature.Reversed = bool(
+                    self.reversed_check.isChecked())
+            except Exception:
+                pass
+
+        # -- parameters / live preview ------------------------------------
+        def _is_valid(self):
+            if self.sketch is None:
+                return False
+            if not hole_points(self.sketch):
+                return False
+            if self.diameter_spin.value() <= 0.0:
+                return False
+            if (self._hole_type() == "Dimension"
+                    and self.depth_spin.value() <= 0.0):
+                return False
+            # The headline check: the hole must remove something,
+            # and there must be a solid to cut.  Computed
+            # geometrically (fused tool ∩ base), so it holds with
+            # live preview off too — unlike P2's feature-validity
+            # check, this does not read the feature's recompute
+            # state.
+            removed = self._removed_volume()
+            if removed is None:
+                return False
+            if removed <= 1e-6:
+                return False
+            return True
+
+        def _refresh_status(self):
+            # Depth is live only for the Dimension type.
+            bounded = self._hole_type() == "Dimension"
+            self.depth_spin.setEnabled(bounded)
+            self.operation_label.setText(
+                "Operation: Cut (hole — removes material)")
+            self._update_face_button()
+            if self.sketch is None:
+                if find_sketches(self.doc, self.body):
+                    msgs = ["Pick a face in the canvas for the hole, "
+                            "or pick a sketch with points — the dialog "
+                            "waits here until you do."]
+                else:
+                    msgs = ["No sketch yet — pick a face in the "
+                            "canvas, or pick a plane above and press "
+                            "“New sketch”, then place a point."]
+                self.direction_label.setText("Direction: —")
+                self.centre_label.setText("Centre: —")
+            else:
+                points = hole_points(self.sketch)
+                if not points:
+                    msgs = ["Sketch “%s” has no hole centres — open "
+                            "“Edit sketch…” and place a point in it."
+                            % self.sketch.Label]
+                    self.direction_label.setText("Direction: —")
+                    self.centre_label.setText("Centre: none yet")
+                else:
+                    n = len(points)
+                    if n == 1:
+                        self.centre_label.setText(
+                            "Centre: (%.1f, %.1f) — 1 hole" % points[0])
+                    else:
+                        self.centre_label.setText(
+                            "Centres: %s — %d holes"
+                            % (", ".join("(%.1f, %.1f)" % p
+                                         for p in points), n))
+                    direction, removed = self._direction_text()
+                    if removed is None:
+                        self.direction_label.setText(
+                            direction + " — no solid to cut yet")
+                        msgs = ["No solid to cut yet — extrude a "
+                                "solid first; the Hole has nothing "
+                                "to remove."]
+                    elif removed <= 1e-6:
+                        self.direction_label.setText(
+                            direction + " — removes nothing")
+                        msgs = ["This hole removes nothing — the "
+                                "centre is off the solid, or the "
+                                "direction points away from it (flip "
+                                "Reversed to cut the other way)."]
+                    else:
+                        self.direction_label.setText(
+                            "%s — removes %.1f mm³"
+                            % (direction, removed))
+                        misses = [p for p in (self._centre_volumes()
+                                              or [])
+                                  if p[2] <= 1e-6]
+                        dia = self.diameter_spin.value()
+                        if misses:
+                            msgs = ["%d hole%s · Ø%.1f mm — removes "
+                                    "%.1f mm³. Centre %s removes "
+                                    "nothing — it stays out of the hole."
+                                    % (n, "s" if n != 1 else "", dia,
+                                       removed,
+                                       ", ".join("(%.1f, %.1f)"
+                                                 % (x, y)
+                                                 for x, y, _v in misses))]
+                        else:
+                            msgs = ["%d hole%s · Ø%.1f mm · removes "
+                                    "%.1f mm³ — adjust the diameter or "
+                                    "depth, the preview updates as you "
+                                    "type."
+                                    % (n, "s" if n != 1 else "", dia,
+                                       removed)]
+            self.status_label.setText(" ".join(msgs))
+            vol = pad_volume(self.feature) if self.feature is not None else None
+            if self.sketch is None:
+                self.volume_label.setText("Volume: —")
+            elif _base_shape(self.body, self.feature) is None:
+                # No solid to cut: the feature's own volume is not a
+                # body volume, so say so (the P6a empty-body Pocket
+                # reported its tool volume instead).
+                self.volume_label.setText(
+                    "Volume: — (no solid to cut yet)")
+            elif vol is not None:
+                self.volume_label.setText("Volume: %.1f mm³" % vol)
+            else:
+                self.volume_label.setText(
+                    "Volume: — (feature is not valid with these settings)")
+            self._update_profile_button()
+            self._update_ok_button()
+
+        # -- Piece 5: param snapshot / restore -------------------------
+        def _snapshot_params(self):
+            face = None
+            if self._face is not None:
+                try:
+                    face = [self._face[0].Name, self._face[1]]
+                except Exception:
+                    face = None
+            return {
+                "type": self.type_combo.currentText(),
+                "diameter": self.diameter_spin.value(),
+                "depth": self.depth_spin.value(),
+                "reversed": bool(self.reversed_check.isChecked()),
+                "face": face,
+                "face_sketch": (self._face_sketch.Name
+                                if self._face_sketch is not None
+                                else None),
+            }
+
+        def _restore_params(self, params):
+            try:
+                idx = self.type_combo.findText(
+                    params.get("type") or "Dimension")
+                if idx >= 0:
+                    self.type_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            try:
+                self.diameter_spin.setValue(
+                    float(params.get("diameter", 5.0)))
+            except Exception:
+                pass
+            try:
+                self.depth_spin.setValue(float(params.get("depth", 5.0)))
+            except Exception:
+                pass
+            try:
+                self.reversed_check.setChecked(
+                    bool(params.get("reversed", False)))
+            except Exception:
+                pass
+            face = params.get("face")
+            if face:
+                try:
+                    obj = self.doc.getObject(face[0])
+                    self._face = (obj, face[1]) if obj is not None else None
+                except Exception:
+                    self._face = None
+            else:
+                self._face = None
+            fs = params.get("face_sketch")
+            if fs:
+                try:
+                    self._face_sketch = self.doc.getObject(fs)
+                except Exception:
+                    self._face_sketch = None
+            else:
+                self._face_sketch = None
+
+        def _finish_restore(self):
+            # The restored panel has its profile back: the profile
+            # row is current (the solid returns behind the Tip; the
+            # face row has done its job).  Without this the fresh
+            # __init__ leaves the face row current, which keeps the
+            # base solid forced visible on top of the Hole Tip.
+            if self.sketch is not None:
+                self._set_pick_row("profile")
+            super()._finish_restore()
+
+        def _focus_param_field(self):
+            try:
+                self.diameter_spin.setFocus()
+            except Exception:
+                pass
+
+    class FusionHoleCommand:
+        """Guided Hole — Fusion-style hole driving PartDesign::Hole."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Fusion Hole…",
+                "ToolTip": "Guided hole: pick a face in the canvas — "
+                           "the hole goes at its centre (or pick a "
+                           "sketch with points), with diameter and "
+                           "depth live. Drives PartDesign::Hole.",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Fusion_Hole"):
+                return
+            doc = ensure_document()
+            body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3): no face, no
+            # profile — both are picked in-canvas inside the panel.
+            # The Hole is invalid until a profile is picked;
+            # recomputing now would only log a spurious error.
+            doc.openTransaction("Fusion Hole")
+            try:
+                hole = doc.addObject("PartDesign::Hole", "Hole")
+                body.addObject(hole)
+                hole.DepthType = "Dimension"
+                hole.Diameter = 5.0
+                hole.DrillPoint = "Flat"
+                # NOTE: Depth is NOT set here — assigning it with no
+                # Profile yet raises "No object linked" (probe5,
+                # Dec 5). The panel writes it on the first sync once
+                # a profile is picked (see _apply_params); the stock
+                # default 25.0 is never shown, because the panel
+                # returns without recomputing until then.
+                # Reversed OFF: the stock default, which cuts
+                # -normal — into the solid on the canonical top-face
+                # geometry.
+                hole.Reversed = False
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Fusion_Hole: could not create the Hole (%s)\n"
+                    % exc)
+                raise
+            panel = GuidedHolePanel(doc, body, hole)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
+
     class FusionRevolveCommand:
         """Guided Revolve — Fusion-style revolve driving
         PartDesign::Revolution (Join / New Body) or ::Groove (Cut)."""
@@ -4636,3 +5940,5 @@ else:
     GuidedRevolvePanel = None
     FusionPocketCommand = None
     GuidedPocketPanel = None
+    FusionHoleCommand = None
+    GuidedHolePanel = None
