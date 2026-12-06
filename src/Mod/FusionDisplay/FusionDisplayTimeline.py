@@ -1463,12 +1463,37 @@ def toggle_suppress(feature):
 
 def edit_feature(feature):
     """Open the feature's edit task panel (double-click equivalent).
-    Returns True if an edit session started.  Gui only."""
+    Returns True if an edit session started.  Gui only.
+
+    Piece 8: a PartDesign feature the guided panels can drive opens
+    its GUIDED panel (with the feature's current values, in one edit
+    transaction — Cancel restores the original values); anything
+    else falls back to the stock panel.  While any task dialog is
+    open the Edit refuses: stacking a setEdit on an open guided
+    panel blocks (P5), so the strip never starts an edit it cannot
+    finish."""
     import FreeCADGui as Gui
 
     doc = Gui.ActiveDocument
     if doc is None:
         return False
+    try:
+        if Gui.Control.activeTaskDialog() is not None:
+            App.Console.PrintWarning(
+                "FusionDisplay: close the open dialog before editing "
+                "from the timeline\n")
+            return False
+    except Exception:
+        pass
+    try:
+        import FusionDisplayGuided as Guided
+
+        if Guided.open_guided_edit(feature):
+            return True
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "FusionDisplay: guided edit failed (%s) — falling back "
+            "to the stock panel\n" % exc)
     for target in (feature, feature.Name):
         try:
             doc.setEdit(target, 0)

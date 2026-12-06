@@ -33,6 +33,15 @@ recorded point is over real geometry, not the mouse path out of the
 view).  Clicking Clarify moves the cursor back to that point and runs
 the command, so the pick list appears where the user was hovering --
 no Tools menu, no long-press to remember.
+
+Piece 8 (Fusion mode shell): a second row under the task row carries
+the guided commands in Fusion sections — Solid (Extrude / Revolve /
+Pocket / Hole / Fillet / Chamfer), Sketch (New sketch) — so the whole
+core model loop runs from the strip with no workbench menu at all.
+Construct (offset plane) and Modify (split body) are RESERVED
+sections for P11/P12: their buttons are shown disabled until those
+pieces land, so the reservation is visible without faking the
+function.  The strip is still a strip, not true tabs (Q5).
 """
 
 import time
@@ -51,6 +60,56 @@ TASKS = (
     ("Part", "PartWorkbench"),
     ("Surface", "SurfaceWorkbench"),
 )
+
+# Piece 8: the guided commands in Fusion sections.  (section label,
+# ((button label, command or None), ...)) — None is a RESERVED
+# (disabled) slot for a later piece, shown, not faked.  Order is the
+# Fusion first-hour order inside Solid; Sketch holds the one sketch
+# action the loop needs; Construct / Modify are P11/P12.
+COMMAND_SECTIONS = (
+    ("Solid", (("Extrude", "Fusion_Extrude"),
+               ("Revolve", "Fusion_Revolve"),
+               ("Pocket", "Fusion_Pocket"),
+               ("Hole", "Fusion_Hole"),
+               ("Fillet", "Fusion_Fillet"),
+               ("Chamfer", "Fusion_Chamfer"))),
+    ("Sketch", (("New sketch", "Sketcher_NewSketch"),)),
+    ("Construct", (("Offset plane (P11)", None),)),
+    ("Modify", (("Split Body (P12)", None),)),
+)
+
+# Commands whose owning workbench must be loaded before they can run
+# (stock commands register on workbench activation; the Fusion_*
+# commands are registered by this workbench itself).
+_WORKBENCH_FOR_COMMAND = {
+    "Sketcher_NewSketch": "SketcherWorkbench",
+}
+
+
+def strip_commands():
+    """The Piece 8 command sections (see COMMAND_SECTIONS)."""
+    return COMMAND_SECTIONS
+
+
+def _run_strip_command(command):
+    """Run a strip command button's command (Piece 8).  A command
+    that is not registered yet (a stock command whose workbench
+    never loaded) loads its workbench first, then runs.  A guided
+    command that refuses because a panel is already open just
+    warns — the strip never stacks a second panel."""
+    try:
+        import FreeCADGui as Gui
+
+        if command not in Gui.listCommands():
+            wb = _WORKBENCH_FOR_COMMAND.get(command)
+            if wb is not None:
+                Gui.activateWorkbench(wb)
+        Gui.runCommand(command)
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "FusionDisplay: task strip could not run %r (%s)\n"
+            % (command, exc)
+        )
 
 _TASK_STRIP = None
 _DOCK = None
@@ -246,8 +305,13 @@ class TaskStrip:
 
         self._buttons = {}
         self.widget = QtWidgets.QWidget()
-        layout = QtWidgets.QHBoxLayout(self.widget)
-        layout.setContentsMargins(6, 2, 6, 2)
+        # Piece 8: the widget is now two rows — the task row, then
+        # the guided-command row.  ``layout`` stays the task row so
+        # the code below is unchanged.
+        outer = QtWidgets.QVBoxLayout(self.widget)
+        outer.setContentsMargins(6, 2, 6, 2)
+        layout = QtWidgets.QHBoxLayout()
+        outer.addLayout(layout)
         label = QtWidgets.QLabel("Tasks:", self.widget)
         layout.addWidget(label)
         for task_label, _wb in TASKS:
@@ -286,12 +350,58 @@ class TaskStrip:
             "workbench.", self.widget,
         )
         layout.addWidget(note)
+        self._build_command_row(outer)
         self._timer = QtCore.QTimer(self.widget)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self._refresh_checked)
         self._timer.start()
         self._last_active = None
         self._refresh_checked()
+
+    def _build_command_row(self, outer):
+        """Piece 8: the guided-command sections under the task row
+        (Solid / Sketch / Construct / Modify).  Solid runs the six
+        guided commands; Sketch starts a new sketch; Construct and
+        Modify are reserved for P11/P12 and stay disabled until
+        then.  Command buttons run their command directly — no
+        workbench menu is involved in the core loop."""
+        from PySide import QtWidgets
+
+        row = QtWidgets.QHBoxLayout()
+        self._command_buttons = {}
+        for section, commands in COMMAND_SECTIONS:
+            row.addWidget(QtWidgets.QLabel(section + ":", self.widget))
+            for label, command in commands:
+                button = QtWidgets.QPushButton(label, self.widget)
+                if command is None:
+                    button.setEnabled(False)
+                    button.setObjectName(
+                        "FusionStrip_Reserved_" + label.replace(" ", "")
+                        .replace("(", "").replace(")", ""))
+                    piece = "P11" if "P11" in label else "P12"
+                    button.setToolTip(
+                        "Reserved for Piece %s — not built yet."
+                        % piece[1:])
+                else:
+                    button.setObjectName("FusionStrip_" + command)
+                    if command.startswith("Fusion_"):
+                        button.setToolTip(
+                            "Run %s — the guided panel (no workbench "
+                            "menu)." % command)
+                    else:
+                        button.setToolTip(
+                            "Start a new sketch (stock Sketcher "
+                            "new-sketch flow).")
+                    # Default-arg binding: the loop variable must not
+                    # leak (same pattern as the task buttons).
+                    button.clicked.connect(
+                        lambda _checked=False, cmd=command:
+                            _run_strip_command(cmd)
+                    )
+                row.addWidget(button)
+                self._command_buttons[command or label] = button
+        row.addStretch(1)
+        outer.addLayout(row)
 
     def _on_task_clicked(self, label):
         try:
