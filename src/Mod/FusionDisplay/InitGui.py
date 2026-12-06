@@ -159,6 +159,10 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion_Mirror",
             FusionDisplayGuided.FusionMirrorCommand(),
         )
+        Gui.addCommand(
+            "Fusion_Loft",
+            FusionDisplayGuided.FusionLoftCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -222,6 +226,7 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "Fusion_Shell",
                 "Fusion_Pattern",
                 "Fusion_Mirror",
+                "Fusion_Loft",
                 "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",
