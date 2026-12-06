@@ -354,6 +354,57 @@ the stock panel (no ``_GUIDED_EDIT_KIND`` entry — the P10a Shell
 precedent); the kind-map entry "mirror" exists for the snapshot
 round-trip.
 
+Piece 10d (guided Loft, ``Modern_Loft``) drives the stock
+``PartDesign::AdditiveLoft`` through its public properties,
+subclassing ``GuidedPanelBase`` — the fourth of the Piece 10 second
+wave, ONE panel, no mode switch (a loft has no numeric parameters
+in v1; ``Ruled`` and ``Closed`` are pinned to their stock defaults
+— probes show ``Ruled`` changes nothing on the measured cases).
+The App mechanism was verified by execution on the 26.3 binary
+(probes p10d_probe–p10d_probe5, Dec 6): ``Profile`` is a LinkSub
+naming the first profile sketch (whole sketch, or a single-region
+sketch's ``InternalFace1``), ``Sections`` is a LinkSubList naming
+the later profiles in order; ``Operation`` is 'Union' (the only
+enum value). ``body.addObject`` DOES advance the Tip for an
+AdditiveLoft (unlike a Transformed feature), so ``BaseFeature`` is
+set at creation — the previous Tip, or None for a first-feature
+loft in an empty body — and the panel caches it at open. Stock
+traps the panel handles: a Loft with only a Profile goes Invalid
+with a null shape (so the panel never recomputes until TWO
+profiles are picked); a cleared Loft recomputed goes Invalid with
+the STALE shape still attached (probe2 §7/§8 — read validity,
+never the shape, the Fillet pattern); a loft whose profiles are
+coplanar, or on perpendicular planes, stays VALID with volume
+exactly 0.0 (probes §4c/§6 — so the headline check is geometric:
+the loft must build AND change the volume, the P6a Pocket
+precedent); an open-wire profile goes Invalid ('BRep_API: command
+not done'); a multi-region sketch can NEVER be a single-region
+profile — even via ``InternalFace1`` the wire-count check reads
+the whole sketch ('Sections need to have the same amount of wires
+or vertices as the base section'), and a region sub does NOT
+restrict the loft (probe5 §2: IF1→IF1 lofts 2 solids, 1151.5 mm³,
+not the 583.33 mm³ of the one region) — so the panel picks WHOLE
+sketches only and refuses multi-region sketches inline, and the P3
+region picker does NOT apply to Loft; a stray open line breaks a
+profile even via ``InternalFace1`` (probe4 §3), while construction
+geometry is ignored (probe5 §3/§4). A rect→triangle or
+rect→circle loft BUILDS (503.91 / 548.84 mm³) — there is no
+vertex-count incompatibility in stock. Guide rails do not exist
+on ``PartDesign::AdditiveLoft`` (no such property — probe §9), so
+they are a recorded follow-up, not v1. The panel opens EMPTY with
+the Profiles row on "Select" and OK greyed; profiles are picked
+INSIDE the panel, in the canvas (clicks accumulate in pick order)
+or from the tree, with the solid hidden while picking (the P1/P2
+profile-row pattern — a face would win the pick over a sketch
+region at the same screen point). Face profiles are stock-proven
+(probe §7) but NOT offered in v1 (they need a pick-mode switch —
+recorded follow-up). Subtractive loft is stock-proven too
+(``PartDesign::SubtractiveLoft``, same properties, 870.0 mm³ on
+the inside-solid fixture — probe2 §3) but NOT built in v1
+(recorded follow-up). Timeline Edit falls back to the stock panel
+(no ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent); the
+kind-map entry "loft" exists for the snapshot round-trip.
+
 Piece 8 (Modern mode shell) assembles the mode around the guided
 panels: the task strip carries the guided commands (see
 ``ModernDisplayTaskStrip.COMMAND_SECTIONS``), the timeline strip's
@@ -2612,6 +2663,131 @@ def create_guided_mirror(doc, body, original, plane):
     body.Tip = mir
     doc.recompute()
     return mir
+
+
+def loft_profile_reason(body, sketch):
+    """None when ``sketch`` can be a Loft profile, else the inline
+    refusal reason — the pick-time rule the guided Loft panel
+    enforces (and the headless core gate pins).
+
+    A Loft profiles the WHOLE sketch: region subs are not honored
+    by stock (probe5 §2: ``(sk, ["InternalFace1"])`` on a 2-region
+    sketch lofts 2 solids, 1151.5 mm³, not the 583.33 mm³ of the
+    one region), and the wire-count check reads the whole sketch
+    ('Sections need to have the same amount of wires or vertices
+    as the base section' — probe3 §1–§5, probe4 §3), so a sketch
+    with anything but exactly one closed region is refused, not
+    narrowed. A stray open line breaks a profile even via
+    ``InternalFace1`` (probe4 §3); construction geometry is ignored
+    (probe5 §3/§4 — ``open_endpoints`` skips construction, P4).
+    Cross-Body sketches are refused (no ShapeBinder offer in v1 —
+    recorded follow-up, the P7 pattern unbuilt for Loft).
+    """
+    if sketch is None:
+        return "Pick a sketch as a loft profile."
+    try:
+        if body is not None and not body.hasObject(sketch):
+            return ("That sketch belongs to another Body — pick a "
+                    "sketch in %s."
+                    % (body.Label if body is not None else "this Body"))
+    except Exception:
+        pass
+    try:
+        regions = sketch_regions(sketch)
+    except Exception:
+        regions = []
+    if len(regions) == 0:
+        return ("That sketch has no closed region — a loft profile "
+                "needs exactly one closed region.")
+    if len(regions) != 1:
+        return ("That sketch has %d closed regions — a loft profile "
+                "needs exactly one (a region pick does not restrict "
+                "a loft: stock lofts the whole sketch)."
+                % len(regions))
+    try:
+        if open_endpoints(sketch):
+            return ("That sketch has open geometry — close the wire "
+                    "first (a stray open line breaks the loft).")
+    except Exception:
+        pass
+    return None
+
+
+def loft_delta_volume(feature, base):
+    """Signed volume change (loft - base) in mm^3 for a
+    ``PartDesign::AdditiveLoft`` ``feature`` against ``base`` (the
+    feature whose solid it lofts onto — normally the loft's
+    BaseFeature), or the loft's own volume when ``base`` is None
+    (a first-feature loft in an empty body has no base to delta
+    against), or None when the loft does not build.
+
+    The panel's headline geometric check: a loft whose profiles
+    are coplanar, or on perpendicular planes, stays VALID with
+    volume exactly 0.0 (probes §4c/§6), while the feature itself
+    stays valid — so the panel reads the volume, never validity
+    alone (the P6a Pocket precedent). A loft that builds has a
+    non-zero delta (or, with no base, a non-zero volume); a
+    cleared loft recomputed goes Invalid with the STALE shape
+    still attached (probe2 §7/§8), so ``isValid()`` False reads
+    as None here and the panel never reads a delta without at
+    least two profiles.
+    """
+    if feature is None:
+        return None
+    try:
+        if not feature.isValid():
+            return None
+    except Exception:
+        return None
+    try:
+        fshape = feature.Shape
+        if fshape is None or fshape.isNull():
+            return None
+        fvol = float(fshape.Volume)
+    except Exception:
+        return None
+    if base is None:
+        return fvol
+    try:
+        bshape = base.Shape
+        if bshape is None or bshape.isNull():
+            return None
+        return fvol - float(bshape.Volume)
+    except Exception:
+        return None
+
+
+def create_guided_loft(doc, body, profiles):
+    """Create an AdditiveLoft on ``profiles`` — a list of (object,
+    subname-string) refs in pick order — and recompute.
+
+    The headless mirror of what the guided Loft panel commits:
+    stock ``PartDesign::AdditiveLoft``, ``Profile`` = the first
+    profile, ``Sections`` = the rest, in order. ``Ruled`` /
+    ``Closed`` stay at their stock defaults (False / False —
+    probes show ``Ruled`` changes nothing on the measured cases).
+    ``body.addObject`` DOES advance the Tip for an AdditiveLoft
+    (probes §1/§6 — unlike a Transformed feature, whose Tip stays
+    put), so ``BaseFeature`` is already the previous Tip at
+    creation; the Tip is set explicitly here anyway, as the panel
+    does in ``accept()``. No transaction is opened here — the GUI
+    panel owns the transaction.
+
+    ``profiles`` needs at least two entries for a buildable loft:
+    with fewer, the links are still written and the recompute
+    still runs, demonstrating the stock trap (a Loft with only a
+    Profile goes Invalid with a null shape — probe §2).
+    """
+    loft = doc.addObject("PartDesign::AdditiveLoft", "Loft")
+    body.addObject(loft)
+    if profiles:
+        obj, sub = profiles[0]
+        loft.Profile = (obj, [sub])
+        if len(profiles) > 1:
+            loft.Sections = [(o, [s]) for (o, s) in profiles[1:]]
+    body.Tip = loft
+    doc.recompute()
+    return loft
 
 
 # ---------------------------------------------------------------------------
@@ -6038,7 +6214,8 @@ if Gui is not None and QtWidgets is not None:
                      "chamfer": GuidedChamferPanel,
                      "shell": GuidedShellPanel,
                      "pattern": GuidedPatternPanel,
-                     "mirror": GuidedMirrorPanel}.get(kind)
+                     "mirror": GuidedMirrorPanel,
+                     "loft": GuidedLoftPanel}.get(kind)
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Modern guided panel: unknown panel kind %r — cannot "
@@ -14495,6 +14672,800 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
 
+    class GuidedLoftPanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::AdditiveLoft (Piece 10d).
+
+        The fourth of the Piece 10 second wave (Shell / Pattern /
+        Mirror / Loft / Sweep, one per piece, same shell). ONE panel,
+        no mode switch: a loft has no numeric parameters in v1 (only
+        Profile / Sections / Ruled / Closed, and Ruled and Closed are
+        pinned to their stock defaults — probes show Ruled changes
+        nothing on the measured cases).
+
+        Behaviour:
+
+        * The dialog opens EMPTY: Profiles "Select", OK GREYED until
+          the input is valid. It never errors on incomplete input —
+          it waits (recording §4 C-5). The profiles are picked INSIDE
+          the panel, in the canvas (recording C-3): clicks accumulate
+          in pick order — profile 1, profile 2, ... — or from the
+          tree. At least TWO profiles are required before OK enables.
+        * Profile rule (the piece's central stock finding): a Loft
+          profiles the WHOLE sketch. Region subs are NOT honored by
+          stock (probe5 §2: ``(sk, ["InternalFace1"])`` on a
+          2-region sketch lofts 2 solids, 1151.5 mm³, not the
+          583.33 mm³ of the one region), and the wire-count check
+          reads the whole sketch ('Sections need to have the same
+          amount of wires or vertices as the base section' — probe3
+          §1–§5), so the P3 region picker does NOT apply to Loft:
+          a canvas region click picks the whole sketch, and a
+          sketch with anything but exactly one closed region is
+          refused inline. A stray open line breaks a profile even
+          via ``InternalFace1`` (probe4 §3); construction geometry
+          is ignored (probe5 §3/§4). Cross-Body sketches are refused
+          inline (no ShapeBinder offer in v1 — recorded follow-up).
+          Face profiles are stock-proven (probe §7) but NOT offered
+          in v1 — they need a pick-mode switch (recorded follow-up).
+        * Live preview from the second profile (the loft solid shown
+          as profiles are added); the preview is the SOLID colour (a
+          loft blends profiles into a solid — it is not a Cut — so
+          no red, the Pattern/Mirror precedent). The solid is hidden
+          while picking (the P1/P2 profile-row pattern — a solid
+          face would win the pick over a sketch region at the same
+          screen point).
+        * THE headline check is GEOMETRIC, not validity: a loft
+          whose profiles are coplanar, or on perpendicular planes,
+          stays VALID with volume exactly 0.0 (probes §4c/§6), so
+          the panel reads the volume delta (``loft_delta_volume``)
+          and greys OK with the reason inline ("the loft adds
+          nothing"). A loft with only a Profile goes Invalid (probe
+          §2), so the panel never recomputes until TWO profiles are
+          picked; a cleared loft recomputed goes Invalid with the
+          STALE shape still attached (probe2 §7/§8), so the panel
+          never recomputes below two profiles either (the shared
+          stale-preview wart: the last good shape stays displayed
+          until the next pick; the panel text is the source of
+          truth). With live preview off the check is stale, so OK
+          stays usable and ``accept()`` recomputes and refuses with
+          the reason inline (the P2 precedent) — never a silent
+          failure either way. An invalid loft reports the stock
+          status string inline when it has one ('BRep_API: command
+          not done', 'Sections need to have the same amount of
+          wires...').
+        * Tip handling (probes §1/§6): ``body.addObject`` DOES
+          advance the Tip for an AdditiveLoft (unlike a Transformed
+          feature), so ``BaseFeature`` is set at creation — the
+          previous Tip, or None for a first-feature loft in an
+          empty body — and the panel caches it at open. A first
+          feature loft is the normal case: no base solid is needed,
+          and the headline check reads the loft's own volume.
+        * No profile section, no region list, no gap section: a Loft
+          picks whole sketches, not regions. The panel never leaves
+          for sketch edit (no "New sketch" inline in v1 — recorded
+          follow-up; the Piece 5 snapshot carries the profile list
+          anyway, and the kind-map entry "loft" exists).
+        * Timeline Edit falls back to the stock panel (no
+          ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent).
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Modern Loft"
+            self._panel_kind = "loft"
+            self._feature_kind = feature.TypeId
+            # Shared-base profile state (no single profile sketch is
+            # ever picked — the panel holds a LIST of profiles — but
+            # the base helpers read these, so keep them None/[]).
+            self.sketch = None
+            self._subs = []
+            self._edit_sketch = None  # no sketch edit from this panel
+            # The profiles, in pick order: [(sketch, subname-string)].
+            # Every entry is a whole sketch (sub "" — region subs are
+            # not honored by stock, see the class docstring).
+            self._profiles = []
+            # The base solid, cached at open: the loft's BaseFeature
+            # is already set at creation (``body.addObject`` advances
+            # the Tip for an AdditiveLoft — probes §1/§6 — so the
+            # previous Tip is the BaseFeature), or None for a
+            # first-feature loft in an empty body, which is the normal
+            # case and needs no base at all.
+            try:
+                self._base_obj = feature.BaseFeature
+            except Exception:
+                self._base_obj = None
+            # Pick row (architect SF-3): profiles are picked ON
+            # sketches, so the solid stays HIDDEN for the row (a
+            # solid face would win the pick over a sketch region at
+            # the same screen point — measured Dec 5, P6b).
+            self._register_pick_row("profiles", hide_solid=True)
+            self._build_form()
+            self._set_pick_row("profiles")
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            self._apply_pick_visibility()
+
+        # -- base solid -------------------------------------------------
+        def _base(self):
+            """The feature whose solid the loft builds onto (the Body
+            Tip before this loft), cached at open (see __init__); the
+            loft's own BaseFeature is already set at creation, so the
+            live property agrees — the cache only guards against a
+            link-clearing quirk (the Fillet/Chamfer precedent). None
+            for a first-feature loft in an empty body."""
+            if self._base_obj is not None:
+                return self._base_obj
+            try:
+                return self.feature.BaseFeature
+            except Exception:
+                return None
+
+        def _base_shape(self):
+            base = self._base()
+            if base is None:
+                return None
+            try:
+                shape = base.Shape
+            except Exception:
+                return None
+            if shape is None or shape.isNull():
+                return None
+            return shape
+
+        def _base_volume(self):
+            shape = self._base_shape()
+            if shape is None:
+                return None
+            try:
+                return float(shape.Volume)
+            except Exception:
+                return None
+
+        # -- form -------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Modern Loft</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which Body
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Profiles row — Modern: "Select" until picked. Clicks
+            # accumulate in pick order; at least two profiles make
+            # the loft.
+            layout.addWidget(QtWidgets.QLabel(
+                "Profiles (two or more, in pick order):"))
+            pick_row = QtWidgets.QHBoxLayout()
+            self.profiles_btn = QtWidgets.QPushButton("Select")
+            # The shared base calls this widget profile_btn (see
+            # _update_profile_button, overridden below) — keep the
+            # alias so no base helper ever sees a missing attribute.
+            self.profile_btn = self.profiles_btn
+            self.profiles_btn.setToolTip(
+                "Click a sketch region in the canvas — or click a "
+                "sketch in the tree — to add it as a loft profile. "
+                "A loft profiles the whole sketch: the sketch needs "
+                "exactly one closed region.")
+            self.profiles_btn.clicked.connect(self._on_profiles_button)
+            pick_row.addWidget(self.profiles_btn, 1)
+            self.profiles_clear_btn = QtWidgets.QPushButton("Clear")
+            self.profiles_clear_btn.setToolTip(
+                "Clear all the loft profiles.")
+            self.profiles_clear_btn.clicked.connect(
+                self._on_clear_profiles)
+            pick_row.addWidget(self.profiles_clear_btn)
+            layout.addLayout(pick_row)
+            # The shared snapshot code reads operation_combo, and the
+            # shared profile helpers read clear_btn — keep the alias
+            # so no base helper ever sees a missing attribute.
+            self.clear_btn = self.profiles_clear_btn
+
+            # Selection readout — what is picked, in order.
+            self.selection_label = QtWidgets.QLabel()
+            self.selection_label.setWordWrap(True)
+            layout.addWidget(self.selection_label)
+
+            # Operation row — a Loft is always a loft; the combo
+            # exists (disabled, single entry) so the shared snapshot
+            # code, which reads operation_combo, keeps working.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(["Loft"])
+            self.operation_combo.setEnabled(False)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+
+            layout.addStretch(1)
+
+            self.form = form
+
+        # -- selection text / buttons -----------------------------------
+        def _selection_text(self):
+            if not self._profiles:
+                return "Profiles: —"
+            parts = []
+            for i, (obj, _sub) in enumerate(self._profiles):
+                try:
+                    regions = sketch_regions(obj)
+                    area = regions[0][1] if regions else None
+                except Exception:
+                    area = None
+                try:
+                    label = obj.Label
+                except Exception:
+                    label = "?"
+                if area is not None:
+                    parts.append("%d. %s (%.1f mm²)"
+                                 % (i + 1, label, area))
+                else:
+                    parts.append("%d. %s" % (i + 1, label))
+            return " · ".join(parts)
+
+        def _update_profile_button(self):
+            """The profiles button follows the selection (the shared
+            base's version is profile/sketch shaped, so this panel
+            overrides it — no region list or gap section exists
+            here, and the shared refresh helpers guard on the
+            missing widgets)."""
+            if not self._profiles:
+                self.profiles_btn.setText("Select")
+            else:
+                self.profiles_btn.setText(
+                    "%d profile%s" % (len(self._profiles),
+                                      "s" if len(self._profiles) != 1
+                                      else ""))
+            self.profiles_clear_btn.setEnabled(bool(self._profiles))
+
+        def _same_obj(self, a, b):
+            """True when ``a`` and ``b`` are the same document
+            object. FreeCAD returns a fresh Python wrapper per
+            fetch, so ``is`` / ``==`` on the wrappers is False for
+            the same object (P8) — compare by Name."""
+            if a is None or b is None:
+                return False
+            try:
+                return a.Name == b.Name
+            except Exception:
+                return False
+
+        def _sync_region_selection(self):
+            """Mirror the panel's profile sketches into the 3D view,
+            so the picked profiles highlight exactly like canvas
+            clicks (and Clear clears the highlight). The observer
+            echo is suppressed with ``_applying`` — the pick handlers
+            return early on it. (The base version mirrors a single
+            sketch profile; this panel holds a list, so it is
+            overridden.)"""
+            if Gui is None:
+                return
+            self._applying = True
+            try:
+                try:
+                    Gui.Selection.clearSelection()
+                except Exception:
+                    pass
+                for obj, _sub in self._profiles:
+                    try:
+                        Gui.Selection.addSelection(obj)
+                    except Exception:
+                        pass
+            finally:
+                self._applying = False
+
+        # -- pick-row buttons --------------------------------------------
+        def _on_profiles_button(self):
+            self._set_pick_row("profiles")
+            self.status_label.setText(
+                "Click a sketch region in the canvas — or click a "
+                "sketch in the tree — to add it as a loft profile.")
+
+        def _on_clear_profiles(self):
+            if not self._profiles:
+                return
+            self._profiles = []
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the picked profiles belonged to the old
+            Body — drop them with the profile (the feature re-syncs
+            empty in _retarget_body)."""
+            super()._clear_input_for_body_change()
+            self._profiles = []
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
+
+        # -- picks ---------------------------------------------------------
+        def _after_pick_change(self):
+            """Sync + status after the selection changed. No param
+            field takes focus here (a loft has no numeric params) —
+            the counted flow is open, pick, pick, OK."""
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _try_profile_pick(self, target, sub):
+            """Apply a profile pick; True when the list changed.
+
+            Any sketch in this Body with exactly one closed region
+            and no open (non-construction) geometry is a profile —
+            a canvas region click (``InternalFaceN``) or a tree
+            click (sub ``""``) both name the WHOLE sketch, since a
+            region sub does not restrict a loft (probe5 §2). A
+            sketch already in the list is a no-op (and sets no
+            message — a late burst echo of the same click must not
+            overwrite the status the real pick set, P10b/P10c). A
+            sketch failing the rule is refused inline with the
+            reason (``loft_profile_reason``).
+            """
+            if not target.isDerivedFrom("Sketcher::SketchObject"):
+                return False
+            for obj, _s in self._profiles:
+                if self._same_obj(obj, target):
+                    return False  # already a profile
+            reason = loft_profile_reason(self.body, target)
+            if reason is not None:
+                self.status_label.setText(reason)
+                return False
+            self._profiles.append((target, ""))
+            return True
+
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            # Silently ignore picks on the panel's own loft: once it
+            # recomputes, its preview face is coincident with the
+            # base/profile geometry and a late notification of the
+            # click can land on it (the P10b burst) — it is not a
+            # profile pick and must not overwrite the status the
+            # real pick set.
+            if self._same_obj(target, self.feature):
+                return
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                if sub.startswith("Edge") or sub.startswith("Vertex"):
+                    self.status_label.setText(
+                        "Click inside the sketch region — not on its "
+                        "edge — to pick it as a loft profile.")
+                    return
+                if self._try_profile_pick(target, sub):
+                    self._after_pick_change()
+                return
+            if (target.isDerivedFrom("App::Plane")
+                    or getattr(target, "TypeId", "")
+                    == "PartDesign::Plane"):
+                self.status_label.setText(
+                    "Pick a sketch as a loft profile — not a plane.")
+                return
+            if target.isDerivedFrom("App::Line"):
+                self.status_label.setText(
+                    "Pick a sketch as a loft profile — not an axis.")
+                return
+            if sub.startswith("Face"):
+                self.status_label.setText(
+                    "Face profiles are not in this panel yet — pick "
+                    "a sketch (a face loft is stock-proven, recorded "
+                    "as a follow-up).")
+                return
+            if sub.startswith("Edge"):
+                self.status_label.setText(
+                    "Pick a sketch as a loft profile — not a model "
+                    "edge.")
+                return
+            if sub == "" and target.isDerivedFrom("Part::Feature"):
+                self.status_label.setText(
+                    "Pick a sketch as a loft profile — click a "
+                    "sketch in the canvas or the tree.")
+                return
+            self.status_label.setText(
+                "Pick a sketch in %s as a loft profile."
+                % self.body.Label)
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            if not target.isDerivedFrom("Sketcher::SketchObject"):
+                return
+            before = len(self._profiles)
+            self._profiles = [(o, s) for (o, s) in self._profiles
+                              if not self._same_obj(o, target)]
+            if len(self._profiles) != before:
+                self._after_pick_change()
+
+        # -- feature sync --------------------------------------------------
+        def _resolved_operation(self):
+            """("Loft", False) — a loft blends profiles into a solid;
+            it is not a Cut, so the preview is the solid colour,
+            not red (the Pattern/Mirror precedent)."""
+            return ("Loft", False)
+
+        def _loft_delta(self):
+            """Signed volume change (loft - base) in mm^3 for the
+            current profiles, or the loft's own volume when there is
+            no base (a first-feature loft), or None when there are
+            fewer than two profiles or the loft does not build (see
+            ``loft_delta_volume`` — the build test is geometric,
+            not validity: a loft whose profiles are coplanar stays
+            valid with volume exactly 0.0)."""
+            if len(self._profiles) < 2:
+                return None
+            return loft_delta_volume(self.feature, self._base())
+
+        def _sync_feature(self):
+            """Make the feature object match the panel's input.
+
+            Always an AdditiveLoft — the panel's picks ARE the
+            feature's params, so there is no feature replacement
+            here. With fewer than two profiles there is nothing to
+            compute: write the links and return WITHOUT recomputing,
+            so a loft with only a Profile does not go Invalid (probe
+            §2) and a cleared loft does not go Invalid with a stale
+            shape (probe2 §7/§8) — its last good shape stays
+            displayed until the next pick (the shared stale-preview
+            wart; the panel text is the source of truth). Only with
+            two or more profiles does the recompute run and the
+            preview show the loft solid.
+            """
+            if self.feature is None:
+                return
+            # Restore BaseFeature if stock ever cleared it (the
+            # Fillet/Chamfer precedent: clearing a link can clear
+            # BaseFeature — the panel caches the base at open).
+            try:
+                if (self._base_obj is not None
+                        and self.feature.BaseFeature is None):
+                    self.feature.BaseFeature = self._base_obj
+            except Exception:
+                pass
+            if len(self._profiles) < 2:
+                try:
+                    if self._profiles:
+                        obj, sub = self._profiles[0]
+                        self.feature.Profile = (obj, [sub])
+                    else:
+                        self.feature.Profile = None
+                except Exception:
+                    pass
+                try:
+                    self.feature.Sections = []
+                except Exception:
+                    pass
+                self._apply_preview_color()
+                return
+            self._apply_params()
+            self._apply_preview_color()
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _apply_params(self):
+            if self.feature is None:
+                return
+            try:
+                obj, sub = self._profiles[0]
+                self.feature.Profile = (obj, [sub])
+            except Exception:
+                pass
+            try:
+                self.feature.Sections = [
+                    (o, [s]) for (o, s) in self._profiles[1:]]
+            except Exception:
+                pass
+
+        def _is_valid(self):
+            if len(self._profiles) < 2:
+                return False
+            # The headline check: the loft must build AND change the
+            # volume. Read the GEOMETRIC result, never the feature's
+            # validity alone — a loft whose profiles are coplanar (or
+            # on perpendicular planes) stays valid with volume
+            # exactly 0.0 (probes §4c/§6), so a validity read would
+            # let OK commit a loft that built nothing. Gated on live
+            # preview: with recompute off the geometry is stale, so
+            # OK stays usable and accept() recomputes and refuses
+            # (the P2 precedent) — never a silent failure either way.
+            if self.recompute_check.isChecked():
+                try:
+                    if self.feature is None:
+                        return False
+                    if not self.feature.isValid():
+                        return False
+                except Exception:
+                    return False
+                try:
+                    delta = self._loft_delta()
+                    if delta is None:
+                        return False
+                    base_vol = self._base_volume()
+                    tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+                    if abs(delta) <= tol:
+                        return False
+                except Exception:
+                    return False
+            return True
+
+        def _build_failure_reason(self):
+            """(builds, reason): the accept-time geometric check.
+            ``builds`` False with the reason the panel reports
+            inline when the loft did not build (or built to
+            nothing) — the recompute-off backstop, where the
+            live-preview check in ``_is_valid`` could not run."""
+            try:
+                if self.feature is None or not self.feature.isValid():
+                    status = ""
+                    try:
+                        status = self.feature.getStatusString()
+                    except Exception:
+                        status = ""
+                    if status and status != "Valid":
+                        return (False,
+                                "The loft cannot be built with these "
+                                "profiles — %s." % status)
+                    return (False,
+                            "The loft cannot be built with these "
+                            "profiles — try different sketches.")
+            except Exception:
+                return (False,
+                        "The loft cannot be built with these "
+                        "profiles — try different sketches.")
+            try:
+                delta = self._loft_delta()
+            except Exception:
+                delta = None
+            if delta is None:
+                return (False,
+                        "The loft cannot be built with these "
+                        "profiles — try different sketches.")
+            try:
+                base_vol = self._base_volume()
+                tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+            except Exception:
+                tol = 1e-6
+            if abs(delta) <= tol:
+                return (False,
+                        "The loft adds nothing — the profiles produce "
+                        "no volume (they may be coplanar, or on "
+                        "perpendicular planes). Pick different "
+                        "profiles.")
+            return (True, "")
+
+        def _refresh_status(self):
+            # Piece 9: no single profile sketch here (a list of
+            # profiles instead), so the broken-profile early return
+            # is a no-op — kept for the shared shape (a future
+            # profiled panel inherits it).
+            if self._refresh_status_broken():
+                return
+            self.operation_label.setText(
+                "Operation: Loft (blends the picked profiles into "
+                "one solid)")
+            self.selection_label.setText(self._selection_text())
+            n = len(self._profiles)
+            if n == 0:
+                msgs = ["Pick a profile in the canvas — two or more "
+                        "sketches make the loft. Click a sketch "
+                        "region, or click a sketch in the tree."]
+            elif n == 1:
+                msgs = ["Pick a second profile — one more sketch "
+                        "makes the loft."]
+            elif not self.recompute_check.isChecked():
+                msgs = ["Live preview is off — the loft is not "
+                        "checked until OK; the preview shows the "
+                        "last recompute."]
+            else:
+                delta = self._loft_delta()
+                if delta is None:
+                    _builds, reason = self._build_failure_reason()
+                    msgs = [reason]
+                elif abs(delta) <= 1e-6 * max(
+                        1.0, abs(self._base_volume() or 0.0)):
+                    msgs = ["The loft adds nothing — the profiles "
+                            "produce no volume (they may be coplanar, "
+                            "or on perpendicular planes). Pick "
+                            "different profiles."]
+                else:
+                    if self._base() is None:
+                        change = "Volume %.1f mm³" % delta
+                    elif delta < 0:
+                        change = "removes %.1f mm³" % (-delta)
+                    else:
+                        change = "adds %.1f mm³" % delta
+                    msgs = ["Loft · %s — pick another profile to "
+                            "change it; the preview updates as you "
+                            "pick." % change]
+            self.status_label.setText(" ".join(msgs))
+            vol = (pad_volume(self.feature)
+                   if self.feature is not None else None)
+            if n < 2:
+                self.volume_label.setText("Volume: —")
+            elif not self.recompute_check.isChecked():
+                if vol is not None:
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³ (stale — live preview off)"
+                        % vol)
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (live preview off)")
+            else:
+                delta = self._loft_delta()
+                if delta is None:
+                    self.volume_label.setText(
+                        "Volume: — (loft cannot be built with these "
+                        "profiles)")
+                elif abs(delta) <= 1e-6 * max(
+                        1.0, abs(self._base_volume() or 0.0)):
+                    self.volume_label.setText(
+                        "Volume: — (the loft adds nothing)")
+                elif vol is not None:
+                    if self._base() is None:
+                        change = ""
+                    elif delta < 0:
+                        change = " (removes %.1f mm³)" % (-delta)
+                    else:
+                        change = " (adds %.1f mm³)" % delta
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³%s" % (vol, change))
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (loft cannot be built with these "
+                        "profiles)")
+            self._update_profile_button()
+            self._update_ok_button()
+
+        def accept(self):
+            """OK, with the refusal reason said inline — and the Tip
+            advanced to the loft before the base commit.
+
+            The base accept() recomputes and refuses when the
+            feature is invalid (the recompute-off backstop — with
+            live preview off, validity is stale, so OK stays usable
+            and accept() is what catches a bad loft). But a loft
+            whose profiles produce no volume stays VALID (probes
+            §4c/§6), so the base backstop cannot catch it — the
+            check here runs FIRST, geometrically: sync + recompute,
+            then refuse with the reason inline when the loft did not
+            build (or built to nothing). Only then is ``body.Tip``
+            set to the loft (safe once the loft is valid — and the
+            Tip is already the loft, since ``body.addObject``
+            advances it for an AdditiveLoft; Cancel aborts the
+            transaction, which restores the Tip). If the base commit
+            then refuses, the Tip is restored.
+            """
+            if len(self._profiles) >= 2:
+                try:
+                    self._sync_feature()
+                except Exception:
+                    pass
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+                try:
+                    builds, reason = self._build_failure_reason()
+                except Exception:
+                    builds, reason = True, ""
+                if not builds:
+                    try:
+                        self.status_label.setText(reason)
+                    except Exception:
+                        pass
+                    return False
+                try:
+                    self.body.Tip = self.feature
+                except Exception:
+                    pass
+            ret = super().accept()
+            if not ret:
+                try:
+                    if self._base_obj is not None:
+                        self.body.Tip = self._base_obj
+                except Exception:
+                    pass
+            return ret
+
+        def reject(self):
+            """Cancel: the base abort may not remove the feature.
+
+            The timeline strip's 500 ms poll opens+commits its own
+            "Tip forward" transaction while this panel's
+            transaction is open; FreeCAD then treats the panel's
+            transaction as committed (probe p10b_probe_txn: an
+            inner open+commit makes a later outer abort a no-op),
+            so the base abortTransaction removes nothing and the
+            loft would leak. Verify the feature is gone after
+            the base reject and remove it explicitly when it
+            survived, restoring the Tip to the base solid (or to
+            None for a first-feature loft in an empty body). (The
+            already-torn-down / sketch-leave paths keep the
+            feature deliberately — never remove there.)
+            """
+            torn_down = bool(getattr(self, "_torn_down", False))
+            leaving = bool(getattr(self, "_leaving_for_sketch", False))
+            ret = super().reject()
+            if torn_down or leaving:
+                return ret
+            try:
+                feat = self.feature
+                if (feat is not None
+                        and self.doc.getObject(feat.Name) is not None):
+                    self.doc.removeObject(feat.Name)
+                    try:
+                        if self._base_obj is not None:
+                            self.body.Tip = self._base_obj
+                        else:
+                            self.body.Tip = None
+                    except Exception:
+                        pass
+                    try:
+                        self.doc.recompute()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            return ret
+
+        def _snapshot_params(self):
+            try:
+                return {"profiles": [[o.Name, s]
+                                     for (o, s) in self._profiles]}
+            except Exception:
+                return {"profiles": []}
+
+        def _restore_params(self, params):
+            profiles = []
+            try:
+                for name, sub in params.get("profiles") or []:
+                    obj = self.doc.getObject(name)
+                    if obj is not None:
+                        profiles.append(
+                            (obj, sub if isinstance(sub, str) else ""))
+            except Exception:
+                pass
+            self._profiles = profiles
+
+
     class ModernMirrorCommand:
         """Guided Mirror — Modern-style mirror driving
         PartDesign::Mirrored."""
@@ -14551,6 +15522,60 @@ if Gui is not None and QtWidgets is not None:
 
         def IsActive(self):
             return True
+    class ModernLoftCommand:
+        """Guided Loft — Modern-style loft driving
+        PartDesign::AdditiveLoft."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Modern Loft\u2026",
+                "ToolTip": "Guided loft: pick two or more sketch "
+                           "profiles in the canvas, with a live "
+                           "preview. Drives PartDesign::AdditiveLoft.",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Modern_Loft"):
+                return
+            doc = ensure_document()
+            body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3): no profiles —
+            # they are picked in-canvas inside the panel. The
+            # AdditiveLoft is uncomputed until two profiles are
+            # picked; a recompute now would only log errors (probe
+            # §2: a Loft with only a Profile goes Invalid). Unlike
+            # a Transformed feature, body.addObject DOES advance
+            # the Tip for an AdditiveLoft (probes §1/§6), so the Tip
+            # is the loft while the panel is open and BaseFeature is
+            # the previous Tip (or None for a first-feature loft) —
+            # the panel caches it at open.
+            doc.openTransaction("Modern Loft")
+            try:
+                loft = doc.addObject("PartDesign::AdditiveLoft",
+                                     "Loft")
+                body.addObject(loft)
+                # No Profile, no Sections yet, no recompute: the
+                # loft is uncomputed until two profiles are picked.
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Modern_Loft: could not create the "
+                    "AdditiveLoft (%s)\n" % exc)
+                raise
+            panel = GuidedLoftPanel(doc, body, loft)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
+
     class ModernRevolveCommand:
         """Guided Revolve — Modern-style revolve driving
         PartDesign::Revolution (Join / New Body) or ::Groove (Cut)."""
@@ -14621,3 +15646,5 @@ else:
     GuidedPatternPanel = None
     ModernMirrorCommand = None
     GuidedMirrorPanel = None
+    ModernLoftCommand = None
+    GuidedLoftPanel = None
