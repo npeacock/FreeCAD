@@ -234,9 +234,18 @@ New Body as a second Body object (Extrude/Revolve only): when the
 resolved operation is New Body the panel offers a "Create as a
 separate Body object" checkbox; on OK the feature is re-created in
 a new Body via the same binder (``_move_feature_to_new_body``) and
-the old Body's Tip reverts. A mid-panel Body picker is NOT in this
-piece — the panel shows its target Body and the stock path
-(activate a Body, run the command) targets another one.
+the old Body's Tip reverts.
+
+Piece 8 (Modern mode shell) assembles the mode around the guided
+panels: the task strip carries the guided commands (see
+``ModernDisplayTaskStrip.COMMAND_SECTIONS``), the timeline strip's
+Edit opens the GUIDED panel for a feature
+(``edit_snapshot_for_feature`` + ``open_guided_edit`` — the panel
+drives the SAME feature object inside one edit transaction, so
+Cancel restores the original values and the original feature after
+a Pad<->Pocket / Revolution<->Groove flip; architect SF-4), and
+the panel offers a mid-panel Body picker when the target is
+ambiguous (several Bodies, none active — architect SF-5).
 """
 
 import time
@@ -321,6 +330,369 @@ def ensure_body(doc):
             App.Console.PrintWarning(
                 "Modern_Extrude: could not set active Body (%s)\n" % exc)
     return body
+
+
+def active_body_explicit(doc):
+    """The view's active Body, or None — no silent fallback.
+
+    Piece 8: ``active_body()`` silently takes the first Body when
+    several exist and none is active (architect SF-5); this returns
+    only what the view actually has active, so the panel can tell
+    the ambiguous case apart from a real choice."""
+    if Gui is None:
+        return None
+    try:
+        view = Gui.ActiveDocument.ActiveView
+        active = view.getActiveObject("Body")
+        bodies = get_bodies(doc)
+        if active is not None and active in bodies:
+            return active
+    except Exception:
+        pass
+    return None
+
+
+def body_choice_ambiguous(doc):
+    """True when several Bodies exist and none is active — the case
+    where the panel must offer a Body picker instead of silently
+    taking the first (architect SF-5, Piece 8)."""
+    return len(get_bodies(doc)) > 1 and active_body_explicit(doc) is None
+
+
+def feature_parent_body(feature):
+    """The PartDesign Body owning ``feature``, or None."""
+    if feature is None:
+        return None
+    try:
+        parent = feature.getParentGeoFeatureGroup()
+        if parent is not None and parent.isDerivedFrom("PartDesign::Body"):
+            return parent
+    except Exception:
+        pass
+    try:
+        doc = feature.Document
+        for body in get_bodies(doc):
+            if body.hasObject(feature):
+                return body
+    except Exception:
+        pass
+    return None
+
+
+# Piece 8: guided edit — the timeline strip's Edit opens the GUIDED
+# panel for a feature (plan §1(e)), with the feature's current
+# values.  The snapshot is the same dict ``_snapshot_state`` builds
+# for the Piece 5 sketch return, plus ``"edit": True``; the panel is
+# re-opened through ``_reopen_guided_panel`` (Gui branch), which
+# opens one edit transaction around the session (architect SF-4:
+# no mid-panel commits combined with replacement — Cancel aborts
+# the transaction, restoring the original values AND the original
+# feature object after a Pad<->Pocket / Revolution<->Groove flip;
+# verified headless, probe3, Dec 5).
+_GUIDED_EDIT_KIND = {
+    "PartDesign::Pad": "extrude",
+    "PartDesign::Pocket": "pocket",
+    "PartDesign::Revolution": "revolve",
+    "PartDesign::Groove": "revolve",
+    "PartDesign::Hole": "hole",
+    "PartDesign::Fillet": "fillet",
+    "PartDesign::Chamfer": "chamfer",
+}
+_GUIDED_EDIT_COMMAND = {
+    "extrude": "Modern Extrude",
+    "revolve": "Modern Revolve",
+    "pocket": "Modern Pocket",
+    "hole": "Modern Hole",
+    "fillet": "Modern Fillet",
+    "chamfer": "Modern Chamfer",
+}
+
+
+def _binder_profile_parts(binder):
+    """(sketch, region subs) behind a ShapeBinder's Support.
+
+    Whole-sketch binders carry the sketch bare; region binders carry
+    ``(sketch, [edge subs])`` — the regions are recovered by matching
+    each closed region's edges (``region_edges``) against the bound
+    edges.  Returns (None, []) when the Support names no sketch."""
+    sketch = None
+    edge_subs = []
+    try:
+        support = binder.Support
+    except Exception:
+        return None, []
+    if support is None:
+        return None, []
+    if isinstance(support, tuple):
+        support = list(support)
+    if isinstance(support, list):
+        if not support:
+            return None, []
+        first = support[0]
+        if isinstance(first, tuple):
+            sketch = first[0]
+            edge_subs = list(first[1]) if len(first) > 1 else []
+        else:
+            sketch = first
+    else:
+        sketch = support
+    if sketch is None:
+        return None, []
+    if not edge_subs:
+        return sketch, []
+    subs = []
+    try:
+        for subname, _area in sketch_regions(sketch):
+            edges = region_edges(sketch, subname)
+            if edges and all(e in edge_subs for e in edges):
+                subs.append(subname)
+    except Exception:
+        pass
+    return sketch, subs
+
+
+def _profile_link_parts(feature):
+    """(sketch, subs, binder) behind ``feature.Profile``.
+
+    ``Profile`` reads back as a tuple ``(obj, [subs])`` on 26.3.
+    When the link points at a ShapeBinder, the sketch is recovered
+    from the binder's Support (whole-sketch, or the regions whose
+    edges the binder binds) and the binder is returned so the panel
+    keeps profiling through it."""
+    sketch = None
+    subs = []
+    binder = None
+    try:
+        prof = feature.Profile
+    except Exception:
+        return None, [], None
+    if prof is None:
+        return None, [], None
+    obj = prof[0] if isinstance(prof, tuple) else prof
+    raw_subs = list(prof[1]) if isinstance(prof, tuple) and len(prof) > 1 else []
+    if obj is None:
+        return None, [], None
+    try:
+        if obj.isDerivedFrom("PartDesign::ShapeBinder"):
+            binder = obj
+            sketch, subs = _binder_profile_parts(binder)
+            return sketch, subs, binder
+    except Exception:
+        pass
+    try:
+        if obj.isDerivedFrom("Sketcher::SketchObject"):
+            sketch = obj
+            subs = [s for s in raw_subs if isinstance(s, str)]
+    except Exception:
+        pass
+    return sketch, subs, binder
+
+
+def _axis_snapshot_parts(feature):
+    """(object Name, subname) for ``feature.ReferenceAxis``, or None."""
+    try:
+        ref = feature.ReferenceAxis
+    except Exception:
+        return None
+    if ref is None:
+        return None
+    try:
+        obj = ref[0] if isinstance(ref, tuple) else ref
+        subs = list(ref[1]) if isinstance(ref, tuple) and len(ref) > 1 else []
+    except Exception:
+        return None
+    if obj is None:
+        return None
+    return (obj.Name, subs[0] if subs else "")
+
+
+def _hole_face_parts(sketch):
+    """(object Name, subname) for the face a Hole's profile sketch was
+    attached to, or None (a manual point sketch).  The auto sketch is
+    attached FlatFace to (feature, "FaceN")."""
+    if sketch is None:
+        return None
+    try:
+        support = sketch.AttachmentSupport
+    except Exception:
+        return None
+    if not support:
+        return None
+    try:
+        first = support[0]
+        if isinstance(first, tuple):
+            obj = first[0]
+            subs = list(first[1]) if len(first) > 1 else []
+        else:
+            obj = first
+            subs = []
+    except Exception:
+        return None
+    if obj is None or not subs or not subs[0].startswith("Face"):
+        return None
+    try:
+        if not obj.isDerivedFrom("Part::Feature"):
+            return None
+    except Exception:
+        return None
+    return (obj.Name, subs[0])
+
+
+def edit_snapshot_for_feature(feature):
+    """Build the Piece 5 snapshot for EDITING ``feature`` in its
+    guided panel (Piece 8), from the feature's live values — or
+    None when the feature is not guided-editable (the timeline
+    falls back to the stock panel).
+
+    Not guided-editable: a TypeId with no guided panel; a Pad /
+    Revolution / Pocket / Hole whose type enum the guided panel
+    does not offer (e.g. Pocket UpToFace — the P12 split mechanism
+    — or Pad UpToFirst); a suppressed feature (its params do not
+    recompute, so the panel cannot show live values); a feature
+    with no parent Body.  The committed operation is recorded as a
+    MANUAL override (never "Automatic"): the feature IS a Join /
+    Cut / New Body already, and re-detecting on open could flip a
+    committed Join into a Cut (the corpus Revolve auto-detects
+    Cut) and replace the feature before the user touches anything.
+    """
+    if feature is None:
+        return None
+    try:
+        if getattr(feature, "Suppressed", False):
+            return None
+    except Exception:
+        pass
+    kind = _GUIDED_EDIT_KIND.get(feature.TypeId)
+    if kind is None:
+        return None
+    body = feature_parent_body(feature)
+    if body is None:
+        return None
+    try:
+        doc = feature.Document
+    except Exception:
+        return None
+    sketch, subs, binder = _profile_link_parts(feature)
+    params = {}
+    operation = "Automatic"
+    try:
+        if kind == "extrude":
+            type_map = {"Length": "Dimension",
+                        "TwoLengths": "Two dimensions",
+                        "UpToLast": "Up to last"}
+            type_ = type_map.get(feature.Type)
+            if type_ is None:
+                return None
+            params = {
+                "type": type_,
+                "length": float(feature.Length),
+                "length2": float(feature.Length2),
+                "reversed": bool(feature.Reversed),
+                "midplane": bool(feature.Midplane),
+            }
+            if feature.BaseFeature is not None:
+                operation = "Join"
+            else:
+                operation = "New Body"
+        elif kind == "pocket":
+            type_map = {"Length": "Dimension",
+                        "ThroughAll": "Through all"}
+            type_ = type_map.get(feature.Type)
+            if type_ is None:
+                return None
+            params = {
+                "type": type_,
+                "depth": float(feature.Length),
+                "reversed": bool(feature.Reversed),
+                "midplane": bool(feature.Midplane),
+            }
+            operation = "Cut"
+        elif kind == "revolve":
+            type_map = {"Angle": "Angle",
+                        "?TwoAngles": "Two angles"}
+            type_ = type_map.get(feature.Type)
+            if type_ is None:
+                return None
+            axis = _axis_snapshot_parts(feature)
+            params = {
+                "type": type_,
+                "angle": float(feature.Angle),
+                "angle2": float(feature.Angle2),
+                "reversed": bool(feature.Reversed),
+                "midplane": bool(feature.Midplane),
+                "axis": list(axis) if axis is not None else None,
+            }
+            if feature.TypeId == "PartDesign::Groove":
+                operation = "Cut"
+            elif feature.BaseFeature is not None:
+                operation = "Join"
+            else:
+                operation = "New Body"
+        elif kind == "hole":
+            type_map = {"Dimension": "Dimension",
+                        "ThroughAll": "Through all"}
+            type_ = type_map.get(feature.DepthType)
+            if type_ is None:
+                return None
+            face = _hole_face_parts(sketch)
+            params = {
+                "type": type_,
+                "diameter": float(feature.Diameter),
+                "depth": float(feature.Depth),
+                "reversed": bool(feature.Reversed),
+                "face": list(face) if face is not None else None,
+                "face_sketch": (sketch.Name if face is not None
+                                and sketch is not None else None),
+            }
+            operation = "Cut"
+        elif kind in ("fillet", "chamfer"):
+            try:
+                base = feature.Base
+            except Exception:
+                base = None
+            edge_subs = []
+            face_subs = []
+            if base is not None:
+                try:
+                    raw = list(base[1]) if isinstance(base, tuple) else []
+                except Exception:
+                    raw = []
+                for sub in raw:
+                    if isinstance(sub, str) and sub.startswith("Face"):
+                        face_subs.append(sub)
+                    elif isinstance(sub, str) and sub.startswith("Edge"):
+                        edge_subs.append(sub)
+            if kind == "fillet":
+                params = {"radius": float(feature.Radius),
+                          "edges": edge_subs, "faces": face_subs}
+                operation = "Fillet"
+            else:
+                params = {"size": float(feature.Size),
+                          "edges": edge_subs, "faces": face_subs}
+                operation = "Chamfer"
+    except Exception:
+        return None
+    try:
+        wb = Gui.activeWorkbench()
+        wb_name = (wb.name() if callable(getattr(wb, "name", None))
+                   else str(wb))
+    except Exception:
+        wb_name = None
+    return {
+        "panel": kind,
+        "command": _GUIDED_EDIT_COMMAND[kind],
+        "wb": wb_name,
+        "doc": doc.Name,
+        "body": body.Name,
+        "feature": feature.Name,
+        "sketch": sketch.Name if sketch is not None else None,
+        "subs": list(subs),
+        "binder": binder.Name if binder is not None else None,
+        "operation": operation,
+        "recompute": True,
+        "params": params,
+        "edit": True,
+    }
 
 
 def find_sketches(doc, body=None):
@@ -866,20 +1238,28 @@ def tool_shape(sketch, subs, length, length2=0.0, type_="Length",
 def _base_shape(body, feature):
     """The Body's existing solid EXCLUDING the feature being edited.
 
-    The feature under edit is itself the Body Tip, so comparing the
-    tool against the Tip would compare it against its own solid (a
-    fresh Pad always "intersects" itself).  The correct base is the
-    feature's BaseFeature — the solid before this feature — or the Tip
-    when the feature is not the Tip (e.g. it lives in a new Body).
-    Returns None when there is no prior solid.
+    The feature under edit is itself the Body Tip on the create path,
+    so comparing the tool against the Tip would compare it against
+    its own solid (a fresh Pad always "intersects" itself).  The
+    correct base is the feature's BaseFeature — the solid before this
+    feature.
+
+    Piece 8 fix: the old code used the Tip whenever the feature was
+    NOT the Tip.  On the edit path the feature is mid-chain (the Tip
+    is a later feature), so the Tip already contains this feature's
+    own effect — a Pocket's tool then intersects the Tip by zero and
+    the removed-volume check reads 0, disabling OK.  The BaseFeature
+    is the solid before the feature on both paths, so it is used
+    whenever the feature has one; the Tip is used only when there is
+    no feature yet (feature is None).  Returns None when there is no
+    prior solid.
     """
     try:
         tip = body.Tip
     except Exception:
         return None
     base = None
-    if (feature is not None and tip is not None
-            and getattr(tip, "Name", None) == getattr(feature, "Name", None)):
+    if feature is not None:
         try:
             base = feature.BaseFeature
         except Exception:
@@ -2256,11 +2636,12 @@ if Gui is not None and QtWidgets is not None:
         when the resolved operation is New Body the panel offers a
         "Create as a separate Body object" checkbox; on OK the
         feature is re-created in a new Body via the same binder
-        (``_move_feature_to_new_body``). A mid-panel Body picker is
-        NOT in this piece — the panel shows its target Body and the
-        stock path (activate a Body, run the command) targets
-        another one; switching the target mid-panel is a P8-shell
-        concern.
+        (``_move_feature_to_new_body``). A mid-panel Body picker
+        (Piece 8) offers the target Body when several Bodies exist
+        and none is active — the feature object is MOVED (identity
+        preserved), the panel input is cleared, and the user
+        re-picks; the stock path (activate a Body, run the command)
+        still targets another Body too.
         """
 
         def __init__(self, doc, body, feature):
@@ -2284,6 +2665,11 @@ if Gui is not None and QtWidgets is not None:
             # (see the class docstring) before any sketch is created
             # mid-panel.
             self._allow_mid_panel_commit = True
+            # Piece 8: True on the timeline-Edit path (set by
+            # _reopen_guided_panel) — the panel then targets the
+            # feature's own Body, hides the Body picker, and runs
+            # inside one edit transaction.
+            self._is_edit = False
             self._hidden_for_pick = []  # (obj, was_visible) hidden
             self._shown_for_pick = []  # (obj, was_visible) forced visible
             # Piece 4 gap markers: the Coin node on the sketch root,
@@ -2886,6 +3272,180 @@ if Gui is not None and QtWidgets is not None:
                 except Exception:
                     pass
                 return False
+
+        # -- Piece 8: mid-panel Body picker --------------------------
+        # Shown only when the target Body is ambiguous (several
+        # Bodies, none active — architect SF-5).  The feature object
+        # is MOVED between Bodies (identity preserved, SF-4), not
+        # deleted and recreated; the panel input belonged to the old
+        # Body's solid/sketch, so it is cleared and the user
+        # re-picks (a cross-Body sketch re-pick stages the P7
+        # ShapeBinder offer as usual).
+        def _create_body_picker_section(self):
+            """Build the Body picker row; subclasses insert the
+            returned container in ``_build_form()`` after the Body
+            label.  Visible only when the target is ambiguous at
+            panel open; hidden on the edit path (see
+            ``_finish_restore``).  Creates ``self.body_picker_combo``
+            and ``self.body_picker_row``."""
+            container = QtWidgets.QWidget()
+            layout = QtWidgets.QHBoxLayout(container)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(QtWidgets.QLabel("Target Body:"))
+            self.body_picker_combo = QtWidgets.QComboBox()
+            self.body_picker_combo.setToolTip(
+                "Several Bodies exist and none is active — pick the "
+                "Body this feature belongs to. The feature moves to "
+                "that Body; the profile/edges are cleared and picked "
+                "again.")
+            for b in get_bodies(self.doc):
+                self.body_picker_combo.addItem(b.Label, b.Name)
+            try:
+                idx = self.body_picker_combo.findData(self.body.Name)
+                if idx >= 0:
+                    self.body_picker_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            self.body_picker_combo.currentIndexChanged.connect(
+                self._on_body_picked)
+            layout.addWidget(self.body_picker_combo, 1)
+            container.setVisible(
+                body_choice_ambiguous(self.doc)
+                and not getattr(self, "_is_edit", False))
+            self.body_picker_row = container
+            return container
+
+        def _refresh_body_picker(self):
+            """Hide the Body picker row (Piece 8): it resolves the
+            create-path ambiguity only; an edit panel already targets
+            the feature's own Body."""
+            row = getattr(self, "body_picker_row", None)
+            if row is not None:
+                try:
+                    row.setVisible(False)
+                except Exception:
+                    pass
+
+        def _on_body_picked(self, index):
+            """Body picker combo changed — retarget the feature."""
+            if self._applying or self._closed:
+                return
+            try:
+                name = self.body_picker_combo.itemData(index)
+            except Exception:
+                return
+            if not name:
+                return
+            try:
+                new_body = self.doc.getObject(name)
+            except Exception:
+                new_body = None
+            if new_body is None or new_body is self.body:
+                return
+            if not self._retarget_body(new_body):
+                # Retarget failed — put the combo back on the real
+                # target without firing again.
+                try:
+                    combo = self.body_picker_combo
+                    combo.blockSignals(True)
+                    idx = combo.findData(self.body.Name)
+                    if idx >= 0:
+                        combo.setCurrentIndex(idx)
+                    combo.blockSignals(False)
+                except Exception:
+                    pass
+
+        def _retarget_body(self, new_body):
+            """Move the panel's feature to ``new_body`` (Piece 8).
+            Returns True when the target changed.  The feature object
+            is moved (``removeObject`` / ``addObject`` — the new
+            Body's Tip becomes its BaseFeature, verified headless,
+            probe1), so its identity — and the panel's live
+            ``panel.feature`` tracking (SF-4) — is preserved.  The
+            new target becomes the active Body (the ambiguity is
+            resolved).  The panel input is cleared (it belonged to
+            the old Body) and the feature re-synced."""
+            if new_body is None or new_body is self.body:
+                return False
+            feature = self.feature
+            old_body = self.body
+            if feature is None:
+                return False
+            try:
+                old_body.removeObject(feature)
+                new_body.addObject(feature)
+                self.doc.recompute()
+            except Exception as exc:  # noqa: BLE001 - warn, restore
+                App.Console.PrintWarning(
+                    "Modern guided panel: could not move the feature "
+                    "to %s (%s) — keeping it in %s\n"
+                    % (new_body.Label, exc, old_body.Label))
+                try:
+                    old_body.addObject(feature)
+                    self.doc.recompute()
+                except Exception:
+                    pass
+                return False
+            self.body = new_body
+            self._feature_body = new_body
+            try:
+                self.body_label.setText("Body: %s" % new_body.Label)
+            except Exception:
+                pass
+            try:
+                Gui.ActiveDocument.ActiveView.setActiveObject(
+                    "Body", new_body)
+            except Exception:
+                pass
+            # Fillet/Chamfer cache their base solid at open — the
+            # move changes it to the new Body's Tip.
+            if hasattr(self, "_base_obj"):
+                try:
+                    self._base_obj = feature.BaseFeature
+                except Exception:
+                    self._base_obj = None
+            self._clear_input_for_body_change()
+            try:
+                self._sync_feature()
+            except Exception:
+                pass
+            self._refresh_status()
+            try:
+                self.status_label.setText(
+                    "Target Body is now %s — pick a profile (the "
+                    "previous input belonged to %s)."
+                    % (new_body.Label, old_body.Label))
+            except Exception:
+                pass
+            return True
+
+        def _clear_input_for_body_change(self):
+            """Clear the panel's input after a Body retarget (Piece
+            8): the profile / axis / face / edges belonged to the old
+            Body, so they are dropped and the user re-picks.  The
+            feature object itself is moved, not recreated.
+            Subclasses clear their own extra state after calling
+            this (Revolve: axis; Hole: face; Fillet/Chamfer:
+            edges/faces)."""
+            try:
+                self._drop_shape_binder()
+            except Exception:
+                pass
+            self.sketch = None
+            self._subs = []
+            self._edit_sketch = None
+            try:
+                self._update_profile_button()
+            except Exception:
+                pass
+            try:
+                self._refresh_region_list()
+            except Exception:
+                pass
+            try:
+                self._sync_region_selection()
+            except Exception:
+                pass
 
         def _return_to_flow(self, feature):
             """Piece 7: after OK/Cancel, stay in the flow — the
@@ -3558,6 +4118,11 @@ if Gui is not None and QtWidgets is not None:
             """Finish a state restore: profile UI + highlight, pick
             visibility, feature sync, status, param focus."""
             self._update_profile_button()
+            # Piece 8: an edit panel targets the feature's own Body —
+            # the picker (which resolves the create-path ambiguity)
+            # is hidden on the edit path.
+            if getattr(self, "_is_edit", False):
+                self._refresh_body_picker()
             if hasattr(self, "_refresh_axis_combo"):
                 self._refresh_axis_combo()
             # The profile is picked, so the solid returns (it was
@@ -3856,11 +4421,14 @@ if Gui is not None and QtWidgets is not None:
 
             # Target Body (architect SF-5): when several Bodies exist
             # and none is active, active_body() silently picks the
-            # first — the panel shows which one it targeted (a
-            # mid-panel Body picker is a P8-shell follow-up).
+            # first — the panel shows which one it targeted, and
+            # offers the picker below (Piece 8) instead.
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
 
             self.status_label = QtWidgets.QLabel()
             self.status_label.setWordWrap(True)
@@ -4438,16 +5006,26 @@ if Gui is not None and QtWidgets is not None:
             _return_watcher = None
 
     def _reopen_guided_panel(snapshot):
-        """Re-open a guided panel on sketch-edit close (Piece 5): the
-        SAME feature object, the snapshot's state restored, the
-        workbench it left from restored too (plan §1(c)).
+        """Re-open a guided panel on sketch-edit close (Piece 5) or
+        for timeline Edit (Piece 8): the SAME feature object, the
+        snapshot's state restored, the workbench it left from
+        restored too (plan §1(c)).
 
-        The restored panel runs OUTSIDE a transaction (option (a) —
-        the same as a P1 session after a mid-panel sketch creation:
-        the feature transaction was already committed on leaving, so
-        there is nothing to commit and nothing to abort).  Its
-        ``_feature_committed`` is set so Cancel still removes the
-        feature (reject(): no txn to abort, explicit remove)."""
+        Piece 5 return: the restored panel runs OUTSIDE a transaction
+        (option (a) — the same as a P1 session after a mid-panel
+        sketch creation: the feature transaction was already
+        committed on leaving, so there is nothing to commit and
+        nothing to abort).  Its ``_feature_committed`` is set so
+        Cancel still removes the feature (reject(): no txn to abort,
+        explicit remove).
+
+        Piece 8 edit (``snapshot["edit"]``): the restored panel runs
+        INSIDE one edit transaction opened here, and
+        ``_allow_mid_panel_commit`` is False (architect SF-4: no
+        mid-panel commits combined with replacement).  OK commits
+        the edit as a single undo step; Cancel aborts it, restoring
+        the original values — and the original feature object after
+        a Pad<->Pocket / Revolution<->Groove flip."""
         kind = snapshot.get("panel")
         panel_cls = {"extrude": GuidedExtrudePanel,
                      "revolve": GuidedRevolvePanel,
@@ -4475,18 +5053,47 @@ if Gui is not None and QtWidgets is not None:
                 "Modern guided panel: the Body or feature is gone — "
                 "cannot return to the feature panel\n")
             return False
+        # Piece 8 (edit path): one edit transaction around the
+        # session (see the docstring).  Open it BEFORE constructing
+        # the panel, so the restore's first sync is covered by it;
+        # abort it again if construction fails.
+        is_edit = bool(snapshot.get("edit"))
+        edit_txn = False
+        if is_edit:
+            try:
+                doc.openTransaction(
+                    "Edit %s" % (feature.Label or feature.Name))
+                edit_txn = True
+            except Exception as exc:  # noqa: BLE001 - refuse, don't strand
+                App.Console.PrintWarning(
+                    "Modern guided panel: could not open the edit "
+                    "transaction (%s) — cannot edit %s\n"
+                    % (exc, feature.Name))
+                return False
         global _active_panel
         try:
             panel = panel_cls(doc, body, feature)
         except Exception as exc:  # noqa: BLE001 - report, don't strand
+            if edit_txn:
+                try:
+                    doc.abortTransaction()
+                except Exception:
+                    pass
             App.Console.PrintError(
                 "Modern guided panel: could not re-open the panel "
                 "(%s)\n" % exc)
             return False
-        # The feature was committed when leaving for sketch edit; the
-        # restored session makes no transaction (see the docstring).
-        panel._txn_open = False
-        panel._feature_committed = True
+        if is_edit:
+            panel._txn_open = True
+            panel._feature_committed = False
+            panel._allow_mid_panel_commit = False
+            panel._is_edit = True
+        else:
+            # The feature was committed when leaving for sketch edit;
+            # the restored session makes no transaction (see the
+            # docstring).
+            panel._txn_open = False
+            panel._feature_committed = True
         try:
             panel._restore_state(snapshot)
         except Exception as exc:  # noqa: BLE001 - open empty, don't strand
@@ -4505,6 +5112,33 @@ if Gui is not None and QtWidgets is not None:
         except Exception:
             pass
         return True
+
+    def guided_panel_open():
+        """True when a guided panel is open (Piece 8: the timeline
+        Edit must not stack a stock edit on top of one — setEdit
+        while a guided panel is open blocks, P5)."""
+        try:
+            return _active_panel is not None and not _active_panel._closed
+        except Exception:
+            return False
+
+    def open_guided_edit(feature):
+        """Open the guided edit panel for ``feature`` (Piece 8,
+        timeline Edit).  Returns True when a guided panel opened,
+        False when the feature is not guided-editable (the caller
+        falls back to the stock panel) or a guided panel is already
+        open (the re-entry guard refuses).  The panel drives the
+        SAME feature object with the feature's current values
+        (``edit_snapshot_for_feature``) inside one edit transaction
+        — Cancel restores the original values."""
+        if feature is None:
+            return False
+        if not _open_guided_panel("Modern_Edit"):
+            return False
+        snapshot = edit_snapshot_for_feature(feature)
+        if snapshot is None:
+            return False
+        return _reopen_guided_panel(snapshot)
 
     class ModernExtrudeCommand:
         """Guided Extrude — Modern-style extrude driving PartDesign::Pad
@@ -4645,11 +5279,14 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(title)
 
             # Target Body (architect SF-5): the panel shows which Body
-            # it targeted (a mid-panel Body picker is a
-            # P8-shell follow-up).
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
 
             self.status_label = QtWidgets.QLabel()
             self.status_label.setWordWrap(True)
@@ -4867,6 +5504,17 @@ if Gui is not None and QtWidgets is not None:
             self._update_axis_button()
             self._update_ok_button()
             self._refresh_status()
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the axis belonged to the old Body (a model
+            edge on its solid, or one of its Body axes) — clear it
+            with the profile."""
+            super()._clear_input_for_body_change()
+            self.axis = None
+            try:
+                self._update_axis_button()
+            except Exception:
+                pass
 
         def _on_axis_combo(self, index):
             if self._applying:
@@ -5388,11 +6036,14 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(title)
 
             # Target Body (architect SF-5): the panel shows which Body
-            # it targeted (a mid-panel Body picker is a
-            # P8-shell follow-up).
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
 
             self.status_label = QtWidgets.QLabel()
             self.status_label.setWordWrap(True)
@@ -6086,11 +6737,14 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(title)
 
             # Target Body (architect SF-5): the panel shows which Body
-            # it targeted (a mid-panel Body picker is a
-            # P8-shell follow-up).
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
 
             self.status_label = QtWidgets.QLabel()
             self.status_label.setWordWrap(True)
@@ -6395,6 +7049,16 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the face belonged to the old Body's solid —
+            detach it with the profile (the auto sketch survives,
+            see _clear_face, and can be tree-picked back)."""
+            super()._clear_input_for_body_change()
+            try:
+                self._clear_face()
+            except Exception:
+                pass
 
         def _on_new_sketch(self):
             # A hand-drawn sketch replaces the face path: the face
@@ -7099,11 +7763,14 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(title)
 
             # Target Body (architect SF-5): the panel shows which Body
-            # it targeted (a mid-panel Body picker is a
-            # P8-shell follow-up).
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
 
             self.status_label = QtWidgets.QLabel()
             self.status_label.setWordWrap(True)
@@ -7306,6 +7973,18 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the picked edges/faces belonged to the old
+            Body's solid — drop them with the profile (the feature
+            re-syncs to an empty Base in _retarget_body)."""
+            super()._clear_input_for_body_change()
+            self._edges = []
+            self._faces = []
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
 
         # -- picks --------------------------------------------------------
         def _add_edge(self, edge_sub):
@@ -8064,11 +8743,14 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(title)
 
             # Target Body (architect SF-5): the panel shows which Body
-            # it targeted (a mid-panel Body picker is a
-            # P8-shell follow-up).
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
             self.body_label = QtWidgets.QLabel(
                 "Body: %s" % self.body.Label)
             layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
 
             self.status_label = QtWidgets.QLabel()
             self.status_label.setWordWrap(True)
@@ -8271,6 +8953,18 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the picked edges/faces belonged to the old
+            Body's solid — drop them with the profile (the feature
+            re-syncs to an empty Base in _retarget_body)."""
+            super()._clear_input_for_body_change()
+            self._edges = []
+            self._faces = []
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
 
         # -- picks --------------------------------------------------------
         def _add_edge(self, edge_sub):
