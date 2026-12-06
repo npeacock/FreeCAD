@@ -38,9 +38,10 @@ Piece 8 (Fusion mode shell): a second row under the task row carries
 the guided commands in Fusion sections — Solid (Extrude / Revolve /
 Pocket / Hole / Fillet / Chamfer), Sketch (New sketch) — so the whole
 core model loop runs from the strip with no workbench menu at all.
-Construct (offset plane) and Modify (split body) are RESERVED
-sections for P11/P12: their buttons are shown disabled until those
-pieces land, so the reservation is visible without faking the
+Construct (offset plane) is live since P11;
+Modify (split body) stays RESERVED for P12: its
+button is shown disabled until that piece lands,
+so the reservation is visible without faking the
 function.  The strip is still a strip, not true tabs (Q5).
 """
 
@@ -74,7 +75,7 @@ COMMAND_SECTIONS = (
                ("Fillet", "Fusion_Fillet"),
                ("Chamfer", "Fusion_Chamfer"))),
     ("Sketch", (("New sketch", "Sketcher_NewSketch"),)),
-    ("Construct", (("Offset plane (P11)", None),)),
+    ("Construct", (("Offset plane", "Fusion_OffsetPlane"),)),
     ("Modify", (("Split Body (P12)", None),)),
 )
 
@@ -361,10 +362,10 @@ class TaskStrip:
     def _build_command_row(self, outer):
         """Piece 8: the guided-command sections under the task row
         (Solid / Sketch / Construct / Modify).  Solid runs the six
-        guided commands; Sketch starts a new sketch; Construct and
-        Modify are reserved for P11/P12 and stay disabled until
-        then.  Command buttons run their command directly — no
-        workbench menu is involved in the core loop."""
+        guided commands; Sketch starts a new sketch; Construct
+        runs the offset plane (P11); Modify stays reserved for P12
+        and disabled until then.  Command buttons run their command
+        directly — no workbench menu is involved in the core loop."""
         from PySide import QtWidgets
 
         row = QtWidgets.QHBoxLayout()
