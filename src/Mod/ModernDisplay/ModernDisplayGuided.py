@@ -44,6 +44,20 @@ Core helpers (``ensure_document``, ``ensure_body``, ``find_sketches``,
 so the Piece 0 corpus can drive them headless from FreeCADCmd. The
 TaskDialog and the command class need FreeCADGui and are defined only
 when it imports.
+
+Piece 2 (Guided Revolve, ``Modern_Revolve``) drives the stock
+``PartDesign::Revolution`` (Join / New Body) and ``PartDesign::Groove``
+(Cut) through their public properties, subclassing ``GuidedPanelBase``.
+The axis is picked INSIDE the panel — no silent default (recording
+§4 C-1): a sketch/model edge clicked in the canvas, an origin axis
+line, or a standard axis (sketch H/V, Body X/Y/Z) from the list.
+Angle 360 is pre-filled (recording §2 Revolve #1/#2); the operation
+is auto-detected the same three-way way as P1, with the red Cut
+preview. Measured difference from the Pad/Pocket pair (probe4,
+Dec 5): Groove with IDENTICAL parameters cuts exactly the interval
+Revolution with those parameters adds — no Pocket-style mirror
+mapping is needed; ``_apply_params`` writes the same Type/Angle/
+Angle2/Reversed/Midplane to either feature.
 """
 
 import FreeCAD as App
@@ -427,6 +441,15 @@ def detect_operation(body, sketch, subs, length, length2=0.0,
                       reversed_, midplane)
     if tool is None:
         return "NewBody"
+    return _detect_from_tool(body, tool, feature)
+
+
+def _detect_from_tool(body, tool, feature):
+    """Three-way rule (recording §4 C-4, QA SF-2) for an already-built
+    tool solid: "NewBody" when it touches nothing, "Join" when it
+    touches the Body's existing solid without overlapping, "Cut" when
+    it volumetrically intersects.  Shared by the extrude and revolve
+    detectors so the rule cannot drift between panels."""
     base_shape = _base_shape(body, feature)
     if base_shape is None:
         return "NewBody"
@@ -467,6 +490,267 @@ def pocket_params_for_interval(lo, hi):
     if hi == 0.0:
         return ("Length", -lo, 0.0, False, False)
     return ("TwoLengths", -lo, hi, False, False)
+
+
+# ---------------------------------------------------------------------------
+# Piece 2 core: revolve axis / tool shape / operation (GUI-optional)
+# ---------------------------------------------------------------------------
+
+def _norm_axis_ref(axis_ref):
+    """Normalise an axis ref to (object, subname-string).
+
+    Callers write the subname both ways — "V_Axis" (the
+    ``resolve_axis`` convention) and ["V_Axis"] (the
+    ``PropertyLinkSub`` assignment form) — so accept either; an
+    empty list becomes "" (a whole-object axis, e.g. an
+    ``App::Line``).
+    """
+    if axis_ref is None:
+        return None
+    try:
+        obj, sub = axis_ref
+    except Exception:
+        return None
+    if isinstance(sub, (list, tuple)):
+        sub = sub[0] if sub else ""
+    return (obj, sub if isinstance(sub, str) else "")
+
+
+def resolve_axis(axis_ref):
+    """(base Vector, direction Vector) of a revolve axis, or None.
+
+    ``axis_ref`` is (object, subname): a sketch ("H_Axis" / "V_Axis" /
+    "EdgeN"), a Body origin axis (``App::Line``, subname "") or any
+    model edge ("EdgeN").  Only straight lines resolve — an arc or
+    curve edge is not a valid axis and returns None.  All coordinates
+    are global (document) coordinates.
+    """
+    axis_ref = _norm_axis_ref(axis_ref)
+    if axis_ref is None:
+        return None
+    try:
+        obj, sub = axis_ref
+    except Exception:
+        return None
+    try:
+        if obj.isDerivedFrom("Sketcher::SketchObject"):
+            if sub == "H_Axis":
+                return (obj.Placement.Base,
+                        obj.Placement.Rotation.multVec(App.Vector(1, 0, 0)))
+            if sub == "V_Axis":
+                return (obj.Placement.Base,
+                        obj.Placement.Rotation.multVec(App.Vector(0, 1, 0)))
+        if obj.isDerivedFrom("App::Line"):
+            try:
+                direction = obj.Shape.Edges[0].Curve.Direction
+            except Exception:
+                return None
+            vec = App.Vector(direction)
+            vec.normalize()
+            return (obj.Placement.Base, vec)
+        if isinstance(sub, str) and sub.startswith("Edge"):
+            try:
+                edge = obj.getSubObject(sub)
+            except Exception:
+                return None
+            if edge is None or not hasattr(edge, "Curve"):
+                return None
+            try:
+                if edge.Curve.TypeId != "Part::GeomLine":
+                    return None
+                direction = edge.Curve.Direction
+                base = edge.Vertexes[0].Point
+            except Exception:
+                return None
+            vec = App.Vector(direction)
+            vec.normalize()
+            return (base, vec)
+    except Exception:
+        return None
+    return None
+
+
+def axis_candidates(doc, body, sketch):
+    """(label, axis_ref) pairs the panel's axis list offers: the
+    profile sketch's H/V axes (only once a profile sketch exists —
+    they are not clickable in the canvas) and the Body origin axes.
+    Sketch/model edges are picked in the canvas, not listed here.
+    """
+    cands = []
+    if sketch is not None:
+        cands.append(("Sketch H axis", (sketch, "H_Axis")))
+        cands.append(("Sketch V axis", (sketch, "V_Axis")))
+    if body is not None:
+        try:
+            origin = body.Origin
+            feats = origin.OriginFeatures if origin else []
+        except Exception:
+            feats = []
+        for role, label in (("X_Axis", "Body X axis"),
+                            ("Y_Axis", "Body Y axis"),
+                            ("Z_Axis", "Body Z axis")):
+            for feat in feats:
+                if getattr(feat, "Role", "") == role:
+                    cands.append((label, (feat, "")))
+    return cands
+
+
+def axis_label(axis_ref, doc=None, body=None, sketch=None):
+    """Display label for an axis ref: the candidate label when it is
+    a standard axis, else "EdgeN of <object label>"."""
+    if axis_ref is None:
+        return "Select"
+    for label, ref in axis_candidates(doc, body, sketch):
+        if ref[0] == axis_ref[0] and ref[1] == axis_ref[1]:
+            return label
+    obj, sub = axis_ref
+    try:
+        name = obj.Label
+    except Exception:
+        name = "?"
+    return "%s of %s" % (sub if sub else "axis", name)
+
+
+def revolve_angle_intervals(angle, angle2=0.0, type_="Angle",
+                            reversed_=False, midplane=False):
+    """[(a0, a1), ...] swept-angle intervals, in degrees, of a
+    Revolution with these parameters — the sign convention of the
+    stock feature, verified against probe4 (Dec 5): unreversed
+    "Angle" sweeps [0, +Angle]; Reversed sweeps [0, -Angle];
+    Midplane sweeps [-Angle/2, +Angle/2]; "TwoAngles" sweeps
+    [0, +Angle] and [-Angle2, 0], Reversed swaps the two sides.
+    """
+    angle = float(angle)
+    angle2 = float(angle2)
+    if type_ == "?TwoAngles":
+        if reversed_:
+            return [(0.0, -angle), (angle2, 0.0)]
+        return [(0.0, angle), (-angle2, 0.0)]
+    if midplane:
+        return [(-angle / 2.0, angle / 2.0)]
+    if reversed_:
+        return [(0.0, -angle)]
+    return [(0.0, angle)]
+
+
+def revolve_tool_shape(sketch, subs, axis_ref, angle, angle2=0.0,
+                       type_="Angle", reversed_=False, midplane=False):
+    """The revolved tool solid for the profile, or None.
+
+    Built from the profile faces revolved about the resolved axis
+    over ``revolve_angle_intervals``.  Used for the operation
+    auto-detection (and for nothing else — the feature itself is the
+    real solid), mirroring ``tool_shape`` for extrude.
+    """
+    faces = profile_faces(sketch, subs)
+    if not faces:
+        return None
+    axis = resolve_axis(axis_ref)
+    if axis is None:
+        return None
+    base, direction = axis
+    intervals = revolve_angle_intervals(angle, angle2, type_,
+                                        reversed_, midplane)
+    solids = []
+    for a0, a1 in intervals:
+        if abs(a1 - a0) < 1e-9:
+            continue
+        for face in faces:
+            try:
+                moved = face.copy()
+                if abs(a0) > 1e-9:
+                    moved.rotate(base, direction, a0)
+                solid = moved.revolve(base, direction, a1 - a0)
+            except Exception:
+                continue
+            solids.append(solid)
+    if not solids:
+        return None
+    tool = solids[0]
+    for extra in solids[1:]:
+        try:
+            tool = tool.fuse(extra)
+        except Exception:
+            pass
+    return tool
+
+
+def detect_operation_revolve(body, sketch, subs, axis_ref, angle,
+                             angle2=0.0, type_="Angle", reversed_=False,
+                             midplane=False, feature=None):
+    """Auto-detected operation for a revolve (same three-way rule as
+    ``detect_operation`` — see ``_detect_from_tool``).  Returns
+    "NewBody" when there is no solid yet, when the tool cannot be
+    built, when no axis is picked, or when the extent type has no
+    bounded tool.
+    """
+    if type_ not in ("Angle", "?TwoAngles"):
+        return "NewBody"
+    tool = revolve_tool_shape(sketch, subs, axis_ref, angle, angle2,
+                              type_, reversed_, midplane)
+    if tool is None:
+        return "NewBody"
+    return _detect_from_tool(body, tool, feature)
+
+
+def profile_crosses_axis(sketch, subs, axis_ref):
+    """True when the revolve axis passes through the profile face —
+    the S11 failure (a profile crossing its axis fails recompute with
+    no panel-level guidance).  Only decidable when the axis lies in
+    the sketch plane (sketch H/V axes, sketch edges): the profile's
+    closed wires are tested in sketch-local 2D for vertices strictly
+    on both sides of the axis line.  Out-of-plane axes (Body axes,
+    model edges) return False — the feature-validity check still
+    greys OK for those, with the generic message.
+    """
+    axis = resolve_axis(axis_ref)
+    if axis is None or sketch is None:
+        return False
+    base, direction = axis
+    try:
+        inv = sketch.Placement.inverse()
+        base_l = inv.multVec(base)
+        dir_l = inv.Rotation.multVec(direction)
+        if abs(dir_l.z) > 1e-6:
+            return False
+        dx, dy = dir_l.x, dir_l.y
+        faces = profile_faces(sketch, subs)
+        for face in faces:
+            try:
+                wires = face.Wires
+            except Exception:
+                continue
+            for wire in wires:
+                ds = []
+                for vertex in wire.Vertexes:
+                    p = inv.multVec(vertex.Point)
+                    ds.append((p.x - base_l.x) * dy
+                              - (p.y - base_l.y) * dx)
+                if ds and min(ds) < -1e-6 and max(ds) > 1e-6:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
+def create_guided_revolution(doc, body, sketch, axis_ref, angle=360.0):
+    """Create a Revolution on ``sketch`` about ``axis_ref`` in ``body``
+    and recompute — the same App calls the stock flow makes, and the
+    helper the guided panel drives.  No transaction is opened here —
+    the GUI panel owns the transaction; the headless corpus calls this
+    directly.
+    """
+    rev = doc.addObject("PartDesign::Revolution", "Revolution")
+    body.addObject(rev)
+    if sketch is not None:
+        rev.Profile = sketch
+    if axis_ref is not None:
+        obj, sub = _norm_axis_ref(axis_ref)
+        rev.ReferenceAxis = (obj, [sub])
+    rev.Angle = float(angle)
+    doc.recompute()
+    return rev
+
 
 
 # ---------------------------------------------------------------------------
@@ -619,18 +903,37 @@ if Gui is not None and QtWidgets is not None:
         pick-observer register/teardown, OK-greying, transaction
         handling incl. the mid-panel commit rule, hide/restore with a
         per-pick-row policy, accept/reject guards, and the feature
-        identity contract.
+        identity contract.  It also owns the behaviour every panel
+        shares verbatim: the profile pick/unpick (region clicks in
+        the canvas, whole-sketch via tree click), the profile section
+        (plane picker, "New sketch", "Edit sketch…"), the standard
+        OK/Cancel buttons, the parameter-change hook, and the red
+        Cut / solid Join preview colour — subclasses own only their
+        own rows, params, operation resolution and feature sync.
 
         Subclass hooks (all required unless noted):
         * ``_is_valid()`` — True when the panel's input can commit.
         * ``_sync_feature()`` — make the feature object match the
           panel's resolved input (create/replace + params + preview).
+        * ``_resolved_operation()`` — ("Join" | "Cut" | "NewBody",
+          auto: bool); used by the shared preview colour.
         * ``_refresh_status()`` — update the panel's status/volume
           readouts (and call ``_update_ok_button``).
         * ``_on_canvas_pick(target, sub)`` / ``_on_canvas_unpick``
-          — pick-row handlers, called by the shared observer.
+          — pick-row handlers, called by the shared observer; use
+          ``_try_profile_pick`` / ``_try_profile_unpick`` for the
+          profile half of the dispatch.
         * ``_build_form()`` — build ``self.form`` (called by the
           subclass ``__init__`` after ``super().__init__``).
+
+        Subclasses set, before ``_build_form()``:
+        * ``self.sketch``, ``self._subs``, ``self._edit_sketch`` —
+          the profile state the shared helpers mutate.
+        * ``self._command_name`` ("Modern Extrude") — the wording
+          of the shared "New sketch" / "Edit sketch…" messages.
+        * ``self.profile_btn``, ``self.clear_btn``,
+          ``self.plane_combo``, ``self.edit_sketch_btn`` — the
+          profile-section widgets the shared helpers drive.
 
         Feature identity (architect SF-4) — READ THIS BEFORE P7/P8:
         the panel's feature object is REPLACED whenever the resolved
@@ -656,6 +959,12 @@ if Gui is not None and QtWidgets is not None:
         it), solid picks (P2's axis, P12's Body) show it. The
         pick-through limitation is an accepted deviation (Modern
         keeps the solid visible); no C-item costs pick-through.
+        Measured (P2 probe): PartDesign hides the BaseFeature behind
+        the Tip the moment the panel's feature is created, so the
+        hide bookkeeping alone never shows it — a show-row must
+        FORCE the solid visible (``_show_solid_for_pick``, recording
+        the original state in ``_shown_for_pick``) or a model-edge
+        axis would be unpickable; teardown always un-forces it.
         """
 
         def __init__(self, doc, body, feature):
@@ -680,9 +989,13 @@ if Gui is not None and QtWidgets is not None:
             # mid-panel.
             self._allow_mid_panel_commit = True
             self._hidden_for_pick = []  # (obj, was_visible) hidden
+            self._shown_for_pick = []  # (obj, was_visible) forced visible
             self._pick_rows = {}  # name -> hide_solid bool
             self._current_pick_row = None
             self._feature_listeners = []  # callbacks(new_feature)
+            # Wording of the shared "New sketch" / "Edit sketch…"
+            # messages; subclasses override before _build_form().
+            self._command_name = "Modern"
             self._switching_suspended = _suspend_selection_switching()
             self._observer = _GuidedPickObserver(self)
             try:
@@ -747,9 +1060,64 @@ if Gui is not None and QtWidgets is not None:
         def _apply_pick_visibility(self):
             """Apply the current pick row's hide policy."""
             if self._pick_rows.get(self._current_pick_row, False):
+                self._restore_shown_for_pick()
                 self._hide_solid_for_pick()
             else:
                 self._restore_hidden_for_pick()
+                self._show_solid_for_pick()
+
+        def _show_solid_for_pick(self):
+            """Force the solid under edit visible for a show-row.
+
+            PartDesign hides the feature's BaseFeature behind the Tip
+            the moment the panel's feature is created, so by panel
+            open the solid is already invisible and the hide
+            bookkeeping has nothing to restore. A show-row (P2 axis)
+            must therefore force it visible itself, recording the
+            original state so teardown can put it back. Without this
+            a model edge could never be picked as an axis — the solid
+            would be invisible for the whole axis pick. Only while
+            the current pick row wants it shown.
+            """
+            if self._pick_rows.get(self._current_pick_row, False):
+                return
+            try:
+                base = self.feature.BaseFeature
+            except Exception:
+                base = None
+            if base is None:
+                return
+            try:
+                vobj = base.ViewObject
+                if vobj is None:
+                    return
+                if any(o is base for o, _w in self._shown_for_pick):
+                    return
+                self._shown_for_pick.append((base, bool(vobj.Visibility)))
+                vobj.Visibility = True
+                # Measured (P2 dbg5): the set sticks synchronously
+                # but the next Gui.updateGui() flips it back to
+                # False — the body view provider enforces "only the
+                # Tip is visible" on the pending view update, once.
+                # Flush that update, then re-assert: after the
+                # one-shot hide has fired, a set sticks (P2 dbg4).
+                try:
+                    Gui.updateGui()
+                except Exception:
+                    pass
+                vobj.Visibility = True
+            except Exception:
+                pass
+
+        def _restore_shown_for_pick(self):
+            """Undo _show_solid_for_pick: back to the recorded state."""
+            for obj, was_visible in self._shown_for_pick:
+                try:
+                    if obj.ViewObject is not None:
+                        obj.ViewObject.Visibility = bool(was_visible)
+                except Exception:
+                    pass
+            self._shown_for_pick = []
 
         def _hide_solid_for_pick(self):
             """Hide the solid under edit (the feature's BaseFeature)
@@ -794,6 +1162,226 @@ if Gui is not None and QtWidgets is not None:
                 except Exception:
                     pass
 
+        # -- shared profile behaviour (P1 + P2) -------------------------
+        # Every guided panel picks its profile the same way (recording
+        # C-3): region clicks in the canvas accumulate ("N selected"),
+        # a tree click takes the whole sketch.  The dispatch itself
+        # stays in the subclass — P2 also accepts edge picks as its
+        # axis — but the profile mutation lives here, once.
+        def _try_profile_pick(self, target, sub):
+            """Apply a profile pick; True when the profile changed.
+
+            Owns only InternalFaceN / whole-sketch (sub "") picks on
+            sketches.  Returns False without a message for anything
+            else (an edge sub is P2's axis, not an error here) — the
+            caller decides what an unconsumed pick means.  Sets the
+            cross-Body message itself, since no other row owns it.
+            """
+            if not target.isDerivedFrom("Sketcher::SketchObject"):
+                return False
+            if sub.startswith("InternalFace"):
+                if not self.body.hasObject(target):
+                    self.status_label.setText(
+                        "That sketch belongs to another Body — cross-Body "
+                        "profiles arrive with ShapeBinder in Piece 7.")
+                    return False
+                if self.sketch is not None and self.sketch != target:
+                    # A region of another sketch replaces the profile.
+                    self.sketch = target
+                    self._subs = [sub]
+                elif self.sketch is None:
+                    self.sketch = target
+                    self._subs = [sub]
+                elif sub not in self._subs:
+                    if self._subs:
+                        self._subs.append(sub)
+                    else:
+                        # Whole sketch was the profile; a region pick
+                        # narrows it to that region.
+                        self._subs = [sub]
+                else:
+                    return False  # already selected
+            elif sub == "":
+                # Whole sketch (e.g. tree click).
+                if not self.body.hasObject(target):
+                    self.status_label.setText(
+                        "That sketch belongs to another Body — cross-Body "
+                        "profiles arrive with ShapeBinder in Piece 7.")
+                    return False
+                if self.sketch is target and not self._subs:
+                    return False
+                self.sketch = target
+                self._subs = []
+            else:
+                return False
+            self._edit_sketch = target
+            return True
+
+        def _try_profile_unpick(self, target, sub):
+            """Undo a profile pick; True when the profile changed."""
+            if self.sketch is None or target != self.sketch:
+                return False
+            if sub.startswith("InternalFace") and sub in self._subs:
+                self._subs.remove(sub)
+                if not self._subs:
+                    self.sketch = None
+            elif sub == "":
+                self.sketch = None
+                self._subs = []
+            else:
+                return False
+            return True
+
+        def _profile_count(self):
+            if self.sketch is None:
+                return 0
+            if self._subs:
+                return len(self._subs)
+            return 1
+
+        def _update_profile_button(self):
+            n = self._profile_count()
+            if n == 0:
+                self.profile_btn.setText("Select")
+            elif n == 1:
+                self.profile_btn.setText("1 selected")
+            else:
+                self.profile_btn.setText("%d selected" % n)
+            self.clear_btn.setEnabled(n > 0)
+
+        def _on_profile_button(self):
+            self._set_pick_row("profile")
+            self.status_label.setText(
+                "Click a sketch region in the canvas to select the "
+                "profile. Several clicks accumulate; the profile area "
+                "shows below once picked.")
+
+        def _on_clear_profile(self):
+            self.sketch = None
+            self._subs = []
+            self._sync_feature()
+            self._hide_solid_for_pick()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _refresh_profile_section(self):
+            self._applying = True
+            try:
+                self._plane_entries = [
+                    (label, (obj, "")) for label, obj in
+                    origin_planes(self.body)]
+                self._plane_entries += planar_faces(self.body)
+                self.plane_combo.clear()
+                for label, _support in self._plane_entries:
+                    self.plane_combo.addItem(label)
+                self.edit_sketch_btn.setEnabled(
+                    self._edit_sketch is not None)
+            finally:
+                self._applying = False
+
+        def _on_new_sketch(self):
+            if not self._plane_entries:
+                self.status_label.setText(
+                    "No plane is available to sketch on — the Body "
+                    "has no origin. This should not happen; report it.")
+                return
+            label, support = self._plane_entries[
+                self.plane_combo.currentIndex()]
+            # Commit the feature transaction first so the new sketch is
+            # NOT part of it and survives a later Cancel (base helper;
+            # refused on the P8 edit path — see GuidedPanelBase).
+            self._commit_feature_transaction()
+            try:
+                self.doc.openTransaction("Modern New Sketch")
+                sk = create_sketch(self.doc, self.body, support)
+                self.doc.commitTransaction()
+            except Exception as exc:  # noqa: BLE001 - report inline
+                try:
+                    self.doc.abortTransaction()
+                except Exception:
+                    pass
+                self.status_label.setText(
+                    "Could not create the sketch on %s: %s"
+                    % (label, exc))
+                return
+            self._edit_sketch = sk
+            try:
+                if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
+                    sk.ViewObject.Visibility = True
+            except Exception:
+                pass
+            self._refresh_profile_section()
+            self.status_label.setText(
+                "Sketch created on %s — press “Edit sketch…” to draw "
+                "it, then run %s again and click the region in the "
+                "canvas." % (label, self._command_name))
+            self._refresh_status()
+
+        def _on_edit_sketch(self):
+            sk = self._edit_sketch or self.sketch
+            if sk is None:
+                return
+            # Commit the feature so it survives leaving the panel, then
+            # close the dialog and enter sketch edit.  Returning
+            # straight to this panel is Piece 5; for now the user
+            # re-runs the command when the sketch is ready.
+            self._commit_feature_transaction()
+            self._leaving_for_sketch = True
+            # closeDialog() does NOT call reject() (verified live):
+            # tear down explicitly here, or this panel's selection
+            # observer stays registered with deleted widgets and
+            # throws on every later canvas click.
+            self._teardown(restore_hidden=True)
+            try:
+                Gui.Control.closeDialog()
+            except Exception:
+                pass
+            try:
+                Gui.ActiveDocument.setEdit(sk.Name)
+            except Exception as exc:  # noqa: BLE001 - report, don't crash
+                App.Console.PrintWarning(
+                    "%s: could not open sketch edit (%s)\n"
+                    % (self._command_name, exc))
+
+        # -- shared TaskDialog protocol + preview -----------------------
+        def getStandardButtons(self):
+            return (QtWidgets.QDialogButtonBox.Ok
+                    | QtWidgets.QDialogButtonBox.Cancel)
+
+        def isAllowedAlterDocument(self):
+            return True
+
+        def _on_params_changed(self, _value=None):
+            if self._applying:
+                return
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _apply_preview_color(self):
+            """RED translucent = Cut, solid colour = Join / New Body
+            (recording §4 C-4).  The preview node is translucent by
+            stock design (defaultTransparency 0.8); the colour is the
+            signal, set through the ViewProviderPreviewExtension's
+            PreviewColor property."""
+            if self.feature is None:
+                return
+            try:
+                vobj = self.feature.ViewObject
+                if vobj is None:
+                    return
+                op, _auto = self._resolved_operation()
+                if op == "Cut" and self.sketch is not None:
+                    vobj.PreviewColor = (1.0, 0.0, 0.0)
+                else:
+                    try:
+                        vobj.PreviewColor = tuple(vobj.ShapeColor)[:3]
+                    except Exception:
+                        vobj.PreviewColor = (0.8, 0.8, 0.8)
+            except Exception:
+                pass
+
         # -- teardown / OK / Cancel -------------------------------------
         def _teardown(self, restore_hidden=True):
             if self._torn_down:
@@ -805,6 +1393,11 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             _resume_selection_switching(self._switching_suspended)
+            # Always un-force a shown solid: after OK the base stays
+            # hidden behind the new Tip; after Cancel the Tip revert
+            # re-shows it. (Hidden-restore is gated on restore_hidden
+            # as before.)
+            self._restore_shown_for_pick()
             if restore_hidden:
                 self._restore_hidden_for_pick()
             if self.feature is not None:
@@ -888,6 +1481,7 @@ if Gui is not None and QtWidgets is not None:
 
         def __init__(self, doc, body, feature):
             super().__init__(doc, body, feature)
+            self._command_name = "Modern Extrude"
             self._feature_kind = ("Pocket" if feature.TypeId
                                   == "PartDesign::Pocket" else "Pad")
             # Profile state: Modern picks regions in-canvas; the panel
@@ -1055,133 +1649,42 @@ if Gui is not None and QtWidgets is not None:
             self.form = form
             self._plane_entries = []  # (label, (obj, subname))
 
-        def getStandardButtons(self):
-            return (QtWidgets.QDialogButtonBox.Ok
-                    | QtWidgets.QDialogButtonBox.Cancel)
-
-        def isAllowedAlterDocument(self):
-            return True
-
-        # -- profile ------------------------------------------------------
-        def _refresh_profile_section(self):
-            self._applying = True
-            try:
-                self._plane_entries = [
-                    (label, (obj, "")) for label, obj in
-                    origin_planes(self.body)]
-                self._plane_entries += planar_faces(self.body)
-                self.plane_combo.clear()
-                for label, _support in self._plane_entries:
-                    self.plane_combo.addItem(label)
-                self.edit_sketch_btn.setEnabled(
-                    self._edit_sketch is not None)
-            finally:
-                self._applying = False
-
-        def _profile_count(self):
-            if self.sketch is None:
-                return 0
-            if self._subs:
-                return len(self._subs)
-            return 1
-
-        def _update_profile_button(self):
-            n = self._profile_count()
-            if n == 0:
-                self.profile_btn.setText("Select")
-            elif n == 1:
-                self.profile_btn.setText("1 selected")
-            else:
-                self.profile_btn.setText("%d selected" % n)
-            self.clear_btn.setEnabled(n > 0)
-
-        def _on_profile_button(self):
-            self.status_label.setText(
-                "Click a sketch region in the canvas to select the "
-                "profile. Several clicks accumulate; the profile area "
-                "shows below once picked.")
-
-        def _on_clear_profile(self):
-            self.sketch = None
-            self._subs = []
-            self._sync_feature()
-            self._hide_solid_for_pick()
-            self._update_profile_button()
-            self._update_ok_button()
-            self._refresh_status()
-
+        # -- profile (shared behaviour lives in GuidedPanelBase) -------
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
                 return
-            if not target.isDerivedFrom("Sketcher::SketchObject"):
-                if target.isDerivedFrom("Part::Feature"):
+            if self._try_profile_pick(target, sub):
+                self._restore_hidden_for_pick()
+                self._sync_feature()
+                self._update_profile_button()
+                self._update_ok_button()
+                self._refresh_status()
+                # QA SF-4: the Length field takes focus when the profile
+                # becomes valid, so typing goes straight there — no extra
+                # click on the field, and the counted flow is honestly
+                # 4 actions (open, region click, type, OK).
+                if self._is_valid():
+                    try:
+                        self.length_spin.setFocus()
+                    except Exception:
+                        pass
+                return
+            # Unconsumed: the base helper owns no message for edge
+            # subs, so the panel says it here.
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                if sub.startswith("Edge"):
                     self.status_label.setText(
-                        "Pick a sketch region, not a solid face — the "
-                        "profile comes from a sketch.")
-                return
-            if not self.body.hasObject(target):
+                        "Pick a closed region (the face), not an edge — "
+                        "click inside the rectangle.")
+            elif target.isDerivedFrom("Part::Feature"):
                 self.status_label.setText(
-                    "That sketch belongs to another Body — cross-Body "
-                    "profiles arrive with ShapeBinder in Piece 7.")
-                return
-            if sub.startswith("InternalFace"):
-                if self.sketch is not None and self.sketch != target:
-                    # A region of another sketch replaces the profile.
-                    self.sketch = target
-                    self._subs = [sub]
-                elif self.sketch is None:
-                    self.sketch = target
-                    self._subs = [sub]
-                elif sub not in self._subs:
-                    if self._subs:
-                        self._subs.append(sub)
-                    else:
-                        # Whole sketch was the profile; a region pick
-                        # narrows it to that region.
-                        self._subs = [sub]
-                else:
-                    return  # already selected
-            elif sub == "":
-                # Whole sketch (e.g. tree click).
-                if self.sketch is target and not self._subs:
-                    return
-                self.sketch = target
-                self._subs = []
-            else:
-                # Edge/vertex pick: not a profile.
-                self.status_label.setText(
-                    "Pick a closed region (the face), not an edge — "
-                    "click inside the rectangle.")
-                return
-            self._edit_sketch = target
-            self._restore_hidden_for_pick()
-            self._sync_feature()
-            self._update_profile_button()
-            self._update_ok_button()
-            self._refresh_status()
-            # QA SF-4: the Length field takes focus when the profile
-            # becomes valid, so typing goes straight there — no extra
-            # click on the field, and the counted flow is honestly
-            # 4 actions (open, region click, type, OK).
-            if self._is_valid():
-                try:
-                    self.length_spin.setFocus()
-                except Exception:
-                    pass
+                    "Pick a sketch region, not a solid face — the "
+                    "profile comes from a sketch.")
 
         def _on_canvas_unpick(self, target, sub):
             if self._applying or self._closed:
                 return
-            if self.sketch is None or target != self.sketch:
-                return
-            if sub.startswith("InternalFace") and sub in self._subs:
-                self._subs.remove(sub)
-                if not self._subs:
-                    self.sketch = None
-            elif sub == "":
-                self.sketch = None
-                self._subs = []
-            else:
+            if not self._try_profile_unpick(target, sub):
                 return
             self._sync_feature()
             if self.sketch is None:
@@ -1189,70 +1692,6 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
-
-        def _on_new_sketch(self):
-            if not self._plane_entries:
-                self.status_label.setText(
-                    "No plane is available to sketch on — the Body "
-                    "has no origin. This should not happen; report it.")
-                return
-            label, support = self._plane_entries[
-                self.plane_combo.currentIndex()]
-            # Commit the feature transaction first so the new sketch is
-            # NOT part of it and survives a later Cancel (base helper;
-            # refused on the P8 edit path — see GuidedPanelBase).
-            self._commit_feature_transaction()
-            try:
-                self.doc.openTransaction("Modern New Sketch")
-                sk = create_sketch(self.doc, self.body, support)
-                self.doc.commitTransaction()
-            except Exception as exc:  # noqa: BLE001 - report inline
-                try:
-                    self.doc.abortTransaction()
-                except Exception:
-                    pass
-                self.status_label.setText(
-                    "Could not create the sketch on %s: %s"
-                    % (label, exc))
-                return
-            self._edit_sketch = sk
-            try:
-                if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
-                    sk.ViewObject.Visibility = True
-            except Exception:
-                pass
-            self._refresh_profile_section()
-            self.status_label.setText(
-                "Sketch created on %s — press “Edit sketch…” to draw "
-                "it, then run Modern Extrude again and click the "
-                "region in the canvas." % label)
-            self._refresh_status()
-
-        def _on_edit_sketch(self):
-            sk = self._edit_sketch or self.sketch
-            if sk is None:
-                return
-            # Commit the feature so it survives leaving the panel, then
-            # close the dialog and enter sketch edit.  Returning
-            # straight to this panel is Piece 5; for Piece 1 the user
-            # re-runs Modern Extrude when the sketch is ready.
-            self._commit_feature_transaction()
-            self._leaving_for_sketch = True
-            # closeDialog() does NOT call reject() (verified live):
-            # tear down explicitly here, or this panel's selection
-            # observer stays registered with deleted widgets and
-            # throws on every later canvas click.
-            self._teardown(restore_hidden=True)
-            try:
-                Gui.Control.closeDialog()
-            except Exception:
-                pass
-            try:
-                Gui.ActiveDocument.setEdit(sk.Name)
-            except Exception as exc:  # noqa: BLE001 - report, don't crash
-                App.Console.PrintWarning(
-                    "Modern_Extrude: could not open sketch edit (%s)\n"
-                    % exc)
 
         # -- operation + feature sync --------------------------------------
         def _pad_type(self):
@@ -1384,37 +1823,7 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
-        def _apply_preview_color(self):
-            """RED translucent = Cut, solid colour = Join / New Body
-            (recording §4 C-4).  The preview node is translucent by
-            stock design (defaultTransparency 0.8); the colour is the
-            signal, set through the ViewProviderPreviewExtension's
-            PreviewColor property."""
-            if self.feature is None:
-                return
-            try:
-                vobj = self.feature.ViewObject
-                if vobj is None:
-                    return
-                op, _auto = self._resolved_operation()
-                if op == "Cut" and self.sketch is not None:
-                    vobj.PreviewColor = (1.0, 0.0, 0.0)
-                else:
-                    try:
-                        vobj.PreviewColor = tuple(vobj.ShapeColor)[:3]
-                    except Exception:
-                        vobj.PreviewColor = (0.8, 0.8, 0.8)
-            except Exception:
-                pass
-
         # -- parameters / live preview ------------------------------------
-        def _on_params_changed(self, _value=None):
-            if self._applying:
-                return
-            self._sync_feature()
-            self._update_ok_button()
-            self._refresh_status()
-
         def _is_valid(self):
             if self.sketch is None:
                 return False
@@ -1498,6 +1907,35 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
 
 
+    def _open_guided_panel(command_name):
+        """Re-entry guard shared by the ``Modern_*`` commands (QA SF-1
+        follow-up): refuse while a guided panel is genuinely open;
+        reap a stale panel — a dialog closed without teardown (e.g.
+        an external closeDialog, or a harness force-close) — and let
+        the caller proceed.  Returns True when the caller may open
+        its panel.  ``_active_panel`` is the re-entry guard
+        (architect note 1); ``GuidedPanelBase`` clears it on teardown.
+        """
+        global _active_panel
+        if _active_panel is not None and not _active_panel._closed:
+            if Gui.Control.activeTaskDialog() is not None:
+                # A guided panel is genuinely open — don't stack a
+                # second one on the same Body.
+                App.Console.PrintWarning(
+                    "%s: a guided panel is already open\n" % command_name)
+                return False
+            # Stale: the dialog was closed without teardown. The
+            # panel's widgets are gone; reap it so the command is
+            # not bricked, then proceed.
+            App.Console.PrintWarning(
+                "%s: reaping a stale guided panel\n" % command_name)
+            try:
+                _active_panel._teardown()
+            except Exception:
+                pass
+            _active_panel = None
+        return True
+
     class ModernExtrudeCommand:
         """Guided Extrude — Modern-style extrude driving PartDesign::Pad
         (Join / New Body) or ::Pocket (Cut)."""
@@ -1513,26 +1951,8 @@ if Gui is not None and QtWidgets is not None:
 
         def Activated(self):
             global _active_panel
-            if _active_panel is not None and not _active_panel._closed:
-                if Gui.Control.activeTaskDialog() is not None:
-                    # A guided panel is genuinely open — don't stack a
-                    # second one on the same Body (architect note 1:
-                    # _active_panel is the re-entry guard;
-                    # GuidedPanelBase clears it on teardown).
-                    App.Console.PrintWarning(
-                        "Modern_Extrude: a guided panel is already open\n")
-                    return
-                # Stale: the dialog was closed without teardown (e.g. an
-                # external closeDialog, or a harness force-close). The
-                # panel's widgets are gone; reap it so the command is
-                # not bricked, then proceed.
-                App.Console.PrintWarning(
-                    "Modern_Extrude: reaping a stale guided panel\n")
-                try:
-                    _active_panel._teardown()
-                except Exception:
-                    pass
-                _active_panel = None
+            if not _open_guided_panel("Modern_Extrude"):
+                return
             doc = ensure_document()
             body = ensure_body(doc)
             # The panel opens EMPTY (recording C-3): nothing is
@@ -1565,8 +1985,710 @@ if Gui is not None and QtWidgets is not None:
         def IsActive(self):
             return True
 
+    class GuidedRevolvePanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::Revolution / ::Groove.
+
+        Behaviour copied from Neal's Modern usage recording
+        (Modern-Usage-Recording-Notes.md §2 Revolve #1/#2, §3, §4
+        C-1/C-4/C-5), which OVERRIDES the plan's Piece 2 wording
+        where they conflict:
+
+        * The dialog opens EMPTY: Profile "Select", Axis "Select",
+          OK GREYED until both are picked.  It never errors on
+          incomplete input — it waits (C-5).
+        * NO default axis (C-1): the Axis row sits on "Select" until
+          the user picks one — a sketch/model edge clicked in the
+          canvas, an origin axis line, or a standard axis (sketch
+          H/V, Body X/Y/Z) from the list.  The stock silent default
+          (sketch V axis or Body Y) is never applied.
+        * The profile is picked INSIDE the panel, in the canvas
+          (region click, several clicks accumulate), exactly as in
+          P1 — the shared base helpers own that half.
+        * Picks dispatch by subelement type, as in Modern: a region
+          click is a profile pick, an edge click is an axis pick —
+          no arming click is needed between them.  The Axis button
+          only switches the pick row (solid visible — architect
+          SF-3: the axis pick needs the solid VISIBLE) and prompts.
+        * Angle 360 is pre-filled (the recording: angle was 360
+          throughout, never typed); params update the live preview
+          from the first keystroke, the feature object being created
+          on panel open.
+        * Operation is AUTO-DETECTED the same three-way way as P1
+          (New Body / Join / Cut, red Cut preview).  The corpus
+          geometry auto-detects Cut — exactly the recording's
+          Revolve #1, where Neal flipped it to Join in 2 clicks
+          because the red preview made the wrong default obvious.
+        * A profile crossing the axis fails the recompute (S11);
+          the panel greys OK with the inline reason instead of
+          failing at accept() — the feature-validity check in
+          ``_is_valid`` (live-preview on only).
+        * Groove takes the SAME parameters as Revolution (measured,
+          probe4): no Pocket-style mirror mapping.
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Modern Revolve"
+            self._feature_kind = ("Groove" if feature.TypeId
+                                  == "PartDesign::Groove"
+                                  else "Revolution")
+            # Profile state (shared base helpers own the mutation).
+            self.sketch = None
+            self._subs = []  # ["InternalFaceN", ...] or [] = whole sketch
+            self._edit_sketch = None  # sketch "Edit sketch…" opens
+            # Axis state: None until picked; (object, subname).
+            self.axis = None
+            # Pick rows (architect SF-3): the profile row hides the
+            # solid while picking; the axis row keeps it VISIBLE —
+            # the axis is often a model edge ON the solid.
+            self._register_pick_row("profile", hide_solid=True)
+            self._register_pick_row("axis", hide_solid=False)
+            self._build_form()
+            self._refresh_profile_section()
+            self._refresh_axis_combo()
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            # Sketches must be visible to be clicked in the canvas.
+            try:
+                for sk in find_sketches(self.doc, self.body):
+                    if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
+                        sk.ViewObject.Visibility = True
+            except Exception:
+                pass
+            # The existing solid would occlude the sketch regions in
+            # the canvas, so while no profile is picked yet the solid
+            # is hidden — it returns the moment a profile is picked,
+            # or on Clear / Cancel / leaving for the sketch.
+            self._hide_solid_for_pick()
+
+        # -- form ---------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Modern Revolve</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which Body
+            # it targeted (the picker itself is Piece 7's job).
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Profiles row — Modern: "Profiles: Select" until picked.
+            layout.addWidget(QtWidgets.QLabel("Profiles:"))
+            prof_row = QtWidgets.QHBoxLayout()
+            self.profile_btn = QtWidgets.QPushButton("Select")
+            self.profile_btn.setToolTip(
+                "Click a sketch region in the canvas to select the "
+                "profile. Several clicks accumulate (\"N selected\").")
+            self.profile_btn.clicked.connect(self._on_profile_button)
+            prof_row.addWidget(self.profile_btn, 1)
+            self.clear_btn = QtWidgets.QPushButton("Clear")
+            self.clear_btn.setToolTip("Clear the profile selection.")
+            self.clear_btn.clicked.connect(self._on_clear_profile)
+            prof_row.addWidget(self.clear_btn)
+            layout.addLayout(prof_row)
+
+            plane_row = QtWidgets.QHBoxLayout()
+            plane_row.addWidget(QtWidgets.QLabel("New sketch on:"))
+            self.plane_combo = QtWidgets.QComboBox()
+            plane_row.addWidget(self.plane_combo, 1)
+            self.new_sketch_btn = QtWidgets.QPushButton("New sketch")
+            self.new_sketch_btn.setToolTip(
+                "Create a sketch on the chosen plane. Draw it, then "
+                "click its region in the canvas.")
+            self.new_sketch_btn.clicked.connect(self._on_new_sketch)
+            plane_row.addWidget(self.new_sketch_btn)
+            layout.addLayout(plane_row)
+
+            self.edit_sketch_btn = QtWidgets.QPushButton("Edit sketch…")
+            self.edit_sketch_btn.setToolTip(
+                "Close this panel (the revolve stays) and open the "
+                "sketch to draw. Run Modern Revolve again when the "
+                "sketch is ready — returning straight to this panel "
+                "is Piece 5.")
+            self.edit_sketch_btn.clicked.connect(self._on_edit_sketch)
+            layout.addWidget(self.edit_sketch_btn)
+
+            # Axis row — Modern: "Axis: Select" until picked (C-1).
+            # No silent default; the axis is picked in the canvas
+            # (an edge) or from the standard-axis list.
+            layout.addWidget(QtWidgets.QLabel("Axis:"))
+            axis_row = QtWidgets.QHBoxLayout()
+            self.axis_btn = QtWidgets.QPushButton("Select")
+            self.axis_btn.setToolTip(
+                "Click an edge in the canvas to use it as the revolve "
+                "axis — a sketch edge, or a model edge on the solid. "
+                "The solid stays visible while you pick.")
+            self.axis_btn.clicked.connect(self._on_axis_button)
+            axis_row.addWidget(self.axis_btn, 1)
+            self.axis_clear_btn = QtWidgets.QPushButton("Clear")
+            self.axis_clear_btn.setToolTip("Clear the axis selection.")
+            self.axis_clear_btn.clicked.connect(self._on_clear_axis)
+            axis_row.addWidget(self.axis_clear_btn)
+            layout.addLayout(axis_row)
+
+            std_row = QtWidgets.QHBoxLayout()
+            std_row.addWidget(QtWidgets.QLabel("Standard axis:"))
+            self.axis_combo = QtWidgets.QComboBox()
+            self.axis_combo.setToolTip(
+                "Sketch H/V axes and Body X/Y/Z axes — these cannot "
+                "be clicked in the canvas, so pick them here.")
+            self.axis_combo.currentIndexChanged.connect(
+                self._on_axis_combo)
+            std_row.addWidget(self.axis_combo, 1)
+            layout.addLayout(std_row)
+
+            # Operation row — auto-detected, manual override offered.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(
+                ["Automatic", "Join", "Cut", "New Body"])
+            self.operation_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            # Parameters — Angle 360 pre-filled (recording: never
+            # typed in either revolve); live preview per keystroke.
+            layout.addWidget(QtWidgets.QLabel("Revolve:"))
+            grid = QtWidgets.QGridLayout()
+
+            grid.addWidget(QtWidgets.QLabel("Type:"), 0, 0)
+            self.type_combo = QtWidgets.QComboBox()
+            self.type_combo.addItems(["Angle", "Two angles"])
+            self.type_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.type_combo, 0, 1)
+
+            grid.addWidget(QtWidgets.QLabel("Angle:"), 1, 0)
+            self.angle_spin = QtWidgets.QDoubleSpinBox()
+            self.angle_spin.setRange(0.0, 360.0)
+            self.angle_spin.setValue(360.0)
+            self.angle_spin.setSuffix(" deg")
+            self.angle_spin.setDecimals(1)
+            self.angle_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.angle_spin, 1, 1)
+
+            grid.addWidget(QtWidgets.QLabel("Angle 2:"), 2, 0)
+            self.angle2_spin = QtWidgets.QDoubleSpinBox()
+            self.angle2_spin.setRange(0.0, 360.0)
+            self.angle2_spin.setValue(0.0)
+            self.angle2_spin.setSuffix(" deg")
+            self.angle2_spin.setDecimals(1)
+            self.angle2_spin.setEnabled(False)
+            self.angle2_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.angle2_spin, 2, 1)
+
+            layout.addLayout(grid)
+
+            self.reversed_check = QtWidgets.QCheckBox("Reversed")
+            self.reversed_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.reversed_check)
+            self.midplane_check = QtWidgets.QCheckBox("Midplane")
+            self.midplane_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.midplane_check)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+            layout.addStretch(1)
+
+            self.form = form
+            self._plane_entries = []  # (label, (obj, subname))
+            self._axis_entries = []  # (label, axis_ref)
+
+        # -- axis ---------------------------------------------------------
+        def _refresh_axis_combo(self):
+            """Rebuild the standard-axis list (sketch H/V entries
+            appear once a profile sketch exists)."""
+            self._applying = True
+            try:
+                self._axis_entries = [("Standard axis…", None)]
+                self._axis_entries += axis_candidates(
+                    self.doc, self.body, self.sketch)
+                self.axis_combo.clear()
+                for label, _ref in self._axis_entries:
+                    self.axis_combo.addItem(label)
+                self._update_axis_button()
+            finally:
+                self._applying = False
+
+        def _update_axis_button(self):
+            if self.axis is None:
+                self.axis_btn.setText("Select")
+            else:
+                self.axis_btn.setText(axis_label(
+                    self.axis, self.doc, self.body, self.sketch))
+            self.axis_clear_btn.setEnabled(self.axis is not None)
+            # Keep the list in step with a canvas pick: a standard
+            # axis shows its entry, a canvas edge resets to the
+            # placeholder.
+            try:
+                idx = 0
+                for i, (_label, ref) in enumerate(self._axis_entries):
+                    if (ref is not None and self.axis is not None
+                            and ref[0] == self.axis[0]
+                            and ref[1] == self.axis[1]):
+                        idx = i
+                        break
+                self._applying = True
+                try:
+                    self.axis_combo.setCurrentIndex(idx)
+                finally:
+                    self._applying = False
+            except Exception:
+                pass
+
+        def _on_axis_button(self):
+            # Arm canvas axis picking: the solid must be VISIBLE
+            # (architect SF-3) — the axis is often a model edge on it.
+            self._set_pick_row("axis")
+            self.status_label.setText(
+                "Click an edge in the canvas to use it as the revolve "
+                "axis, or pick a standard axis from the list below. "
+                "The dialog waits until you do.")
+
+        def _on_clear_axis(self):
+            self.axis = None
+            self._sync_feature()
+            self._update_axis_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_axis_combo(self, index):
+            if self._applying:
+                return
+            if index <= 0 or index >= len(self._axis_entries):
+                # Placeholder: arm canvas picking.
+                self._on_axis_button()
+                return
+            self.axis = self._axis_entries[index][1]
+            self._set_pick_row("axis")
+            self._sync_feature()
+            self._update_axis_button()
+            self._update_ok_button()
+            self._refresh_status()
+            self._focus_angle_if_valid()
+
+        def _try_axis_pick(self, target, sub):
+            """Apply an axis pick; True when the axis changed.
+
+            Accepts a linear edge (sketch or model) or an origin
+            axis line.  Origin lines normalise to (line, "") whatever
+            subelement the click reported.  An arc/curve edge is not
+            a valid axis and reports why inline.
+            """
+            if target.isDerivedFrom("App::Line"):
+                ref = (target, "")
+            elif isinstance(sub, str) and sub.startswith("Edge"):
+                ref = (target, sub)
+            else:
+                return False
+            if resolve_axis(ref) is None:
+                self.status_label.setText(
+                    "That edge cannot be a revolve axis — pick a "
+                    "straight edge (a line, not an arc or curve).")
+                return False
+            if (self.axis is not None and self.axis[0] == ref[0]
+                    and self.axis[1] == ref[1]):
+                return False  # already the axis
+            self.axis = ref
+            self._set_pick_row("axis")
+            return True
+
+        def _focus_angle_if_valid(self):
+            # QA SF-4 (P1 Length analogue): the Angle field takes
+            # focus when profile + axis become valid, so the angle
+            # can be typed with no extra click — and the counted
+            # flow stays honest.
+            if self._is_valid():
+                try:
+                    self.angle_spin.setFocus()
+                except Exception:
+                    pass
+
+        # -- picks --------------------------------------------------------
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            # Profile: a sketch region, or the whole sketch (tree
+            # click).  Dispatch is by subelement type, as in Modern:
+            # a region click is a profile pick, an edge click an
+            # axis pick — no arming click between them.
+            if sub.startswith("InternalFace") or (
+                    sub == ""
+                    and target.isDerivedFrom("Sketcher::SketchObject")):
+                if self._try_profile_pick(target, sub):
+                    self._restore_hidden_for_pick()
+                    self._sync_feature()
+                    self._update_profile_button()
+                    self._refresh_axis_combo()
+                    self._update_ok_button()
+                    self._refresh_status()
+                    self._focus_angle_if_valid()
+                return
+            # Axis: a linear edge (sketch or model) or an origin
+            # axis line.
+            if sub.startswith("Edge") or target.isDerivedFrom("App::Line"):
+                if self._try_axis_pick(target, sub):
+                    self._sync_feature()
+                    self._update_axis_button()
+                    self._update_ok_button()
+                    self._refresh_status()
+                    self._focus_angle_if_valid()
+                return
+            if target.isDerivedFrom("Part::Feature"):
+                self.status_label.setText(
+                    "Pick a sketch region for the profile, or an edge "
+                    "for the axis — not a solid face.")
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            if sub.startswith("InternalFace") or sub == "":
+                if not self._try_profile_unpick(target, sub):
+                    return
+                self._sync_feature()
+                if self.sketch is None:
+                    self._hide_solid_for_pick()
+                self._update_profile_button()
+                self._refresh_axis_combo()
+                self._update_ok_button()
+                self._refresh_status()
+                return
+            if sub.startswith("Edge") or target.isDerivedFrom("App::Line"):
+                if target.isDerivedFrom("App::Line"):
+                    ref = (target, "")
+                else:
+                    ref = (target, sub)
+                if (self.axis is not None and self.axis[0] == ref[0]
+                        and self.axis[1] == ref[1]):
+                    self.axis = None
+                    self._sync_feature()
+                    self._update_axis_button()
+                    self._update_ok_button()
+                    self._refresh_status()
+
+        # -- operation + feature sync --------------------------------------
+        def _revolve_type(self):
+            type_map = {"Angle": "Angle",
+                        "Two angles": "?TwoAngles"}
+            return type_map.get(self.type_combo.currentText(), "Angle")
+
+        def _resolved_operation(self):
+            """("Join" | "Cut" | "NewBody", auto: bool)."""
+            choice = self.operation_combo.currentText()
+            if choice != "Automatic":
+                return ({"Join": "Join", "Cut": "Cut",
+                         "New Body": "NewBody"}[choice], False)
+            if self.sketch is None or self.axis is None:
+                return ("NewBody", True)
+            op = detect_operation_revolve(
+                self.body, self.sketch, self._subs, self.axis,
+                self.angle_spin.value(), self.angle2_spin.value(),
+                self._revolve_type(), self.reversed_check.isChecked(),
+                self.midplane_check.isChecked(),
+                feature=self.feature)
+            return (op, True)
+
+        def _sync_feature(self):
+            """Make the feature object match the resolved operation.
+
+            Join / New Body -> PartDesign::Revolution; Cut ->
+            PartDesign::Groove, with the SAME parameters (measured:
+            Groove with identical params cuts exactly the interval
+            Revolution adds — unlike Pad/Pocket, no mirror mapping).
+            "New Body" stays in this Body for Piece 2 (same as P1:
+            a disjoint second solid is valid on 26.3; the second
+            Body object is Piece 7's job).  With no profile or no
+            axis yet there is nothing to compute: apply the preview
+            colour and return WITHOUT recomputing, so a Revolution
+            with no axis does not log a spurious error.
+            """
+            if self.sketch is None or self.axis is None:
+                self._apply_preview_color()
+                return
+            op, _auto = self._resolved_operation()
+            want_kind = "Groove" if op == "Cut" else "Revolution"
+            want_body = self.body
+            if (self._feature_kind != want_kind
+                    or self._feature_body != want_body):
+                self._replace_feature(want_kind, want_body)
+            else:
+                self._apply_params()
+            self._apply_preview_color()
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _replace_feature(self, kind, body):
+            old = self.feature
+            try:
+                if old is not None:
+                    try:
+                        old.ViewObject.showPreview(False)
+                    except Exception:
+                        pass
+                    self.doc.removeObject(old.Name)
+            except Exception:
+                pass
+            if kind == "Groove":
+                feat = self.doc.addObject("PartDesign::Groove", "Groove")
+            else:
+                feat = self.doc.addObject("PartDesign::Revolution",
+                                          "Revolution")
+            body.addObject(feat)
+            self._set_feature(feat)  # notifies listeners (SF-4)
+            self._feature_kind = kind
+            self._feature_body = body
+            self._apply_params()
+            try:
+                feat.ViewObject.showPreview(True)
+            except Exception:
+                pass
+
+        def _apply_params(self):
+            if self.feature is None:
+                return
+            if self.sketch is not None:
+                try:
+                    if self._subs:
+                        self.feature.Profile = (self.sketch, list(self._subs))
+                    else:
+                        self.feature.Profile = self.sketch
+                except Exception:
+                    pass
+            if self.axis is not None:
+                try:
+                    obj, sub = self.axis
+                    self.feature.ReferenceAxis = (obj, [sub])
+                except Exception:
+                    pass
+            try:
+                # Groove takes the identical parameters (probe4).
+                self.feature.Type = self._revolve_type()
+                self.feature.Angle = float(self.angle_spin.value())
+                self.feature.Angle2 = float(self.angle2_spin.value())
+                self.feature.Reversed = bool(
+                    self.reversed_check.isChecked())
+                self.feature.Midplane = bool(
+                    self.midplane_check.isChecked())
+            except Exception:
+                pass
+
+        # -- parameters / live preview ------------------------------------
+        def _is_valid(self):
+            if self.sketch is None or self.axis is None:
+                return False
+            if self._subs:
+                pass  # a region is closed by construction
+            elif not sketch_fully_closed(self.sketch):
+                return False
+            type_ = self._revolve_type()
+            if type_ == "Angle":
+                if self.angle_spin.value() <= 0.0:
+                    return False
+            else:
+                if (self.angle_spin.value() <= 0.0
+                        and self.angle2_spin.value() <= 0.0):
+                    return False
+            # S11: a profile crossing the axis (or any other bad
+            # setting) fails the recompute — OK greys with the inline
+            # reason instead of failing at accept().  Only consulted
+            # while live preview is on: with recompute off the feature
+            # is never computed, so its validity is stale and OK must
+            # stay usable (accept() recomputes and refuses if invalid).
+            if self.recompute_check.isChecked():
+                if self.feature is not None and not self.feature.isValid():
+                    return False
+            return True
+
+        def _refresh_status(self):
+            op, auto = self._resolved_operation()
+            op_names = {"Join": "Join", "Cut": "Cut", "NewBody": "New Body"}
+            # Angle 2 is live only for the two-angle type.
+            self.angle2_spin.setEnabled(
+                self._revolve_type() == "?TwoAngles")
+            if self.sketch is None:
+                if find_sketches(self.doc, self.body):
+                    msgs = ["Click a sketch region in the canvas to "
+                            "select the profile — the dialog waits here "
+                            "until you do."]
+                    if self._hidden_for_pick:
+                        msgs.append("The existing solid is hidden while "
+                                    "you pick, so the regions are visible.")
+                else:
+                    msgs = ["No sketch yet — pick a plane above and "
+                            "press “New sketch”, or draw a sketch first."]
+                self.operation_label.setText("Operation: —")
+            elif self.axis is None:
+                if not self._subs and not sketch_fully_closed(self.sketch):
+                    pts = open_endpoints(self.sketch)
+                    msgs = ["Sketch “%s” is not fully closed, so the "
+                            "feature cannot build yet. Open ends at %s. "
+                            "Draw a closed profile (Edit sketch…), mark "
+                            "the open lines construction, or pick "
+                            "another region."
+                            % (self.sketch.Label,
+                               pts if pts else "unknown positions")]
+                else:
+                    faces = profile_faces(self.sketch, self._subs)
+                    area = sum(f.Area for f in faces) if faces else 0.0
+                    n = self._profile_count()
+                    msgs = ["%d profile%s · Area: %.1f mm² — now pick "
+                            "an axis: click an edge in the canvas, or "
+                            "choose a standard axis from the list."
+                            % (n, "s" if n != 1 else "", area)]
+                self.operation_label.setText("Operation: —")
+            else:
+                if not self._subs and not sketch_fully_closed(self.sketch):
+                    pts = open_endpoints(self.sketch)
+                    msgs = ["Sketch “%s” is not fully closed, so the "
+                            "feature cannot build yet. Open ends at %s. "
+                            "Draw a closed profile (Edit sketch…), mark "
+                            "the open lines construction, or pick "
+                            "another region."
+                            % (self.sketch.Label,
+                               pts if pts else "unknown positions")]
+                elif (self.feature is not None
+                        and self.recompute_check.isChecked()
+                        and not self.feature.isValid()):
+                    if profile_crosses_axis(self.sketch, self._subs,
+                                            self.axis):
+                        msgs = ["The profile crosses the revolve axis, "
+                                "so the feature cannot build — pick a "
+                                "different axis (an edge on the far "
+                                "side, or the other sketch axis) or "
+                                "move the profile clear of the axis."]
+                    else:
+                        msgs = ["The feature is not valid with these "
+                                "settings — check the axis and the "
+                                "angle; the preview shows nothing "
+                                "until it builds."]
+                else:
+                    faces = profile_faces(self.sketch, self._subs)
+                    area = sum(f.Area for f in faces) if faces else 0.0
+                    n = self._profile_count()
+                    msgs = ["%d profile%s · Area: %.1f mm² · Axis: %s "
+                            "— adjust the angle, the preview updates "
+                            "as you type."
+                            % (n, "s" if n != 1 else "", area,
+                               axis_label(self.axis, self.doc, self.body,
+                                          self.sketch))]
+                if auto:
+                    if op == "Cut":
+                        self.operation_label.setText(
+                            "Operation: Cut (auto — intersects the "
+                            "existing solid; preview is red)")
+                    elif op == "Join":
+                        self.operation_label.setText(
+                            "Operation: Join (auto — touches the "
+                            "existing solid without overlapping)")
+                    else:
+                        self.operation_label.setText(
+                            "Operation: New Body (auto — the new volume "
+                            "touches nothing)")
+                else:
+                    self.operation_label.setText(
+                        "Operation: %s (manual override)"
+                        % op_names[op])
+            self.status_label.setText(" ".join(msgs))
+            vol = pad_volume(self.feature) if self.feature is not None else None
+            if vol is not None:
+                self.volume_label.setText("Volume: %.1f mm³" % vol)
+            elif self.sketch is not None and self.axis is not None:
+                self.volume_label.setText(
+                    "Volume: — (feature is not valid with these settings)")
+            else:
+                self.volume_label.setText("Volume: —")
+            self._update_profile_button()
+            self._update_axis_button()
+            self._update_ok_button()
+
+    class ModernRevolveCommand:
+        """Guided Revolve — Modern-style revolve driving
+        PartDesign::Revolution (Join / New Body) or ::Groove (Cut)."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Modern Revolve…",
+                "ToolTip": "Guided revolve: creates the Body and sketch "
+                           "if needed, then revolves a region you click "
+                           "in the canvas about an axis you pick, with "
+                           "a live preview. Drives PartDesign::"
+                           "Revolution / ::Groove.",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Modern_Revolve"):
+                return
+            doc = ensure_document()
+            body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3/C-1): no profile,
+            # no axis — both are picked in-canvas inside the panel.
+            doc.openTransaction("Modern Revolve")
+            try:
+                rev = doc.addObject("PartDesign::Revolution", "Revolution")
+                body.addObject(rev)
+                rev.Angle = 360.0
+                # No Profile, no ReferenceAxis yet, no recompute: the
+                # Revolution is invalid until both are picked;
+                # recomputing now would only log spurious errors.
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Modern_Revolve: could not create the Revolution "
+                    "(%s)\n" % exc)
+                raise
+            panel = GuidedRevolvePanel(doc, body, rev)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
+
 else:
     # FreeCADCmd: no Gui, so no panel and no command class.  The core
     # helpers above are still importable for the headless corpus.
     ModernExtrudeCommand = None
     GuidedExtrudePanel = None
+    ModernRevolveCommand = None
+    GuidedRevolvePanel = None
