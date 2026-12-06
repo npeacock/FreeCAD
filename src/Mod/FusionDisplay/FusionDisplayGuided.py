@@ -71,10 +71,34 @@ or in the canvas, both ways staying in sync through the 3D-view
 selection. Open geometry never appears in the list and can never
 break a region pick; "All regions" selects every region explicitly
 (never the whole sketch), so an open line is still ignored.
+
+Piece 4 (gap-locating "wire is not closed") names the gap the P1
+status only hinted at: the panel says WHERE the profile is open
+(true open ends only — P1's ``open_endpoints`` returned every
+vertex of every open wire, corners included; P4 counts endpoint
+occurrences over the regular geometry, so an endpoint occurring
+exactly once is an open end), HIGHLIGHTS the open ends in the 3D
+view with yellow PLUS markers (the stock Validate dialog's
+``showPoints`` mechanism, in Python via pivy, on the sketch
+view-provider root), and offers two one-click fixes in the panel:
+"Add coincidences" (stock Validate-sketch logic —
+``detectMissingPointOnPointConstraints`` at the stock default
+tolerance 1e-4 mm, scoped to pairs touching an open end, so it
+only ever constrains the gap) and "Mark open lines construction"
+(every regular geometry with an open endpoint becomes
+construction, so the profile closes on the closed wire that is
+left). Both fixes keep the profile picked — no re-selection — and
+OK stays greyed until the profile is closable. The gap section
+lives in the shared base, so Extrude and Revolve get it together.
 """
 
 import FreeCAD as App
 import Part
+
+try:
+    import Sketcher
+except Exception:  # noqa: BLE001 - Sketcher is App-level; guard anyway
+    Sketcher = None
 
 try:
     import FreeCADGui as Gui
@@ -194,27 +218,201 @@ def sketch_fully_closed(sketch):
     return bool(wires) and all(w.isClosed() for w in wires)
 
 
-def open_endpoints(sketch):
-    """Endpoints of open wires, as (x, y) sketch-plane pairs.
+def _open_end_records(sketch):
+    """[(geoId, posId, local_point, global_point)] for the sketch's
+    true open ends.
 
-    Pure-Python gap location (plan Piece 4 does this properly with
-    highlight + fix offers; Piece 1 only names the count/position in
-    the inline status so an open sketch never fails silently).
+    Counts endpoint occurrences over the REGULAR (non-construction)
+    geometry in sketch-local coordinates: an endpoint occurring
+    exactly once is an open end.  Construction geometry is not in
+    the Shape, so it never counts; external geometry is not in
+    ``sketch.Geometry``, so it never counts either.  Coincident
+    endpoints count once per geometry sharing them, so a closed
+    rectangle corner (two lines) is not an open end, a line dangling
+    from a corner is (its free end counts once), and a near-miss
+    (endpoints a few 1e-5 mm apart) counts as two open ends — the
+    case the Validate fix snaps shut.  Endpoints are keyed at 1e-6
+    mm, so only sub-nanometre noise merges.  ``posId`` is the
+    Sketcher convention: 1 = start, 2 = end.
     """
-    points = []
+    records = []
+    if sketch is None:
+        return records
     try:
-        shape = sketch.Shape
-        if shape.isNull():
-            return points
-        for wire in shape.Wires:
-            if wire.isClosed():
-                continue
-            for vertex in wire.Vertexes:
-                p = vertex.Point
-                points.append((round(p.x, 3), round(p.y, 3)))
+        geometry = sketch.Geometry
     except Exception:
-        pass
-    return points
+        return records
+    try:
+        placement = sketch.Placement
+    except Exception:
+        placement = None
+    ends = []  # (geoId, posId, local Vector)
+    counts = {}
+    for geo_id, geo in enumerate(geometry):
+        try:
+            if sketch.getConstruction(geo_id):
+                continue
+        except Exception:
+            pass
+        for pos_id, attr in ((1, "StartPoint"), (2, "EndPoint")):
+            try:
+                point = getattr(geo, attr)
+            except Exception:
+                continue
+            if point is None:
+                continue
+            key = (round(point.x, 6), round(point.y, 6))
+            counts[key] = counts.get(key, 0) + 1
+            ends.append((geo_id, pos_id, point))
+    for geo_id, pos_id, point in ends:
+        key = (round(point.x, 6), round(point.y, 6))
+        if counts.get(key, 0) != 1:
+            continue
+        if placement is not None:
+            try:
+                global_point = placement.multVec(point)
+            except Exception:
+                global_point = point
+        else:
+            global_point = point
+        records.append((geo_id, pos_id, point, global_point))
+    return records
+
+
+def open_endpoints(sketch):
+    """Open ends of the sketch, as (x, y) sketch-plane pairs.
+
+    P4 semantics (corrected from P1): only TRUE open ends — an
+    endpoint occurring exactly once over the regular geometry —
+    in sketch-local coordinates.  P1 returned every vertex of
+    every open wire, closed corners included, which named the gap
+    wrong (a U-shape reported four points for a two-end gap).
+    """
+    return [(round(p.x, 3), round(p.y, 3))
+            for _gid, _pos, p, _g in _open_end_records(sketch)]
+
+
+def open_gap_points(sketch):
+    """Global positions of the sketch's open ends, as [App.Vector].
+
+    The 3D-view gap highlight (Piece 4) marks exactly these points.
+    """
+    return [g for _gid, _pos, _p, g in _open_end_records(sketch)]
+
+
+def open_gap_endpoints(sketch):
+    """(geoId, posId) of every open endpoint — the addresses the
+    Validate fix constrains and the construction fix marks."""
+    return [(gid, pos) for gid, pos, _p, _g in _open_end_records(sketch)]
+
+
+def open_gap_geometries(sketch):
+    """GeoIds of the regular geometries with an open endpoint — the
+    "open lines" the construction fix marks.  A geometry whose
+    endpoints all coincide with others (e.g. the bottom of a
+    U-shape, or every side of a closed rectangle next to a stray
+    line) is NOT open, so it survives the fix and the closed wire
+    it belongs to stays a valid profile."""
+    return sorted({gid for gid, _pos, _p, _g in _open_end_records(sketch)})
+
+
+def nearest_gap_distance(sketch):
+    """Distance in mm between the two closest open ends, or None
+    when fewer than two open ends exist.  Names how wide the gap
+    is — and whether the Validate fix can snap it (its tolerance
+    is 1e-4 mm)."""
+    points = open_gap_points(sketch)
+    if len(points) < 2:
+        return None
+    best = None
+    for i in range(len(points)):
+        for j in range(i + 1, len(points)):
+            try:
+                d = points[i].distanceToPoint(points[j])
+            except Exception:
+                continue
+            if best is None or d < best:
+                best = d
+    return best
+
+
+def close_gaps_by_coincidence(sketch, tolerance=1e-4):
+    """Close the gap the Validate-sketch way: add coincident
+    constraints on the open endpoints.
+
+    Stock detection (``detectMissingPointOnPointConstraints`` at the
+    stock default tolerance 1e-4 mm — the Validate dialog's default
+    list entry), scoped to pairs touching an open end, so the fix
+    only ever constrains the gap and never the sketch's other
+    unconstrained corners.  The solver snaps near-miss ends
+    together on recompute (measured: a 5e-5 mm miss closes and the
+    Pad proceeds at exactly 1000 mm^3); ends further apart than the
+    tolerance are not found and nothing is added.  Returns
+    (added, found): constraints added, and missing coincidences
+    detected in the whole sketch.  Recomputes when anything was
+    added.
+    """
+    if sketch is None or Sketcher is None:
+        return (0, 0)
+    try:
+        open_ends = set(open_gap_endpoints(sketch))
+        if not open_ends:
+            return (0, 0)
+        sketch.detectMissingPointOnPointConstraints(float(tolerance),
+                                                  True)
+        missing = list(sketch.MissingPointOnPointConstraints)
+        added = 0
+        for first, first_pos, second, second_pos, _type in missing:
+            if ((first, first_pos) in open_ends
+                    or (second, second_pos) in open_ends):
+                try:
+                    sketch.addConstraint(Sketcher.Constraint(
+                        "Coincident", first, first_pos, second,
+                        second_pos))
+                    added += 1
+                except Exception:
+                    pass
+        if added:
+            try:
+                sketch.Document.recompute()
+            except Exception:
+                pass
+        return (added, len(missing))
+    except Exception:
+        return (0, 0)
+
+
+def mark_open_geometry_construction(sketch):
+    """Turn every regular geometry with an open endpoint into
+    construction geometry, so the profile closes on the closed wire
+    that is left (a stray line next to a closed rectangle leaves
+    the rectangle; a U-shape's sides go construction and the
+    bottom line is left open, honestly reported — there is no
+    closed wire to fall back on).  Returns [geoId] marked, and
+    recomputes when non-empty."""
+    if sketch is None:
+        return []
+    marked = []
+    try:
+        for geo_id in open_gap_geometries(sketch):
+            try:
+                if sketch.getConstruction(geo_id):
+                    continue
+            except Exception:
+                pass
+            try:
+                sketch.setConstruction(geo_id, True)
+                marked.append(geo_id)
+            except Exception:
+                pass
+        if marked:
+            try:
+                sketch.Document.recompute()
+            except Exception:
+                pass
+    except Exception:
+        return []
+    return marked
 
 
 def origin_planes(body):
@@ -884,6 +1082,24 @@ if Gui is not None and QtWidgets is not None:
                 "Fusion guided panel: could not resume selection "
                 "switching (%s)\n" % exc)
 
+    _coin = None
+    _coin_tried = False
+
+    def _coin_module():
+        """pivy.coin, imported lazily once (Piece 4 gap markers).
+        Returns None when pivy is unavailable — the gap is still
+        named in the panel, just not marked in the 3D view."""
+        global _coin, _coin_tried
+        if _coin_tried:
+            return _coin
+        _coin_tried = True
+        try:
+            from pivy import coin as _c
+            _coin = _c
+        except Exception:
+            _coin = None
+        return _coin
+
     class _GuidedPickObserver:
         """Selection observer: canvas (or tree) picks become the
         panel's input.  Callback args are NAMES, not objects (verified
@@ -963,7 +1179,9 @@ if Gui is not None and QtWidgets is not None:
         shares verbatim: the profile pick/unpick (region clicks in
         the canvas, whole-sketch via tree click, P3 checkable region
         list with per-region areas), the profile section (plane
-        picker, "New sketch", "Edit sketch…"), the standard
+        picker, "New sketch", "Edit sketch…"), the P4 gap section
+        (names the gap, marks it in the 3D view, one-click fixes),
+        the standard
         OK/Cancel buttons, the parameter-change hook, and the red
         Cut / solid Join preview colour — subclasses own only their
         own rows, params, operation resolution and feature sync.
@@ -1047,6 +1265,12 @@ if Gui is not None and QtWidgets is not None:
             self._allow_mid_panel_commit = True
             self._hidden_for_pick = []  # (obj, was_visible) hidden
             self._shown_for_pick = []  # (obj, was_visible) forced visible
+            # Piece 4 gap markers: the Coin node on the sketch root,
+            # the sketch it belongs to, and the points it marks (so
+            # the node is rebuilt only when the gap has moved).
+            self._gap_marker_node = None
+            self._gap_marker_sketch = None
+            self._gap_marker_points = None
             self._pick_rows = {}  # name -> hide_solid bool
             self._current_pick_row = None
             self._feature_listeners = []  # callbacks(new_feature)
@@ -1308,6 +1532,8 @@ if Gui is not None and QtWidgets is not None:
             # P3: the region list follows every profile change —
             # canvas pick, list pick, Clear, tree click.
             self._refresh_region_list()
+            # P4: the gap section follows every profile change too.
+            self._refresh_gap_section()
 
         def _on_profile_button(self):
             self._set_pick_row("profile")
@@ -1519,6 +1745,271 @@ if Gui is not None and QtWidgets is not None:
             finally:
                 self._applying = False
 
+        # -- P4 gap section (shared by every guided panel) ------------
+        # When the chosen profile is a whole sketch with an open wire,
+        # the panel says WHERE: the open ends are named (sketch-plane
+        # coordinates + which geometry endpoint each one is) and marked
+        # in the 3D view with yellow PLUS markers (the stock Validate
+        # dialog's showPoints mechanism, in Python via pivy, on the
+        # sketch view-provider root), and two one-click fixes are
+        # offered — "Add coincidences" (Validate-sketch logic, scoped
+        # to the gap) and "Mark open lines construction".  The section
+        # is only present while a gap blocks the profile: with regions
+        # picked the profile is closed by construction, and with no
+        # sketch there is no gap to name.  Both fixes keep the profile
+        # picked — no re-selection — and OK stays greyed until the
+        # profile is closable (the shared _is_valid already requires
+        # a fully closed whole-sketch profile).
+        def _create_gap_section(self):
+            """Build the gap section; subclasses insert the returned
+            container in ``_build_form()`` after the region list.
+            Creates ``self.gap_section``, ``self.gap_label``,
+            ``self.gap_coinc_btn`` and ``self.gap_constr_btn``; the
+            section is shown/hidden by ``_refresh_gap_section()`` on
+            every profile change (via ``_update_profile_button``)."""
+            container = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(container)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(QtWidgets.QLabel("Gap:"))
+            self.gap_label = QtWidgets.QLabel()
+            self.gap_label.setWordWrap(True)
+            layout.addWidget(self.gap_label)
+            row = QtWidgets.QHBoxLayout()
+            self.gap_coinc_btn = QtWidgets.QPushButton("Add coincidences")
+            self.gap_coinc_btn.setToolTip(
+                "Close the gap the Validate-sketch way: add coincident "
+                "constraints on the open endpoints (only ends within "
+                "0.0001 mm count).")
+            self.gap_coinc_btn.clicked.connect(self._on_gap_coincidences)
+            row.addWidget(self.gap_coinc_btn)
+            self.gap_constr_btn = QtWidgets.QPushButton(
+                "Mark open lines construction")
+            self.gap_constr_btn.setToolTip(
+                "Turn the open lines into construction geometry, so "
+                "the profile closes on the closed wire that is left.")
+            self.gap_constr_btn.clicked.connect(self._on_gap_construction)
+            row.addWidget(self.gap_constr_btn)
+            row.addStretch(1)
+            layout.addLayout(row)
+            self.gap_section = container
+            return container
+
+        def _gap_end_label(self, geo_id, pos_id):
+            """'line 3 end' — the geometry kind + index + which end."""
+            kind = "geometry"
+            try:
+                type_id = self.sketch.Geometry[geo_id].TypeId
+                kind = {"Part::GeomLineSegment": "line",
+                        "Part::GeomArcOfCircle": "arc",
+                        "Part::GeomCircle": "circle",
+                        "Part::GeomEllipse": "ellipse",
+                        "Part::GeomBSplineCurve": "spline",
+                        }.get(type_id, "geometry")
+            except Exception:
+                pass
+            return "%s %d %s" % (kind, geo_id,
+                                 "start" if pos_id == 1 else "end")
+
+        def _gap_state(self):
+            """(points, ends, nearest) while the current profile is
+            an open whole-sketch profile, else None.  points are (x,
+            y) sketch-plane pairs, ends are (geoId, posId), nearest
+            is the closest open-end distance in mm (None when fewer
+            than two open ends exist)."""
+            if self.sketch is None or self._subs:
+                return None
+            if sketch_fully_closed(self.sketch):
+                return None
+            return (open_endpoints(self.sketch),
+                    open_gap_endpoints(self.sketch),
+                    nearest_gap_distance(self.sketch))
+
+        def _refresh_gap_section(self):
+            """Show/hide the gap section + markers with the gap
+            state; the label names every open end and how wide the
+            gap is, so the user can tell at a glance whether Add
+            coincidences can snap it."""
+            section = getattr(self, "gap_section", None)
+            if section is None:
+                return
+            state = self._gap_state()
+            if state is None:
+                section.setVisible(False)
+                self._remove_gap_markers()
+                return
+            points, ends, nearest = state
+            if points:
+                end_labels = []
+                for (x, y), (gid, pos) in zip(points, ends):
+                    end_labels.append("(%.3f, %.3f) — %s"
+                                      % (x, y,
+                                         self._gap_end_label(gid, pos)))
+                text = ("Gap: %d open end%s — %s."
+                        % (len(points), "s" if len(points) != 1 else "",
+                           "; ".join(end_labels)))
+            else:
+                text = ("Gap: the sketch has an open wire, but no free "
+                        "end was found — draw the missing side, or mark "
+                        "the open lines construction.")
+            if nearest is None:
+                text += (" One open end — nothing to coincide with; "
+                         "mark the open line construction, or draw the "
+                         "missing side.")
+            elif nearest <= 1e-4:
+                text += (" Nearest ends %.4f mm apart — Add coincidences "
+                         "can close this gap." % nearest)
+            else:
+                text += (" Nearest ends %.3f mm apart — wider than the "
+                         "0.0001 mm snap tolerance, so Add coincidences "
+                         "cannot close it; drag the ends together, or "
+                         "mark the open lines construction." % nearest)
+            try:
+                self.gap_label.setText(text)
+            except Exception:
+                pass
+            section.setVisible(True)
+            self._sync_gap_markers()
+
+        def _sync_gap_markers(self):
+            """Yellow PLUS markers at the open ends, on the sketch
+            view-provider root (stock Validate's showPoints, in
+            Python via pivy).  Rebuilt only when the gap points
+            moved; removed when the gap closes."""
+            if Gui is None:
+                return
+            if self.sketch is None:
+                self._remove_gap_markers()
+                return
+            try:
+                points = open_gap_points(self.sketch)
+            except Exception:
+                points = []
+            if not points:
+                self._remove_gap_markers()
+                return
+            key = [(round(p.x, 6), round(p.y, 6), round(p.z, 6))
+                   for p in points]
+            if (key == self._gap_marker_points
+                    and self._gap_marker_sketch is self.sketch
+                    and self._gap_marker_node is not None):
+                return
+            self._remove_gap_markers()
+            coin = _coin_module()
+            if coin is None:
+                return
+            try:
+                root = self.sketch.ViewObject.RootNode
+                if root is None:
+                    return
+            except Exception:
+                return
+            try:
+                group = coin.SoGroup()
+                style = coin.SoDrawStyle()
+                style.pointSize = 6
+                group.addChild(style)
+                sep = coin.SoSeparator()
+                basecol = coin.SoBaseColor()
+                basecol.rgb.setValue(1.0, 0.5, 0.0)
+                coords = coin.SoCoordinate3()
+                coords.point.setValues(
+                    [(float(p.x), float(p.y), float(p.z))
+                     for p in points])
+                pointset = coin.SoPointSet()
+                sep.addChild(basecol)
+                sep.addChild(coords)
+                sep.addChild(pointset)
+                markcol = coin.SoBaseColor()
+                markcol.rgb.setValue(1.0, 1.0, 0.0)
+                marker = coin.SoMarkerSet()
+                try:
+                    marker.markerIndex = coin.SoMarkerSet.PLUS_9_9
+                except Exception:
+                    pass
+                sep.addChild(markcol)
+                sep.addChild(marker)
+                group.addChild(sep)
+                root.addChild(group)
+                self._gap_marker_node = group
+                self._gap_marker_sketch = self.sketch
+                self._gap_marker_points = key
+            except Exception:
+                self._gap_marker_node = None
+                self._gap_marker_sketch = None
+                self._gap_marker_points = None
+
+        def _remove_gap_markers(self):
+            node = getattr(self, "_gap_marker_node", None)
+            sk = getattr(self, "_gap_marker_sketch", None)
+            self._gap_marker_node = None
+            self._gap_marker_sketch = None
+            self._gap_marker_points = None
+            if node is None or sk is None:
+                return
+            try:
+                root = sk.ViewObject.RootNode
+                if root is not None:
+                    root.removeChild(node)
+            except Exception:
+                pass
+
+        def _on_gap_coincidences(self):
+            """One click: close the gap with coincident constraints
+            on the open endpoints (Validate-sketch logic)."""
+            if self._applying or self._closed or self.sketch is None:
+                return
+            added, _found = close_gaps_by_coincidence(self.sketch)
+            self._sync_feature()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+            if added:
+                self.status_label.setText(
+                    "Added %d coincident constraint%s — the gap is "
+                    "closed and the profile validates now."
+                    % (added, "s" if added != 1 else ""))
+            else:
+                nearest = nearest_gap_distance(self.sketch)
+                if nearest is None:
+                    self.status_label.setText(
+                        "No coincident ends at the gap — the open end "
+                        "has nothing to coincide with. Draw the "
+                        "missing side, or mark the open lines "
+                        "construction.")
+                else:
+                    self.status_label.setText(
+                        "No coincident ends within 0.0001 mm — the "
+                        "nearest open ends are %.3f mm apart. Drag "
+                        "them together in the sketch, or mark the open "
+                        "lines construction." % nearest)
+
+        def _on_gap_construction(self):
+            """One click: mark the open lines construction, so the
+            profile closes on the closed wire that is left."""
+            if self._applying or self._closed or self.sketch is None:
+                return
+            marked = mark_open_geometry_construction(self.sketch)
+            self._sync_feature()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+            if marked:
+                if sketch_regions(self.sketch):
+                    self.status_label.setText(
+                        "Marked %d open line%s construction — the "
+                        "profile closes on the closed wire that is "
+                        "left." % (len(marked),
+                                  "s" if len(marked) != 1 else ""))
+                else:
+                    self.status_label.setText(
+                        "Marked %d open line%s construction — no closed "
+                        "profile is left; draw a closed profile (Edit "
+                        "sketch…)."
+                        % (len(marked), "s" if len(marked) != 1 else ""))
+            else:
+                self.status_label.setText(
+                    "No open lines to mark construction.")
+
         def _refresh_profile_section(self):
             self._applying = True
             try:
@@ -1646,6 +2137,9 @@ if Gui is not None and QtWidgets is not None:
                 Gui.Selection.removeObserver(self._observer)
             except Exception:
                 pass
+            # Piece 4: gap markers live on the sketch root, not in
+            # the document — remove them on every close path.
+            self._remove_gap_markers()
             _resume_selection_switching(self._switching_suspended)
             # Always un-force a shown solid: after OK the base stays
             # hidden behind the new Tip; after Cancel the Tip revert
@@ -1807,6 +2301,7 @@ if Gui is not None and QtWidgets is not None:
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
             layout.addWidget(self._create_region_section())
+            layout.addWidget(self._create_gap_section())
 
             plane_row = QtWidgets.QHBoxLayout()
             plane_row.addWidget(QtWidgets.QLabel("New sketch on:"))
@@ -2124,14 +2619,10 @@ if Gui is not None and QtWidgets is not None:
                 self.operation_label.setText("Operation: —")
             else:
                 if not self._subs and not sketch_fully_closed(self.sketch):
-                    pts = open_endpoints(self.sketch)
-                    msgs = ["Sketch “%s” is not fully closed, so the "
-                            "feature cannot build yet. Open ends at %s. "
-                            "Draw a closed profile (Edit sketch…), mark "
-                            "the open lines construction, or pick "
-                            "another region."
-                            % (self.sketch.Label,
-                               pts if pts else "unknown positions")]
+                    msgs = ["Sketch “%s” has an open wire — the gap is "
+                            "named in the Gap section below, with "
+                            "one-click fixes; or pick a region instead."
+                            % self.sketch.Label]
                 else:
                     faces = profile_faces(self.sketch, self._subs)
                     area = sum(f.Area for f in faces) if faces else 0.0
@@ -2360,6 +2851,7 @@ if Gui is not None and QtWidgets is not None:
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
             layout.addWidget(self._create_region_section())
+            layout.addWidget(self._create_gap_section())
 
             plane_row = QtWidgets.QHBoxLayout()
             plane_row.addWidget(QtWidgets.QLabel("New sketch on:"))
@@ -2822,14 +3314,10 @@ if Gui is not None and QtWidgets is not None:
                 self.operation_label.setText("Operation: —")
             elif self.axis is None:
                 if not self._subs and not sketch_fully_closed(self.sketch):
-                    pts = open_endpoints(self.sketch)
-                    msgs = ["Sketch “%s” is not fully closed, so the "
-                            "feature cannot build yet. Open ends at %s. "
-                            "Draw a closed profile (Edit sketch…), mark "
-                            "the open lines construction, or pick "
-                            "another region."
-                            % (self.sketch.Label,
-                               pts if pts else "unknown positions")]
+                    msgs = ["Sketch “%s” has an open wire — the gap is "
+                            "named in the Gap section below, with "
+                            "one-click fixes; or pick a region instead."
+                            % self.sketch.Label]
                 else:
                     faces = profile_faces(self.sketch, self._subs)
                     area = sum(f.Area for f in faces) if faces else 0.0
@@ -2841,14 +3329,10 @@ if Gui is not None and QtWidgets is not None:
                 self.operation_label.setText("Operation: —")
             else:
                 if not self._subs and not sketch_fully_closed(self.sketch):
-                    pts = open_endpoints(self.sketch)
-                    msgs = ["Sketch “%s” is not fully closed, so the "
-                            "feature cannot build yet. Open ends at %s. "
-                            "Draw a closed profile (Edit sketch…), mark "
-                            "the open lines construction, or pick "
-                            "another region."
-                            % (self.sketch.Label,
-                               pts if pts else "unknown positions")]
+                    msgs = ["Sketch “%s” has an open wire — the gap is "
+                            "named in the Gap section below, with "
+                            "one-click fixes; or pick a region instead."
+                            % self.sketch.Label]
                 elif (self.feature is not None
                         and self.recompute_check.isChecked()
                         and not self.feature.isValid()):
