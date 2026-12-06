@@ -317,6 +317,43 @@ Edit falls back to the stock panel (no ``_GUIDED_EDIT_KIND``
 entry — the P10a Shell precedent); the kind-map entry "pattern"
 exists for the snapshot round-trip.
 
+Piece 10c (guided Mirror, ``Modern_Mirror``) drives the stock
+``PartDesign::Mirrored`` through its public properties,
+subclassing ``GuidedPanelBase`` — the third of the Piece 10 second
+wave, ONE panel, no mode switch (a mirror has no numeric
+parameters; ``TransformMode`` is pinned to 'Features' in v1).
+The App mechanism was verified by execution on the 26.3 binary
+(probes p10c_probe–p10c_probe4, Dec 6): ``Originals`` is the list
+of features to mirror (v1 mirrors exactly one — a multi-original
+[Pad, Pocket] mirror swallows the pocket's copy, 980, an unprobed
+stock quirk); ``MirrorPlane`` is a LinkSub naming an origin plane
+(``App::Plane``, sub ``""``), a datum plane (``PartDesign::Plane``,
+sub ``""``), or a planar face (``FaceN``); a cylindrical face or an
+edge as the plane goes Invalid. Stock traps the panel handles: a
+Mirrored with Originals but no plane goes Invalid with a null
+shape (unlike a Pattern, which stays valid — so the panel never
+recomputes until BOTH picks are set, or it would log "No mirror
+plane reference specified"); a mirror whose copy falls outside
+the solid stays valid with the base shape (the panel's headline
+geometric check — delta 0 reports inline and greys OK);
+Originals emptied after a compute is valid with the STALE shape
+(the panel never reads a delta without an original). A
+Transformed feature's BaseFeature is the feature immediately
+preceding it in the Body's group order — the solid state at the
+mirror's position in the chain (probe4) — so the panel creates
+the mirror last and reads the delta against the cached Tip at
+open. ``body.addObject`` does NOT advance the Tip for a
+Transformed feature, so the panel keeps the Tip on the base solid
+while open and sets ``body.Tip = mirror`` in ``accept()``. The
+panel opens EMPTY with the Feature and Mirror plane rows on
+"Select" and OK greyed; the feature and the plane are picked
+INSIDE the panel, in the canvas (a planar face) or from the
+standard-plane list / tree (origin and datum planes); a
+non-planar face is refused inline. Timeline Edit falls back to
+the stock panel (no ``_GUIDED_EDIT_KIND`` entry — the P10a Shell
+precedent); the kind-map entry "mirror" exists for the snapshot
+round-trip.
+
 Piece 8 (Modern mode shell) assembles the mode around the guided
 panels: the task strip carries the guided commands (see
 ``ModernDisplayTaskStrip.COMMAND_SECTIONS``), the timeline strip's
@@ -2507,6 +2544,74 @@ def create_guided_polar_pattern(doc, body, original, axis,
     body.Tip = pp
     doc.recompute()
     return pp
+
+
+def mirror_delta_volume(feature, base):
+    """Signed volume change (mirror - base) in mm^3 for a
+    ``PartDesign::Mirrored`` ``feature`` against ``base`` (the
+    feature whose solid it mirrors — normally the mirror's
+    BaseFeature), or None when either shape is missing/invalid.
+
+    The panel's headline geometric check: a mirror whose copy
+    falls outside the solid (or coincides with the original)
+    leaves the volume exactly at the base volume, while the
+    feature itself stays valid — so the panel reads the delta,
+    never validity alone (probes p10c_probe §3/§8: XY-plane and
+    top-face mirrors are valid at exactly the base volume).
+    Mirrored-specific traps (probes p10c_probe §5): no plane +
+    Originals is INVALID with a null shape (unlike a Pattern,
+    which stays valid) — ``isValid()`` False reads as None here;
+    Originals emptied after a compute is valid with the STALE
+    shape — the panel never reads a delta without an original, so
+    the stale read cannot happen there. A mirror that builds has
+    a non-zero delta (the copy adds or removes volume).
+    """
+    if feature is None or base is None:
+        return None
+    try:
+        if not feature.isValid():
+            return None
+    except Exception:
+        return None
+    try:
+        fshape = feature.Shape
+        bshape = base.Shape
+        if fshape is None or fshape.isNull():
+            return None
+        if bshape is None or bshape.isNull():
+            return None
+        return float(fshape.Volume) - float(bshape.Volume)
+    except Exception:
+        return None
+
+
+def create_guided_mirror(doc, body, original, plane):
+    """Create a Mirrored on ``original`` across ``plane`` (an
+    (object, subname) ref — an origin plane (``App::Plane``, sub
+    ``""``), a datum plane (``PartDesign::Plane``, sub ``""``), or a
+    planar face (``FaceN``)) and recompute.
+
+    The headless mirror of what the guided Mirror panel commits:
+    stock ``PartDesign::Mirrored``, ``Originals = [original]``,
+    ``MirrorPlane = plane``, ``TransformMode`` 'Features'
+    (whole-shape mirroring is a recorded follow-up, not v1).
+    ``body.addObject`` does NOT advance the Tip for a Transformed
+    feature (probe §1/§2), so the Tip is set explicitly here —
+    the panel does the same in ``accept()`` — and the recompute
+    after it keeps BaseFeature on the original (probe §2). No
+    transaction is opened here — the GUI panel owns the
+    transaction.
+    """
+    mir = doc.addObject("PartDesign::Mirrored", "Mirrored")
+    body.addObject(mir)
+    mir.TransformMode = "Features"
+    if original is not None:
+        mir.Originals = [original]
+    if plane is not None:
+        mir.MirrorPlane = (plane[0], [plane[1]])
+    body.Tip = mir
+    doc.recompute()
+    return mir
 
 
 # ---------------------------------------------------------------------------
@@ -5932,7 +6037,8 @@ if Gui is not None and QtWidgets is not None:
                      "fillet": GuidedFilletPanel,
                      "chamfer": GuidedChamferPanel,
                      "shell": GuidedShellPanel,
-                     "pattern": GuidedPatternPanel}.get(kind)
+                     "pattern": GuidedPatternPanel,
+                     "mirror": GuidedMirrorPanel}.get(kind)
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Modern guided panel: unknown panel kind %r — cannot "
@@ -13037,6 +13143,1414 @@ if Gui is not None and QtWidgets is not None:
             return True
 
 
+    class GuidedMirrorPanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::Mirrored (Piece 10c).
+
+        The third of the Piece 10 second wave (Shell / Pattern /
+        Mirror / Loft / Sweep, one per piece, same shell). ONE panel,
+        no mode switch: a mirror has no numeric parameters (only
+        Originals / MirrorPlane / TransformMode, and TransformMode
+        is pinned to 'Features' in v1 — whole-shape mirroring is a
+        recorded follow-up).
+
+        Behaviour:
+
+        * The dialog opens EMPTY: Feature "Select", Mirror plane
+          "Select", OK GREYED until the input is valid. It never
+          errors on incomplete input — it waits (recording §4 C-5).
+          The feature to mirror and the mirror plane are picked
+          INSIDE the panel, in the canvas (recording C-3/C-1: NO
+          default plane — the row sits on "Select" until picked).
+          The Feature row is armed at open, so the first canvas
+          click picks the feature; a successful feature pick
+          auto-arms the Mirror plane row.
+        * Feature pick: a canvas face/edge click picks the feature
+          owning that solid (normally the Tip); a tree click picks
+          any Body PartDesign feature (mid-chain mirroring works
+          in stock — probe4-B: mirroring the Pocket under a valid
+          Chamfer builds, 955 mm^3; the mirror is appended at the
+          end of the Body, so its BaseFeature is the Tip, and the
+          mirrored cut is applied to that solid). A sketch pick is
+          refused inline.
+        * Mirror-plane pick: a planar face in the canvas (its plane
+          is the mirror plane), an origin plane or a datum plane
+          from the tree, or a standard plane from the list (the
+          Body X/Y/Z origin planes plus the Body's datum planes —
+          plane objects are not clickable in the canvas, the P2
+          axis-combo pattern). A non-planar (cylindrical) face is
+          refused inline, as is an edge or a sketch.
+        * Live preview from the first pick (the mirrored copy
+          shown); the preview is the SOLID colour (a mirror
+          replicates a feature — it is not a Cut — so no red, the
+          Pattern precedent, even though mirroring a cut feature
+          removes material; the volume label says "removes X").
+        * THE headline check is GEOMETRIC, not validity: a mirror
+          whose copy falls outside the solid (or coincides with the
+          original) leaves the volume exactly at the base volume
+          while the feature stays valid (probes p10c_probe §3/§8:
+          XY-plane and top-face mirrors are valid at exactly the
+          base volume), so the panel reads the volume delta
+          (``mirror_delta_volume``) and greys OK with the reason
+          inline ("the mirrored copy adds nothing"). With live
+          preview off the check is stale, so OK stays usable and
+          ``accept()`` recomputes and refuses with the reason
+          inline (the P2 precedent) — never a silent failure
+          either way.
+        * Tip handling (probes p10c_probe §1/§2): ``body.addObject``
+          does NOT advance the Tip for a Transformed feature
+          (unlike DressUp), so the panel keeps the Tip on the base
+          solid while open — canvas picks land on the base solid
+          directly, no Tip-pick map-back is needed, and the mirror
+          shows as the translucent preview — and sets
+          ``body.Tip = mirror`` in ``accept()`` before the base
+          commit (safe: BaseFeature stays the original across
+          recomputes; Cancel aborts the transaction, which
+          restores the Tip).
+        * BaseFeature rule (probe4, the piece's central stock
+          finding): a Transformed feature's BaseFeature is the
+          feature immediately preceding it in the Body's group
+          order — the solid state at the mirror's position in the
+          chain — NOT the original. The panel creates the mirror
+          last (appended at the end), so the cached Tip at open
+          IS the BaseFeature, and the delta is read against it.
+          (Probe §6's "960" for a mid-chain mirror was the
+          insertion-order artifact of creating the Mirrored
+          BEFORE the Chamfer; created last — the panel's order —
+          the same mirror builds 955, BaseFeature the Chamfer.)
+        * No profile section, no region list, no gap section: a
+          Mirror picks a feature and a plane, not a sketch. The
+          panel never leaves for sketch edit (the Piece 5 snapshot
+          carries original + plane anyway, and the kind-map entry
+          "mirror" exists).
+        * Timeline Edit falls back to the stock panel (no
+          ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent).
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Modern Mirror"
+            self._panel_kind = "mirror"
+            self._feature_kind = feature.TypeId
+            # Shared-base profile state (no sketch is ever picked,
+            # but the base helpers read these — keep them None/[]).
+            self.sketch = None
+            self._subs = []
+            self._edit_sketch = None  # no sketch edit from this panel
+            # The feature to mirror (a Body PartDesign feature) and
+            # the mirror plane ref (object, subname-string).
+            self._original = None
+            self._plane = None
+            # Burst guard for the plane row (see _on_canvas_pick):
+            # (target Name, subname, monotonic time) of the feature
+            # pick that auto-armed the row, or None.
+            self._suppress_plane_pick = None
+            # The base solid, cached at open: the Body Tip before
+            # this mirror (the mirror's BaseFeature once it
+            # computes — ``body.addObject`` leaves BaseFeature None
+            # for a Transformed feature, probe §1/§2, so the Tip at
+            # open is the source of truth, not the feature
+            # property). The mirror is created last, so the cached
+            # Tip IS the BaseFeature (probe4).
+            try:
+                tip = body.Tip
+            except Exception:
+                tip = None
+            if tip is not None and tip is not feature:
+                self._base_obj = tip
+            else:
+                try:
+                    self._base_obj = feature.BaseFeature
+                except Exception:
+                    self._base_obj = None
+            # Sketches hidden while picking (see
+            # _apply_pick_visibility): a sketch region would win the
+            # pick over a solid face at the same screen point
+            # (measured Dec 5, P6b). Planes come from the list or
+            # the tree, not the canvas, so hiding costs nothing
+            # here.
+            self._hidden_sketches_for_pick = []
+            # Pick rows (architect SF-3): both rows pick ON the
+            # solid, so the solid stays VISIBLE for both.
+            self._register_pick_row("feature", hide_solid=False)
+            self._register_pick_row("plane", hide_solid=False)
+            self._build_form()
+            self._set_pick_row("feature")
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            self._apply_pick_visibility()
+            # Visibility re-assert timer (see
+            # _reassert_base_visible): the timeline strip's 500 ms
+            # poll rolls the Tip forward to this panel's fresh
+            # mirror and hides the base shortly after open; the
+            # picks are made on the base, so re-assert it until
+            # teardown (the P10b Pattern precedent).
+            try:
+                self._vis_timer = QtCore.QTimer()
+                self._vis_timer.timeout.connect(
+                    self._reassert_base_visible)
+                self._vis_timer.start(700)
+            except Exception:
+                self._vis_timer = None
+
+        # -- base solid -------------------------------------------------
+        def _base(self):
+            """The feature whose solid the mirror transforms (the
+            Body Tip before this mirror), cached at open (see
+            __init__): the mirror's own BaseFeature is None until
+            its first recompute, so the live property cannot be
+            the source of truth."""
+            if self._base_obj is not None:
+                return self._base_obj
+            try:
+                return self.feature.BaseFeature
+            except Exception:
+                return None
+
+        def _base_shape(self):
+            base = self._base()
+            if base is None:
+                return None
+            try:
+                shape = base.Shape
+            except Exception:
+                return None
+            if shape is None or shape.isNull():
+                return None
+            return shape
+
+        def _base_volume(self):
+            shape = self._base_shape()
+            if shape is None:
+                return None
+            try:
+                return float(shape.Volume)
+            except Exception:
+                return None
+
+        # -- pick visibility (sketches hidden, solid shown) ------------
+        def _apply_pick_visibility(self):
+            """Base solid policy, plus sketch hiding for both rows.
+
+            Both pick rows pick ON the solid (a feature face/edge,
+            a plane face), so the body's sketches are hidden while
+            either row is current — a sketch region would win the
+            pick over a solid face at the same screen point
+            (measured Dec 5, P6b). Plane objects are picked from
+            the list or the tree, not the canvas, so hiding costs
+            nothing.
+            """
+            super()._apply_pick_visibility()
+            self._hide_body_sketches_for_pick()
+
+        def _hide_body_sketches_for_pick(self):
+            for sk in find_sketches(self.doc, self.body):
+                try:
+                    vobj = sk.ViewObject
+                    if vobj is None:
+                        continue
+                    if any(o is sk for o, _w in
+                           self._hidden_sketches_for_pick):
+                        continue
+                    if vobj.Visibility:
+                        self._hidden_sketches_for_pick.append(
+                            (sk, True))
+                        vobj.Visibility = False
+                except Exception:
+                    pass
+
+        def _restore_hidden_sketches_for_pick(self):
+            for obj, was_visible in self._hidden_sketches_for_pick:
+                try:
+                    if obj.ViewObject is not None:
+                        obj.ViewObject.Visibility = bool(was_visible)
+                except Exception:
+                    pass
+            self._hidden_sketches_for_pick = []
+
+        def _show_solid_for_pick(self):
+            """Force the BASE solid visible for a show-row.
+
+            The base implementation reads
+            ``feature.BaseFeature`` — None for a mirror until its
+            first recompute (probe §1/§2), so it is a no-op for
+            this panel at open, exactly when the feature pick needs
+            the solid. The panel's base is the Body Tip cached at
+            open (``self._base()``); show that instead, recording
+            the pre-panel state for teardown as the base does. The
+            timeline strip's 500 ms poll rolls the Tip forward to
+            this panel's fresh mirror and hides every non-Tip
+            solid, so visibility is also re-asserted by the
+            _vis_timer until teardown.
+            """
+            if self._pick_rows.get(self._current_pick_row, False):
+                return
+            try:
+                base = self._base()
+            except Exception:
+                base = None
+            if base is None:
+                return
+            try:
+                vobj = base.ViewObject
+                if vobj is None:
+                    return
+                if not any(o is base for o, _w in self._shown_for_pick):
+                    self._shown_for_pick.append(
+                        (base, bool(vobj.Visibility)))
+                    vobj.Visibility = True
+                    # P2 dbg5 dance: the set sticks synchronously
+                    # but the next Gui.updateGui() flips it back
+                    # once (the body view provider enforces "only
+                    # the Tip is visible"); flush, then re-assert.
+                    try:
+                        Gui.updateGui()
+                    except Exception:
+                        pass
+                vobj.Visibility = True
+            except Exception:
+                pass
+
+        def _stop_vis_timer(self):
+            try:
+                if getattr(self, "_vis_timer", None) is not None:
+                    self._vis_timer.stop()
+            except Exception:
+                pass
+
+        def _reassert_base_visible(self):
+            """Re-assert the base solid's visibility once per tick.
+
+            The timeline strip polls every 500 ms; its
+            poll_correct sees this panel's fresh mirror as a new
+            post-Tip solid, rolls the Tip forward to it, and
+            _apply_tip_visibility then hides every non-Tip solid
+            — including the base the picks are made on. The poll
+            re-seeds after each correction, so in steady state
+            this is a no-op set; while the panel is open it keeps
+            the pick surface visible. Stops itself when the panel
+            closes or is no longer the active panel.
+            """
+            if getattr(self, "_closed", True):
+                self._stop_vis_timer()
+                return
+            try:
+                if (_active_panel is not None
+                        and _active_panel is not self):
+                    self._stop_vis_timer()
+                    return
+            except Exception:
+                pass
+            if self._pick_rows.get(self._current_pick_row, False):
+                return  # a hide-row is current; never force shown
+            try:
+                base = self._base()
+                if base is None:
+                    return
+                vobj = base.ViewObject
+                if vobj is not None and not vobj.Visibility:
+                    vobj.Visibility = True
+            except Exception:
+                pass
+
+        def _teardown(self, restore_hidden=True):
+            # Stop the visibility re-assert timer first: no more
+            # forced visibility once the panel is gone.
+            self._stop_vis_timer()
+            # Never leave the body's sketches hidden after the
+            # panel closes (both pick rows hide them while picking).
+            self._restore_hidden_sketches_for_pick()
+            super()._teardown(restore_hidden=restore_hidden)
+
+        # -- form -------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Modern Mirror</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which Body
+            # it targeted — and offers the picker below (Piece 8)
+            # when several Bodies exist and none is active.
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Feature row — Modern: "Feature Select" until picked.
+            # A canvas face/edge click picks the feature owning
+            # that solid; a tree click picks any Body feature.
+            layout.addWidget(QtWidgets.QLabel("Feature to mirror:"))
+            pick_row = QtWidgets.QHBoxLayout()
+            self.feature_btn = QtWidgets.QPushButton("Select")
+            # The shared base calls this widget profile_btn (see
+            # _update_profile_button, overridden below) — keep the
+            # alias so no base helper ever sees a missing attribute.
+            self.profile_btn = self.feature_btn
+            self.feature_btn.setToolTip(
+                "Click a face in the canvas — the feature that owns "
+                "that solid is mirrored — or click a feature in the "
+                "tree to mirror an earlier feature.")
+            self.feature_btn.clicked.connect(self._on_feature_button)
+            pick_row.addWidget(self.feature_btn, 1)
+            self.feature_clear_btn = QtWidgets.QPushButton("Clear")
+            self.feature_clear_btn.setToolTip(
+                "Clear the feature selection.")
+            self.feature_clear_btn.clicked.connect(
+                self._on_clear_feature)
+            pick_row.addWidget(self.feature_clear_btn)
+            layout.addLayout(pick_row)
+            # The shared snapshot code reads operation_combo, and
+            # the shared profile helpers read clear_btn — keep the
+            # aliases so no base helper ever sees a missing attribute.
+            self.clear_btn = self.feature_clear_btn
+
+            # Mirror plane row — "Select" until picked (no default
+            # plane, recording C-1).
+            layout.addWidget(QtWidgets.QLabel("Mirror plane:"))
+            plane_row = QtWidgets.QHBoxLayout()
+            self.plane_btn = QtWidgets.QPushButton("Select")
+            self.plane_btn.setToolTip(
+                "Click a flat face in the canvas for the mirror "
+                "plane — or pick an origin or datum plane from the "
+                "list below, or click one in the tree.")
+            self.plane_btn.clicked.connect(self._on_plane_button)
+            plane_row.addWidget(self.plane_btn, 1)
+            self.plane_clear_btn = QtWidgets.QPushButton("Clear")
+            self.plane_clear_btn.setToolTip(
+                "Clear the mirror plane selection.")
+            self.plane_clear_btn.clicked.connect(
+                self._on_clear_plane)
+            plane_row.addWidget(self.plane_clear_btn)
+            layout.addLayout(plane_row)
+
+            # Standard plane list (P2 axis-combo pattern): origin
+            # planes and datum planes are not clickable in the
+            # canvas.
+            std_row = QtWidgets.QHBoxLayout()
+            std_row.addWidget(QtWidgets.QLabel("Standard plane:"))
+            self.plane_combo = QtWidgets.QComboBox()
+            self.plane_combo.setToolTip(
+                "The Body origin planes and the Body's datum planes "
+                "— these cannot be clicked in the canvas, so pick "
+                "them here (or click one in the tree).")
+            self.plane_combo.currentIndexChanged.connect(
+                self._on_plane_combo)
+            std_row.addWidget(self.plane_combo, 1)
+            layout.addLayout(std_row)
+
+            # Selection readout — what is picked.
+            self.selection_label = QtWidgets.QLabel()
+            self.selection_label.setWordWrap(True)
+            layout.addWidget(self.selection_label)
+
+            # Operation row — a Mirror is always a mirror; the
+            # combo exists (disabled, single entry) so the shared
+            # snapshot code, which reads operation_combo, keeps
+            # working.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(["Mirror"])
+            self.operation_combo.setEnabled(False)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+
+            layout.addStretch(1)
+
+            self.form = form
+            self._plane_entries = []  # (label, (obj, subname))
+            self._refresh_plane_combo()
+
+        # -- selection text / buttons -----------------------------------
+        def _selection_text(self):
+            parts = []
+            if self._original is not None:
+                try:
+                    parts.append("Feature: %s"
+                                 % self._original.Label)
+                except Exception:
+                    parts.append("Feature: ?")
+            else:
+                parts.append("Feature: —")
+            if self._plane is not None:
+                parts.append("Plane: %s"
+                             % self._plane_label(self._plane))
+            else:
+                parts.append("Plane: —")
+            return " · ".join(parts)
+
+        def _update_profile_button(self):
+            """The feature button follows the selection (the shared
+            base's version is profile/sketch shaped, so this panel
+            overrides it — no region list or gap section exists
+            here, and the shared refresh helpers guard on the
+            missing widgets)."""
+            if self._original is None:
+                self.feature_btn.setText("Select")
+            else:
+                try:
+                    self.feature_btn.setText(self._original.Label)
+                except Exception:
+                    self.feature_btn.setText("1 selected")
+            self.feature_clear_btn.setEnabled(
+                self._original is not None)
+
+        def _same_obj(self, a, b):
+            """True when ``a`` and ``b`` are the same document
+            object. FreeCAD returns a fresh Python wrapper per
+            fetch, so ``is`` / ``==`` on the wrappers is False for
+            the same object (P8) — compare by Name."""
+            if a is None or b is None:
+                return False
+            try:
+                return a.Name == b.Name
+            except Exception:
+                return False
+
+        def _update_plane_button(self):
+            if self._plane is None:
+                self.plane_btn.setText("Select")
+            else:
+                self.plane_btn.setText(
+                    self._plane_label(self._plane))
+            self.plane_clear_btn.setEnabled(
+                self._plane is not None)
+            # Keep the list in step with a canvas/tree pick: a
+            # standard plane shows its entry, a canvas face resets
+            # to the placeholder (the P2 axis-combo pattern).
+            try:
+                idx = 0
+                for i, (_label, ref) in enumerate(
+                        self._plane_entries):
+                    if (ref is not None and self._plane is not None
+                            and self._same_obj(ref[0],
+                                               self._plane[0])
+                            and ref[1] == self._plane[1]):
+                        idx = i
+                        break
+                self._applying = True
+                try:
+                    self.plane_combo.setCurrentIndex(idx)
+                finally:
+                    self._applying = False
+            except Exception:
+                pass
+
+        def _sync_region_selection(self):
+            """Mirror the panel's feature selection into the 3D view,
+            so the mirrored feature highlights exactly like a
+            canvas click (and Clear clears the highlight). The
+            observer echo is suppressed with ``_applying`` — the
+            pick handlers return early on it. (The base version
+            mirrors a sketch profile; this panel has none, so it is
+            overridden.)"""
+            if Gui is None:
+                return
+            self._applying = True
+            try:
+                try:
+                    Gui.Selection.clearSelection()
+                except Exception:
+                    pass
+                if self._original is not None:
+                    try:
+                        Gui.Selection.addSelection(self._original)
+                    except Exception:
+                        pass
+            finally:
+                self._applying = False
+
+        # -- plane refs ---------------------------------------------------
+        def _datum_planes(self):
+            """The Body's datum planes (PartDesign::Plane) — the
+            mirror-plane candidates that live in the Body beside
+            the origin planes."""
+            found = []
+            try:
+                for obj in self.body.Group:
+                    if (obj is not None
+                            and obj.TypeId == "PartDesign::Plane"):
+                        found.append(obj)
+            except Exception:
+                pass
+            if not found:
+                # Fall back to a document scan gated on Body
+                # membership (the Group read can miss a plane added
+                # outside the normal path).
+                try:
+                    for obj in self.doc.Objects:
+                        if (obj is not None
+                                and obj.TypeId == "PartDesign::Plane"
+                                and self.body.hasObject(obj)):
+                            found.append(obj)
+                except Exception:
+                    pass
+            return found
+
+        def _plane_label(self, ref):
+            """Display label for a mirror-plane ref."""
+            if ref is None:
+                return "Select"
+            try:
+                obj, sub = ref
+            except Exception:
+                return "?"
+            try:
+                if obj.isDerivedFrom("App::Plane"):
+                    role = getattr(obj, "Role", "") or ""
+                    for r, label in (("XY_Plane", "XY plane"),
+                                     ("XZ_Plane", "XZ plane"),
+                                     ("YZ_Plane", "YZ plane")):
+                        if role == r:
+                            return label
+                    return "Origin plane"
+                if obj.TypeId == "PartDesign::Plane":
+                    return obj.Label
+            except Exception:
+                pass
+            try:
+                return "%s of %s" % (sub or "plane", obj.Label)
+            except Exception:
+                return "?"
+
+        def _face_is_planar(self, obj, sub):
+            """True when ``sub`` names a flat (planar) face of
+            ``obj`` — the only faces stock accepts as a mirror
+            plane (probe2: a cylindrical face goes Invalid)."""
+            try:
+                face = obj.getSubObject(sub)
+            except Exception:
+                return False
+            if face is None:
+                return False
+            try:
+                return face.Surface.TypeId == "Part::GeomPlane"
+            except Exception:
+                return False
+
+        def _plane_ref_ok(self, ref):
+            """True when ``ref`` (object, subname-string) is a usable
+            mirror plane: an origin plane (``App::Plane``, sub
+            ``""``), a datum plane (``PartDesign::Plane``, sub
+            ``""``), or a planar face (``FaceN`` on a feature of
+            this Body). A tree/canvas pick on a plane object can
+            carry sub ``"Face1"`` (the plane's own face) — that is
+            the same plane, normalised to ``""`` by the caller.
+            Sketch planes, edges, axes and non-planar faces are
+            not planes (probe2: a cylindrical face or an edge as
+            MirrorPlane goes Invalid).
+            """
+            if ref is None:
+                return False
+            try:
+                obj, sub = ref
+            except Exception:
+                return False
+            if obj is None or not isinstance(sub, str):
+                return False
+            try:
+                if obj.isDerivedFrom("App::Plane"):
+                    return sub in ("", "Face1")
+                if obj.TypeId == "PartDesign::Plane":
+                    return sub in ("", "Face1")
+                if sub.startswith("Face"):
+                    if not self.body.hasObject(obj):
+                        return False
+                    return self._face_is_planar(obj, sub)
+            except Exception:
+                return False
+            return False
+
+        def _norm_plane_ref(self, ref):
+            """Normalise a plane ref: a plane object's ``"Face1"``
+            sub becomes ``""`` (the LinkSub form the panel writes
+            for plane objects); a face ref passes through."""
+            if ref is None:
+                return None
+            try:
+                obj, sub = ref
+            except Exception:
+                return None
+            try:
+                if (obj.isDerivedFrom("App::Plane")
+                        or obj.TypeId == "PartDesign::Plane"):
+                    return (obj, "")
+            except Exception:
+                pass
+            return (obj, sub)
+
+        def _refresh_plane_combo(self):
+            """Rebuild the standard-plane list: the Body origin
+            planes, then the Body's datum planes."""
+            self._applying = True
+            try:
+                entries = [("Standard plane…", None)]
+                if self.body is not None:
+                    try:
+                        origin = self.body.Origin
+                        feats = origin.OriginFeatures if origin else []
+                    except Exception:
+                        feats = []
+                    for role, label in (("XY_Plane", "XY plane"),
+                                        ("XZ_Plane", "XZ plane"),
+                                        ("YZ_Plane", "YZ plane")):
+                        for feat in feats:
+                            if getattr(feat, "Role", "") == role:
+                                entries.append((label, (feat, "")))
+                    for dp in self._datum_planes():
+                        try:
+                            entries.append((dp.Label, (dp, "")))
+                        except Exception:
+                            pass
+                self._plane_entries = entries
+                self.plane_combo.clear()
+                for label, _ref in entries:
+                    self.plane_combo.addItem(label)
+                self._update_plane_button()
+            finally:
+                self._applying = False
+
+        def _on_plane_combo(self, index):
+            if self._applying:
+                return
+            if index <= 0 or index >= len(self._plane_entries):
+                # Placeholder: arm canvas picking.
+                self._on_plane_button()
+                return
+            self._plane = self._plane_entries[index][1]
+            self._set_pick_row("plane")
+            self._sync_feature()
+            self._update_plane_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        # -- pick-row buttons --------------------------------------------
+        def _on_feature_button(self):
+            self._set_pick_row("feature")
+            self.status_label.setText(
+                "Click a face in the canvas — the feature that owns "
+                "that solid is mirrored — or click a feature in the "
+                "tree to mirror an earlier feature.")
+
+        def _on_plane_button(self):
+            self._set_pick_row("plane")
+            self.status_label.setText(
+                "Click a flat face in the canvas for the mirror "
+                "plane — or pick an origin or datum plane from the "
+                "list below, or click one in the tree.")
+
+        def _on_clear_feature(self):
+            if self._original is None:
+                return
+            self._original = None
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_clear_plane(self):
+            if self._plane is None:
+                return
+            self._plane = None
+            self._sync_feature()
+            self._update_plane_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the picked feature and plane belonged to
+            the old Body's solid — drop them with the profile (the
+            feature re-syncs empty in _retarget_body)."""
+            super()._clear_input_for_body_change()
+            self._original = None
+            self._plane = None
+            try:
+                self._refresh_plane_combo()
+            except Exception:
+                pass
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
+
+        # -- picks ---------------------------------------------------------
+        def _after_pick_change(self):
+            """Sync + status after the selection changed. No param
+            field takes focus here (a mirror has no numeric
+            params) — the counted flow is open, pick, pick, OK."""
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_plane_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _try_feature_pick(self, target, sub):
+            """Apply a feature pick; True when the original changed.
+
+            Any Part::Feature in this Body is mirrorable (a canvas
+            face/edge click names the feature owning that solid —
+            normally the Tip; a tree click names the feature
+            directly). The mirror itself and sketches are refused
+            inline by the caller.
+            """
+            if self._same_obj(target, self.feature):
+                self.status_label.setText(
+                    "That is the mirror itself — pick the feature "
+                    "to mirror.")
+                return False
+            if not self.body.hasObject(target):
+                self.status_label.setText(
+                    "That feature belongs to another Body — pick a "
+                    "feature in %s." % self.body.Label)
+                return False
+            if self._same_obj(self._original, target):
+                return False  # already the original
+            self._original = target
+            return True
+
+        def _try_plane_pick(self, target, sub):
+            """Apply a mirror-plane pick; True when it changed."""
+            if target.isDerivedFrom("App::Plane"):
+                ref = (target, "")
+            elif (getattr(target, "TypeId", "")
+                    == "PartDesign::Plane"):
+                ref = (target, "")
+            elif isinstance(sub, str) and sub.startswith("Face"):
+                ref = (target, sub)
+            else:
+                return False
+            ref = self._norm_plane_ref(ref)
+            if (self._plane is not None
+                    and self._same_obj(self._plane[0], ref[0])
+                    and self._plane[1] == ref[1]):
+                return False  # already the plane
+            if not self._plane_ref_ok(ref):
+                if (isinstance(sub, str) and sub.startswith("Face")
+                        and target is not None
+                        and not self.body.hasObject(target)):
+                    self.status_label.setText(
+                        "That face belongs to another Body — pick a "
+                        "flat face in %s." % self.body.Label)
+                elif isinstance(sub, str) and sub.startswith("Face"):
+                    self.status_label.setText(
+                        "That face is not flat — pick a flat face, "
+                        "an origin plane, or a datum plane for the "
+                        "mirror plane.")
+                else:
+                    self.status_label.setText(
+                        "That cannot be a mirror plane — pick a flat "
+                        "face, an origin plane, or a datum plane.")
+                return False
+            self._plane = ref
+            return True
+
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            if self._current_pick_row == "plane":
+                # Mirror plane row.
+                # Queued selection notifications arrive after a pick
+                # (probe p10b_probe_cancel): the panel's own mirror
+                # re-selection (the whole original, no subelement)
+                # and picks on the mirror's own preview shape (it
+                # shows the base shape once the feature recomputes,
+                # coincident with the Pocket) both land here as
+                # plane picks. Neither is a user plane pick — ignore
+                # them silently, so the status the real pick set
+                # survives.
+                if self._same_obj(target, self.feature):
+                    return
+                if sub == "" and self._same_obj(target, self._original):
+                    return
+                # Burst guard (set when a feature pick auto-arms
+                # this row): the same click's late notification
+                # carries the identical (target, sub) — ignore it
+                # for 1.5 s so it does not count as the plane
+                # pick; a deliberate re-click is later. The
+                # delivery is NOT within milliseconds: GUI run 2
+                # (P10c) showed the echo arriving 0.44 s after
+                # the feature pick — past the original 0.35 s
+                # window — because time.sleep() does not pump the
+                # event loop, so the queued notification is only
+                # delivered at the next qWait/updateGui. 1.5 s
+                # covers the observed 0.44 s echo with margin;
+                # a deliberate same-face re-click inside the
+                # window is swallowed once and works on retry.
+                try:
+                    sup = getattr(self, "_suppress_plane_pick",
+                                  None)
+                    if sup is not None:
+                        import time as _time
+                        if (target.Name == sup[0] and sub == sup[1]
+                                and _time.monotonic() - sup[2] < 1.5):
+                            return
+                except Exception:
+                    pass
+                if target.isDerivedFrom("Sketcher::SketchObject"):
+                    self.status_label.setText(
+                        "Pick a flat face of the solid for the "
+                        "mirror plane — a sketch is not a plane. "
+                        "Origin and datum planes are in the list "
+                        "below.")
+                    return
+                if target.isDerivedFrom("App::Line"):
+                    self.status_label.setText(
+                        "Pick a plane for the mirror — not an axis.")
+                    return
+                if (target.isDerivedFrom("App::Plane")
+                        or getattr(target, "TypeId", "")
+                        == "PartDesign::Plane"):
+                    if self._try_plane_pick(target, sub):
+                        self._after_pick_change()
+                    return
+                if sub.startswith("Face"):
+                    if self._try_plane_pick(target, sub):
+                        self._after_pick_change()
+                    return
+                if sub.startswith("Edge"):
+                    self.status_label.setText(
+                        "Pick a flat face or a plane for the mirror "
+                        "— not an edge.")
+                    return
+                if sub == "" and target.isDerivedFrom(
+                        "Part::Feature"):
+                    self.status_label.setText(
+                        "Click a flat face of the solid for the "
+                        "mirror plane — not the whole solid.")
+                    return
+                self.status_label.setText(
+                    "Pick a flat face, an origin plane, or a datum "
+                    "plane for the mirror plane.")
+                return
+            # Feature row (also the default when no row is armed).
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                self.status_label.setText(
+                    "Pick a feature of the solid — not a sketch.")
+                return
+            if target.isDerivedFrom("App::Line"):
+                self.status_label.setText(
+                    "Pick a feature of the solid — not an axis.")
+                return
+            if target.isDerivedFrom("App::Plane"):
+                self.status_label.setText(
+                    "Pick a feature of the solid — not a plane.")
+                return
+            if target.isDerivedFrom("Part::Feature"):
+                if self._try_feature_pick(target, sub):
+                    self._after_pick_change()
+                    # Auto-arm the Mirror plane row: the next canvas
+                    # click is the plane (Modern's flow: pick the
+                    # feature, then it asks for the plane).
+                    self._set_pick_row("plane")
+                    # Burst guard: one canvas click delivers several
+                    # pick notifications (press + release, plus the
+                    # mirror's own coincident face once it
+                    # recomputes), and the late ones arrive AFTER
+                    # this row switch — the same (target, sub)
+                    # would then count as the plane pick, so the
+                    # row would leave "Select" without a
+                    # deliberate plane pick. Suppress that one
+                    # identical pick for 1.5 s (GUI run 2 showed
+                    # the echo at +0.44 s — the original 0.35 s
+                    # window was too short; a deliberate re-click
+                    # on the same face is later).
+                    try:
+                        import time as _time
+                        self._suppress_plane_pick = (
+                            target.Name, sub, _time.monotonic())
+                    except Exception:
+                        self._suppress_plane_pick = None
+                return
+            self.status_label.setText(
+                "Pick a feature in %s." % self.body.Label)
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            sub = sub if isinstance(sub, str) else ""
+            if self._current_pick_row == "plane":
+                if (self._plane is not None
+                        and self._same_obj(target, self._plane[0])
+                        and sub == self._plane[1]):
+                    self._plane = None
+                    self._sync_feature()
+                    self._update_plane_button()
+                    self._update_ok_button()
+                    self._refresh_status()
+                return
+            if (self._original is not None
+                    and self._same_obj(target, self._original)):
+                self._original = None
+                self._sync_feature()
+                self._sync_region_selection()
+                self._update_profile_button()
+                self._update_ok_button()
+                self._refresh_status()
+
+        # -- feature sync --------------------------------------------------
+        def _resolved_operation(self):
+            """("Mirror", False) — a mirror replicates a feature;
+            it is not a Cut, so the preview is the solid colour,
+            not red (the Pattern precedent — even though mirroring
+            a cut feature removes material, the volume label says
+            so)."""
+            return ("Mirror", False)
+
+        def _mirror_delta(self):
+            """Signed volume change (mirror - base) in mm^3 for the
+            current picks, or None when there is no base, no
+            original/plane, or the mirror does not build (see
+            ``mirror_delta_volume`` — the build test is geometric,
+            not validity: a mirror whose copy falls outside the
+            solid stays valid with the base shape)."""
+            base = self._base()
+            if base is None:
+                return None
+            if self._original is None or self._plane is None:
+                return None
+            return mirror_delta_volume(self.feature, base)
+
+        def _write_plane(self):
+            """Write the mirror-plane link to the feature."""
+            if self.feature is None:
+                return
+            try:
+                if self._plane is None:
+                    self.feature.MirrorPlane = None
+                else:
+                    self.feature.MirrorPlane = (
+                        self._plane[0], [self._plane[1]])
+            except Exception:
+                pass
+
+        def _sync_feature(self):
+            """Make the feature object match the panel's input.
+
+            Always a Mirrored — the panel's picks ARE the
+            feature's params, so there is no feature replacement
+            here. With no original yet there is nothing to
+            compute: write the links and return WITHOUT
+            recomputing, so a mirror with no Originals does not
+            log a spurious error — and its stale shape is never
+            shown as a preview. With an original but no plane
+            yet, the recompute is NOT safe either (probe §5: a
+            Mirrored with Originals but no plane goes Invalid
+            with a null shape and logs "No mirror plane reference
+            specified") — so that case also returns without
+            recomputing. Only with both picks does the recompute
+            run and the preview show the mirrored copy.
+            """
+            if self.feature is None:
+                return
+            if self._original is None or self._plane is None:
+                try:
+                    self.feature.Originals = (
+                        [self._original]
+                        if self._original is not None else [])
+                except Exception:
+                    pass
+                try:
+                    self._write_plane()
+                except Exception:
+                    pass
+                self._apply_preview_color()
+                return
+            self._apply_params()
+            self._apply_preview_color()
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _apply_params(self):
+            if self.feature is None:
+                return
+            try:
+                self.feature.Originals = (
+                    [self._original]
+                    if self._original is not None else [])
+            except Exception:
+                pass
+            self._write_plane()
+
+        def _is_valid(self):
+            if self._base() is None:
+                return False
+            if self._original is None:
+                return False
+            if self._plane is None:
+                return False
+            # The headline check: the mirror must build AND change
+            # the solid. Read the GEOMETRIC result, never the
+            # feature's validity alone — a mirror whose copy falls
+            # outside the solid stays valid with the BASE shape
+            # still attached (probes p10c_probe §3/§8), so a
+            # validity read would let OK commit a mirror that did
+            # nothing. Gated on live preview: with recompute off
+            # the geometry is stale, so OK stays usable and
+            # accept() recomputes and refuses (the P2 precedent)
+            # — never a silent failure either way.
+            if self.recompute_check.isChecked():
+                try:
+                    if self.feature is None:
+                        return False
+                    if not self.feature.isValid():
+                        return False
+                except Exception:
+                    return False
+                try:
+                    delta = self._mirror_delta()
+                    if delta is None:
+                        return False
+                    base_vol = self._base_volume()
+                    tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+                    if abs(delta) <= tol:
+                        return False
+                except Exception:
+                    return False
+            return True
+
+        def _build_failure_reason(self):
+            """(builds, reason): the accept-time geometric check.
+            ``builds`` False with the reason the panel reports
+            inline when the mirror did not build (or built to
+            nothing) — the recompute-off backstop, where the
+            live-preview check in ``_is_valid`` could not run."""
+            try:
+                if self.feature is None or not self.feature.isValid():
+                    return (False,
+                            "The mirror cannot be built with these "
+                            "settings — try a different feature or "
+                            "plane.")
+            except Exception:
+                return (False,
+                        "The mirror cannot be built with these "
+                        "settings — try a different feature or "
+                        "plane.")
+            try:
+                delta = self._mirror_delta()
+            except Exception:
+                delta = None
+            if delta is None:
+                return (False,
+                        "The mirror cannot be built with these "
+                        "settings — try a different feature or "
+                        "plane.")
+            try:
+                base_vol = self._base_volume()
+                tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+            except Exception:
+                tol = 1e-6
+            if abs(delta) <= tol:
+                return (False,
+                        "The mirrored copy adds nothing — it falls "
+                        "outside the solid (or coincides with the "
+                        "original). Change the feature or the plane.")
+            return (True, "")
+
+        def _refresh_status(self):
+            # Piece 9: no profile sketch here (feature + plane
+            # only), so the broken-profile early return is a no-op —
+            # kept for the shared shape (a future profiled panel
+            # inherits it).
+            if self._refresh_status_broken():
+                return
+            self.operation_label.setText(
+                "Operation: Mirror (replicates the picked feature "
+                "across the plane)")
+            self.selection_label.setText(self._selection_text())
+            base = self._base()
+            if base is None:
+                msgs = ["No solid to mirror yet — extrude a solid "
+                        "first; there is no feature to mirror."]
+            elif self._original is None:
+                msgs = ["Pick a feature in the canvas — the dialog "
+                        "waits here until you do."]
+            elif self._plane is None:
+                msgs = ["Pick a mirror plane — a flat face in the "
+                        "canvas, or an origin or datum plane from "
+                        "the list below."]
+            elif not self.recompute_check.isChecked():
+                msgs = ["Live preview is off — the mirror is not "
+                        "checked until OK; the preview shows the "
+                        "last recompute."]
+            else:
+                delta = self._mirror_delta()
+                if delta is None:
+                    msgs = ["The mirror cannot be built with these "
+                            "settings — try a different feature or "
+                            "plane."]
+                elif abs(delta) <= 1e-6 * max(
+                        1.0, abs(self._base_volume() or 0.0)):
+                    msgs = ["The mirrored copy adds nothing — it "
+                            "falls outside the solid (or coincides "
+                            "with the original). Change the feature "
+                            "or the plane."]
+                else:
+                    if delta < 0:
+                        change = "removes %.1f mm³" % (-delta)
+                    else:
+                        change = "adds %.1f mm³" % delta
+                    msgs = ["Mirror · %s — %s — pick a different "
+                            "feature or plane to change it; the "
+                            "preview updates as you pick."
+                            % (self._plane_label(self._plane), change)]
+            self.status_label.setText(" ".join(msgs))
+            vol = pad_volume(self.feature) if self.feature is not None else None
+            if base is None:
+                self.volume_label.setText(
+                    "Volume: — (no solid to mirror yet)")
+            elif self._original is None or self._plane is None:
+                self.volume_label.setText("Volume: —")
+            elif not self.recompute_check.isChecked():
+                if vol is not None:
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³ (stale — live preview off)"
+                        % vol)
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (live preview off)")
+            else:
+                delta = self._mirror_delta()
+                if delta is None:
+                    self.volume_label.setText(
+                        "Volume: — (mirror cannot be built with "
+                        "these settings)")
+                elif abs(delta) <= 1e-6 * max(
+                        1.0, abs(self._base_volume() or 0.0)):
+                    self.volume_label.setText(
+                        "Volume: — (the mirrored copy adds nothing)")
+                elif vol is not None:
+                    if delta < 0:
+                        change = "removes %.1f mm³" % (-delta)
+                    else:
+                        change = "adds %.1f mm³" % delta
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³ (%s)"
+                        % (vol, change))
+                else:
+                    self.volume_label.setText(
+                        "Volume: — (mirror cannot be built with "
+                        "these settings)")
+            self._update_profile_button()
+            self._update_plane_button()
+            self._update_ok_button()
+
+        def accept(self):
+            """OK, with the refusal reason said inline — and the Tip
+            advanced to the mirror before the base commit.
+
+            The base accept() recomputes and refuses when the
+            feature is invalid (the recompute-off backstop — with
+            live preview off, validity is stale, so OK stays usable
+            and accept() is what catches a bad mirror). But a
+            mirror whose copy adds nothing stays VALID (probes
+            p10c_probe §3/§8), so the base backstop cannot catch
+            it — the check here runs FIRST, geometrically: sync +
+            recompute, then refuse with the reason inline when the
+            mirror did not build (or built to nothing). Only then
+            is ``body.Tip`` set to the mirror (probe §2: safe once
+            the mirror is valid — BaseFeature stays the original
+            across recomputes — and Cancel aborts the transaction,
+            which restores the Tip). If the base commit then
+            refuses, the Tip is restored.
+            """
+            if (self._original is not None
+                    and self._plane is not None):
+                try:
+                    self._sync_feature()
+                except Exception:
+                    pass
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+                try:
+                    builds, reason = self._build_failure_reason()
+                except Exception:
+                    builds, reason = True, ""
+                if not builds:
+                    try:
+                        self.status_label.setText(reason)
+                    except Exception:
+                        pass
+                    return False
+                try:
+                    self.body.Tip = self.feature
+                except Exception:
+                    pass
+            ret = super().accept()
+            if not ret:
+                try:
+                    if self._base_obj is not None:
+                        self.body.Tip = self._base_obj
+                except Exception:
+                    pass
+            return ret
+
+        def reject(self):
+            """Cancel: the base abort may not remove the feature.
+
+            The timeline strip's 500 ms poll opens+commits its own
+            "Tip forward" transaction while this panel's
+            transaction is open; FreeCAD then treats the panel's
+            transaction as committed (probe p10b_probe_txn: an
+            inner open+commit makes a later outer abort a no-op),
+            so the base abortTransaction removes nothing and the
+            mirror would leak. Verify the feature is gone after
+            the base reject and remove it explicitly when it
+            survived, restoring the Tip to the base solid. (The
+            already-torn-down / sketch-leave paths keep the
+            feature deliberately — never remove there.)
+            """
+            torn_down = bool(getattr(self, "_torn_down", False))
+            leaving = bool(getattr(self, "_leaving_for_sketch", False))
+            ret = super().reject()
+            if torn_down or leaving:
+                return ret
+            try:
+                feat = self.feature
+                if (feat is not None
+                        and self.doc.getObject(feat.Name) is not None):
+                    self.doc.removeObject(feat.Name)
+                    try:
+                        if self._base_obj is not None:
+                            self.body.Tip = self._base_obj
+                    except Exception:
+                        pass
+                    try:
+                        self.doc.recompute()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            return ret
+
+        def _snapshot_params(self):
+            try:
+                plane = None
+                if self._plane is not None:
+                    plane = [self._plane[0].Name,
+                             self._plane[1]]
+            except Exception:
+                plane = None
+            return {
+                "original": (self._original.Name
+                             if self._original is not None else None),
+                "plane": plane,
+            }
+
+        def _restore_params(self, params):
+            try:
+                orig_name = params.get("original")
+                self._original = (self.doc.getObject(orig_name)
+                                  if orig_name else None)
+            except Exception:
+                self._original = None
+            try:
+                plane = params.get("plane")
+                if plane:
+                    obj = self.doc.getObject(plane[0])
+                    self._plane = (
+                        (obj, plane[1]) if obj is not None
+                        else None)
+                else:
+                    self._plane = None
+            except Exception:
+                self._plane = None
+            try:
+                self._refresh_plane_combo()
+            except Exception:
+                pass
+
+
+    class ModernMirrorCommand:
+        """Guided Mirror — Modern-style mirror driving
+        PartDesign::Mirrored."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Modern Mirror…",
+                "ToolTip": "Guided mirror: pick a feature in the "
+                           "canvas, then a mirror plane (a flat "
+                           "face, an origin plane, or a datum "
+                           "plane), with a live preview. Drives "
+                           "PartDesign::Mirrored.",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Modern_Mirror"):
+                return
+            doc = ensure_document()
+            body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3): no feature, no
+            # plane — both are picked in-canvas inside the panel.
+            # The Mirrored is uncomputed until both are picked; a
+            # recompute now would only log "No mirror plane
+            # reference specified" (probe §5: Originals with no
+            # plane goes Invalid). The Tip stays on the base solid
+            # while the panel is open (probe §1/§2: body.addObject
+            # does NOT advance the Tip for a Transformed feature)
+            # — the panel sets body.Tip = mirror in accept().
+            doc.openTransaction("Modern Mirror")
+            try:
+                mir = doc.addObject("PartDesign::Mirrored",
+                                    "Mirrored")
+                body.addObject(mir)
+                mir.TransformMode = "Features"
+                # No Originals, no MirrorPlane yet, no recompute:
+                # the mirror is uncomputed until a feature and a
+                # plane are picked.
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Modern_Mirror: could not create the "
+                    "Mirrored (%s)\n" % exc)
+                raise
+            panel = GuidedMirrorPanel(doc, body, mir)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
     class ModernRevolveCommand:
         """Guided Revolve — Modern-style revolve driving
         PartDesign::Revolution (Join / New Body) or ::Groove (Cut)."""
@@ -13105,3 +14619,5 @@ else:
     GuidedShellPanel = None
     ModernPatternCommand = None
     GuidedPatternPanel = None
+    ModernMirrorCommand = None
+    GuidedMirrorPanel = None

@@ -155,6 +155,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_Pattern",
             ModernDisplayGuided.ModernPatternCommand(),
         )
+        Gui.addCommand(
+            "Modern_Mirror",
+            ModernDisplayGuided.ModernMirrorCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -217,6 +221,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_Chamfer",
                 "Modern_Shell",
                 "Modern_Pattern",
+                "Modern_Mirror",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",
