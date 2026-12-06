@@ -493,6 +493,45 @@ entry — the P10a Shell precedent); the kind-map entry "offsetplane"
 exists for the snapshot round-trip. The CONSTRUCT strip button goes
 live in this piece (Modify / Split Body stays reserved for P12).
 
+Piece 12 (guided Split Body, ``Fusion_SplitBody``) drives the
+stock ``PartDesign::Pocket`` (``Type = "UpToFace"``) through its
+public properties, subclassing ``GuidedPanelBase`` — the MODIFY split
+from the Fusion usage recording (§2, ~145-152 s, ~7 s, ~6-7 clicks).
+There is NO ``PartDesign::Split`` feature on 26.3, so the v1
+mechanism is split-via-cut: the committed feature carries Label
+"Split Body" while its TypeId stays ``PartDesign::Pocket``
+(architect condition 1; Neal's option-(a) decision, Dec 5). The
+profile is a sketch covering the FULL cross-section (Q-P12b): the
+face profile is valid for block-like models only — on the P0 corpus
+model it removes only 500 mm^3 and leaves the cylinder's wings
+above the plane (kept 2856.1945, zmax 10.0), while the
+full-cross-section sketch achieves the true flat split (kept
+2549.1021, zmax 5.0). The cap side is the tool plane's normal side
+(the support face's outward normal for a FlatFace datum plane, the
+face's outward normal for a face); the profile sketch sits on a
+plane parallel to the tool plane beyond the Body's extreme extent
+on the cap side. Extend is a no-op for datum-plane tools (the
+plane's shape is already infinite) and is shown disabled with the
+reason stated, never as a working control (architect condition 2).
+The preview is blue = keep (the Pocket's own preview, PreviewColor
+blue) and red = split off (a transient red transparent Coin overlay
+of the split-off solid — the P4 gap-marker pattern, no document
+object), computed by a transient ``SplitAPI.slice`` (Q-P12a). A tool
+plane that does not intersect the target Body warns inline ("the
+plane misses the body — nothing would be removed") and greys OK
+instead of a silently succeeding Pocket that removes nothing (the P6
+rule). No datum plane in the document → the Splitting Tool row
+offers "create offset plane" inline, which opens the P11 panel and
+returns with the new plane already the tool (the P5 return-watcher
+pattern). The panel opens EMPTY with the tool on "Select" and OK
+greyed; the Body defaults to the active Body, shown explicitly,
+changeable by clicking another body in-canvas. Timeline Edit falls
+back to the guided Pocket panel (``PartDesign::Pocket`` maps to
+"pocket" — the P10a Shell precedent); the kind-map entry
+"splitbody" exists for the snapshot round-trip. The MODIFY strip
+button goes live in this piece; with it the guided set is complete
+(P1-P12).
+
 Piece 8 (Fusion mode shell) assembles the mode around the guided
 panels: the task strip carries the guided commands (see
 ``FusionDisplayTaskStrip.COMMAND_SECTIONS``), the timeline strip's
@@ -3191,6 +3230,358 @@ def create_guided_offset_plane(doc, body, face_ref, distance_in=0.0,
         App.Rotation())
     doc.recompute()
     return plane
+# The v1 App mechanism (scope §2.2, verified by execution on 26.3):
+# there is NO PartDesign::Split feature. The net effect of Fusion's
+# Split Body — Body1 sliced flat at the plane, cap gone, other bodies
+# untouched — is a stock PartDesign::Pocket, Type = "UpToFace",
+# UpToFace = the splitting tool, with a profile covering the FULL
+# cross-section of the target Body. The committed feature carries
+# Label "Split Body" while its TypeId stays PartDesign::Pocket
+# (architect condition 1; Neal's option-(a) decision, Dec 5).
+#
+# Q-P12b (profile choice): the face profile the scope first assumed
+# is valid for block-like models only. On the P0 corpus model (Pad +
+# revolved cylinder) it removes only 500 mm^3 and leaves the
+# cylinder's wings above the plane (kept 2856.1945, zmax 10.0),
+# while a sketch profile covering the full cross-section achieves
+# the true flat split (kept 2549.1021, zmax 5.0 — cross-checked
+# against independent Part::Slice verification 2549.1021 /
+# 807.0924). The panel therefore ALWAYS builds a profile sketch
+# covering the full cross-section (a rectangle over the Body's
+# bounding box projected onto the tool plane, with margin), on a
+# plane parallel to the tool plane beyond the Body's extreme extent
+# on the cap side. The sketch is panel-internal scaffolding: it is
+# created by the panel, rebuilt when the tool changes, removed on
+# Cancel / Body change, and kept (as the Pocket's Profile) on OK.
+#
+# Cap side / keep side: the tool plane's normal points at the cap.
+# For a FlatFace datum plane the normal is the support face's
+# outward normal (the P11 sign rule); for a planar face it is the
+# face's outward normal. The Pocket removes the material on the
+# +normal side of the tool plane; the keep side is -normal.
+#
+# Preview (Q-P12a): transient BOPTools.SplitAPI.slice of the target
+# Body's Tip shape against a finite plane face spanning the Body
+# (built from the tool plane — the datum plane's own Shape is
+# infinite and a finite face tool would not span the cross-section).
+# Exactly two non-trivial solids = the plane cuts the Body; anything
+# else (0 solids: the plane misses entirely; 1 solid: tangent or
+# coincident with a boundary) means "the plane misses the body —
+# nothing would be removed". The same slice gives the keep / split-
+# off volumes for the status readout and the red-cap overlay.
+import Part
+import Sketcher
+
+SPLIT_PROFILE_MARGIN = 5.0
+
+
+def _same_obj(a, b):
+    """True when ``a`` and ``b`` are the same document object.
+    FreeCAD returns a fresh Python wrapper per fetch, so ``is`` /
+    ``==`` on the wrappers is False for the same object (P8) —
+    compare by Name."""
+    if a is None or b is None:
+        return False
+    try:
+        return a.Name == b.Name
+    except Exception:
+        return False
+
+
+def split_tool_reason(body, obj, sub):
+    """None when (obj, sub) is a usable splitting tool for ``body``
+    — a PartDesign::Plane in this Body, or a planar face of a solid
+    feature in this Body — else the inline refusal string the panel
+    shows. The tool is what the Pocket cuts UpToFace to, so it must
+    resolve inside the target Body; anything else is refused with
+    the reason, never a recompute error."""
+    if obj is None:
+        return "Select a splitting tool in the canvas."
+    if getattr(obj, "TypeId", "") == "PartDesign::Plane":
+        try:
+            in_body = any(o.Name == obj.Name for o in body.Group)
+        except Exception:
+            in_body = False
+        if not in_body:
+            return ("That plane belongs to another Body — pick a "
+                    "datum plane in %s." % body.Label)
+        return None
+    if obj.isDerivedFrom("Sketcher::SketchObject"):
+        return "Pick a datum plane or a planar face — not a sketch."
+    if obj.isDerivedFrom("App::Plane") or obj.isDerivedFrom("App::Line"):
+        return ("Pick a datum plane or a planar face — not an origin "
+                "plane or axis.")
+    if not isinstance(sub, str) or not sub.startswith("Face"):
+        return ("Click a datum plane or a flat face — not an edge, a "
+                "vertex, or the whole object.")
+    try:
+        shape = obj.Shape
+    except Exception:
+        return "That object has no shape to pick a face from."
+    if shape is None or shape.isNull():
+        return "That object has no shape to pick a face from."
+    try:
+        idx = int(sub[4:])
+    except Exception:
+        return ("Click a datum plane or a flat face — not an edge, a "
+                "vertex, or the whole object.")
+    if idx < 1 or idx > len(shape.Faces):
+        return "That face does not exist on %s." % obj.Label
+    try:
+        surf = shape.Faces[idx - 1].Surface
+    except Exception:
+        return "That face cannot be read — pick another flat face."
+    if surf.TypeId != "Part::GeomPlane":
+        return "That face is not flat — pick a planar face."
+    # Body membership last: a face that is not flat is unusable in
+    # any Body, so the planar reason outranks the cross-Body one
+    # (the P11 reason-order fix).
+    try:
+        in_body = any(o.Name == obj.Name for o in body.Group)
+    except Exception:
+        in_body = False
+    if not in_body:
+        return ("That face belongs to another Body — pick a face in "
+                "%s." % body.Label)
+    return None
+
+
+def split_tool_plane(tool):
+    """(point, normal) of the splitting plane for a tool tuple —
+    ("plane", obj) for a datum plane, ("face", (obj, sub)) for a
+    planar face. The normal points at the cap side (the side the
+    Pocket removes): the support face's outward normal for a
+    FlatFace datum plane, the face's outward normal for a face."""
+    kind, ref = tool
+    if kind == "plane":
+        pl = ref.Placement
+        return (pl.Base, pl.Rotation.multVec(App.Vector(0, 0, 1)))
+    obj, sub = ref
+    idx = int(sub[4:])
+    face = obj.Shape.Faces[idx - 1]
+    surf = face.Surface
+    return (surf.Position, surf.Axis)
+
+
+def split_tool_label(tool):
+    """Display string for a tool tuple, or "—" when None."""
+    if tool is None:
+        return "—"
+    kind, ref = tool
+    try:
+        if kind == "plane":
+            return "%s" % ref.Label
+        obj, sub = ref
+        return "%s %s" % (obj.Label, sub)
+    except Exception:
+        return "?"
+
+
+def _plane_frame(point, normal):
+    """(rotation, x-axis, y-axis, unit normal) for a plane through
+    ``point`` with ``normal``. The rotation maps local +Z to the
+    normal (shortest arc); local X/Y are then deterministic."""
+    n = App.Vector(normal.x, normal.y, normal.z)
+    n.normalize()
+    rot = App.Rotation(App.Vector(0, 0, 1), n)
+    return (rot, rot.multVec(App.Vector(1, 0, 0)),
+            rot.multVec(App.Vector(0, 1, 0)), n)
+
+
+def split_tool_shape(tool, base_shape):
+    """A finite plane face spanning ``base_shape``, on the tool
+    plane — the tool shape SplitAPI.slice cuts against. Centred on
+    the Body's bounding-box centre projected onto the tool plane
+    (the tool point itself can sit far from the Body along the
+    plane, e.g. a plane attached to a distant face), sized to the
+    projected bounding box plus margin, so the slice always spans
+    the full cross-section. A datum plane's own Shape is infinite
+    and a finite face tool would not span it — neither is usable
+    directly as the slice tool."""
+    point, normal = split_tool_plane(tool)
+    rot, xax, yax, n = _plane_frame(point, normal)
+    bb = base_shape.BoundBox
+    centre = App.Vector((bb.XMin + bb.XMax) / 2.0,
+                        (bb.YMin + bb.YMax) / 2.0,
+                        (bb.ZMin + bb.ZMax) / 2.0)
+    # NOTE: Vector.multiply() mutates IN PLACE (verified) — the
+    # operators (+, -, *) return new vectors and are used here, so
+    # ``n`` / ``xax`` / ``yax`` are never scaled by accident (a
+    # scaled ``n`` flips makePlane's local axes and shifts the face
+    # off the body — the first-version bug).
+    centre_on_plane = centre - n * (centre - point).dot(n)
+    corners = [App.Vector(x, y, z)
+               for x in (bb.XMin, bb.XMax)
+               for y in (bb.YMin, bb.YMax)
+               for z in (bb.ZMin, bb.ZMax)]
+    us = [(c - centre_on_plane).dot(xax) for c in corners]
+    vs = [(c - centre_on_plane).dot(yax) for c in corners]
+    half = max(max(us) - min(us), max(vs) - min(vs)) / 2.0 \
+        + SPLIT_PROFILE_MARGIN
+    origin = centre_on_plane - xax * half - yax * half
+    return Part.makePlane(2.0 * half, 2.0 * half, origin, n)
+
+
+def split_preview_pieces(base_shape, tool):
+    """(keep_solid, off_solid) from a transient SplitAPI.slice of
+    ``base_shape`` against the tool plane, or (None, None) when the
+    plane does not cut the Body. The keep solid is the piece on the
+    -normal side of the tool plane (centroid sign), the split-off
+    piece the one on the +normal (cap) side. Exactly two solids are
+    required: 0 solids = the plane misses the Body entirely, 1
+    solid = tangent / coincident with a boundary — in both cases
+    nothing would be removed. No document object is created."""
+    if base_shape is None or base_shape.isNull():
+        return (None, None)
+    try:
+        from BOPTools import SplitAPI
+        tool_shape = split_tool_shape(tool, base_shape)
+        res = SplitAPI.slice(base_shape, [tool_shape], "Split")
+        solids = list(res.Solids)
+    except Exception:
+        return (None, None)
+    if len(solids) != 2:
+        return (None, None)
+    point, normal = split_tool_plane(tool)
+    n = App.Vector(normal.x, normal.y, normal.z)
+    n.normalize()
+    try:
+        d0 = (solids[0].CenterOfMass - point).dot(n)
+        d1 = (solids[1].CenterOfMass - point).dot(n)
+    except Exception:
+        return (None, None)
+    # The slice splits along the plane, so one piece's centroid is
+    # on the keep (-normal) side and the other's on the cap side.
+    # The keep piece is the one with the smaller signed centroid
+    # distance (more negative = further on the keep side).
+    if d0 <= d1:
+        return (solids[0], solids[1])
+    return (solids[1], solids[0])
+
+
+def split_preview_volumes(base_shape, tool):
+    """(keep_mm3, off_mm3) for the preview, or (None, None) when the
+    plane does not cut the Body (see ``split_preview_pieces``)."""
+    keep, off = split_preview_pieces(base_shape, tool)
+    if keep is None or off is None:
+        return (None, None)
+    try:
+        return (float(keep.Volume), float(off.Volume))
+    except Exception:
+        return (None, None)
+
+
+def _add_profile_rectangle(sk, x0, y0, x1, y1):
+    """A closed rectangle in the sketch, with coincident corners
+    (the corpus add_rectangle)."""
+    i0 = sk.addGeometry(Part.LineSegment(App.Vector(x0, y0, 0),
+                                         App.Vector(x1, y0, 0)), False)
+    i1 = sk.addGeometry(Part.LineSegment(App.Vector(x1, y0, 0),
+                                         App.Vector(x1, y1, 0)), False)
+    i2 = sk.addGeometry(Part.LineSegment(App.Vector(x1, y1, 0),
+                                         App.Vector(x0, y1, 0)), False)
+    i3 = sk.addGeometry(Part.LineSegment(App.Vector(x0, y1, 0),
+                                         App.Vector(x0, y0, 0)), False)
+    sk.addConstraint(Sketcher.Constraint("Coincident", i0, 2, i1, 1))
+    sk.addConstraint(Sketcher.Constraint("Coincident", i1, 2, i2, 1))
+    sk.addConstraint(Sketcher.Constraint("Coincident", i2, 2, i3, 1))
+    sk.addConstraint(Sketcher.Constraint("Coincident", i3, 2, i0, 1))
+
+
+def create_split_profile(doc, body, tool, base_shape,
+                         margin=SPLIT_PROFILE_MARGIN):
+    """Create the panel-internal profile sketch for a split: a
+    rectangle covering the Body's full cross-section (Q-P12b), on a
+    plane parallel to the tool plane beyond the Body's extreme
+    extent on the cap (+normal) side by ``margin``. The Pocket cuts
+    from this sketch plane UpToFace to the tool plane, so every bit
+    of material on the cap side is removed — the face profile
+    (scope §2.2 first draft) is NOT used: on a non-block model it
+    leaves the wings above the plane (corpus SF-5: 500 mm^3
+    removed, kept 2856.1945, zmax 10.0). Returns (sketch, maxd)
+    where maxd is the Body's max signed distance from the tool
+    plane on the cap side (negative when the plane misses the
+    Body). Unattached + explicit Placement (the corpus step 05
+    pattern); the parametric drive is via the tool plane, not this
+    sketch."""
+    point, normal = split_tool_plane(tool)
+    rot, xax, yax, n = _plane_frame(point, normal)
+    bb = base_shape.BoundBox
+    corners = [App.Vector(x, y, z)
+               for x in (bb.XMin, bb.XMax)
+               for y in (bb.YMin, bb.YMax)
+               for z in (bb.ZMin, bb.ZMax)]
+    ds = [(c - point).dot(n) for c in corners]
+    maxd = max(ds)
+    origin = point + n * (maxd + margin)
+    us = [(c - origin).dot(xax) for c in corners]
+    vs = [(c - origin).dot(yax) for c in corners]
+    sk = doc.addObject("Sketcher::SketchObject", "SketchSplit")
+    body.addObject(sk)
+    sk.Placement = App.Placement(origin, rot)
+    _add_profile_rectangle(sk, min(us) - margin, min(vs) - margin,
+                           max(us) + margin, max(vs) + margin)
+    doc.recompute()
+    return sk, maxd
+
+
+def split_extend_reason(tool):
+    """Why the Extend Splitting Tool(s) checkbox is a no-op in v1
+    (architect condition 2): the checkbox is shown for Fusion
+    parity but disabled, with this reason stated — never shown as a
+    working control when it is a no-op."""
+    if tool is None:
+        return ("Extend is a no-op for a datum plane — its shape is "
+                "already infinite, so there is nothing to extend.")
+    if tool[0] == "plane":
+        return ("Extend is a no-op for this datum plane — its shape "
+                "is already infinite, so there is nothing to "
+                "extend.")
+    return ("Extending a face tool is not implemented in this "
+            "version — the split uses the face's plane as-is.")
+
+
+def split_misses_reason():
+    """The inline warning when the tool plane does not intersect the
+    target Body (same rule as the P6 Pocket direction warning): a
+    Pocket that removes nothing must say so instead of silently
+    succeeding."""
+    return "The plane misses the body — nothing would be removed."
+
+
+def create_guided_split(doc, body, tool, label="Split Body"):
+    """Create the Split Body feature in ``body`` for ``tool`` — the
+    headless mirror of what the guided Split Body panel commits:
+    stock ``PartDesign::Pocket``, Type = "UpToFace", UpToFace = the
+    tool, Profile = a sketch covering the full cross-section
+    (``create_split_profile`` — Q-P12b), Label "Split Body" while
+    TypeId stays PartDesign::Pocket. Returns (pocket, sketch).
+    Raises ValueError when the tool plane does not cut the Body
+    (the panel refuses with the misses warning instead). No
+    transaction is opened here — the GUI panel owns the transaction.
+    """
+    base = None
+    try:
+        base = body.Tip.Shape
+    except Exception:
+        base = None
+    if base is None or base.isNull():
+        raise ValueError("The target Body has no solid to split.")
+    keep, off = split_preview_volumes(base, tool)
+    if keep is None or off is None:
+        raise ValueError(split_misses_reason())
+    poc = doc.addObject("PartDesign::Pocket", "SplitPocket")
+    body.addObject(poc)
+    sk, _maxd = create_split_profile(doc, body, tool, base)
+    poc.Profile = sk
+    poc.Type = "UpToFace"
+    if tool[0] == "plane":
+        poc.UpToFace = (tool[1], ["Face1"])
+    else:
+        poc.UpToFace = (tool[1][0], [tool[1][1]])
+    poc.Label = label
+    doc.recompute()
+    return poc, sk
 # ---------------------------------------------------------------------------
 # Piece 2 core: revolve axis / tool shape / operation (GUI-optional)
 # ---------------------------------------------------------------------------
@@ -6618,7 +7009,8 @@ if Gui is not None and QtWidgets is not None:
                      "mirror": GuidedMirrorPanel,
                      "loft": GuidedLoftPanel,
                      "sweep": GuidedSweepPanel,
-                     "offsetplane": GuidedOffsetPlanePanel}.get(kind)
+                     "offsetplane": GuidedOffsetPlanePanel,
+                     "splitbody": GuidedSplitBodyPanel}.get(kind)
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Fusion guided panel: unknown panel kind %r — cannot "
@@ -17800,6 +18192,1355 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
 
+    # -- Piece 12: guided Split Body return preset -----------------------
+    # Set by _reopen_split_body_after_offset_plane when the P11 panel
+    # opened from this panel's inline "create offset plane" offer
+    # closes: {"body": <name>, "tool": <new plane name or None>}.
+    # The command consumes "body"; the panel consumes "tool" in
+    # __init__ and clears the preset. _SPLIT_BODY_RETURN is the
+    # request the offer records before closing this panel.
+    _SPLIT_BODY_PRESET = None
+    _SPLIT_BODY_RETURN = None
+    _split_plane_watcher = None
+
+    class GuidedSplitBodyPanel(GuidedPanelBase):
+        """Python TaskDialog driving PartDesign::Pocket (Piece 12).
+
+        The MODIFY Split Body from the Fusion usage recording (§2
+        Split Body, ~145-152 s, ~7 s, ~6-7 clicks): MODIFY → Split
+        Body. Panel: "Body to Split" (Body1 clicked — the whole
+        model highlights blue), "Splitting Tool(s)" (the offset
+        plane clicked), "Extend Splitting Tool(s)" checkbox. Preview
+        colours the two sides: blue = keep, red = split off. OK.
+        The cap is gone — the shell becomes a flat annulus face —
+        and Body2 (the small sphere) is untouched.
+
+        Behaviour:
+
+        * The dialog opens EMPTY: Body defaults to the active Body
+          (shown explicitly, changeable by clicking another body
+          in-canvas), Splitting Tool "Select", OK GREYED until a
+          tool is picked (recording §4 C-3/C-5). It never errors on
+          incomplete input — it waits. The tool is picked INSIDE
+          the panel, in the canvas.
+        * Tool rule: a datum plane (normally the P11 plane) in this
+          Body, or a planar face of a solid feature in this Body
+          (``split_tool_reason``). A non-planar face, an edge /
+          vertex / whole-object pick, a sketch, an origin plane /
+          axis, a cross-Body plane/face, or a plane in another Body
+          is refused inline with the reason — never a recompute
+          error. The panel's own Pocket / profile sketch are
+          silently ignored as pick targets (the P10b burst).
+        * The split is a Pocket UpToFace, not a true split (scope
+          §2.1-2.2): there is no PartDesign::Split feature. The
+          committed feature carries Label "Split Body" while its
+          TypeId stays PartDesign::Pocket (architect condition 1;
+          Neal's option-(a) decision, Dec 5). The profile is a
+          sketch covering the FULL cross-section (Q-P12b): the face
+          profile is valid for block-like models only — on the P0
+          corpus model it removes only 500 mm^3 and leaves the
+          cylinder's wings above the plane (kept 2856.1945, zmax
+          10.0), while the full-cross-section sketch achieves the
+          true flat split (kept 2549.1021, zmax 5.0). The sketch is
+          panel-internal scaffolding: created by the panel, rebuilt
+          when the tool changes, removed on Cancel / Body change,
+          kept (as the Pocket's Profile) on OK.
+        * Cap side / keep side: the tool plane's normal points at
+          the cap (the support face's outward normal for a FlatFace
+          datum plane, the face's outward normal for a face). The
+          Pocket removes the material on the +normal side; the keep
+          side is -normal. The profile sketch sits on a plane
+          parallel to the tool plane beyond the Body's extreme
+          extent on the cap side.
+        * Extend Splitting Tool(s): shown for Fusion parity, but
+          DISABLED with the reason stated (architect condition 2):
+          for a datum-plane tool it is a no-op — the plane's shape
+          is already infinite, so there is nothing to extend. Never
+          shown as a working control when it is a no-op.
+        * Preview — blue = keep, red = split off (Q-P12a): the
+          kept solid is the Pocket's own preview with PreviewColor
+          blue; the split-off cap is a transient red transparent
+          Coin overlay (tessellated SoIndexedFaceSet under the
+          active view's scene-graph root — the P4 gap-marker
+          pattern, no document object, nothing pickable), computed
+          by a transient SplitAPI.slice. The status text carries
+          the keep / split-off volumes. If pivy or the scene graph
+          is unavailable the overlay is skipped silently and the
+          Pocket preview + volumes are the preview (the Q-P12a
+          fallback).
+        * A tool plane that does not intersect the target Body gives
+          the inline warning "The plane misses the body — nothing
+          would be removed" and OK stays greyed (same rule as the
+          P6 Pocket direction warning) instead of a silently
+          succeeding Pocket that removes nothing.
+        * No datum plane in the document → the Splitting Tool row
+          offers "Create offset plane…" inline: it closes this
+          panel (clean Cancel), opens the P11 panel, and re-opens
+          this panel with the new plane already the tool (the P5
+          return-watcher pattern).
+        * OK commits the Pocket as a feature of the target Body;
+          Cancel aborts cleanly, deleting nothing (the transient
+          Pocket, the profile sketch and the overlay are removed;
+          the Tip is restored to the solid). After OK the flow stays
+          open (P7): the cap is already gone — there is no separate
+          cap-delete step in v1, and the panel says so rather than
+          leaving the user hunting for a cap object that does not
+          exist.
+        * No profile section, no region list, no gap section, no
+          sketch edit from this panel: the profile sketch is
+          internal. Timeline Edit falls back to the guided Pocket
+          panel (PartDesign::Pocket maps to "pocket" — the P10a
+          Shell precedent); the kind-map entry "splitbody" exists
+          for the snapshot round-trip.
+        """
+
+        def __init__(self, doc, body, feature):
+            super().__init__(doc, body, feature)
+            self._command_name = "Fusion Split Body"
+            self._panel_kind = "splitbody"
+            # Shared-base profile state (no sketch is ever picked
+            # here, but the base helpers read these — keep them
+            # None/empty so no profile section ever fires).
+            self.sketch = None
+            self._subs = []
+            self._edit_sketch = None  # no sketch edit from this panel
+            # The splitting tool: None, ("plane", obj), or
+            # ("face", (obj, subname-string)).
+            self._tool = None
+            # Panel-internal scaffolding: the full-cross-section
+            # profile sketch (the Pocket's Profile) and the transient
+            # preview (keep_mm3, off_mm3) + off-solid shape.
+            self._profile_sketch = None
+            self._preview = (None, None)
+            self._preview_off_shape = None
+            # Deferred canvas picks (see _on_canvas_pick): a pick
+            # queued for processing outside the pick traversal, and
+            # the same for an unpick. None when nothing is queued.
+            self._deferred_pick = None
+            self._deferred_unpick = None
+            # Burst guard (P10b/P10c precedent): the (object Name,
+            # subelement, monotonic time) of the last PROCESSED pick.
+            # One click can deliver a burst of notifications — the
+            # echo can arrive 0.44 s later (delivered at the next
+            # qWait/updateGui, past the original 0.35 s window), so
+            # an identical pick inside 1.5 s is an echo, not a new
+            # pick, and is dropped. It matters here because a body
+            # pick auto-advances the armed row to "tool": a late echo
+            # of the body click, processed after the user re-arms the
+            # body row, would re-pick on the wrong row (GUI gate:
+            # the sphere click landed as a "not flat" tool refusal).
+            # A deliberate re-click of the same pick inside the
+            # window is swallowed once and works on retry; a pick of
+            # a DIFFERENT object always passes through.
+            self._suppress_pick = None
+            # The red-cap Coin overlay (Q-P12a): node + the root it
+            # was added to, so teardown removes exactly it.
+            self._preview_overlay_node = None
+            self._preview_overlay_root = None
+            # Which pick the selection mirror last showed ("body" /
+            # "tool"); the mirror highlights the body or the tool.
+            self._last_pick = "tool"
+            # Both pick rows need the solid VISIBLE (hide_solid=
+            # False — a body pick and a face pick both need it, the
+            # opposite of the sketch panels).
+            self._register_pick_row("body", hide_solid=False)
+            self._register_pick_row("tool", hide_solid=False)
+            self._build_form()
+            self._set_pick_row("tool")
+            # P12 return preset (inline "create offset plane"): a
+            # plane created by the P11 panel just now arrives
+            # pre-picked as the tool; the Body was restored by the
+            # command. The preset is cleared on read.
+            global _SPLIT_BODY_PRESET
+            preset = _SPLIT_BODY_PRESET
+            _SPLIT_BODY_PRESET = None
+            if preset:
+                try:
+                    tool_name = preset.get("tool")
+                    if tool_name:
+                        plane = self.doc.getObject(tool_name)
+                        if (plane is not None
+                                and plane.TypeId == "PartDesign::Plane"):
+                            self._tool = ("plane", plane)
+                except Exception:
+                    pass
+            if self._tool is not None:
+                self._last_pick = "tool"
+                self._sync_feature()
+                self._sync_region_selection()
+            self._update_ok_button()
+            self._refresh_status()
+            try:
+                self.feature.ViewObject.showPreview(True)
+            except Exception:
+                pass
+            self._apply_pick_visibility()
+            # Seed the timeline poll with the open state (unprofiled
+            # Pocket, Tip on the solid) so its next tick does not
+            # treat the panel's own feature as an out-of-strip edit
+            # (see _seed_poll_snapshot).
+            self._seed_poll_snapshot()
+
+        # -- base solid -------------------------------------------------
+        def _base_shape(self):
+            """The solid under edit: the Pocket's BaseFeature shape
+            (the solid before this feature — the Pocket is the Tip,
+            so the Tip's shape is the Pocket's own, not the solid's).
+            None in an empty Body, where there is no solid to
+            split."""
+            if self.feature is None:
+                return None
+            try:
+                base = self.feature.BaseFeature
+            except Exception:
+                base = None
+            if base is None:
+                return None
+            try:
+                shape = base.Shape
+            except Exception:
+                return None
+            if shape is None or shape.isNull():
+                return None
+            return shape
+
+        def _base_volume(self):
+            """The base solid's volume, or None."""
+            try:
+                shape = self._base_shape()
+                if shape is None:
+                    return None
+                return float(shape.Volume)
+            except Exception:
+                return None
+
+        def _seed_poll_snapshot(self):
+            """Re-seed the timeline poll's per-solid snapshot for this
+            Body (FusionDisplayTimeline.seed_poll_snapshot) so the
+            poll never treats the panel's own in-progress Pocket as
+            an out-of-strip edit. The panel edits the Pocket's scalar
+            properties as the tool is picked — without a fresh seed
+            after each edit the poll's next tick treats it as an
+            out-of-strip edit and rolls the Tip forward in a separate
+            transaction, racing the panel's recompute/overlay and
+            (GUI probe 5) segfaulting FreeCAD. The seed is the timeline's own
+            designed entry point ('call it before any out-of-strip
+            edit is expected'); it is cheap and synchronous, and it
+            runs inside the panel's own call stack, so the poll
+            timer cannot interleave between the property sets and
+            the seed. Guarded: headless (no timeline dock) is a
+            no-op."""
+            try:
+                import FusionDisplayTimeline as Timeline
+                Timeline.seed_poll_snapshot(self.body)
+            except Exception:
+                pass
+
+        def _doc_has_plane(self):
+            """True when the document has any PartDesign::Plane
+            (the inline "create offset plane" offer shows only
+            when there is none)."""
+            try:
+                return any(o.TypeId == "PartDesign::Plane"
+                           for o in self.doc.Objects)
+            except Exception:
+                return False
+
+        # -- form -------------------------------------------------------
+        def _build_form(self):
+            form = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(form)
+
+            title = QtWidgets.QLabel("<b>Fusion Split Body</b>")
+            layout.addWidget(title)
+
+            # Target Body (architect SF-5): the panel shows which
+            # Body it targets — and offers the picker below (Piece
+            # 8) when several Bodies exist and none is active.
+            self.body_label = QtWidgets.QLabel(
+                "Body: %s" % self.body.Label)
+            layout.addWidget(self.body_label)
+            # Piece 8: the Body picker row (shown only when the
+            # target is ambiguous — several Bodies, none active).
+            layout.addWidget(self._create_body_picker_section())
+
+            self.status_label = QtWidgets.QLabel()
+            self.status_label.setWordWrap(True)
+            layout.addWidget(self.status_label)
+
+            # Body to Split — Fusion: "Select" until a Body is
+            # picked in-canvas; defaults to the active Body, shown
+            # explicitly, changeable by clicking another body.
+            layout.addWidget(QtWidgets.QLabel("Body to Split:"))
+            body_row = QtWidgets.QHBoxLayout()
+            self.body_btn = QtWidgets.QPushButton(self.body.Label)
+            self.body_btn.setToolTip(
+                "The Body this split targets. Click to arm body "
+                "picking, then click a body in the canvas — the "
+                "whole model highlights blue. Other bodies are "
+                "untouched by construction.")
+            self.body_btn.clicked.connect(self._on_body_button)
+            body_row.addWidget(self.body_btn, 1)
+            layout.addLayout(body_row)
+
+            # Splitting Tool(s) — Fusion: "Select" until a datum
+            # plane or a planar face is picked in-canvas.
+            layout.addWidget(QtWidgets.QLabel("Splitting Tool(s):"))
+            tool_row = QtWidgets.QHBoxLayout()
+            self.tool_btn = QtWidgets.QPushButton("Select")
+            self.tool_btn.setToolTip(
+                "Click a datum plane (normally the offset plane) "
+                "or a planar face in the canvas. The tool is what "
+                "the split cuts up to.")
+            self.tool_btn.clicked.connect(self._on_tool_button)
+            tool_row.addWidget(self.tool_btn, 1)
+            self.tool_clear_btn = QtWidgets.QPushButton("Clear")
+            self.tool_clear_btn.setToolTip(
+                "Clear the picked splitting tool.")
+            self.tool_clear_btn.clicked.connect(
+                self._on_clear_tool)
+            tool_row.addWidget(self.tool_clear_btn)
+            layout.addLayout(tool_row)
+            # The shared snapshot code reads operation_combo, and
+            # the shared profile helpers read clear_btn /
+            # profile_btn — keep the aliases so no base helper ever
+            # sees a missing attribute.
+            self.clear_btn = self.tool_clear_btn
+            self.profile_btn = self.tool_btn
+            # Inline "create offset plane" offer — shown only when
+            # the document has no datum plane yet.
+            self.create_plane_btn = QtWidgets.QPushButton(
+                "Create offset plane…")
+            self.create_plane_btn.setToolTip(
+                "No datum plane in this document yet — open the "
+                "guided Offset Plane panel; when it closes, this "
+                "Split Body panel re-opens with the new plane "
+                "already the tool.")
+            self.create_plane_btn.clicked.connect(
+                self._on_create_offset_plane)
+            layout.addWidget(self.create_plane_btn)
+
+            # Extend Splitting Tool(s) — shown for Fusion parity,
+            # DISABLED with the reason stated (architect condition
+            # 2): for a datum-plane tool it is a no-op, and v1 does
+            # not implement it for face tools either. Never shown
+            # as a working control when it is a no-op.
+            self.extend_check = QtWidgets.QCheckBox(
+                "Extend Splitting Tool(s)")
+            self.extend_check.setEnabled(False)
+            self.extend_check.setToolTip(
+                "Shown for Fusion parity. In this version Extend "
+                "is a no-op — see the reason below.")
+            layout.addWidget(self.extend_check)
+            self.extend_reason_label = QtWidgets.QLabel()
+            self.extend_reason_label.setWordWrap(True)
+            layout.addWidget(self.extend_reason_label)
+
+            # Preview readout — blue = keep, red = split off.
+            self.preview_label = QtWidgets.QLabel()
+            self.preview_label.setWordWrap(True)
+            layout.addWidget(self.preview_label)
+
+            # Selection readout — what is picked.
+            self.selection_label = QtWidgets.QLabel()
+            self.selection_label.setWordWrap(True)
+            layout.addWidget(self.selection_label)
+
+            # Operation row — a Split Body is always a split; the
+            # combo exists (disabled, single entry) so the shared
+            # snapshot code, which reads operation_combo, keeps
+            # working.
+            op_row = QtWidgets.QHBoxLayout()
+            op_row.addWidget(QtWidgets.QLabel("Operation:"))
+            self.operation_combo = QtWidgets.QComboBox()
+            self.operation_combo.addItems(["Split Body"])
+            self.operation_combo.setEnabled(False)
+            op_row.addWidget(self.operation_combo, 1)
+            layout.addLayout(op_row)
+            self.operation_label = QtWidgets.QLabel()
+            self.operation_label.setWordWrap(True)
+            layout.addWidget(self.operation_label)
+
+            self.recompute_check = QtWidgets.QCheckBox(
+                "Recompute on change (live preview)")
+            self.recompute_check.setChecked(True)
+            self.recompute_check.setToolTip(
+                "When off, parameter edits do nothing visible until "
+                "OK — the stock panel goes dead the same way (S13).")
+            self.recompute_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.recompute_check)
+
+            # Kept-volume readout (the P1 volume label: what the
+            # Body holds after the split).
+            self.volume_label = QtWidgets.QLabel()
+            layout.addWidget(self.volume_label)
+
+            # The cap note (scope §2.3 step 5): after OK the cap is
+            # already gone — there is no separate cap-delete step
+            # in v1, and the panel says so.
+            cap_note = QtWidgets.QLabel(
+                "After OK the cap is already gone — there is no "
+                "separate cap-delete step.")
+            cap_note.setWordWrap(True)
+            layout.addWidget(cap_note)
+
+            layout.addStretch(1)
+
+            self.form = form
+
+        # -- selection text / buttons -----------------------------------
+        def _selection_text(self):
+            return ("Body: %s · Tool: %s"
+                    % (self.body.Label, split_tool_label(self._tool)))
+
+        def _update_profile_button(self):
+            """Both pick buttons follow the picks (the shared base's
+            version is profile/sketch shaped, so this panel
+            overrides it — no region list or gap section exists
+            here)."""
+            try:
+                self.body_btn.setText(self.body.Label)
+            except Exception:
+                pass
+            if self._tool is None:
+                self.tool_btn.setText("Select")
+            else:
+                try:
+                    self.tool_btn.setText(
+                        split_tool_label(self._tool))
+                except Exception:
+                    self.tool_btn.setText("Tool")
+            try:
+                self.tool_clear_btn.setEnabled(self._tool is not None)
+            except Exception:
+                pass
+
+        def _same_obj(self, a, b):
+            """True when ``a`` and ``b`` are the same document
+            object. FreeCAD returns a fresh Python wrapper per
+            fetch, so ``is`` / ``==`` on the wrappers is False for
+            the same object (P8) — compare by Name."""
+            if a is None or b is None:
+                return False
+            try:
+                return a.Name == b.Name
+            except Exception:
+                return False
+
+        def _sync_region_selection(self):
+            """Mirror the panel's pick into the 3D view, so the
+            picked body / tool highlights blue exactly like a canvas
+            click (and Clear clears the highlight). The observer
+            echo is suppressed with ``_applying`` — and a late echo
+            of the same pick is a no-op in the ``_try_*_pick``
+            handlers anyway (the P10b/P10c burst)."""
+            if Gui is None:
+                return
+            self._applying = True
+            try:
+                try:
+                    Gui.Selection.clearSelection()
+                except Exception:
+                    pass
+                if self._last_pick == "body":
+                    try:
+                        Gui.Selection.addSelection(self.body)
+                    except Exception:
+                        pass
+                elif self._tool is not None:
+                    try:
+                        if self._tool[0] == "plane":
+                            Gui.Selection.addSelection(
+                                self._tool[1], "Face1")
+                        else:
+                            Gui.Selection.addSelection(
+                                self._tool[1][0], self._tool[1][1])
+                    except Exception:
+                        pass
+            finally:
+                self._applying = False
+
+        # -- scaffolding --------------------------------------------------
+        def _remove_profile_sketch(self):
+            """Remove the panel-internal profile sketch, if it is
+            still in the document. Never called on the OK path —
+            the sketch is the committed Pocket's Profile there."""
+            sk = self._profile_sketch
+            self._profile_sketch = None
+            if sk is None:
+                return
+            try:
+                if self.doc.getObject(sk.Name) is not None:
+                    self.doc.removeObject(sk.Name)
+            except Exception:
+                pass
+
+        def _remove_preview_overlay(self):
+            """Remove the red-cap Coin overlay node, if it is still
+            attached. No document object is involved (Q-P12a)."""
+            node = getattr(self, "_preview_overlay_node", None)
+            root = getattr(self, "_preview_overlay_root", None)
+            self._preview_overlay_node = None
+            self._preview_overlay_root = None
+            if node is None or root is None:
+                return
+            try:
+                root.removeChild(node)
+            except Exception:
+                pass
+
+        def _sync_preview_overlay(self):
+            """Red transparent cap overlay (Q-P12a): the split-off
+            solid tessellated into a Coin SoIndexedFaceSet under the
+            active view's scene-graph root — the P4 gap-marker
+            pattern, no document object, nothing pickable. The kept
+            solid is the Pocket's own preview in blue (see
+            ``_apply_preview_color``). Falls back silently to the
+            Pocket preview + volumes when pivy or the scene graph
+            is unavailable."""
+            self._remove_preview_overlay()
+            if Gui is None or self._preview_off_shape is None:
+                return
+            coin = _coin_module()
+            if coin is None:
+                return
+            try:
+                verts, tris = self._preview_off_shape.tessellate(0.1)
+            except Exception:
+                return
+            if not verts or not tris:
+                return
+            root = None
+            try:
+                root = Gui.ActiveDocument.ActiveView.getSceneGraph()
+            except Exception:
+                root = None
+            if root is None:
+                # Fallback: the feature's own view root (the P4
+                # gap-marker attachment point).
+                try:
+                    root = self.feature.ViewObject.RootNode
+                except Exception:
+                    root = None
+            if root is None:
+                return
+            try:
+                group = coin.SoGroup()
+                # The overlay must never eat canvas picks: the cap
+                # sits on top of the solid, and a pick swallowed by
+                # it would leave a body/tool click selecting nothing
+                # (GUI probe — the body click selected [] with the
+                # overlay up). UNPICKABLE lets the pick ray pass
+                # through to the solid behind it.
+                pick = coin.SoPickStyle()
+                try:
+                    pick.style = coin.SoPickStyle.UNPICKABLE
+                except Exception:
+                    pass
+                group.addChild(pick)
+                mat = coin.SoMaterial()
+                mat.diffuseColor.setValue(1.0, 0.0, 0.0)
+                mat.transparency.setValue(0.5)
+                coords = coin.SoCoordinate3()
+                coords.point.setValues(
+                    [(float(v.x), float(v.y), float(v.z))
+                     for v in verts])
+                faces = coin.SoIndexedFaceSet()
+                idx = []
+                for tri in tris:
+                    idx.extend((int(tri[0]), int(tri[1]),
+                                int(tri[2]), -1))
+                faces.coordIndex.setValues(idx)
+                group.addChild(mat)
+                group.addChild(coords)
+                group.addChild(faces)
+                root.addChild(group)
+                self._preview_overlay_node = group
+                self._preview_overlay_root = root
+            except Exception:
+                self._preview_overlay_node = None
+                self._preview_overlay_root = None
+
+        # -- pick-row buttons --------------------------------------------
+        def _on_body_button(self):
+            self._set_pick_row("body")
+            self.status_label.setText(
+                "Click a body in the canvas — the whole solid "
+                "highlights blue. Click another body to change the "
+                "target.")
+
+        def _on_tool_button(self):
+            self._set_pick_row("tool")
+            self.status_label.setText(
+                "Click a datum plane or a planar face in the "
+                "canvas.")
+
+        def _on_clear_tool(self):
+            if self._tool is None:
+                return
+            self._tool = None
+            self._set_pick_row("tool")
+            self._after_pick_change()
+
+        def _on_create_offset_plane(self):
+            """Inline "create offset plane" offer: close this panel
+            (clean Cancel — the transient Pocket is removed), open
+            the P11 panel, and return with the new plane already
+            the tool (the P5 return-watcher pattern). The request
+            is recorded in _SPLIT_BODY_RETURN before the close;
+            _launch_offset_plane_for_split retries the P11 open
+            until this panel's close has landed."""
+            global _SPLIT_BODY_PRESET, _SPLIT_BODY_RETURN
+            try:
+                planes_before = [o.Name for o in self.doc.Objects
+                                 if o.TypeId == "PartDesign::Plane"]
+            except Exception:
+                planes_before = []
+            _SPLIT_BODY_RETURN = {"body": self.body.Name,
+                                  "planes_before": planes_before,
+                                  "doc": self.doc.Name}
+            _SPLIT_BODY_PRESET = None
+            self.reject()
+            # The dialog does NOT close itself on a programmatic
+            # reject() (P1/P5 pattern) — close it explicitly, or the
+            # P11 showDialog fails with "Active task dialog found".
+            try:
+                Gui.Control.closeDialog()
+            except Exception:
+                pass
+            QtCore.QTimer.singleShot(
+                100, _launch_offset_plane_for_split)
+
+        def _clear_input_for_body_change(self):
+            """Piece 8: the picked tool belonged to the old Body —
+            drop it with the profile sketch and the overlay (the
+            feature re-syncs empty in _retarget_body)."""
+            super()._clear_input_for_body_change()
+            self._tool = None
+            self._preview = (None, None)
+            self._preview_off_shape = None
+            self._remove_profile_sketch()
+            self._remove_preview_overlay()
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
+
+        # -- picks ---------------------------------------------------------
+        def _after_pick_change(self, pick=None):
+            """Sync + status after the selection changed. After a
+            body pick the armed row moves on to the tool (the next
+            input needed — the P1 auto-focus pattern); after a tool
+            pick the row stays on the tool (re-picking replaces
+            it)."""
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+            if pick == "body":
+                self._set_pick_row("tool")
+
+        def _try_body_pick(self, target, sub):
+            """Apply a body pick; ("retargeted" | "confirmed" |
+            "refused"). A click on any solid feature of a Body picks
+            that Body; a click on the Body itself (tree) picks it
+            directly. A click on the panel's own Pocket resolves to
+            this Body (the Pocket IS the Tip — the visible solid)."""
+            new_body = None
+            if getattr(target, "TypeId", "") == "PartDesign::Body":
+                new_body = target
+            elif self._same_obj(target, self.feature):
+                new_body = self.body
+            else:
+                try:
+                    new_body = feature_parent_body(target)
+                except Exception:
+                    new_body = None
+            if new_body is None:
+                self.status_label.setText(
+                    "Click a solid in the canvas to pick its Body — "
+                    "not a datum plane, a sketch, or an origin "
+                    "feature.")
+                return "refused"
+            if self._same_obj(new_body, self.body):
+                self._last_pick = "body"
+                return "confirmed"
+            old_body = self.body
+            if not self._retarget_body(new_body):
+                return "refused"
+            # _retarget_body synced + refreshed itself with the
+            # shared "pick a profile" wording — say the P12 version.
+            self._set_pick_row("tool")
+            try:
+                self.status_label.setText(
+                    "Target Body is now %s — pick a splitting tool "
+                    "(the previous tool belonged to %s)."
+                    % (new_body.Label, old_body.Label))
+            except Exception:
+                pass
+            self._last_pick = "body"
+            return "retargeted"
+
+        def _try_tool_pick(self, tool):
+            """Apply a tool pick; True when the tool changed.
+
+            A tool already the tool is a no-op (and sets no message
+            — a late burst echo of the same click must not overwrite
+            the status the real pick set, P10b/P10c). A tool failing
+            the rule is refused inline with the reason. A different
+            tool replaces the tool.
+            """
+            if self._tool is not None and self._tool[0] == tool[0]:
+                if tool[0] == "plane" and self._same_obj(
+                        self._tool[1], tool[1]):
+                    return False
+                if tool[0] == "face" and self._same_obj(
+                        self._tool[1][0], tool[1][0]) \
+                        and self._tool[1][1] == tool[1][1]:
+                    return False
+            if tool[0] == "plane":
+                reason = split_tool_reason(self.body, tool[1], "Face1")
+            else:
+                reason = split_tool_reason(self.body, tool[1][0],
+                                           tool[1][1])
+            if reason is not None:
+                self.status_label.setText(reason)
+                return False
+            self._tool = tool
+            return True
+
+        def _on_canvas_pick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            # DEFER the pick out of the selection-observer call
+            # stack: the observer fires inside FreeCAD's pick
+            # handling, and the panel's reaction (red-cap overlay
+            # add/removeChild on the scene-graph root, profile
+            # sketch removal, body retarget + recompute) mutates the
+            # scene graph — doing that inside the pick traversal
+            # segfaults FreeCAD (GUI probe 5: a front-view body
+            # retarget click → Coin 'modification of scene graph
+            # layout during action traversal' → SIGSEGV). A
+            # singleShot(0) runs after the pick event completes, so
+            # all scene-graph work happens outside any traversal.
+            # One click can deliver a burst of notifications (P10b)
+            # — only the first is queued; echoes arriving before the
+            # deferred run are dropped (the queued pick is the real
+            # one, and _try_*_pick is idempotent for a repeat of the
+            # same pick anyway).
+            if self._deferred_pick is not None:
+                return
+            # Burst guard: an identical pick inside 1.5 s of the last
+            # PROCESSED pick is the same click's late echo — drop it.
+            try:
+                sup = self._suppress_pick
+                if sup is not None:
+                    import time as _time
+                    if (target.Name == sup[0]
+                            and (sub if isinstance(sub, str) else "")
+                            == sup[1]
+                            and _time.monotonic() - sup[2] < 1.5):
+                        return
+            except Exception:
+                pass
+            self._deferred_pick = (target,
+                                   sub if isinstance(sub, str) else "")
+            try:
+                QtCore.QTimer.singleShot(0, self._process_deferred_pick)
+            except Exception:
+                self._process_deferred_pick()
+
+        def _process_deferred_pick(self):
+            """Run the queued canvas pick (see _on_canvas_pick)."""
+            if self._closed:
+                self._deferred_pick = None
+                return
+            pick = self._deferred_pick
+            self._deferred_pick = None
+            if pick is None:
+                return
+            target, sub = pick
+            self._handle_canvas_pick(target, sub)
+            try:
+                import time as _time
+                self._suppress_pick = (target.Name, sub,
+                                       _time.monotonic())
+            except Exception:
+                pass
+
+        def _handle_canvas_pick(self, target, sub):
+            if self._current_pick_row == "body":
+                # Silently ignore picks on the panel's own profile
+                # sketch (it is hidden, but a late notification of
+                # a click can land on it — the P10b burst).
+                if (self._profile_sketch is not None
+                        and self._same_obj(target, self._profile_sketch)):
+                    return
+                result = self._try_body_pick(target, sub)
+                if result == "confirmed":
+                    self._after_pick_change(pick="body")
+                elif result == "retargeted":
+                    # _retarget_body synced + refreshed itself (status
+                    # text included) — only the 3D selection mirror
+                    # still shows the old tool. Re-mirror it onto the
+                    # new Body (_last_pick is "body" by now, so the
+                    # mirror selects the new Body, not the old tool).
+                    self._sync_region_selection()
+                return
+            # Row "tool".
+            # Silently ignore picks on the panel's own Pocket and
+            # profile sketch: once the Pocket recomputes, a late
+            # notification of the click can land on it (the P10b
+            # burst) — it is not a tool pick and must not overwrite
+            # the status the real pick set.
+            if self._same_obj(target, self.feature):
+                return
+            if (self._profile_sketch is not None
+                    and self._same_obj(target, self._profile_sketch)):
+                return
+            if getattr(target, "TypeId", "") == "PartDesign::Body":
+                self.status_label.setText(
+                    "Click a datum plane or a planar face — not the "
+                    "Body itself. (Use the Body row to change the "
+                    "target.)")
+                return
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                self.status_label.setText(
+                    "Pick a datum plane or a planar face — not a "
+                    "sketch.")
+                return
+            if getattr(target, "TypeId", "") == "PartDesign::Plane":
+                if self._try_tool_pick(("plane", target)):
+                    self._last_pick = "tool"
+                    self._after_pick_change()
+                return
+            if (target.isDerivedFrom("App::Plane")
+                    or target.isDerivedFrom("App::Line")):
+                self.status_label.setText(
+                    "Pick a datum plane or a planar face — not an "
+                    "origin plane or axis.")
+                return
+            if sub.startswith("Face"):
+                if self._try_tool_pick(("face", (target, sub))):
+                    self._last_pick = "tool"
+                    self._after_pick_change()
+                return
+            if sub.startswith("Edge") or sub.startswith("Vertex"):
+                self.status_label.setText(
+                    "Click on a datum plane or a flat face — not an "
+                    "edge or a vertex.")
+                return
+            if sub == "" and target.isDerivedFrom("Part::Feature"):
+                self.status_label.setText(
+                    "Click a flat face on the solid — not the whole "
+                    "object.")
+                return
+            self.status_label.setText(
+                "Pick a datum plane or a planar face in %s."
+                % self.body.Label)
+
+        def _on_canvas_unpick(self, target, sub):
+            if self._applying or self._closed:
+                return
+            # Same deferral as _on_canvas_pick: the unpick reaction
+            # removes the overlay + profile sketch (scene-graph
+            # work) and must not run inside the pick traversal.
+            if self._deferred_unpick is not None:
+                return
+            self._deferred_unpick = (target,
+                                     sub if isinstance(sub, str) else "")
+            try:
+                QtCore.QTimer.singleShot(0, self._process_deferred_unpick)
+            except Exception:
+                self._process_deferred_unpick()
+
+        def _process_deferred_unpick(self):
+            """Run the queued canvas unpick (see _on_canvas_unpick)."""
+            if self._closed:
+                self._deferred_unpick = None
+                return
+            pick = self._deferred_unpick
+            self._deferred_unpick = None
+            if pick is None:
+                return
+            target, sub = pick
+            self._handle_canvas_unpick(target, sub)
+
+        def _handle_canvas_unpick(self, target, sub):
+            if self._tool is None:
+                return
+            if self._tool[0] == "plane" and self._same_obj(
+                    target, self._tool[1]):
+                self._tool = None
+                self._after_pick_change()
+            elif self._tool[0] == "face" and self._same_obj(
+                    target, self._tool[1][0]):
+                self._tool = None
+                self._after_pick_change()
+
+        # -- feature sync --------------------------------------------------
+        def _resolved_operation(self):
+            """("Cut", False) — a split removes material (the cap),
+            so the preview is the Cut colour family; the blue is
+            applied by _apply_preview_color (Fusion: blue = keep)."""
+            return ("Cut", False)
+
+        def _apply_preview_color(self):
+            """Blue = keep (Fusion): once the tool is picked and the
+            plane cuts, the Pocket preview shows the kept solid in
+            blue; the split-off cap is the red Coin overlay. Before
+            that, the base behaviour (solid colour)."""
+            if self.feature is None:
+                return
+            if (self._tool is not None
+                    and self._preview[0] is not None):
+                try:
+                    vobj = self.feature.ViewObject
+                    if vobj is not None:
+                        vobj.PreviewColor = (0.25, 0.45, 1.0)
+                        return
+                except Exception:
+                    pass
+            super()._apply_preview_color()
+
+        def _apply_pick_visibility(self):
+            """Sync-state-aware show-row visibility (overrides the
+            base). The BaseFeature (the solid) is forced visible ONLY
+            while the Pocket is unsynced — no tool picked, or the
+            plane misses — because then there is no preview to show
+            the solid (an unprofiled Pocket left as the Tip hides it
+            behind it; PartDesign shows only the Tip). Once synced,
+            the Pocket's preview shows the cut and the forcing is
+            released, so the full block does not double-display over
+            the cut. The base one-shot hide fires once and then the
+            set sticks (P2 dbg4); the poll is seeded so it never
+            re-hides the solid (see _seed_poll_snapshot). Called on
+            every row change (base) and at the end of every
+            _sync_feature branch."""
+            if self._tool is not None and self._preview[0] is not None:
+                self._restore_shown_for_pick()
+                return
+            super()._apply_pick_visibility()
+
+        def _sync_feature(self):
+            """Make the feature object match the panel's input.
+
+            With a tool picked: the transient slice (the preview)
+            decides whether the plane cuts. When it does, the
+            profile sketch is rebuilt covering the full
+            cross-section (Q-P12b) and the Pocket is set Profile /
+            Type UpToFace / UpToFace = the tool, Label "Split Body"
+            — then recompute when live preview is on. When the plane
+            misses, the Pocket is NOT synced (a profile beyond the
+            Body's far extent would cut the whole Body, which is not
+            a split) — it stays unprofiled and the warning + greyed
+            OK speak instead. The profile link is cleared BEFORE the
+            old sketch is removed, so the intermediate recompute
+            inside the sketch creation never sees the Pocket
+            pointing at a deleted object. The profile sketch is
+            hidden (it is scaffolding, not user geometry). With no
+            tool (or no solid): clear the profile link and drop the
+            scaffolding, and do NOT recompute — the Pocket sits
+            unprofiled and invalid, waiting (an unprofiled Pocket
+            is invalid, so there is no silent success to surface).
+            The Tip stays the Pocket throughout — there is NO Tip
+            dance here: an explicit Tip move inside the panel's
+            transaction segfaults FreeCAD on abort (GUI probe 8),
+            so the panel never moves the Tip. The solid stays
+            visible while the Pocket is unsynced through the
+            show-row forcing (_apply_pick_visibility override: the
+            BaseFeature is forced visible while there is no preview
+            to show the solid, and released once the synced preview
+            shows the cut — else the full block would double-display
+            over it). An unprofiled Pocket left as the Tip hides the
+            solid behind it (PartDesign shows only the Tip) unless
+            the forcing holds it visible; the forcing sticks once the
+            one-shot hide has fired (P2 dbg4) and the poll is seeded
+            so it never re-hides it (see _seed_poll_snapshot).
+            """
+            if self.feature is None:
+                return
+            base = self._base_shape()
+            if self._tool is None or base is None:
+                # Clear the links: a stale UpToFace to the old
+                # body's tool would be a cross-Body link after a
+                # retarget (Body2 linking to Body1's Pad — GUI
+                # probe 5), and a stale Type="UpToFace" with no
+                # UpToFace is a dangling state.
+                try:
+                    self.feature.Profile = None
+                except Exception:
+                    pass
+                try:
+                    self.feature.UpToFace = None
+                except Exception:
+                    pass
+                try:
+                    self.feature.Type = "Length"
+                except Exception:
+                    pass
+                self._remove_profile_sketch()
+                self._remove_preview_overlay()
+                self._preview = (None, None)
+                self._preview_off_shape = None
+                # No preview to show the solid: force the
+                # BaseFeature visible (see _apply_pick_visibility).
+                self._apply_pick_visibility()
+                self._apply_preview_color()
+                self._seed_poll_snapshot()
+                return
+            # Preview (transient slice) first: it gates the commit.
+            # A plane that misses the Body MUST NOT sync the Pocket:
+            # a profile sketch beyond the Body's far extent would
+            # cut the whole Body, which is not a split — the Pocket
+            # stays unprofiled (invalid, Body unchanged) and the
+            # warning + greyed OK speak instead.
+            keep, off = split_preview_pieces(base, self._tool)
+            if keep is None or off is None:
+                # Same link hygiene as the no-tool branch above:
+                # clear the links before moving the Tip back onto
+                # the solid (a stale UpToFace would be a cross-Body
+                # link after a retarget).
+                try:
+                    self.feature.Profile = None
+                except Exception:
+                    pass
+                try:
+                    self.feature.UpToFace = None
+                except Exception:
+                    pass
+                try:
+                    self.feature.Type = "Length"
+                except Exception:
+                    pass
+                self._remove_profile_sketch()
+                self._remove_preview_overlay()
+                self._preview = (None, None)
+                self._preview_off_shape = None
+                self._apply_pick_visibility()
+                self._apply_preview_color()
+                self._seed_poll_snapshot()
+                return
+            try:
+                self._preview = (float(keep.Volume),
+                                 float(off.Volume))
+            except Exception:
+                self._preview = (None, None)
+            self._preview_off_shape = off
+            # Profile sketch covering the full cross-section (Q-P12b).
+            # It is created (and the old one removed) BEFORE the Tip
+            # moves — the sketch itself is not a link yet.
+            try:
+                self.feature.Profile = None
+            except Exception:
+                pass
+            self._remove_profile_sketch()
+            sk = None
+            try:
+                sk, _maxd = create_split_profile(
+                    self.doc, self.body, self._tool, base)
+                self._profile_sketch = sk
+                try:
+                    if sk.ViewObject is not None:
+                        sk.ViewObject.Visibility = False
+                except Exception:
+                    pass
+            except Exception:
+                self._profile_sketch = None
+            # The Tip stays the Pocket throughout (an explicit Tip
+            # move inside the panel's transaction segfaults FreeCAD
+            # on abort — GUI probe 8 — so there is no Tip dance
+            # here at all). The links are set with the Tip already
+            # the Pocket, so they precede it in the chain and the
+            # set is clean (no 'links are out of scope' warning).
+            try:
+                self.feature.Label = "Split Body"
+            except Exception:
+                pass
+            try:
+                self.feature.Profile = sk
+            except Exception:
+                pass
+            try:
+                self.feature.Type = "UpToFace"
+            except Exception:
+                pass
+            try:
+                if self._tool[0] == "plane":
+                    self.feature.UpToFace = (self._tool[1], ["Face1"])
+                else:
+                    self.feature.UpToFace = (
+                        self._tool[1][0], [self._tool[1][1]])
+            except Exception:
+                pass
+            self._apply_preview_color()
+            self._sync_preview_overlay()
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+            # The preview now shows the cut: release the forced Pad
+            # (see _apply_pick_visibility) so the full block does not
+            # double-display over it.
+            self._apply_pick_visibility()
+            self._seed_poll_snapshot()
+
+        def _is_valid(self):
+            # A tool picked, a solid to split, and the plane cutting
+            # it (the cached transient slice — _sync_feature runs
+            # before every _update_ok_button that matters, so the
+            # cache is fresh; the slice itself is not re-run here).
+            if self._tool is None:
+                return False
+            if self._base_shape() is None:
+                return False
+            return self._preview[0] is not None
+
+        def _build_failure_reason(self):
+            """(builds, reason): the accept-time check. A tool that
+            does not cut refuses with the misses warning inline —
+            the recompute-off backstop, where the live-preview check
+            in ``_is_valid`` could not run (here it is panel state
+            + the cached slice, so the backstop is the same check
+            re-run after a final sync)."""
+            if self._tool is None:
+                return (False, "Select a splitting tool in the canvas.")
+            if self._base_shape() is None:
+                return (False, "The target Body has no solid to split.")
+            if self._preview[0] is None:
+                return (False, split_misses_reason())
+            return (True, "")
+
+        def _refresh_status(self):
+            # Piece 9: the broken-profile early return — kept for
+            # the shared shape (this panel has no profile sketch
+            # pick, so the check always returns None here).
+            if self._refresh_status_broken():
+                return
+            self.operation_label.setText(
+                "Operation: Split Body (Pocket UpToFace to the "
+                "splitting tool — split-via-cut; the cap is gone "
+                "after OK, no separate delete step)")
+            self.selection_label.setText(self._selection_text())
+            if self._base_shape() is None:
+                msgs = ["The target Body has no solid yet — nothing "
+                        "to split. Pick a body with a solid (Body "
+                        "row)."]
+            elif self._tool is None:
+                msgs = ["Select a splitting tool in the canvas — a "
+                        "datum plane or a planar face."]
+                if not self._doc_has_plane():
+                    msgs.append("No datum plane in the document — "
+                                "use “Create offset plane” below.")
+            elif self._preview[0] is None:
+                msgs = [split_misses_reason() + " Pick another tool."]
+            else:
+                msgs = ["Keep %.1f mm³ (blue) · Split off %.1f mm³ "
+                        "(red). The cap is already gone after OK — "
+                        "no separate cap-delete step."
+                        % (self._preview[0], self._preview[1])]
+                if not self.recompute_check.isChecked():
+                    msgs.append("Live preview is off — the preview "
+                                "does not update until OK.")
+            self.status_label.setText(" ".join(msgs))
+            if self._tool is None:
+                self.preview_label.setText(
+                    "Preview: — (pick a splitting tool)")
+            elif self._preview[0] is None:
+                self.preview_label.setText(
+                    "Preview: the plane misses the body — nothing "
+                    "would be removed.")
+            else:
+                self.preview_label.setText(
+                    "Preview: keep %.1f mm³ (blue) · split off "
+                    "%.1f mm³ (red)"
+                    % (self._preview[0], self._preview[1]))
+            try:
+                self.extend_reason_label.setText(
+                    split_extend_reason(self._tool))
+            except Exception:
+                pass
+            try:
+                self.create_plane_btn.setVisible(
+                    not self._doc_has_plane())
+            except Exception:
+                pass
+            try:
+                vol = None
+                if (self.feature is not None
+                        and self._tool is not None
+                        and self._preview[0] is not None):
+                    try:
+                        if (self.feature.Shape is not None
+                                and not self.feature.Shape.isNull()):
+                            vol = float(self.feature.Shape.Volume)
+                    except Exception:
+                        vol = None
+                if vol is None and self._preview[0] is not None:
+                    vol = self._preview[0]
+                if vol is None:
+                    vol = self._base_volume()
+                if vol is None:
+                    self.volume_label.setText("Volume: —")
+                else:
+                    self.volume_label.setText(
+                        "Volume: %.1f mm³" % vol)
+            except Exception:
+                pass
+            self._update_profile_button()
+            self._update_ok_button()
+
+        def _teardown(self, restore_hidden=True):
+            """Remove the red-cap overlay on every close path (the
+            profile sketch is NOT removed here — on OK it is the
+            committed Pocket's Profile)."""
+            self._remove_preview_overlay()
+            self._seed_poll_snapshot()
+            super()._teardown(restore_hidden)
+
+        def accept(self):
+            """OK, with the refusal reason said inline — and the
+            overlay removed before the commit.
+
+            The base accept() recomputes and refuses when the
+            feature is invalid (the recompute-off backstop). A
+            Pocket that removes nothing IS valid, so validity alone
+            cannot catch a missing plane — the check here runs
+            FIRST, on panel state + the cached slice: sync +
+            recompute, then refuse with the reason inline when no
+            tool is picked or the plane misses. Only then does the
+            base commit run. The red-cap overlay is a transient
+            Coin node (no document object), but it is removed here
+            anyway so no stale node survives the close; the profile
+            sketch stays — it is the Pocket's Profile.
+            """
+            # Flush a still-queued canvas pick first (a pick that
+            # arrived a moment before the OK click): the pick is
+            # processed synchronously here — safe, because OK comes
+            # from a button click, not from inside a pick traversal
+            # — so OK never commits a stale (pre-pick) state.
+            if self._deferred_pick is not None:
+                try:
+                    self._process_deferred_pick()
+                except Exception:
+                    pass
+            if self._tool is not None:
+                try:
+                    self._sync_feature()
+                except Exception:
+                    pass
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+                try:
+                    builds, reason = self._build_failure_reason()
+                except Exception:
+                    builds, reason = True, ""
+                if not builds:
+                    try:
+                        self.status_label.setText(reason)
+                    except Exception:
+                        pass
+                    return False
+            self._remove_preview_overlay()
+            return super().accept()
+
+        def reject(self):
+            """Cancel: the base abort may not remove the feature.
+
+            The timeline strip's 500 ms poll opens+commits its own
+            "Tip forward" transaction while this panel's
+            transaction is open; FreeCAD then treats the panel's
+            transaction as committed (probe p10b_probe_txn: an
+            inner open+commit makes a later outer abort a no-op),
+            so the base abortTransaction removes nothing and the
+            Pocket would leak. Verify the feature is gone after
+            the base reject and remove it explicitly when it
+            survived — and the profile sketch with it (it is panel
+            scaffolding, not user work) — restoring the Tip to the
+            cached solid. (The already-torn-down / sketch-leave
+            paths keep the feature deliberately — never remove
+            there; this panel never leaves for sketch edit, so the
+            leave branch is dead by construction.)
+            """
+            torn_down = bool(getattr(self, "_torn_down", False))
+            leaving = bool(getattr(self, "_leaving_for_sketch", False))
+            ret = super().reject()
+            if torn_down or leaving:
+                return ret
+            # The abort above already removed the feature and restored
+            # both Bodies' Tips (the retarget included) when it
+            # worked — in that case there is NOTHING left to restore:
+            # the overlay is a Coin node (not transactional) and is
+            # removed by _teardown, and the profile sketch was created
+            # inside the transaction so the abort removed it. Only
+            # when the abort was a no-op (the P10b poll quirk — the
+            # feature survived) remove the feature + sketch explicitly
+            # and restore the Tip. The Tip then goes to the feature's
+            # BaseFeature — the solid under the Pocket in its CURRENT
+            # body (after a retarget that is the NEW body's solid, not
+            # the original body's Tip — assigning the old Tip to the
+            # new body would be a cross-Body Tip, GUI probe 5).
+            try:
+                feat = self.feature
+                if (feat is not None
+                        and self.doc.getObject(feat.Name) is not None):
+                    try:
+                        base = feat.BaseFeature
+                    except Exception:
+                        base = None
+                    self.doc.removeObject(feat.Name)
+                    self._remove_profile_sketch()
+                    try:
+                        if base is not None:
+                            self.body.Tip = base
+                    except Exception:
+                        pass
+                    try:
+                        self.doc.recompute()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            self._remove_preview_overlay()
+            return ret
+
+        def _snapshot_params(self):
+            try:
+                if self._tool is None:
+                    tool = None
+                elif self._tool[0] == "plane":
+                    tool = ["plane", self._tool[1].Name]
+                else:
+                    tool = ["face", self._tool[1][0].Name,
+                            self._tool[1][1]]
+                return {"body": self.body.Name, "tool": tool}
+            except Exception:
+                return {"body": None, "tool": None}
+
+        def _restore_params(self, params):
+            try:
+                tool = params.get("tool")
+                if tool and tool[0] == "plane":
+                    obj = self.doc.getObject(tool[1])
+                    if obj is not None:
+                        self._tool = ("plane", obj)
+                elif tool and tool[0] == "face":
+                    obj = self.doc.getObject(tool[1])
+                    if obj is not None:
+                        self._tool = ("face", (obj, tool[2]))
+            except Exception:
+                pass
+
+        def _focus_param_field(self):
+            """No numeric field in this panel — after a pick the
+            next step is OK, so there is nothing to focus (the P1
+            QA SF-4 pattern has no target here)."""
+            pass
     class FusionSweepCommand:
         """Guided Sweep — Fusion-style sweep driving
         PartDesign::AdditivePipe."""
@@ -17912,6 +19653,228 @@ if Gui is not None and QtWidgets is not None:
         def IsActive(self):
             return True
 
+    class _SplitPlaneReturnWatcher:
+        """QTimer poll for the end of the P11 panel opened from the
+        P12 panel's inline "create offset plane" offer (Piece 12).
+        Fires only after the P11 dialog has been observed open AND
+        has then closed — the ticks between the P12 close and the
+        P11 open would otherwise fire it at once (the P5
+        sketch-return watcher pattern). On fire it re-opens
+        Fusion_SplitBody with the new plane (if one was created)
+        already the tool, via _SPLIT_BODY_PRESET. Gives up silently
+        after 60 s (the P11 panel never opened, or the document
+        closed)."""
+
+        def __init__(self):
+            self._timer = QtCore.QTimer()
+            self._timer.setInterval(250)
+            self._timer.timeout.connect(self._tick)
+            self._seen_open = False
+            self._ticks = 0
+
+        def start(self):
+            self._timer.start()
+
+        def stop(self):
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+            global _split_plane_watcher
+            _split_plane_watcher = None
+
+        def _tick(self):
+            self._ticks += 1
+            if self._ticks > 240:  # 60 s: give up silently
+                self.stop()
+                return
+            try:
+                dlg = Gui.Control.activeTaskDialog()
+            except Exception:
+                dlg = None
+            if not self._seen_open:
+                if dlg is not None:
+                    self._seen_open = True
+                return
+            if dlg is not None:
+                return
+            # The P11 panel closed.
+            self.stop()
+            _reopen_split_body_after_offset_plane()
+
+    def _launch_offset_plane_for_split(attempt=0):
+        """Open the P11 panel from the P12 panel's inline offer,
+        then arm the return watcher. The P12 dialog closes
+        asynchronously after reject(), so the first attempts can
+        hit the re-entry guard ("a guided panel is already open")
+        — retry for up to ~5 s before giving up with a warning."""
+        global _split_plane_watcher
+        try:
+            Gui.runCommand("Fusion_OffsetPlane")
+        except Exception:
+            pass
+        # Opened means the P11 panel itself is showing — NOT merely
+        # that some dialog is active: after a failed runCommand the
+        # stale P12 dialog is still the active one, and the old
+        # check misread that as the P11 panel having opened (arming
+        # the watcher on a panel that never opened, and stopping the
+        # retry). The type check is the signal: a stale P12 panel is
+        # GuidedSplitBodyPanel, not GuidedOffsetPlanePanel. Do NOT
+        # use isVisible() here — the TaskDialog Python panel has no
+        # such attribute (AttributeError, so the check was always
+        # False and the watcher never armed — GUI gate phase 6,
+        # Dec 6), and the form's isVisible() is False even with the
+        # dialog open (probe p12_probe_vis).
+        try:
+            opened = (Gui.Control.activeTaskDialog() is not None
+                      and _active_panel is not None
+                      and type(_active_panel).__name__
+                      == "GuidedOffsetPlanePanel"
+                      and not _active_panel._closed)
+        except Exception:
+            opened = False
+        if opened:
+            _split_plane_watcher = _SplitPlaneReturnWatcher()
+            _split_plane_watcher.start()
+        elif attempt < 10:
+            QtCore.QTimer.singleShot(
+                500,
+                lambda: _launch_offset_plane_for_split(attempt + 1))
+        else:
+            App.Console.PrintWarning(
+                "Fusion_SplitBody: could not open the offset plane "
+                "panel\n")
+
+    def _reopen_split_body_after_offset_plane():
+        """The P11 panel closed: re-open Fusion_SplitBody with the
+        plane created in between (if any) already the tool. The
+        request recorded by the P12 panel names the Body and the
+        planes that already existed; a plane not in that set is the
+        new one. No new plane (P11 Cancelled) re-opens with the
+        Body preset and no tool — the panel is back where it
+        started, offering "create offset plane" again."""
+        global _SPLIT_BODY_PRESET
+        ret = _SPLIT_BODY_RETURN or {}
+        doc_name = ret.get("doc")
+        body_name = ret.get("body")
+        before = set(ret.get("planes_before") or [])
+        new_plane = None
+        try:
+            doc = (App.getDocument(doc_name) if doc_name
+                   else App.ActiveDocument)
+            if doc is not None:
+                for o in doc.Objects:
+                    if (o.TypeId == "PartDesign::Plane"
+                            and o.Name not in before):
+                        new_plane = o.Name
+                        break
+        except Exception:
+            new_plane = None
+        _SPLIT_BODY_PRESET = {"body": body_name, "tool": new_plane}
+        try:
+            Gui.runCommand("Fusion_SplitBody")
+        except Exception as exc:  # noqa: BLE001 - warn, keep going
+            App.Console.PrintWarning(
+                "Fusion_SplitBody: could not reopen after offset "
+                "plane (%s)\n" % exc)
+
+    class FusionSplitBodyCommand:
+        """Guided Split Body — Fusion-style split driving
+        PartDesign::Pocket (Type UpToFace, Label "Split Body")."""
+
+        def GetResources(self):
+            return {
+                "MenuText": "Fusion Split Body…",
+                "ToolTip": "Guided split body: pick the body to "
+                           "split in the canvas, then a datum plane "
+                           "or a planar face, with a blue-keep / "
+                           "red-off preview. Drives "
+                           "PartDesign::Pocket (UpToFace).",
+            }
+
+        def Activated(self):
+            global _active_panel
+            if not _open_guided_panel("Fusion_SplitBody"):
+                return
+            doc = ensure_document()
+            # P12 return preset (inline "create offset plane"): the
+            # Body recorded before the P11 detour wins over the
+            # active Body; a stale/missing name falls back to the
+            # normal ensure_body.
+            preset = _SPLIT_BODY_PRESET or {}
+            preset_body = None
+            if preset.get("body"):
+                try:
+                    cand = doc.getObject(preset["body"])
+                    if (cand is not None
+                            and cand.TypeId == "PartDesign::Body"):
+                        preset_body = cand
+                except Exception:
+                    preset_body = None
+            if preset_body is not None:
+                body = preset_body
+                try:
+                    Gui.ActiveDocument.ActiveView.setActiveObject(
+                        "Body", body)
+                except Exception:
+                    pass
+            else:
+                body = ensure_body(doc)
+            # The panel opens EMPTY (recording C-3): no tool picked
+            # — it is picked in-canvas inside the panel. The Pocket
+            # is unprofiled until a tool is picked; a recompute now
+            # would only mark it invalid (an unprofiled Pocket is
+            # invalid — no error, just no cut yet). The Tip STAYS
+            # the Pocket throughout. An earlier version reset the Tip onto the
+            # solid so the solid stayed visible for picking, but
+            # aborting a transaction that contains an explicit Tip
+            # move segfaults FreeCAD (GUI probe 8: Tip-reset + abort
+            # = SIGSEGV, no reset + abort = clean) — so the panel
+            # keeps the solid visible with the show-row forcing
+            # instead (_apply_pick_visibility override: the
+            # BaseFeature is forced visible while the Pocket is
+            # unsynced, released once the preview shows the cut).
+            # The Body shape falls back to the BaseFeature while the
+            # Tip is an unprofiled Pocket (probe), so the model data
+            # is intact throughout.
+            doc.openTransaction("Fusion Split Body")
+            try:
+                poc = doc.addObject("PartDesign::Pocket", "SplitPocket")
+                body.addObject(poc)
+                poc.Label = "Split Body"
+                # Seed the timeline poll with the open state
+                # (unprofiled Pocket, Tip the Pocket): the panel
+                # edits the Pocket's scalar properties as the tool is
+                # picked — without this seed the poll's next tick
+                # treats it as an out-of-strip edit and rolls the Tip
+                # forward in a separate transaction, racing the panel
+                # (GUI probe 5 segfault). Guarded: headless (no
+                # timeline dock) is a no-op.
+                try:
+                    import FusionDisplayTimeline as Timeline
+                    Timeline.seed_poll_snapshot(body)
+                except Exception:
+                    pass
+                # No Profile, no Type, no UpToFace yet: the panel
+                # syncs them once a tool is picked.
+            except Exception as exc:  # noqa: BLE001 - abort, report
+                doc.abortTransaction()
+                App.Console.PrintError(
+                    "Fusion_SplitBody: could not create the "
+                    "PartDesign::Pocket (%s)\n" % exc)
+                raise
+            panel = GuidedSplitBodyPanel(doc, body, poc)
+            _active_panel = panel
+            Gui.Control.showDialog(panel)
+            # The task view builds the OK/Cancel buttons after
+            # showDialog returns; grey OK once they exist.
+            try:
+                QtCore.QTimer.singleShot(0, panel._update_ok_button)
+            except Exception:
+                pass
+
+        def IsActive(self):
+            return True
     class FusionRevolveCommand:
         """Guided Revolve — Fusion-style revolve driving
         PartDesign::Revolution (Join / New Body) or ::Groove (Cut)."""
@@ -17988,3 +19951,5 @@ else:
     GuidedSweepPanel = None
     FusionOffsetPlaneCommand = None
     GuidedOffsetPlanePanel = None
+    FusionSplitBodyCommand = None
+    GuidedSplitBodyPanel = None
