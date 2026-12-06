@@ -3958,15 +3958,30 @@ if Gui is not None and QtWidgets is not None:
         panel's input.  Callback args are NAMES, not objects (verified
         live in FusionDisplayCmd).  Dispatches to the owning panel's
         ``_on_canvas_pick`` / ``_on_canvas_unpick`` hooks, so every
-        guided panel shares one observer class (architect SF-1)."""
+        guided panel shares one observer class (architect SF-1).
+
+        Dispatch is DEFERRED out of the pick traversal (architect
+        final SF-1): the observer fires inside FreeCAD's pick
+        handling, and a panel's reaction (recompute, preview colour,
+        scene-graph work) mutates state during that traversal — the
+        same hazard class P12's probe proved with a segfault (Coin
+        'modification of scene graph layout during action
+        traversal').  Picks are queued and processed on a
+        singleShot(0), so all scene-graph work happens outside any
+        traversal.  One click can deliver a burst of notifications —
+        only the first per kind is queued; echoes arriving before the
+        deferred run are dropped (the queued notification is the
+        real one)."""
 
         def __init__(self, panel):
             self._panel = panel
+            # Queued (kind, target, sub, pnt) notifications, in
+            # arrival order; at most one per kind. See _process_queued.
+            self._queue = []
+            self._scheduled = False
 
-        def addSelection(self, doc, obj, sub, pnt):
-            panel = self._panel
-            if panel is None or panel._closed:
-                return
+        def _resolve_target(self, doc, obj):
+            """Resolve (doc, obj) names to a document object, or None."""
             try:
                 doc_obj = (App.getDocument(doc) if isinstance(doc, str)
                            else doc)
@@ -3974,23 +3989,111 @@ if Gui is not None and QtWidgets is not None:
                           if doc_obj is not None and isinstance(obj, str)
                           else obj)
             except Exception:
+                return None
+            return target
+
+        def _queue_notification(self, kind, target, sub, pnt):
+            """Queue a pick/unpick for deferred dispatch.
+
+            Drops notifications the panel raised itself: every
+            panel's pick handlers start with an ``_applying`` guard,
+            and the panel sets ``_applying`` while it mutates the
+            selection itself (``_sync_region_selection`` clear+add,
+            ``_apply_pick_visibility``). With synchronous delivery
+            the echo arrived while the guard was up and was dropped
+            by the handler; with deferred delivery the guard is down
+            by process time, so the echo must be dropped HERE, at
+            queue time, while the panel's own mutation is still
+            running. A real user pick can never arrive with the
+            guard up (the guard only spans the panel's own
+            synchronous selection code)."""
+            panel = self._panel
+            if panel is not None and getattr(panel, "_applying", False):
                 return
+            for item in self._queue:
+                if item[0] == kind:
+                    return  # burst echo of an already-queued pick
+            self._queue.append((kind, target, sub, pnt))
+            if not self._scheduled:
+                self._scheduled = True
+                try:
+                    QtCore.QTimer.singleShot(0, self._process_queued)
+                except Exception:
+                    # No event loop to defer on — process now.
+                    self._process_queued()
+
+        def _process_queued(self):
+            """Run the queued picks/unpicks, in arrival order, outside
+            any pick traversal (see the class docstring)."""
+            self._scheduled = False
+            panel = self._panel
+            if panel is None or getattr(panel, "_closed", True):
+                self._queue = []
+                return
+            while self._queue:
+                kind, target, sub, pnt = self._queue.pop(0)
+                try:
+                    if kind == "pick":
+                        panel._on_canvas_pick(target, sub)
+                    else:
+                        panel._on_canvas_unpick(target, sub)
+                except (RuntimeError, ReferenceError) as exc:
+                    # The panel's widgets (or its Body) are gone —
+                    # its dialog was closed without teardown.
+                    # Unregister so this observer can never throw on
+                    # a later click again.
+                    App.Console.PrintWarning(
+                        "Fusion_Extrude: dropping dead pick observer "
+                        "(panel %s, closed=%s): %r\n"
+                        % (id(panel), getattr(panel, "_closed", "?"), exc))
+                    self._queue = []
+                    try:
+                        Gui.Selection.removeObserver(self)
+                    except Exception:
+                        pass
+                    return
+                except Exception:
+                    # A stale pick (document closed between queue
+                    # and process) or a handler bug — drop this item
+                    # and keep the observer alive. The warning keeps
+                    # the failure visible in gate logs; the gates
+                    # assert the outcome, so a dropped pick still
+                    # fails loudly there.
+                    import traceback as _tb
+                    App.Console.PrintWarning(
+                        "Fusion guided panel: dropping failed %s "
+                        "(%r):\n%s\n"
+                        % (kind, target, _tb.format_exc()))
+                    continue
+            # A notification may have arrived while processing (via a
+            # nested event loop inside a handler) — schedule again.
+            if self._queue and not self._scheduled:
+                self._scheduled = True
+                try:
+                    QtCore.QTimer.singleShot(0, self._process_queued)
+                except Exception:
+                    self._process_queued()
+
+        def flush_queued(self):
+            """Process the queued picks/unpicks synchronously.
+
+            For a panel's OK path only: OK comes from a button click,
+            never from inside a pick traversal, so running the
+            queued handlers here is safe — and it keeps OK from
+            committing a stale (pre-pick) state when a pick arrived
+            a moment before the click. Never call from inside a pick
+            notification."""
+            self._process_queued()
+
+        def addSelection(self, doc, obj, sub, pnt):
+            panel = self._panel
+            if panel is None or panel._closed:
+                return
+            target = self._resolve_target(doc, obj)
             if target is None:
                 return
-            try:
-                panel._on_canvas_pick(target, sub if isinstance(sub, str) else "")
-            except (RuntimeError, ReferenceError) as exc:
-                # The panel's widgets (or its Body) are gone — its
-                # dialog was closed without teardown.  Unregister so
-                # this observer can never throw on a later click again.
-                App.Console.PrintWarning(
-                    "Fusion_Extrude: dropping dead pick observer "
-                    "(panel %s, closed=%s): %r\n"
-                    % (id(panel), getattr(panel, "_closed", "?"), exc))
-                try:
-                    Gui.Selection.removeObserver(self)
-                except Exception:
-                    pass
+            self._queue_notification(
+                "pick", target, sub if isinstance(sub, str) else "", pnt)
 
         def removeSelection(self, doc, obj, sub):
             # NOTE (P6c): FreeCAD calls this with THREE arguments
@@ -4005,23 +4108,12 @@ if Gui is not None and QtWidgets is not None:
             panel = self._panel
             if panel is None or panel._closed:
                 return
-            try:
-                doc_obj = (App.getDocument(doc) if isinstance(doc, str)
-                           else doc)
-                target = (doc_obj.getObject(obj)
-                          if doc_obj is not None and isinstance(obj, str)
-                          else obj)
-            except Exception:
-                return
+            target = self._resolve_target(doc, obj)
             if target is None:
                 return
-            try:
-                panel._on_canvas_unpick(target, sub if isinstance(sub, str) else "")
-            except (RuntimeError, ReferenceError):
-                try:
-                    Gui.Selection.removeObserver(self)
-                except Exception:
-                    pass
+            self._queue_notification(
+                "unpick", target, sub if isinstance(sub, str) else "",
+                None)
 
         def clearSelection(self, doc):
             pass
@@ -18313,11 +18405,11 @@ if Gui is not None and QtWidgets is not None:
             self._profile_sketch = None
             self._preview = (None, None)
             self._preview_off_shape = None
-            # Deferred canvas picks (see _on_canvas_pick): a pick
-            # queued for processing outside the pick traversal, and
-            # the same for an unpick. None when nothing is queued.
-            self._deferred_pick = None
-            self._deferred_unpick = None
+            # No per-panel pick queue: the base observer defers
+            # canvas picks out of the pick traversal (see
+            # _GuidedPickObserver) — P12's own singleShot queue was
+            # removed (SF-1 correction: a second hop made the panel
+            # land one gate-step behind).
             # Burst guard (P10b/P10c precedent): the (object Name,
             # subelement, monotonic time) of the last PROCESSED pick.
             # One click can deliver a burst of notifications — the
@@ -18914,24 +19006,14 @@ if Gui is not None and QtWidgets is not None:
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
                 return
-            # DEFER the pick out of the selection-observer call
-            # stack: the observer fires inside FreeCAD's pick
-            # handling, and the panel's reaction (red-cap overlay
-            # add/removeChild on the scene-graph root, profile
-            # sketch removal, body retarget + recompute) mutates the
-            # scene graph — doing that inside the pick traversal
-            # segfaults FreeCAD (GUI probe 5: a front-view body
-            # retarget click → Coin 'modification of scene graph
-            # layout during action traversal' → SIGSEGV). A
-            # singleShot(0) runs after the pick event completes, so
-            # all scene-graph work happens outside any traversal.
-            # One click can deliver a burst of notifications (P10b)
-            # — only the first is queued; echoes arriving before the
-            # deferred run are dropped (the queued pick is the real
-            # one, and _try_*_pick is idempotent for a repeat of the
-            # same pick anyway).
-            if self._deferred_pick is not None:
-                return
+            # No deferral here: the base observer already defers the
+            # pick out of the pick traversal (singleShot(0) — see
+            # _GuidedPickObserver), so this handler runs outside any
+            # traversal and may do scene-graph work directly. A
+            # second singleShot hop here made the panel land one
+            # gate-step behind (the refusal statuses lagged one pick
+            # — P12 GUI gate, Dec 6, SF-1) — so P12's own queue is
+            # gone; the observer's is the only deferral.
             # Burst guard: an identical pick inside 1.5 s of the last
             # PROCESSED pick is the same click's late echo — drop it.
             try:
@@ -18945,27 +19027,12 @@ if Gui is not None and QtWidgets is not None:
                         return
             except Exception:
                 pass
-            self._deferred_pick = (target,
-                                   sub if isinstance(sub, str) else "")
-            try:
-                QtCore.QTimer.singleShot(0, self._process_deferred_pick)
-            except Exception:
-                self._process_deferred_pick()
-
-        def _process_deferred_pick(self):
-            """Run the queued canvas pick (see _on_canvas_pick)."""
-            if self._closed:
-                self._deferred_pick = None
-                return
-            pick = self._deferred_pick
-            self._deferred_pick = None
-            if pick is None:
-                return
-            target, sub = pick
-            self._handle_canvas_pick(target, sub)
+            self._handle_canvas_pick(target,
+                                     sub if isinstance(sub, str) else "")
             try:
                 import time as _time
-                self._suppress_pick = (target.Name, sub,
+                self._suppress_pick = (target.Name,
+                                       sub if isinstance(sub, str) else "",
                                        _time.monotonic())
             except Exception:
                 pass
@@ -19044,29 +19111,10 @@ if Gui is not None and QtWidgets is not None:
         def _on_canvas_unpick(self, target, sub):
             if self._applying or self._closed:
                 return
-            # Same deferral as _on_canvas_pick: the unpick reaction
-            # removes the overlay + profile sketch (scene-graph
-            # work) and must not run inside the pick traversal.
-            if self._deferred_unpick is not None:
-                return
-            self._deferred_unpick = (target,
-                                     sub if isinstance(sub, str) else "")
-            try:
-                QtCore.QTimer.singleShot(0, self._process_deferred_unpick)
-            except Exception:
-                self._process_deferred_unpick()
-
-        def _process_deferred_unpick(self):
-            """Run the queued canvas unpick (see _on_canvas_unpick)."""
-            if self._closed:
-                self._deferred_unpick = None
-                return
-            pick = self._deferred_unpick
-            self._deferred_unpick = None
-            if pick is None:
-                return
-            target, sub = pick
-            self._handle_canvas_unpick(target, sub)
+            # Same as _on_canvas_pick: no deferral here — the base
+            # observer already defers unpicks out of the traversal.
+            self._handle_canvas_unpick(
+                target, sub if isinstance(sub, str) else "")
 
         def _handle_canvas_unpick(self, target, sub):
             if self._tool is None:
@@ -19421,12 +19469,15 @@ if Gui is not None and QtWidgets is not None:
             # arrived a moment before the OK click): the pick is
             # processed synchronously here — safe, because OK comes
             # from a button click, not from inside a pick traversal
-            # — so OK never commits a stale (pre-pick) state.
-            if self._deferred_pick is not None:
-                try:
-                    self._process_deferred_pick()
-                except Exception:
-                    pass
+            # — so OK never commits a stale (pre-pick) state. The
+            # queue lives on the base observer now (SF-1), not on
+            # this panel.
+            try:
+                observer = getattr(self, "_observer", None)
+                if observer is not None:
+                    observer.flush_queued()
+            except Exception:
+                pass
             if self._tool is not None:
                 try:
                     self._sync_feature()
