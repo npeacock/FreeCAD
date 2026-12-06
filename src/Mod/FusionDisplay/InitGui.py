@@ -127,6 +127,10 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion_Extrude",
             FusionDisplayGuided.FusionExtrudeCommand(),
         )
+        Gui.addCommand(
+            "Fusion_Revolve",
+            FusionDisplayGuided.FusionRevolveCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -182,6 +186,7 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion Display",
             [
                 "Fusion_Extrude",
+                "Fusion_Revolve",
                 "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",
