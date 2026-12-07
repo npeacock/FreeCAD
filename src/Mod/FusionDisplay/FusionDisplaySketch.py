@@ -3719,6 +3719,533 @@ def rebuild_spline_controlpoint(sketch, geo_id, poles,
 
 
 # ---------------------------------------------------------------------------
+# S7 constraints I: the missing three (emulation first). Headless-safe.
+#
+# Fusion's 12 sketch constraints against stock Sketcher (plan §2,
+# rows K1–K12): 9 exist as stock types, 3 are missing. The clone
+# ships emulations for two of the three and records the third as an
+# App piece:
+#   Concentric  -> Coincident on the two centers (PointPos 3)
+#   Colinear    -> Parallel + PointOnObject
+#   Curvature (G2) -> NO emulation; App piece C-SK1, shown disabled
+#                     with the reason in the panel, never claimed.
+# Fixed is stock Block under a Fusion name; Midpoint is 3-point
+# Symmetric (the stock line-center hover suggestion is the GUI
+# half, in the manager below).
+#
+# Hard rule (probed 2026-12-07, S7): an INVALID Sketcher.Constraint
+# construction — an unknown type string ("HorVer" is NOT a type, it
+# is a command-level 45-degree rule) or a wrong arity — raises a C++
+# exception that escapes `except BaseException` and aborts the whole
+# FreeCADCmd script / session. It does NOT raise a catchable Python
+# error. Every apply function below therefore validates the key, the
+# geo ids, the geo types and the point positions in Python BEFORE
+# constructing anything; a bad input is a ValueError from the
+# validation, never a constructor call. The same rule applies to
+# getPoint: pos 3 is only a point on circle/arc/ellipse (S5 finding)
+# — never ask for it on a line.
+# ---------------------------------------------------------------------------
+
+# PointPos 3 (mid/center) is a real point only on these geometry
+# types (S5 finding: on a LineSegment it is malformed, rc -5).
+_S7_CENTER_TYPES = ("Part::GeomCircle", "Part::GeomArcOfCircle",
+                    "Part::GeomEllipse")
+_S7_LINE_TYPE = "Part::GeomLineSegment"
+
+# Solver return codes (SketchAnalysis.h:43-51, probed S5).
+_S7_RC_TEXT = {
+    -1: "solver error",
+    -2: "redundant",
+    -3: "conflicting",
+    -4: "over-constrained",
+    -5: "malformed",
+    -6: "invalid geometry",
+}
+
+CURVATURE_UNAVAILABLE = (
+    "Curvature (G2) needs a new solver constraint type — App piece "
+    "C-SK1 (Fusion-Sketch-Clone-Plan.md §5). No emulation exists; "
+    "the clone must not claim G2.")
+
+# What each pick kind means in a prompt ("pick a ...").
+_S7_PICK_WHAT = {
+    "point": "a point",
+    "line": "a line",
+    "geo": "geometry",
+    "point_or_line": "a point, or a line",
+    "geo_or_point": "geometry, or a point",
+}
+
+
+def fusion_constraint_catalog():
+    """The 12 Fusion sketch constraints as the clone presents them.
+
+    One entry per Fusion constraint (plan §S7 DoD). "stock" is the
+    stock Sketcher type the entry maps to (None = emulation or
+    unavailable); "emulation" is the label shown in the panel for
+    the emulated ones — never hidden; "unavailable" is the reason
+    shown for Curvature. "picks" is the pick plan the manager
+    follows: "point" = a point ref, "line" = a LineSegment,
+    "geo" = any geometry, "point_or_line" / "geo_or_point" = a
+    point ref first, else the nearest geometry. A fresh list per
+    call, so callers cannot mutate shared state.
+    """
+    return [
+        {"key": "horver", "fusion": "Horizontal / Vertical",
+         "stock": "Horizontal|Vertical", "emulation": None,
+         "picks": ("line",),
+         "hint": "Pick a line — Horizontal or Vertical by the 45° rule."},
+        {"key": "coincident", "fusion": "Coincident",
+         "stock": "Coincident", "emulation": None,
+         "picks": ("point", "point_or_line"),
+         "hint": "Pick two points — or a point, then a line "
+                 "(point on line)."},
+        {"key": "tangent", "fusion": "Tangent",
+         "stock": "Tangent", "emulation": None,
+         "picks": ("geo_or_point", "geo_or_point"),
+         "hint": "Pick two curves — or two endpoints for endpoint "
+                 "tangency."},
+        {"key": "equal", "fusion": "Equal",
+         "stock": "Equal", "emulation": None,
+         "picks": ("geo", "geo"),
+         "hint": "Pick two curves of equal length / radius."},
+        {"key": "perpendicular", "fusion": "Perpendicular",
+         "stock": "Perpendicular", "emulation": None,
+         "picks": ("geo", "geo"),
+         "hint": "Pick two lines."},
+        {"key": "parallel", "fusion": "Parallel",
+         "stock": "Parallel", "emulation": None,
+         "picks": ("geo", "geo"),
+         "hint": "Pick two lines."},
+        {"key": "fixed", "fusion": "Fixed",
+         "stock": "Block", "emulation": None,
+         "picks": ("geo",),
+         "hint": "Pick geometry to lock in place "
+                 "(stock constraint type Block)."},
+        {"key": "midpoint", "fusion": "Midpoint",
+         "stock": None, "emulation": "3-point Symmetric",
+         "picks": ("point_or_line", "point_or_line"),
+         "hint": "Pick a point, then a line — the point becomes the "
+                 "line's midpoint (3-point Symmetric). Either order "
+                 "works."},
+        {"key": "concentric", "fusion": "Concentric",
+         "stock": None, "emulation": "Coincident on centers",
+         "picks": ("geo", "geo"),
+         "hint": "Pick two circles, arcs or ellipses — their centers "
+                 "coincide."},
+        {"key": "colinear", "fusion": "Colinear",
+         "stock": None, "emulation": "Parallel + PointOnObject",
+         "picks": ("geo", "geo"),
+         "hint": "Pick two lines — Parallel plus a point-on-line."},
+        {"key": "symmetric", "fusion": "Symmetry",
+         "stock": "Symmetric", "emulation": None,
+         "picks": ("point", "point", "line"),
+         "hint": "Pick two points, then the symmetry line."},
+        {"key": "curvature", "fusion": "Curvature (G2)",
+         "stock": None, "emulation": None,
+         "unavailable": CURVATURE_UNAVAILABLE,
+         "picks": (),
+         "hint": "Not available — needs App piece C-SK1."},
+    ]
+
+
+def _s7_catalog_entry(key):
+    """Catalogue entry for ``key``; ValueError on an unknown key."""
+    for entry in fusion_constraint_catalog():
+        if entry["key"] == key:
+            return entry
+    raise ValueError("unknown Fusion constraint %r" % (key,))
+
+
+def _s7_geo(sketch, geo_id):
+    """Geometry object for ``geo_id``; ValueError when it is not
+    a geometry of this sketch."""
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        raise ValueError("no sketch geometry")
+    if not isinstance(geo_id, int) or isinstance(geo_id, bool) \
+            or geo_id < 0 or geo_id >= len(geos):
+        raise ValueError("no geometry %r" % (geo_id,))
+    return geos[geo_id]
+
+
+def _s7_geo_type(sketch, geo_id):
+    return _s7_geo(sketch, geo_id).TypeId
+
+
+def _s7_point_ok(sketch, geo_id, pos_id):
+    """Whether (geo, pos) is a real sketch point. pos 1/2 are the
+    endpoints of any geometry; pos 3 is a point only on
+    circle/arc/ellipse; (-1, 1) is the origin."""
+    if geo_id == -1 and pos_id == 1:
+        return True
+    if pos_id in (1, 2):
+        _s7_geo(sketch, geo_id)
+        return True
+    if pos_id == 3:
+        return _s7_geo_type(sketch, geo_id) in _S7_CENTER_TYPES
+    return False
+
+
+def _s7_pick_point(sketch, pick):
+    """(geo, pos) from a ("point", (geo, pos)) pick, validated."""
+    if not isinstance(pick, tuple) or len(pick) != 2 \
+            or pick[0] != "point":
+        raise ValueError("expected a point pick, got %r" % (pick,))
+    ref = pick[1]
+    if not isinstance(ref, tuple) or len(ref) != 2:
+        raise ValueError("bad point ref %r" % (ref,))
+    geo_id, pos_id = ref
+    if not _s7_point_ok(sketch, geo_id, pos_id):
+        raise ValueError("not a sketch point: %r" % (ref,))
+    return (geo_id, pos_id)
+
+
+def _s7_pick_geo(sketch, pick, types=None):
+    """geo id from a ("geo", gid) pick, optionally type-checked."""
+    if not isinstance(pick, tuple) or len(pick) != 2 \
+            or pick[0] != "geo":
+        raise ValueError("expected a geometry pick, got %r" % (pick,))
+    geo_id = pick[1]
+    t = _s7_geo_type(sketch, geo_id)
+    if types is not None and t not in types:
+        raise ValueError("geometry %d is %s, not %s"
+                         % (geo_id, t, " / ".join(types)))
+    return geo_id
+
+
+def _s7_line_angle_deg(sketch, geo_id):
+    """Direction of a LineSegment in [0, 180) degrees (a line has
+    no direction, so 10° and 190° are the same line)."""
+    g = _s7_geo(sketch, geo_id)
+    try:
+        d = App.Vector(g.EndPoint).sub(App.Vector(g.StartPoint))
+    except Exception:
+        raise ValueError("geometry %d has no endpoints" % geo_id)
+    if d.Length < 1e-9:
+        raise ValueError("geometry %d is a zero-length line" % geo_id)
+    ang = _math.degrees(_math.atan2(d.y, d.x)) % 180.0
+    return ang
+
+
+def _s7_rollback(sketch, indices):
+    """Delete the just-added constraints (reverse order) and
+    re-solve. Best effort — never raises."""
+    try:
+        for idx in sorted(indices, reverse=True):
+            try:
+                sketch.delConstraint(idx)
+            except Exception:
+                pass
+        sketch.solve()
+    except Exception:
+        pass
+
+
+def _s7_rc_message(key, rc):
+    """Human reason for a non-zero solve rc after an apply."""
+    text = _S7_RC_TEXT.get(rc, "solver rc %d" % rc)
+    return ("%s — %s; nothing added" % (key, text))
+
+
+def _s7_build_constraints(sketch, key, refs):
+    """The Sketcher.Constraint objects for one Fusion constraint.
+
+    Every input is validated in Python before anything is
+    constructed (see the hard rule above). Returns the list of
+    constraints to add (one for the direct types, two for the
+    Colinear emulation). Raises ValueError with the reason on any
+    bad input; constructs nothing in that case.
+    """
+    entry = _s7_catalog_entry(key)
+    if key == "curvature":
+        raise ValueError(CURVATURE_UNAVAILABLE)
+    plan = entry.get("picks") or ()
+    if len(refs) != len(plan):
+        raise ValueError("%s needs %d picks, got %d"
+                         % (entry["fusion"], len(plan), len(refs)))
+    if key == "horver":
+        gid = _s7_pick_geo(sketch, refs[0], (_S7_LINE_TYPE,))
+        ang = _s7_line_angle_deg(sketch, gid)
+        # The stock HorVer command's 45-degree rule (plan §2 K1):
+        # within 45° of horizontal -> Horizontal, else Vertical;
+        # exactly 45° goes Horizontal (documented tie-break).
+        ctype = "Horizontal" if (ang <= 45.0 or ang >= 135.0) \
+            else "Vertical"
+        return [Sketcher.Constraint(ctype, gid)]
+    if key == "coincident":
+        p1 = _s7_pick_point(sketch, refs[0])
+        if refs[1][0] == "point":
+            p2 = _s7_pick_point(sketch, refs[1])
+            return [Sketcher.Constraint("Coincident",
+                                        p1[0], p1[1], p2[0], p2[1])]
+        gid = _s7_pick_geo(sketch, refs[1])
+        # Point-on-line is its own stock type (PointOnObject);
+        # Coincident has no (geo, pos, geo) constructor form.
+        return [Sketcher.Constraint("PointOnObject",
+                                    p1[0], p1[1], gid)]
+    if key == "tangent":
+        a, b = refs
+        if a[0] == "point" and b[0] == "point":
+            p1 = _s7_pick_point(sketch, a)
+            p2 = _s7_pick_point(sketch, b)
+            if p1[0] == p2[0]:
+                raise ValueError(
+                    "endpoint tangency needs two different geometries")
+            return [Sketcher.Constraint("Tangent",
+                                        p1[0], p1[1], p2[0], p2[1])]
+        g1 = _s7_pick_geo(sketch, a) if a[0] == "geo" \
+            else _s7_pick_point(sketch, a)[0]
+        g2 = _s7_pick_geo(sketch, b) if b[0] == "geo" \
+            else _s7_pick_point(sketch, b)[0]
+        if g1 == g2:
+            raise ValueError("tangent needs two different geometries")
+        return [Sketcher.Constraint("Tangent", g1, g2)]
+    if key == "equal":
+        g1 = _s7_pick_geo(sketch, refs[0])
+        g2 = _s7_pick_geo(sketch, refs[1])
+        if g1 == g2:
+            raise ValueError("equal needs two different geometries")
+        return [Sketcher.Constraint("Equal", g1, g2)]
+    if key == "perpendicular":
+        g1 = _s7_pick_geo(sketch, refs[0], (_S7_LINE_TYPE,))
+        g2 = _s7_pick_geo(sketch, refs[1], (_S7_LINE_TYPE,))
+        if g1 == g2:
+            raise ValueError(
+                "perpendicular needs two different lines")
+        return [Sketcher.Constraint("Perpendicular", g1, g2)]
+    if key == "parallel":
+        g1 = _s7_pick_geo(sketch, refs[0], (_S7_LINE_TYPE,))
+        g2 = _s7_pick_geo(sketch, refs[1], (_S7_LINE_TYPE,))
+        if g1 == g2:
+            raise ValueError("parallel needs two different lines")
+        return [Sketcher.Constraint("Parallel", g1, g2)]
+    if key == "fixed":
+        gid = _s7_pick_geo(sketch, refs[0])
+        return [Sketcher.Constraint("Block", gid)]
+    if key == "midpoint":
+        # Either order: one point pick + one line pick.
+        point_ref = None
+        line_geo = None
+        for pick in refs:
+            if pick[0] == "point":
+                point_ref = _s7_pick_point(sketch, pick)
+            else:
+                line_geo = _s7_pick_geo(sketch, pick, (_S7_LINE_TYPE,))
+        if point_ref is None or line_geo is None:
+            raise ValueError(
+                "midpoint needs one point and one line")
+        if point_ref[0] == line_geo and point_ref[1] in (1, 2):
+            raise ValueError(
+                "the point is the line's own endpoint — it cannot "
+                "be its midpoint")
+        return [Sketcher.Constraint("Symmetric",
+                                    line_geo, 1, line_geo, 2,
+                                    point_ref[0], point_ref[1])]
+    if key == "concentric":
+        g1 = _s7_pick_geo(sketch, refs[0], _S7_CENTER_TYPES)
+        g2 = _s7_pick_geo(sketch, refs[1], _S7_CENTER_TYPES)
+        if g1 == g2:
+            raise ValueError(
+                "concentric needs two different geometries")
+        return [Sketcher.Constraint("Coincident", g1, 3, g2, 3)]
+    if key == "colinear":
+        g1 = _s7_pick_geo(sketch, refs[0], (_S7_LINE_TYPE,))
+        g2 = _s7_pick_geo(sketch, refs[1], (_S7_LINE_TYPE,))
+        if g1 == g2:
+            raise ValueError("colinear needs two different lines")
+        return [Sketcher.Constraint("Parallel", g1, g2),
+                Sketcher.Constraint("PointOnObject", g1, 1, g2)]
+    if key == "symmetric":
+        p1 = _s7_pick_point(sketch, refs[0])
+        p2 = _s7_pick_point(sketch, refs[1])
+        line_geo = _s7_pick_geo(sketch, refs[2], (_S7_LINE_TYPE,))
+        return [Sketcher.Constraint("Symmetric",
+                                    p1[0], p1[1], p2[0], p2[1],
+                                    line_geo)]
+    raise ValueError("unknown Fusion constraint %r" % (key,))
+
+
+def _s7_note(key, cons):
+    """Status note for a successful apply (what was applied, and
+    the emulation label where one was used)."""
+    entry = _s7_catalog_entry(key)
+    name = entry["fusion"]
+    if entry.get("emulation"):
+        return "%s applied (%s)" % (name, entry["emulation"])
+    if key == "horver":
+        return "%s applied (45° rule)" % cons[0].Type
+    if key == "fixed":
+        return "Fixed applied (stock Block)"
+    if key == "coincident" and cons[0].Type == "PointOnObject":
+        return "Point on line applied (Coincident)"
+    return "%s applied" % name
+
+
+def apply_fusion_constraint(sketch, key, refs):
+    """Apply one Fusion constraint (or its emulation) to ``refs``.
+
+    ``refs``: list of ("point", (geo, pos)) | ("geo", geo_id)
+    picks, in the catalogue's pick order (midpoint is
+    order-insensitive). Returns {"indices", "rc", "note"} on
+    success (solve rc 0). Raises ValueError with the reason on any
+    failure — and leaves the sketch unchanged: constraints added
+    by a failed apply are deleted in reverse order and the sketch
+    is re-solved, so a redundant / conflicting / invalid apply is
+    a no-op with a reason, never a half-applied constraint.
+    """
+    cons = _s7_build_constraints(sketch, key, refs)
+    added = []
+    try:
+        for con in cons:
+            idx = sketch.addConstraint(con)
+            if idx is None or idx < 0:
+                raise ValueError("addConstraint refused %s"
+                                 % (key,))
+            added.append(idx)
+    except Exception as exc:
+        _s7_rollback(sketch, added)
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError("%s — could not add (%s)"
+                         % (key, exc))
+    rc = sketch.solve()
+    if rc != 0:
+        _s7_rollback(sketch, added)
+        raise ValueError(_s7_rc_message(key, rc))
+    return {"indices": added, "rc": 0,
+            "note": _s7_note(key, cons)}
+
+
+def constraint_phase_prompt(key, picks):
+    """Prompt text for a constraint-apply mode at ``picks`` so far."""
+    entry = _s7_catalog_entry(key)
+    plan = entry.get("picks") or ()
+    n = len(picks)
+    if n == 0:
+        return entry["hint"]
+    if n < len(plan):
+        kind = plan[n]
+        return ("Picked %d of %d — now pick %s."
+                % (n, len(plan), _S7_PICK_WHAT.get(kind, "geometry")))
+    return entry["hint"]
+
+
+def nearest_geo_ref(sketch, target, tolerance=2.0):
+    """(geo_id, distance) of the nearest sketch geometry to
+    ``target`` (mm), by point-to-curve distance (distToShape) —
+    lines, circles, arcs, ellipses, splines. None beyond
+    tolerance. Degenerate (empty) shapes are skipped: an empty
+    BSpline's toShape reports distance 0.0 (probed S7) and must
+    not win every pick."""
+    try:
+        t = App.Vector(target)
+        tol = float(tolerance)
+    except Exception:
+        return None
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None
+    best = None
+    for gid, g in enumerate(geos):
+        try:
+            sh = g.toShape()
+        except Exception:
+            continue
+        try:
+            if sh is None or sh.isNull() or not sh.Edges:
+                continue
+        except Exception:
+            continue
+        try:
+            d = Part.Vertex(t).distToShape(sh)[0]
+        except Exception:
+            continue
+        if d <= tol and (best is None or d < best[1]):
+            best = (gid, d)
+    return best
+
+
+def nearest_center_ref(sketch, target, tolerance=1.0):
+    """(geo_id, 3) of the circle/arc/ellipse whose CENTER is
+    nearest ``target`` (mm), or None. The constraint tools'
+    center pick: clicking near a circle's center picks the
+    center point (nearest_point_ref only sees endpoints)."""
+    try:
+        t = App.Vector(target)
+        tol = float(tolerance)
+    except Exception:
+        return None
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None
+    best = None
+    for gid, g in enumerate(geos):
+        try:
+            if g.TypeId not in _S7_CENTER_TYPES:
+                continue
+            c = App.Vector(g.Center)
+        except Exception:
+            continue
+        try:
+            d = (c.sub(t)).Length
+        except Exception:
+            continue
+        if d <= tol and (best is None or d < best[1]):
+            best = ((gid, 3), d)
+    return best[0] if best is not None else None
+
+
+def line_center_point(sketch, geo_id):
+    """Midpoint of a LineSegment, or None."""
+    try:
+        g = sketch.Geometry[geo_id]
+    except Exception:
+        return None
+    if g.TypeId != _S7_LINE_TYPE:
+        return None
+    try:
+        a = App.Vector(g.StartPoint)
+        b = App.Vector(g.EndPoint)
+        return a.add(b) * 0.5
+    except Exception:
+        return None
+
+
+def nearest_line_center(sketch, target, tolerance=2.0):
+    """(geo_id, distance) of the LineSegment whose CENTRE is
+    nearest ``target`` (mm), or None. The Midpoint tool's
+    line-center hover suggestion (stock DrawSketchHandler.cpp
+    suggests Symmetric when hovering a line centre)."""
+    try:
+        t = App.Vector(target)
+        tol = float(tolerance)
+    except Exception:
+        return None
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None
+    best = None
+    for gid, g in enumerate(geos):
+        try:
+            if g.TypeId != _S7_LINE_TYPE:
+                continue
+            c = line_center_point(sketch, gid)
+            if c is None:
+                continue
+            d = (c.sub(t)).Length
+        except Exception:
+            continue
+        if d <= tol and (best is None or d < best[1]):
+            best = (gid, d)
+    return best
+
+
+# ---------------------------------------------------------------------------
 # GUI-only helpers: sketch in edit, active tool, view, finish
 # ---------------------------------------------------------------------------
 
@@ -4012,6 +4539,50 @@ if QtWidgets is not None:
             grid_snap_row.addWidget(self.snap_check)
             grid_snap_row.addStretch(1)
             layout.addLayout(grid_snap_row)
+            # S7 Constraints section: one row per Fusion constraint
+            # (plan §S7 DoD). Emulations carry their label in the
+            # button text — never hidden; Curvature is disabled with
+            # the reason (C-SK1, no emulation). Clicking a button
+            # arms the constraint-apply mode in the manager; the
+            # button stays checked while armed, Esc or re-click
+            # disarms.
+            self.constraints_group = QtWidgets.QGroupBox(
+                "Constraints", self)
+            self.constraints_group.setObjectName(
+                "FusionSketchConstraints")
+            self._constraints_layout = QtWidgets.QVBoxLayout(
+                self.constraints_group)
+            self._constraint_buttons = {}
+            for _entry in fusion_constraint_catalog():
+                _key = _entry["key"]
+                _text = _entry["fusion"]
+                if _entry.get("emulation"):
+                    _text = "%s — %s" % (_text, _entry["emulation"])
+                _btn = QtWidgets.QPushButton(_text,
+                                             self.constraints_group)
+                _btn.setObjectName(
+                    "FusionSketchConstraint_%s" % _key)
+                _btn.setCheckable(True)
+                _tip = _entry["hint"]
+                if _entry.get("stock"):
+                    _tip += " (stock: %s)" % _entry["stock"]
+                if _entry.get("unavailable"):
+                    _tip = _entry["unavailable"]
+                    _btn.setEnabled(False)
+                _btn.setToolTip(_tip)
+                _btn.clicked.connect(
+                    lambda _checked, k=_key:
+                    self._on_constraint_button(k))
+                self._constraints_layout.addWidget(_btn)
+                self._constraint_buttons[_key] = _btn
+            self.constraint_prompt = QtWidgets.QLabel(
+                "Pick a constraint, then click geometry in the canvas.",
+                self.constraints_group)
+            self.constraint_prompt.setObjectName(
+                "FusionSketchConstraintPrompt")
+            self.constraint_prompt.setWordWrap(True)
+            self._constraints_layout.addWidget(self.constraint_prompt)
+            layout.addWidget(self.constraints_group)
             # S8b mounting point (NO content in S1): a named, empty
             # section the assumption log attaches to after S8.
             # Hidden until something is mounted. See
@@ -4130,6 +4701,46 @@ if QtWidgets is not None:
                     pass
             self.assumption_group.hide()
             return True
+
+        # -- S7 Constraints section ----------------------------------------
+        def _on_constraint_button(self, key):
+            """A constraint button: arm the apply mode, or disarm
+            when the armed one is re-clicked."""
+            try:
+                manager = dimension_manager()
+            except Exception:
+                manager = None
+            if manager is None:
+                return
+            try:
+                if manager.constraint_tool_active() \
+                        and manager.constraint_tool_key() == key:
+                    manager.cancel_constraint_tool()
+                else:
+                    manager.start_constraint_tool(key)
+            except Exception:
+                pass
+
+        def set_constraint_prompt(self, text):
+            """Set the Constraints section's prompt line."""
+            try:
+                self.constraint_prompt.setText(text)
+            except Exception:
+                pass
+
+        def set_constraint_active(self, key):
+            """Check the armed constraint's button, uncheck the rest."""
+            try:
+                for k, btn in self._constraint_buttons.items():
+                    try:
+                        btn.setChecked(k == key)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        def clear_constraint_active(self):
+            self.set_constraint_active(None)
 
         # -- controls -------------------------------------------------------
         def _on_grid_toggled(self, checked):
@@ -4561,7 +5172,7 @@ def _cursor_sketch_point(sketch, qt_pos=None):
         return None
 
 
-def _sketch_point_from_qt(sketch, qt_pos):
+def _sketch_point_from_qt(sketch, qt_pos, vp=None):
     """Sketch-local point under a GL-local Qt position — no live
     cursor involved. For event-driven handlers (a drag move), the
     event's own position IS the current mouse position, and it is
@@ -4569,12 +5180,26 @@ def _sketch_point_from_qt(sketch, qt_pos):
     QCursor.pos() stays frozen at the press point while the
     event.pos() tracks every move (the live cursor is only
     reliable for hover moves). _cursor_sketch_point prefers the
-    live cursor and must not be used here."""
+    live cursor and must not be used here.
+
+    ``vp`` is the (width, height) viewport in device pixels to
+    convert with — the one recorded at the same event as
+    ``qt_pos`` (S7). When omitted, the current viewport is read.
+    A viewport recorded with the position is required for
+    tick-based reads: a dock resize between the move and the
+    tick shifts the viewport centre, and converting with the
+    current viewport misplaces the point (see _last_mouse_vp).
+    """
     if Gui is None or QtWidgets is None or qt_pos is None:
         return None
     try:
-        raw = _qt_to_raw_viewport(qt_pos)
-        vp = _viewport_size()
+        if vp is None:
+            raw = _qt_to_raw_viewport(qt_pos)
+            vp = _viewport_size()
+        else:
+            gl = _gl_widget()
+            dpr = gl.devicePixelRatio() or 1.0 if gl is not None else 1.0
+            raw = (qt_pos.x() * dpr, (vp[1] - qt_pos.y() - 1) * dpr)
         if raw is None or vp is None:
             return None
         view = Gui.ActiveDocument.ActiveView
@@ -4582,6 +5207,25 @@ def _sketch_point_from_qt(sketch, qt_pos):
         if ray is None:
             return None
         return _sketch_plane_hit(sketch, ray[0], ray[1])
+    except Exception:
+        return None
+
+
+def _recorded_cursor_sketch_point(sketch, qt_pos, vp):
+    """Sketch-local point under the last recorded mouse position,
+    converted with the viewport recorded at the same event (S7).
+
+    This is the correct source for tick-based hover reads: the
+    live cursor has no viewport attached to it, and the viewport
+    can resize (palette dock) between a mouse move and the tick
+    that reads it. Both arguments None (no move recorded yet)
+    returns None; a missing viewport falls back to the current
+    one via _sketch_point_from_qt.
+    """
+    if qt_pos is None:
+        return None
+    try:
+        return _sketch_point_from_qt(sketch, qt_pos, vp)
     except Exception:
         return None
 
@@ -5032,6 +5676,19 @@ if QtWidgets is not None:
             self._dim_commit_scheduled = False
             self._synthetic_click = False
             self._last_mouse_qt = None
+            # S7: the viewport (w, h) in device pixels recorded at
+            # the same MouseMove event as _last_mouse_qt. The two
+            # must travel together: the palette dock can resize
+            # (a prompt change grows it ~31 px) between a mouse
+            # move and the tick that reads the hover, and the
+            # viewport centre moves with it — converting the
+            # recorded position with the CURRENT viewport puts the
+            # cursor ~9 mm off in x and the hover hint never fires
+            # (probed 2026-12-07: vp 1247 -> 1216 across a hover
+            # move+settle, cursor read 29.31 mm for a 20.00 mm
+            # target). Recorded at event time, the pair is always
+            # self-consistent.
+            self._last_mouse_vp = None
             # S3 clone create tools: None, or the active tool's state:
             # {"tool": "Line"|"Rectangle"|"Point"|"MidpointLine",
             #  "variant": "2-point"|"3-point"|"center" (Rectangle only),
@@ -5070,6 +5727,14 @@ if QtWidgets is not None:
             self._handle_drag = None
             self._spline_handle_node = None
             self._spline_handle_sketch = None
+            # S7 constraint-apply mode: None, or {"key", "picks",
+            # "entry"} — the catalogue entry being applied and the
+            # picks so far. Mutually exclusive with the Dimension
+            # and create tools. _constraint_hover_hint is the last
+            # line-centre hint text shown, so the 100 ms tick only
+            # rewrites the prompt when it changes.
+            self._constraint = None
+            self._constraint_hover_hint = None
 
         def create_tool_active(self):
             return self._create is not None
@@ -5122,6 +5787,8 @@ if QtWidgets is not None:
                 self._update_drag_overlay(sk)
             if self._create is not None:
                 self._update_create_overlay(sk)
+            if self._constraint is not None:
+                self._update_constraint_overlay(sk)
             if self._pending_exact is not None:
                 try:
                     if len(sk.Geometry) > self._pending_exact["geo_count"]:
@@ -5139,6 +5806,8 @@ if QtWidgets is not None:
             self._pending_exact = None
             self._dim = None
             self._create = None
+            self._constraint = None
+            self._constraint_hover_hint = None
             self._last_click_time = 0.0
             self._last_click_pos = None
             self._down_sketch_pt = None
@@ -5158,6 +5827,7 @@ if QtWidgets is not None:
             self._end_drag()
             self.cancel_dimension_tool()
             self.cancel_create_tool()
+            self.cancel_constraint_tool()
             self._remove_view_handlers()
             self._session_sketch = None
             self._tool_last = None
@@ -5227,9 +5897,15 @@ if QtWidgets is not None:
                     # Record every mouse move (Qt-level, so QTest
                     # moves count too — QCursor.pos() does NOT move
                     # under QTest). The drag overlay reads this, not
-                    # the system cursor. Never swallowed.
+                    # the system cursor. Never swallowed. The
+                    # viewport is recorded with the position (S7):
+                    # a dock resize between the move and the tick
+                    # that reads it shifts the viewport centre, so
+                    # the position is only convertible with the
+                    # viewport from the same event.
                     try:
                         self._last_mouse_qt = event.pos()
+                        self._last_mouse_vp = _viewport_size()
                     except Exception:
                         pass
                     # S6: a MouseMove during a handle drag updates
@@ -5279,6 +5955,10 @@ if QtWidgets is not None:
                         return False
                     if self._dim is not None:
                         self.cancel_dimension_tool()
+                        return True
+                    # S7: Esc ends the armed constraint-apply mode.
+                    if self._constraint is not None:
+                        self.cancel_constraint_tool()
                         return True
                     # S3: Esc with the GL focused ends the active create
                     # tool (the Line chain, or the current Rectangle /
@@ -5383,6 +6063,10 @@ if QtWidgets is not None:
             if self._dim is not None:
                 self._on_dim_canvas_click(px, py)
                 return
+            # S7: the constraint-apply mode owns clicks while active.
+            if self._constraint is not None:
+                self._on_constraint_click(px, py)
+                return
             # S3: the clone create tools own clicks while active.
             if self._create is not None:
                 self._on_create_click(px, py)
@@ -5450,6 +6134,7 @@ if QtWidgets is not None:
                 return False
             self.cancel_dimension_tool()
             self.cancel_create_tool()
+            self.cancel_constraint_tool()
             self._end_drag()
             try:
                 geo_count = len(sk.Geometry)
@@ -5543,6 +6228,232 @@ if QtWidgets is not None:
                     pal.clear_feature_options(owner="clone")
             except Exception:
                 pass
+
+        # -- S7 constraint-apply mode --------------------------------------
+        # One Fusion constraint at a time, armed from the palette's
+        # Constraints section: the user picks geometry in the canvas
+        # (the P3/S3 click pattern), the mode applies the constraint
+        # (or its emulation) via apply_fusion_constraint, and stays
+        # armed for the next application until Esc or a tool switch.
+        def start_constraint_tool(self, key):
+            """Arm a Fusion constraint-apply mode (S7).
+
+            Mutually exclusive with the Dimension and create tools.
+            The palette button stays checked while armed; Esc or
+            re-clicking the button disarms. Returns True when armed.
+            Curvature has no emulation and cannot be armed.
+            """
+            try:
+                entry = _s7_catalog_entry(key)
+            except Exception:
+                return False
+            if entry is None or entry.get("unavailable"):
+                return False
+            sk = self.session_sketch()
+            if sk is None:
+                return False
+            self.cancel_dimension_tool()
+            self.cancel_create_tool()
+            self._end_drag()
+            self._constraint = {"key": key, "picks": [], "entry": entry}
+            self._constraint_hover_hint = None
+            try:
+                pal = sketch_palette()
+                if pal is not None:
+                    pal.set_constraint_active(key)
+                    pal.set_constraint_prompt(
+                        constraint_phase_prompt(key, []))
+            except Exception:
+                pass
+            return True
+
+        def cancel_constraint_tool(self):
+            if self._constraint is None:
+                return
+            self._constraint = None
+            self._constraint_hover_hint = None
+            try:
+                pal = sketch_palette()
+                if pal is not None:
+                    pal.clear_constraint_active()
+                    pal.set_constraint_prompt(
+                        "Pick a constraint, then click geometry in "
+                        "the canvas.")
+            except Exception:
+                pass
+
+        def constraint_tool_active(self):
+            return self._constraint is not None
+
+        def constraint_tool_key(self):
+            try:
+                return self._constraint["key"] \
+                    if self._constraint else None
+            except Exception:
+                return None
+
+        def _set_constraint_prompt(self, text):
+            try:
+                pal = sketch_palette()
+                if pal is not None:
+                    pal.set_constraint_prompt(text)
+            except Exception:
+                pass
+
+        def _resolve_constraint_pick(self, sketch, kind, pt):
+            """A click (sketch-plane point) -> a pick tuple for the
+            kind, or None. ("point", (geo, pos)) | ("geo", geo_id).
+            Point picks try endpoints + the origin first, then a
+            circle/arc/ellipse CENTER (nearest_center_ref —
+            nearest_point_ref only sees endpoints, so a click on a
+            center would otherwise miss). Geometry picks use
+            point-to-curve distance (nearest_geo_ref)."""
+            if kind == "point":
+                ref = nearest_point_ref(sketch, pt, tolerance=1.0)
+                if ref is not None:
+                    return ("point", ref)
+                ref = nearest_center_ref(sketch, pt, tolerance=1.0)
+                return ("point", ref) if ref is not None else None
+            if kind == "line":
+                ref = nearest_line_ref(sketch, pt, tolerance=2.0)
+                return ("geo", ref[0]) if ref is not None else None
+            if kind == "geo":
+                ref = nearest_geo_ref(sketch, pt, tolerance=2.0)
+                return ("geo", ref[0]) if ref is not None else None
+            if kind in ("point_or_line", "geo_or_point"):
+                ref = nearest_point_ref(sketch, pt, tolerance=1.0)
+                if ref is not None:
+                    return ("point", ref)
+                ref = nearest_center_ref(sketch, pt, tolerance=1.0)
+                if ref is not None:
+                    return ("point", ref)
+                ref = nearest_geo_ref(sketch, pt, tolerance=2.0)
+                return ("geo", ref[0]) if ref is not None else None
+            return None
+
+        def _on_constraint_click(self, px, py):
+            sk = self.session_sketch()
+            if sk is None or self._constraint is None:
+                return
+            pt = self._create_click_point(px, py)
+            if pt is None:
+                return
+            key = self._constraint["key"]
+            entry = self._constraint["entry"]
+            picks = self._constraint["picks"]
+            plan = entry.get("picks") or ()
+            if len(picks) >= len(plan):
+                return
+            kind = plan[len(picks)]
+            pick = self._resolve_constraint_pick(sk, kind, pt)
+            if pick is None:
+                self._set_constraint_prompt(
+                    "Nothing there — click %s."
+                    % _S7_PICK_WHAT.get(kind, "geometry"))
+                return
+            # A repeated pick of the same ref is a no-op (the second
+            # half of a double-click must not count as a second pick).
+            if pick in picks:
+                self._set_constraint_prompt(
+                    "Already picked — pick a different one.")
+                return
+            picks.append(pick)
+            if len(picks) < len(plan):
+                self._set_constraint_prompt(
+                    constraint_phase_prompt(key, picks))
+                return
+            self._apply_constraint_picks(sk)
+
+        def _apply_constraint_picks(self, sk):
+            key = self._constraint["key"]
+            entry = self._constraint["entry"]
+            picks = list(self._constraint["picks"])
+            self._constraint["picks"] = []
+            label = "Fusion %s" % entry["fusion"]
+            try:
+                sk.Document.openTransaction(label)
+                try:
+                    res = apply_fusion_constraint(sk, key, picks)
+                except Exception:
+                    try:
+                        sk.Document.abortTransaction()
+                    except Exception:
+                        pass
+                    raise
+                sk.Document.commitTransaction()
+            except ValueError as exc:
+                # Validation / redundant / conflicting: the sketch
+                # is unchanged (apply_fusion_constraint rolls back);
+                # say why and stay armed.
+                self._set_constraint_prompt(
+                    "%s — not applied: %s" % (entry["fusion"], exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - stay live
+                App.Console.PrintWarning(
+                    "Fusion %s: apply failed (%s)\n"
+                    % (entry["fusion"], exc))
+                self._set_constraint_prompt(
+                    "%s — not applied." % entry["fusion"])
+                return
+            self._set_constraint_prompt(
+                "%s — pick again, or Esc to end."
+                % res.get("note", entry["fusion"]))
+
+        def _update_constraint_overlay(self, sk):
+            """Live hover hint for the constraint mode. Only the
+            Midpoint tool has one: near a line centre the prompt
+            suggests the line-centre pick (the stock Symmetric
+            hover suggestion). The prompt is rewritten only when
+            the hint text changes, so the 100 ms tick never churns
+            the label."""
+            if self._constraint is None:
+                return
+            key = self._constraint["key"]
+            if key != "midpoint":
+                return
+            # S7: the hover point comes from the RECORDED
+            # (position, viewport) pair, not the live cursor — the
+            # palette dock can resize between the mouse move and
+            # this tick, and the live cursor has no viewport
+            # attached to it (see _last_mouse_vp). If no move
+            # ever reached the filter (a covering widget — e.g.
+            # the task panel — ate the MouseMove), fall back to
+            # the live system cursor + current viewport: the
+            # cursor is the ground truth for where the mouse is
+            # now, whatever widget is on top.
+            try:
+                pt = _recorded_cursor_sketch_point(
+                    sk, self._last_mouse_qt, self._last_mouse_vp)
+            except Exception:
+                pt = None
+            if pt is None:
+                try:
+                    pt = _cursor_sketch_point(sk)
+                except Exception:
+                    pt = None
+            hint = None
+            if pt is not None:
+                try:
+                    near = nearest_line_center(sk, pt, tolerance=2.0)
+                except Exception:
+                    near = None
+                if near is not None:
+                    if not self._constraint["picks"]:
+                        hint = ("Line centre — click the line, then "
+                                "the point to centre on it.")
+                    else:
+                        hint = ("Line centre — click to finish: the "
+                                "picked point becomes this line's "
+                                "midpoint.")
+            if hint == self._constraint_hover_hint:
+                return
+            self._constraint_hover_hint = hint
+            if hint is not None:
+                self._set_constraint_prompt(hint)
+            else:
+                self._set_constraint_prompt(
+                    constraint_phase_prompt(
+                        key, self._constraint["picks"]))
 
         def _end_create_tool(self):
             self.cancel_create_tool()
@@ -7894,6 +8805,7 @@ if QtWidgets is not None:
             # stale one from the previous drag would override the
             # live cursor (see _live_cursor_qt).
             self._last_mouse_qt = None
+            self._last_mouse_vp = None
             self._refresh_drag_box(None, pt)
 
         def _drag_fields(self, sk, cursor_pt):
@@ -7978,7 +8890,17 @@ if QtWidgets is not None:
 
         def _end_drag(self):
             self._drag = None
-            self._last_mouse_qt = None
+            # S7: _end_drag must NOT clear _last_mouse_qt /
+            # _last_mouse_vp. The tick calls _end_drag on EVERY
+            # tool change (not just when a drag was active), so
+            # clearing here wipes the hover position whenever a
+            # tool transition lands near a mouse move — the
+            # constraint overlay's line-centre hint then never
+            # fires (probed 2026-12-07: the Line->None transition
+            # after move_to cleared the just-recorded position).
+            # The recorded position is independent hover state,
+            # not drag state; the _begin_drag clear (drag-start
+            # freshness) is the one that guards the drag overlay.
             try:
                 if self._box is not None and self._box._mode == "drag":
                     self._box.hide_box()
@@ -8168,6 +9090,7 @@ if QtWidgets is not None:
                 return False
             if self._dim is not None:
                 return True
+            self.cancel_constraint_tool()
             self._end_drag()
             self._dim = {"spec": None, "spec_a": None, "box_open": False,
                          "qt_pos": None, "click_consumed": False}
