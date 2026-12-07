@@ -184,6 +184,22 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion_Dimension",
             FusionDisplaySketch.FusionDimensionCommand(),
         )
+        Gui.addCommand(
+            "Fusion_Line",
+            FusionDisplaySketch.FusionLineCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_Rectangle",
+            FusionDisplaySketch.FusionRectangleCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_Point",
+            FusionDisplaySketch.FusionPointCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_MidpointLine",
+            FusionDisplaySketch.FusionMidpointLineCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -266,6 +282,10 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "Fusion_SplitBody",
                 "Fusion_CreateSketch",
                 "Fusion_Dimension",
+                "Fusion_Line",
+                "Fusion_Rectangle",
+                "Fusion_Point",
+                "Fusion_MidpointLine",
                 "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",
