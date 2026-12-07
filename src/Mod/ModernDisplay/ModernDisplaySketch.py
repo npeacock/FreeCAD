@@ -4,9 +4,10 @@ S2 added in-canvas dimension boxes + the Dimension tool flow; S3
 Line/Rectangle/Point/Midpoint Line; S4 Circle/Arc; S5 Ellipse/Slot/
 Polygon/Text; S6 Fit-Point + Control-Point splines with tangent
 handles; S7 the missing three constraints (emulation first); S8
-inferred constraints + constraint UI (this piece — snap / inference
-engine, hover-suggest + snap legend, grey-out, tangent line, glyph
-delete) — see the S8 section in the file.
+inferred constraints + constraint UI (snap / inference engine,
+hover-suggest + snap legend, grey-out, tangent line, glyph delete)
+— see the S8 section in the file; S8b the assumption log + decline
+levels (this piece) — see the S8b section in the file.
 
 Gui Python only. Drives the stock Sketcher App calls (``create_sketch``,
 ``Sketcher`` geometry/constraints) and the stock sketch edit mode — no
@@ -4725,9 +4726,12 @@ def _s8_snap_target_text(sketch, snap):
     return kind
 
 
-def _s8_snap_hint_text(sketch, snap):
+def _s8_snap_hint_text(sketch, snap, suppressed=False):
     """Prompt text for a snap: what it is and what it infers, e.g.
-    "Snap: midpoint of Line 2 — Midpoint inferred"."""
+    "Snap: midpoint of Line 2 — Midpoint inferred". With
+    ``suppressed`` (S8b) the inference is named but marked as not
+    happening, so the prompt never promises a constraint the log
+    will not add."""
     kind = snap["kind"]
     infer = {"endpoint": "Coincident",
              "midpoint": "Midpoint",
@@ -4740,21 +4744,44 @@ def _s8_snap_hint_text(sketch, snap):
              "grid": None}.get(kind)
     text = "Snap: %s" % _s8_snap_target_text(sketch, snap)
     if infer is not None:
-        text += " — %s inferred" % infer
+        if suppressed:
+            text += " — %s suppressed (see Assumptions)" % infer
+        else:
+            text += " — %s inferred" % infer
     return text
 
 
-def apply_snap_inference(sketch, snap, new_geo, new_pos):
+def apply_snap_inference(sketch, snap, new_geo, new_pos,
+                         is_suppressed=None):
     """Apply the constraint(s) a snap infers for a newly placed
     point (``new_geo``, ``new_pos``) — via apply_modern_constraint,
     so each step is validated before it is built and the sketch is
     unchanged on any failure (earlier steps are rolled back too).
     Returns {"snap_rule", "kind", "applied", "note"}; "applied" is
-    one dict per constraint: {"rule", "key", "indices", "note"}.
-    Raises ValueError with the reason when nothing could be applied
-    (the sketch is unchanged). Grid snaps carry no inference."""
+    one dict per constraint: {"rule", "key", "refs", "indices",
+    "signatures", "note"} — "signatures" are the constraint
+    identities (see _constraint_signature) recorded at apply time,
+    so S8b's Undo can find them after later additions shift the
+    indices. Raises ValueError with the reason when nothing could
+    be applied (the sketch is unchanged). Grid snaps carry no
+    inference. ``is_suppressed`` (S8b) is an optional callable
+    taking a rule id; when it says the snap rule is suppressed the
+    inference is skipped entirely — the sketch is untouched and
+    the result carries "suppressed": True with an empty "applied"
+    (the positional snap already happened at click time; only the
+    constraint is gated, never the point's landing)."""
     kind = snap["kind"]
     refs = snap.get("refs") or {}
+    if is_suppressed is not None:
+        try:
+            if is_suppressed(snap["rule"]):
+                return {"snap_rule": snap["rule"], "kind": kind,
+                        "applied": [], "suppressed": True,
+                        "note": "Snap: %s — suppressed, no "
+                                "constraint added"
+                                % _s8_snap_target_text(sketch, snap)}
+        except Exception:
+            pass
     new_ref = ("point", (new_geo, new_pos))
     steps = []
     if kind == "endpoint":
@@ -4810,6 +4837,8 @@ def apply_snap_inference(sketch, snap, new_geo, new_pos):
             raise
         applied.append({"rule": rule, "key": key, "refs": step_refs,
                         "indices": res["indices"],
+                        "signatures": _constraint_signatures(
+                            sketch, res["indices"]),
                         "note": res["note"]})
     if kind == "grid":
         note = "Snapped to grid point"
@@ -4820,7 +4849,290 @@ def apply_snap_inference(sketch, snap, new_geo, new_pos):
     else:
         note = "Snapped to %s" % _s8_snap_target_text(sketch, snap)
     return {"snap_rule": snap["rule"], "kind": kind,
-            "applied": applied, "note": note}
+            "applied": applied, "suppressed": False, "note": note}
+
+
+# --- S8b: assumption log + decline levels (Neal's idea, 2026-12-06) ------
+# Every inferred action carries a rule id (the snap rule, e.g.
+# "snap-midpoint"). Declining one writes a suppression at one of four
+# scopes: "once" (this instance only — no store), "feature" (the
+# current sketch-edit session — a plain set owned by the manager,
+# cleared when the session ends, so the suppression lifts when the
+# operation closes), "document" (this part — an
+# App::PropertyStringList on the document, so it survives save/load
+# of the part), "never" (the user's settings — one comma-separated
+# string parameter under Mod/ModernDisplay, so it survives a
+# restart). Suppression gates the INFERENCE (the constraint), never
+# the positional snap: the point still lands on the target — the
+# user aimed there — but no constraint is added, and no log entry is
+# made. Suppressed rules show greyed-out in the log with a way to
+# re-enable them. All of this section is headless-safe (the GUI log
+# widget lives in the manager, below).
+
+S8B_DOC_PROP = "ModernSuppressedRules"
+S8B_PARAM_GROUP = "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+S8B_PARAM_KEY = "SuppressedRules"
+S8B_LEVELS = ("once", "feature", "document", "never")
+S8B_LEVEL_LABELS = {
+    "once": "this one only",
+    "feature": "this feature",
+    "document": "this part",
+    "never": "never again",
+}
+
+
+def _constraint_signature(con):
+    """(Type, First, FirstPos, Second, SecondPos, Third, ThirdPos)
+    — the identity of one sketch constraint. Unused refs report
+    GeoUndef (-2000) / 0, so the tuple is total for every type;
+    it never changes when the solver moves geometry, only when the
+    constraint itself is deleted."""
+
+    def _get(name, default):
+        try:
+            return con.__getattribute__(name)
+        except Exception:
+            return default
+
+    return (str(_get("Type", "")),
+            int(_get("First", -2000)), int(_get("FirstPos", 0)),
+            int(_get("Second", -2000)), int(_get("SecondPos", 0)),
+            int(_get("Third", -2000)), int(_get("ThirdPos", 0)))
+
+
+def _constraint_signatures(sketch, indices):
+    """[_constraint_signature for each index] — best effort: an
+    index that no longer exists contributes nothing."""
+    out = []
+    try:
+        cons = sketch.Constraints
+    except Exception:
+        return out
+    for idx in (indices or []):
+        try:
+            out.append(_constraint_signature(cons[int(idx)]))
+        except Exception:
+            continue
+    return out
+
+
+def find_constraint_by_signature(sketch, sig, hint=None):
+    """Index of the constraint matching ``sig`` in ``sketch`` now,
+    or None. The recorded index is tried first (the common case —
+    nothing else changed); otherwise the whole list is scanned. A
+    signature matches at most once in practice: the solver rejects
+    a redundant duplicate (rc -2), so the apply path can never add
+    two identical constraints."""
+    try:
+        cons = sketch.Constraints
+    except Exception:
+        return None
+    try:
+        sig = tuple(sig)
+    except Exception:
+        return None
+    if hint is not None:
+        try:
+            hint = int(hint)
+            if 0 <= hint < len(cons) \
+                    and _constraint_signature(cons[hint]) == sig:
+                return hint
+        except Exception:
+            pass
+    for idx, con in enumerate(cons):
+        try:
+            if _constraint_signature(con) == sig:
+                return idx
+        except Exception:
+            continue
+    return None
+
+
+def revert_inference(sketch, action, txn_name="Modern Assumption Undo"):
+    """Delete exactly the constraints one inferred action added —
+    nothing else. The action's applied steps carry the constraint
+    signatures recorded at apply time, so later additions/removals
+    shifting the indices do not matter. Runs in its own
+    transaction, so the revert is itself undoable. Returns
+    {"removed": n, "missing": n}; never raises. A step whose
+    constraint is already gone (the user deleted it, or undid the
+    geometry) counts as missing, not an error. A step with no
+    recorded signature cannot be identified safely and counts as
+    missing — it is never deleted by bare index."""
+    removed = 0
+    missing = 0
+    try:
+        targets = []
+        for step in (action or {}).get("applied") or []:
+            sigs = step.get("signatures") or []
+            idxs = step.get("indices") or []
+            for j, sig in enumerate(sigs):
+                hint = idxs[j] if j < len(idxs) else None
+                found = find_constraint_by_signature(sketch, sig, hint)
+                if found is None:
+                    missing += 1
+                else:
+                    targets.append(found)
+            if not sigs and idxs:
+                # No signature to identify by — never guess.
+                missing += len(idxs)
+        targets = sorted(set(targets), reverse=True)
+        if not targets:
+            return {"removed": 0, "missing": missing}
+        try:
+            sketch.Document.openTransaction(txn_name)
+        except Exception:
+            pass
+        try:
+            for idx in targets:
+                try:
+                    sketch.delConstraint(idx)
+                    removed += 1
+                except Exception:
+                    pass
+            sketch.solve()
+        finally:
+            try:
+                sketch.Document.commitTransaction()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return {"removed": removed, "missing": missing}
+
+
+def doc_suppressed_rules(doc):
+    """The document-level (No++) suppressed rules, [] when the
+    document has no such property yet. Never raises."""
+    try:
+        if doc is None:
+            return []
+        return [str(r) for r in (doc.ModernSuppressedRules or [])]
+    except Exception:
+        return []
+
+
+def doc_suppress_rule(doc, rule):
+    """Add ``rule`` to the document's No++ list (creating the
+    App::PropertyStringList lazily). Returns True when the rule is
+    now suppressed at document scope. The property saves with the
+    .FCStd, so the suppression survives a reload of the part."""
+    if doc is None:
+        return False
+    try:
+        rules = doc_suppressed_rules(doc)
+        if rule in rules:
+            return True
+        try:
+            doc.addProperty("App::PropertyStringList",
+                            S8B_DOC_PROP, "ModernDisplay",
+                            "Modern sketch: rules the user declined "
+                            "for this part (S8b No++).")
+        except Exception:
+            pass
+        doc.ModernSuppressedRules = rules + [rule]
+        return rule in doc_suppressed_rules(doc)
+    except Exception:
+        return False
+
+
+def doc_unsuppress_rule(doc, rule):
+    """Remove ``rule`` from the document's No++ list. Returns True
+    when the rule is no longer suppressed at document scope."""
+    if doc is None:
+        return True
+    try:
+        rules = doc_suppressed_rules(doc)
+        if rule not in rules:
+            return True
+        doc.ModernSuppressedRules = [r for r in rules if r != rule]
+        return rule not in doc_suppressed_rules(doc)
+    except Exception:
+        return False
+
+
+def never_suppressed_rules():
+    """The never-again (No+++) rules from the user parameters —
+    one comma-separated string, so the list is enumerable without
+    probing the parameter tree. Never raises."""
+    try:
+        grp = App.ParamGet(S8B_PARAM_GROUP)
+        raw = grp.GetString(S8B_PARAM_KEY, "")
+        return [r for r in (s.strip() for s in raw.split(",")) if r]
+    except Exception:
+        return []
+
+
+def never_suppress_rule(rule):
+    """Add ``rule`` to the never-again list and flush the user
+    parameters to disk (App.saveParameter — a crash before the
+    normal exit flush must not lose a 'never again'). Returns True
+    when the rule is now suppressed at never scope."""
+    try:
+        rules = never_suppressed_rules()
+        if rule not in rules:
+            grp = App.ParamGet(S8B_PARAM_GROUP)
+            grp.SetString(S8B_PARAM_KEY, ",".join(rules + [rule]))
+            try:
+                App.saveParameter()
+            except Exception:
+                pass
+        return rule in never_suppressed_rules()
+    except Exception:
+        return False
+
+
+def never_unsuppress_rule(rule):
+    """Remove ``rule`` from the never-again list (flushed). Returns
+    True when the rule is no longer suppressed at never scope."""
+    try:
+        rules = never_suppressed_rules()
+        if rule not in rules:
+            return True
+        grp = App.ParamGet(S8B_PARAM_GROUP)
+        grp.SetString(S8B_PARAM_KEY, ",".join(
+            [r for r in rules if r != rule]))
+        try:
+            App.saveParameter()
+        except Exception:
+            pass
+        return rule not in never_suppressed_rules()
+    except Exception:
+        return False
+
+
+def suppression_scopes(rule, doc=None, session_suppressed=None):
+    """The scopes suppressing ``rule`` right now, widest first:
+    subset of ["never", "document", "feature"]."""
+    scopes = []
+    try:
+        if rule in never_suppressed_rules():
+            scopes.append("never")
+    except Exception:
+        pass
+    try:
+        if doc is not None and rule in doc_suppressed_rules(doc):
+            scopes.append("document")
+    except Exception:
+        pass
+    try:
+        if session_suppressed is not None \
+                and rule in session_suppressed:
+            scopes.append("feature")
+    except Exception:
+        pass
+    return scopes
+
+
+def suppression_scope(rule, doc=None, session_suppressed=None):
+    """The widest scope suppressing ``rule``, or None."""
+    scopes = suppression_scopes(rule, doc, session_suppressed)
+    return scopes[0] if scopes else None
+
+
+def is_rule_suppressed(rule, doc=None, session_suppressed=None):
+    """Whether ``rule`` is suppressed at any scope."""
+    return suppression_scope(rule, doc, session_suppressed) is not None
 
 
 # --- constraint applicability / grey-out (I5, headless) -------------------
@@ -5825,8 +6137,13 @@ def _qt_to_raw_viewport(qt_point):
 def _live_cursor_qt(recorded=None):
     """GL-local Qt point for the LIVE system cursor, or ``recorded``.
 
-    The system cursor is the reliable source — QTest moves it and
-    real mice move it (proven by probe). The recorded MouseMove
+    The live system cursor is the source for real-mouse hover —
+    real mice move it. Under QTest it does NOT move (disproved by
+    the S8 GUI gate: the hover showed the sacrificial move's grid
+    point until the overlay switched to the recorded pair), so
+    tick-based hover reads use the recorded (position, viewport)
+    pair first (see _recorded_cursor_sketch_point) and this
+    function only as a live-mouse fallback. The recorded MouseMove
     position is only a fallback for when the system cursor is not
     over the GL widget. A recorded position goes stale the moment
     the tool that produced it stops delivering moves (the 3-point
@@ -6455,6 +6772,17 @@ if QtWidgets is not None:
             # so the tick only rewrites it when it changes.
             self._inferred_actions = []
             self._create_snap_hint = None
+            # S8b assumption log: the feature-scope (No+)
+            # suppressions of this session — a plain set, cleared
+            # when the session ends (the suppression lifts when the
+            # operation closes); the sequence id for log entries;
+            # the log widget (built lazily) and the palette it was
+            # mounted into (the dock can be re-created between
+            # sessions, so the mount follows the palette).
+            self._suppressed_feature = set()
+            self._action_seq = 0
+            self._assumption_log = None
+            self._assumption_log_palette = None
 
         def create_tool_active(self):
             return self._create is not None
@@ -6540,10 +6868,18 @@ if QtWidgets is not None:
             except Exception:
                 self._geo_count = 0
             self._install_view_handlers()
+            # S8b: a new session is a new feature — the No+
+            # suppressions of the last session lift, the log starts
+            # empty, and the log widget (re)mounts into the live
+            # palette (S1's mounting point).
+            self._suppressed_feature = set()
+            self._action_seq = 0
             try:
-                pal = sketch_palette()
-                if pal is not None:
-                    pass
+                self._mount_assumption_log()
+            except Exception:
+                pass
+            try:
+                self._refresh_assumption_log()
             except Exception:
                 pass
 
@@ -6553,6 +6889,9 @@ if QtWidgets is not None:
             self.cancel_create_tool()
             self.cancel_constraint_tool()
             self._remove_view_handlers()
+            # S8b: the session (the operation) ended — the No+
+            # suppressions lift.
+            self._suppressed_feature = set()
             self._session_sketch = None
             self._tool_last = None
             self._pending_exact = None
@@ -7613,6 +7952,368 @@ if QtWidgets is not None:
             except Exception:
                 return []
 
+        # -- S8b assumption log + decline levels ---------------------------
+        # The log entries ARE _inferred_actions (one dict per
+        # constraint-bearing inference, with "id" + "status" added
+        # at record time — see _apply_pending_snap_inferences and
+        # the tangent path). The widget is built lazily and mounted
+        # into the palette's Assumptions section (S1's mount point)
+        # at session begin; the tables are rebuilt on every
+        # refresh — entries are few per session, and rebuilding
+        # keeps the buttons' enabled state honest.
+
+        def suppression_scope(self, rule):
+            """The widest scope suppressing ``rule`` right now, or
+            None (S8b)."""
+            try:
+                sk = self.session_sketch()
+                doc = sk.Document if sk is not None else None
+            except Exception:
+                doc = None
+            return suppression_scope(rule, doc=doc,
+                                     session_suppressed=self._suppressed_feature)
+
+        def is_suppressed(self, rule):
+            """Whether ``rule`` is suppressed at any scope (S8b)."""
+            return self.suppression_scope(rule) is not None
+
+        def _snap_rule_suppressed(self, rule):
+            """Suppression callable for apply_snap_inference: the
+            snap rule is suppressed at any scope (never / document
+            / feature)."""
+            return self.is_suppressed(rule)
+
+        def suppressed_rules(self):
+            """[(rule, scope)] suppressed right now, one row per
+            (rule, scope) — a rule suppressed at two scopes lists
+            twice, so each scope can be re-enabled on its own."""
+            out = []
+            try:
+                rules = set(never_suppressed_rules())
+            except Exception:
+                rules = set()
+            try:
+                sk = self.session_sketch()
+                doc = sk.Document if sk is not None else None
+            except Exception:
+                doc = None
+            try:
+                rules |= set(doc_suppressed_rules(doc))
+            except Exception:
+                pass
+            try:
+                rules |= set(self._suppressed_feature)
+            except Exception:
+                pass
+            for rule in sorted(rules):
+                for scope in suppression_scopes(
+                        rule, doc=doc,
+                        session_suppressed=self._suppressed_feature):
+                    out.append((rule, scope))
+            return out
+
+        def _find_action(self, entry_id):
+            """The logged action with ``entry_id``, or None."""
+            try:
+                for a in self._inferred_actions:
+                    try:
+                        if a.get("id") == entry_id:
+                            return a
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            return None
+
+        def undo_assumption(self, entry_id):
+            """Revert one logged assumption (S8b): delete exactly
+            the constraints its inference added — the geometry
+            stays. Marks the entry undone. Returns True when the
+            entry was found and reverted (or was already gone)."""
+            entry = self._find_action(entry_id)
+            if entry is None or entry.get("status") != "active":
+                return False
+            sk = self.session_sketch()
+            if sk is None:
+                return False
+            try:
+                revert_inference(sk, entry)
+            except Exception:
+                pass
+            try:
+                entry["status"] = "undone"
+            except Exception:
+                pass
+            try:
+                self._refresh_assumption_log()
+            except Exception:
+                pass
+            return True
+
+        def decline_assumption(self, entry_id, level):
+            """Decline one logged assumption at ``level`` (S8b):
+            "once" (this instance only), "feature" (not again for
+            this feature — the current sketch session), "document"
+            (not again for this part), "never" (never again, saved
+            in the user's settings). The instance itself is always
+            reverted first — a decline never leaves the constraint
+            in place. Returns True when the entry was found."""
+            if level not in S8B_LEVELS:
+                return False
+            entry = self._find_action(entry_id)
+            if entry is None or entry.get("status") != "active":
+                return False
+            rule = entry.get("snap_rule")
+            sk = self.session_sketch()
+            if sk is not None:
+                try:
+                    revert_inference(sk, entry)
+                except Exception:
+                    pass
+            try:
+                if level == "feature" and rule is not None:
+                    self._suppressed_feature.add(rule)
+                elif level == "document" and rule is not None:
+                    doc = sk.Document if sk is not None else None
+                    doc_suppress_rule(doc, rule)
+                elif level == "never" and rule is not None:
+                    never_suppress_rule(rule)
+            except Exception:
+                pass
+            try:
+                entry["status"] = "declined-" + level
+            except Exception:
+                pass
+            try:
+                self._refresh_assumption_log()
+            except Exception:
+                pass
+            return True
+
+        def reenable_rule(self, rule, scope):
+            """Lift one suppression (S8b): remove ``rule`` from the
+            store at ``scope``. Returns True when the rule is no
+            longer suppressed at that scope."""
+            ok = False
+            try:
+                if scope == "feature":
+                    self._suppressed_feature.discard(rule)
+                    ok = rule not in self._suppressed_feature
+                elif scope == "document":
+                    sk = self.session_sketch()
+                    doc = sk.Document if sk is not None else None
+                    ok = doc_unsuppress_rule(doc, rule)
+                elif scope == "never":
+                    ok = never_unsuppress_rule(rule)
+            except Exception:
+                ok = False
+            try:
+                self._refresh_assumption_log()
+            except Exception:
+                pass
+            return ok
+
+        def _mount_assumption_log(self):
+            """Mount the S8b log widget into the live palette's
+            Assumptions section (S1's mount point), once per
+            palette object — the dock can be re-created between
+            sessions, so the mount follows the palette."""
+            try:
+                pal = sketch_palette()
+            except Exception:
+                pal = None
+            if pal is None:
+                return False
+            try:
+                widget = self._assumption_log_widget()
+            except Exception:
+                return False
+            if widget is None:
+                return False
+            try:
+                if self._assumption_log_palette is pal:
+                    return True
+                pal.mount_assumption_log(widget)
+                self._assumption_log_palette = pal
+                return True
+            except Exception:
+                return False
+
+        def _assumption_log_widget(self):
+            """The S8b log widget (built once): an entries table
+            (one row per inferred action, with Undo + the four
+            decline buttons) above a suppressed-rules table (one
+            row per suppressed rule, with Re-enable)."""
+            if QtWidgets is None:
+                return None
+            if self._assumption_log is not None:
+                try:
+                    self._assumption_log.objectName()
+                    return self._assumption_log
+                except Exception:
+                    self._assumption_log = None
+            widget = QtWidgets.QWidget()
+            widget.setObjectName("ModernSketchAssumptionLog")
+            layout = QtWidgets.QVBoxLayout(widget)
+            layout.setContentsMargins(0, 0, 0, 0)
+            entries = QtWidgets.QTableWidget(0, 6, widget)
+            entries.setObjectName("ModernSketchAssumptionEntries")
+            entries.setHorizontalHeaderLabels(
+                ["Assumption", "Undo", "No", "No+", "No++", "No+++"])
+            try:
+                entries.horizontalHeader().setSectionResizeMode(
+                    0, QtWidgets.QHeaderView.Stretch)
+            except Exception:
+                pass
+            entries.verticalHeader().setVisible(False)
+            entries.setSelectionMode(
+                QtWidgets.QAbstractItemView.NoSelection)
+            entries.setEditTriggers(
+                QtWidgets.QAbstractItemView.NoEditTriggers)
+            layout.addWidget(entries)
+            self._assumption_entries = entries
+            suppressed_label = QtWidgets.QLabel(
+                "Suppressed rules:", widget)
+            suppressed_label.setObjectName(
+                "ModernSketchSuppressedLabel")
+            layout.addWidget(suppressed_label)
+            suppressed = QtWidgets.QTableWidget(0, 3, widget)
+            suppressed.setObjectName("ModernSketchSuppressedRules")
+            suppressed.setHorizontalHeaderLabels(
+                ["Rule", "Scope", ""])
+            try:
+                suppressed.horizontalHeader().setSectionResizeMode(
+                    0, QtWidgets.QHeaderView.Stretch)
+            except Exception:
+                pass
+            suppressed.verticalHeader().setVisible(False)
+            suppressed.setSelectionMode(
+                QtWidgets.QAbstractItemView.NoSelection)
+            suppressed.setEditTriggers(
+                QtWidgets.QAbstractItemView.NoEditTriggers)
+            layout.addWidget(suppressed)
+            self._assumption_suppressed = suppressed
+            self._assumption_log = widget
+            return widget
+
+        def _refresh_assumption_log(self):
+            """Rebuild the log tables from the session's inferred
+            actions + the current suppressions (S8b). The section
+            shows when there is anything to show (entries or
+            suppressed rules) and hides when there is not. Never
+            raises — the poll must not break the UI."""
+            try:
+                widget = self._assumption_log_widget()
+            except Exception:
+                widget = None
+            try:
+                pal = sketch_palette()
+            except Exception:
+                pal = None
+            if widget is None or pal is None:
+                return
+            try:
+                entries = getattr(self, "_assumption_entries", None)
+                suppressed = getattr(self, "_assumption_suppressed",
+                                     None)
+                if entries is None or suppressed is None:
+                    return
+                actions = [a for a in self._inferred_actions]
+                entries.setRowCount(len(actions))
+                for row, a in enumerate(actions):
+                    try:
+                        note = str(a.get("note") or a.get("kind") or "")
+                        status = str(a.get("status") or "active")
+                        if status != "active":
+                            note = "%s [%s]" % (note, status)
+                        item = QtWidgets.QTableWidgetItem(note)
+                        if status != "active":
+                            try:
+                                item.setForeground(QtGui.QBrush(
+                                    QtGui.QColor(128, 128, 128)))
+                            except Exception:
+                                pass
+                        entries.setItem(row, 0, item)
+                        active = (status == "active")
+                        eid = a.get("id")
+                        buttons = [
+                            ("Undo", "undo",
+                             "Revert this assumption only"),
+                            ("No", "once",
+                             "Revert this one only — the rule "
+                             "stays on"),
+                            ("No+", "feature",
+                             "Revert, and not again for this "
+                             "feature"),
+                            ("No++", "document",
+                             "Revert, and not again for this part"),
+                            ("No+++", "never",
+                             "Revert, and never again (saved in "
+                             "settings)"),
+                        ]
+                        for col, (label, level, tip) in enumerate(
+                                buttons, start=1):
+                            btn = QtWidgets.QPushButton(label, widget)
+                            btn.setEnabled(bool(active))
+                            try:
+                                btn.setToolTip(tip)
+                            except Exception:
+                                pass
+                            if level == "undo":
+                                btn.clicked.connect(
+                                    lambda _c=False, _e=eid:
+                                        self.undo_assumption(_e))
+                            else:
+                                btn.clicked.connect(
+                                    lambda _c=False, _e=eid, _l=level:
+                                        self.decline_assumption(_e, _l))
+                            entries.setCellWidget(row, col, btn)
+                    except Exception:
+                        continue
+                rules = self.suppressed_rules()
+                suppressed.setRowCount(len(rules))
+                for row, (rule, scope) in enumerate(rules):
+                    try:
+                        suppressed.setItem(
+                            row, 0,
+                            QtWidgets.QTableWidgetItem(str(rule)))
+                        suppressed.setItem(
+                            row, 1,
+                            QtWidgets.QTableWidgetItem(
+                                S8B_LEVEL_LABELS.get(scope, scope)))
+                        btn = QtWidgets.QPushButton("Re-enable", widget)
+                        try:
+                            btn.setToolTip(
+                                "Allow %s again at this scope" % rule)
+                        except Exception:
+                            pass
+                        btn.clicked.connect(
+                            lambda _c=False, _r=rule, _s=scope:
+                                self.reenable_rule(_r, _s))
+                        suppressed.setCellWidget(row, 2, btn)
+                    except Exception:
+                        continue
+                try:
+                    entries.resizeColumnsToContents()
+                except Exception:
+                    pass
+                try:
+                    suppressed.resizeColumnsToContents()
+                except Exception:
+                    pass
+                if actions or rules:
+                    try:
+                        pal.assumption_group.show()
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        pal.assumption_group.hide()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
         def _snap_grid_size(self, sk):
             """The sketch's grid spacing in mm (ViewObject.GridSize),
             or None when it cannot be read."""
@@ -7700,6 +8401,12 @@ if QtWidgets is not None:
                 except Exception:
                     from_pt = None
             return from_pt, exclude_geo
+
+        def _snap_rule_suppressed(self, rule):
+            """Suppression callable for apply_snap_inference (S8b):
+            the snap rule is suppressed at any scope (never /
+            document / feature)."""
+            return self.is_suppressed(rule)
 
         def _query_snap(self, sk, pt):
             """(snapped_point, candidate_or_None) for a cursor/click
@@ -7802,7 +8509,9 @@ if QtWidgets is not None:
                 except Exception:
                     pass
                 try:
-                    res = apply_snap_inference(sk, snap, gid, pos)
+                    res = apply_snap_inference(
+                        sk, snap, gid, pos,
+                        is_suppressed=self._snap_rule_suppressed)
                 except Exception as exc:
                     try:
                         if not own_txn:
@@ -7827,15 +8536,31 @@ if QtWidgets is not None:
                 except Exception:
                     pass
                 try:
-                    self._inferred_actions.append(res)
-                except Exception:
-                    pass
-                try:
                     App.Console.PrintMessage(
                         "Modern Snap: %s\n" % res.get("note", ""))
                 except Exception:
                     pass
+                try:
+                    # S8b: a suppressed inference adds no
+                    # constraint and makes no log entry (the rule
+                    # itself shows in the log's suppressed
+                    # section); a snap with no inference (grid)
+                    # likewise has nothing to log, undo, or
+                    # decline. Only a constraint-bearing inference
+                    # becomes an assumption entry.
+                    if res.get("suppressed") or not res.get("applied"):
+                        continue
+                    self._action_seq += 1
+                    res["id"] = self._action_seq
+                    res["status"] = "active"
+                    self._inferred_actions.append(res)
+                except Exception:
+                    pass
             self._create["pending_snaps"] = remaining
+            try:
+                self._refresh_assumption_log()
+            except Exception:
+                pass
 
         def _on_create_click(self, px, py):
             sk = self.session_sketch()
@@ -8081,24 +8806,42 @@ if QtWidgets is not None:
             # The Tangent constraint between the line and the circle.
             # The line is geometrically tangent by construction, so
             # if the constraint cannot be added the line stays and
-            # the prompt says so.
+            # the prompt says so. S8b: a suppressed snap-tangent
+            # adds no constraint and makes no log entry.
+            tidx = None
             try:
-                sk.addConstraint(Sketcher.Constraint(
-                    "Tangent", rec["geo"], geo))
-                sk.solve()
-                note = "Tangent line placed"
+                if self._snap_rule_suppressed("snap-tangent"):
+                    note = ("Tangent line placed (Tangent constraint "
+                            "suppressed — see Assumptions)")
+                else:
+                    tidx = sk.addConstraint(Sketcher.Constraint(
+                        "Tangent", rec["geo"], geo))
+                    sk.solve()
+                    note = "Tangent line placed"
             except Exception as exc:
+                tidx = None
                 note = ("Tangent line placed (Tangent constraint "
                         "could not be added: %s)" % exc)
-            try:
-                self._inferred_actions.append(
-                    {"snap_rule": "snap-tangent", "kind": "tangent",
-                     "applied": [{"rule": "infer-tangent",
-                                  "key": "tangent", "indices": [],
-                                  "note": note}],
-                     "note": note})
-            except Exception:
-                pass
+            if tidx is not None and tidx >= 0:
+                try:
+                    self._action_seq += 1
+                    self._inferred_actions.append(
+                        {"id": self._action_seq,
+                         "status": "active",
+                         "snap_rule": "snap-tangent", "kind": "tangent",
+                         "applied": [{"rule": "infer-tangent",
+                                      "key": "tangent",
+                                      "indices": [tidx],
+                                      "signatures": [_constraint_signature(
+                                          sk.Constraints[tidx])],
+                                      "note": note}],
+                         "note": note})
+                except Exception:
+                    pass
+                try:
+                    self._refresh_assumption_log()
+                except Exception:
+                    pass
             create["tangent_geo"] = None
             create["tangent_near"] = None
             self._refresh_create_box(sk, pt)
@@ -9465,6 +10208,9 @@ if QtWidgets is not None:
                     hint = ("Tangent line — click the direction for "
                             "the line (or click the same spot again "
                             "for a plain line start).")
+                    if self._snap_rule_suppressed("snap-tangent"):
+                        hint += (" The Tangent constraint is "
+                                 "suppressed (see Assumptions).")
                 elif snap is not None:
                     if (self._create.get("tool") == "Line"
                             and not (self._create.get("segments") or [])
@@ -9481,7 +10227,13 @@ if QtWidgets is not None:
                             hint = ("Tangent line — click the circle, "
                                     "then click the direction")
                     if hint is None:
-                        hint = _s8_snap_hint_text(sk, snap)
+                        try:
+                            suppressed = self._snap_rule_suppressed(
+                                snap.get("rule"))
+                        except Exception:
+                            suppressed = False
+                        hint = _s8_snap_hint_text(sk, snap,
+                                                  suppressed=suppressed)
             except Exception:
                 hint = None
             try:
