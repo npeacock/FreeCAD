@@ -208,6 +208,22 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_Arc",
             ModernDisplaySketch.ModernArcCommand(),
         )
+        Gui.addCommand(
+            "Modern_Ellipse",
+            ModernDisplaySketch.ModernEllipseCommand(),
+        )
+        Gui.addCommand(
+            "Modern_Slot",
+            ModernDisplaySketch.ModernSlotCommand(),
+        )
+        Gui.addCommand(
+            "Modern_Polygon",
+            ModernDisplaySketch.ModernPolygonCommand(),
+        )
+        Gui.addCommand(
+            "Modern_Text",
+            ModernDisplaySketch.ModernTextCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -296,6 +312,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_MidpointLine",
                 "Modern_Circle",
                 "Modern_Arc",
+                "Modern_Ellipse",
+                "Modern_Slot",
+                "Modern_Polygon",
+                "Modern_Text",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",
