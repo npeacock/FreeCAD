@@ -11,6 +11,7 @@ SET(ModernDisplay_SRCS
     ModernDisplayTaskStrip.py
     ModernDisplayTimeline.py
     ModernDisplayGuided.py
+    ModernDisplaySketch.py
 )
 
 SET(ModernDisplay_Data_SRCS

@@ -55,6 +55,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
         # methods, see the note at the top.
         import ModernDisplayCmd
         import ModernDisplayGuided
+        import ModernDisplaySketch
 
         Gui.addCommand(
             "ModernDisplay_ApplyPack", ModernDisplayCmd.ApplyPackCommand()
@@ -175,6 +176,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_SplitBody",
             ModernDisplayGuided.ModernSplitBodyCommand(),
         )
+        Gui.addCommand(
+            "Modern_CreateSketch",
+            ModernDisplaySketch.ModernCreateSketchCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -225,6 +230,19 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "ModernDisplay: timeline strip could not be created "
                 "(%s)\n" % exc
             )
+        # Sketch Palette (piece S1): a runtime-added dock is NOT
+        # restored by Qt on a fresh launch (E2), so the workbench
+        # re-creates it on EVERY activation; the palette itself stays
+        # hidden until a sketch enters edit.
+        try:
+            import ModernDisplaySketch as Sketch
+
+            Sketch.ensure_sketch_palette_dock()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: sketch palette could not be created "
+                "(%s)\n" % exc
+            )
         # Menu only for now — no toolbar/widget code until piece (b).
         self.appendMenu(
             "Modern Display",
@@ -242,6 +260,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_Sweep",
                 "Modern_OffsetPlane",
                 "Modern_SplitBody",
+                "Modern_CreateSketch",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",
