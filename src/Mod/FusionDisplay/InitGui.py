@@ -185,6 +185,10 @@ class FusionDisplayWorkbench(Gui.Workbench):
             FusionDisplaySketch.FusionDimensionCommand(),
         )
         Gui.addCommand(
+            "Fusion_ToggleDimensionDriving",
+            FusionDisplaySketch.FusionToggleDimensionDrivingCommand(),
+        )
+        Gui.addCommand(
             "Fusion_Line",
             FusionDisplaySketch.FusionLineCommand(),
         )
@@ -310,6 +314,7 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "Fusion_SplitBody",
                 "Fusion_CreateSketch",
                 "Fusion_Dimension",
+                "Fusion_ToggleDimensionDriving",
                 "Fusion_Line",
                 "Fusion_Rectangle",
                 "Fusion_Point",
