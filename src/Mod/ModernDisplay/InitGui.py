@@ -180,6 +180,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_CreateSketch",
             ModernDisplaySketch.ModernCreateSketchCommand(),
         )
+        Gui.addCommand(
+            "Modern_Dimension",
+            ModernDisplaySketch.ModernDimensionCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -261,6 +265,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_OffsetPlane",
                 "Modern_SplitBody",
                 "Modern_CreateSketch",
+                "Modern_Dimension",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",
