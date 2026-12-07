@@ -1207,62 +1207,14 @@ def tangent_arc_params(start_pt, tangent_dir, end_pt):
 def add_tangent_arc(sketch, prev_geo, end_pt):
     """Arc from the end of prev_geo, tangent to it, ending at end_pt.
 
-    prev_geo is a line segment or an arc (the chain tail). Adds the
-    endpoint Tangent(prev end, arc start) ONLY — no separate
-    Coincident: the endpoint Tangent already implies the joint (the
-    stock Polyline adds Tangent XOR Coincident, never both, and
-    Coincident + Tangent together solve RedundantConstraints, rc -2
-    — probed 2026-12-07). Returns the segment record (kind "arc":
-    {"geo", "center", "radius", "a1", "a2", "start", "end",
-    "prev_geo"}) or None when degenerate.
+    The chain-tail wrapper of add_tangent_arc_at (pos 2). Endpoint
+    Tangent ONLY — no separate Coincident: the endpoint Tangent
+    already implies the joint (the stock Polyline adds Tangent XOR
+    Coincident, never both, and Coincident + Tangent together solve
+    RedundantConstraints, rc -2 — probed 2026-12-07). Returns the
+    segment record (kind "arc") or None when degenerate.
     """
-    try:
-        g = sketch.Geometry[prev_geo]
-    except Exception:
-        return None
-    try:
-        if g.TypeId == "Part::GeomLineSegment":
-            start = App.Vector(g.EndPoint)
-            tangent = g.EndPoint.sub(g.StartPoint)
-        elif g.TypeId == "Part::GeomArcOfCircle":
-            start = App.Vector(g.EndPoint)
-            # CCW arc: the tangent at the end is the radius rotated
-            # +90 degrees (the direction of travel).
-            radial = g.EndPoint.sub(g.Center)
-            tangent = App.Vector(-radial.y, radial.x, 0.0)
-        else:
-            return None
-    except Exception:
-        return None
-    params = tangent_arc_params(start, tangent, end_pt)
-    if params is None:
-        return None
-    center, radius, a1, a2 = params
-    try:
-        arc = Part.ArcOfCircle(
-            Part.Circle(center, App.Vector(0, 0, 1), radius), a1, a2)
-        geo = sketch.addGeometry(arc, False)
-    except Exception:
-        return None
-    try:
-        # Endpoint Tangent only (see the docstring): it implies the
-        # joint coincidence.
-        sketch.addConstraint(
-            Sketcher.Constraint("Tangent", prev_geo, 2, geo, 1))
-    except Exception:
-        pass
-    try:
-        sketch.solve()
-    except Exception:
-        pass
-    try:
-        end = App.Vector(sketch.Geometry[geo].EndPoint)
-    except Exception:
-        end = App.Vector(end_pt)
-    return {"kind": "arc", "geo": geo, "center": App.Vector(center),
-            "radius": radius, "a1": a1, "a2": a2,
-            "start": App.Vector(start), "end": end,
-            "prev_geo": prev_geo}
+    return add_tangent_arc_at(sketch, prev_geo, 2, end_pt)
 
 
 def restore_chain_tail(sketch, record):
@@ -1722,6 +1674,932 @@ def midline_end(mid_pt, typed, cursor_pt):
     length = float(typed.get("length", 2.0 * dl))
     u = d.multiply(1.0 / dl)
     return m.add(u.multiply(length / 2.0))
+
+
+# ---------------------------------------------------------------------------
+# S4 create tools (headless-safe): Circles + Arcs. The GUI (manager +
+# commands below) calls these; nothing here touches Qt or the view.
+#
+# Diameter semantics (Autodesk help, SKT-CREATE-CIRCLES, verified
+# 2026-12-07): the Center-Diameter circle's second click IS a rim
+# point (the radius is the click distance), but the value shown and
+# typed is the DIAMETER — typing a value adds a driving Diameter
+# dimension, clicking places the circle unconstrained. The 2-point
+# circle's two clicks are the diameter endpoints; the 3-point
+# circle's first two clicks are the width, the third the height
+# (circumcircle through all three); the 2-tangent circle picks two
+# lines and a radius (click to place, or type the radius).
+# ---------------------------------------------------------------------------
+
+def _add_circle_geo(sketch, center, radius, origin_snap=True):
+    """Add a Part.Circle; Coincident to the origin when the centre is
+    origin-snapped (the S1 E9 / S3 snap rule). Returns the geo id or
+    None."""
+    try:
+        c = App.Vector(center)
+        r = float(radius)
+    except Exception:
+        return None
+    if r < 1e-9:
+        return None
+    snapped = origin_snap and c.Length <= ORIGIN_SNAP_MM
+    if snapped:
+        c = App.Vector(0.0, 0.0, 0.0)
+    try:
+        geo = sketch.addGeometry(
+            Part.Circle(App.Vector(c), App.Vector(0, 0, 1), r), False)
+    except Exception:
+        return None
+    if snapped:
+        try:
+            sketch.addConstraint(
+                Sketcher.Constraint("Coincident", geo, 3, -1, 1))
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return geo
+
+
+def circle_center_diameter_params(center, rim_pt):
+    """(center, radius) for a Center-Diameter circle, or None when
+    the rim point coincides with the centre. The radius IS the click
+    distance; the DIAMETER is what the box shows and what a typed
+    value sets."""
+    try:
+        c = App.Vector(center)
+        r = App.Vector(rim_pt)
+    except Exception:
+        return None
+    radius = (r.sub(c)).Length
+    if radius < 1e-9:
+        return None
+    return (c, radius)
+
+
+def add_circle_center_diameter(sketch, center, rim_pt, diameter=None):
+    """Center-Diameter circle. diameter=None: the rim click places
+    the circle unconstrained (Autodesk: click to place, no
+    dimension). diameter given (typed): radius = diameter/2 and a
+    driving Diameter dimension is added (Autodesk: typing a value
+    adds the dimension automatically). Returns the record
+    {"kind", "geo", "center", "radius", "diameter", "origin"} or
+    None."""
+    if diameter is not None:
+        try:
+            d = float(diameter)
+        except Exception:
+            return None
+        if d < 1e-9:
+            return None
+        try:
+            c = App.Vector(center)
+        except Exception:
+            return None
+        radius = d / 2.0
+    else:
+        params = circle_center_diameter_params(center, rim_pt)
+        if params is None:
+            return None
+        c, radius = params
+    origin = c.Length <= ORIGIN_SNAP_MM
+    geo = _add_circle_geo(sketch, c, radius)
+    if geo is None:
+        return None
+    if diameter is not None:
+        try:
+            sketch.addConstraint(
+                Sketcher.Constraint("Diameter", geo, float(diameter)))
+            sketch.solve()
+        except Exception:
+            pass
+    try:
+        actual = App.Vector(sketch.Geometry[geo].Center)
+    except Exception:
+        actual = App.Vector(c)
+    return {"kind": "circle", "geo": geo, "center": actual,
+            "radius": radius, "diameter": 2.0 * radius,
+            "origin": origin}
+
+
+def circle_2point_params(p1, p2):
+    """(center, radius) for a 2-point circle: the clicks are the
+    diameter endpoints. None when they coincide."""
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+    except Exception:
+        return None
+    d = b.sub(a)
+    if d.Length < 1e-9:
+        return None
+    # NOTE: Vector.multiply() mutates in place — use * (new vector)
+    # whenever the operand is read again afterwards.
+    return (a.add(d * 0.5), d.Length / 2.0)
+
+
+def add_circle_2point(sketch, p1, p2, diameter=None):
+    """2-point circle (diameter endpoints). diameter given (typed):
+    the same circle, plus a driving Diameter dimension (the typed
+    value already fixed the diameter by construction — the dimension
+    pins it parametrically). Returns the record or None."""
+    params = circle_2point_params(p1, p2)
+    if params is None:
+        return None
+    center, radius = params
+    if diameter is not None:
+        try:
+            if abs(float(diameter) - 2.0 * radius) > 1e-6:
+                return None
+        except Exception:
+            return None
+    origin = center.Length <= ORIGIN_SNAP_MM
+    geo = _add_circle_geo(sketch, center, radius)
+    if geo is None:
+        return None
+    if diameter is not None:
+        try:
+            sketch.addConstraint(
+                Sketcher.Constraint("Diameter", geo, float(diameter)))
+            sketch.solve()
+        except Exception:
+            pass
+    try:
+        actual = App.Vector(sketch.Geometry[geo].Center)
+    except Exception:
+        actual = App.Vector(center)
+    return {"kind": "circle", "geo": geo, "center": actual,
+            "radius": radius, "diameter": 2.0 * radius,
+            "origin": origin}
+
+
+def circle_3point_params(p1, p2, p3):
+    """(center, radius) of the circumcircle through three points, or
+    None when they are colinear (the S0 corpus lib's arc3 formula).
+    """
+    try:
+        ax, ay = float(p1.x), float(p1.y)
+        bx, by = float(p2.x), float(p2.y)
+        cx, cy = float(p3.x), float(p3.y)
+    except Exception:
+        return None
+    d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-12:
+        return None
+    ux = ((ax ** 2 + ay ** 2) * (by - cy)
+          + (bx ** 2 + by ** 2) * (cy - ay)
+          + (cx ** 2 + cy ** 2) * (ay - by)) / d
+    uy = ((ax ** 2 + ay ** 2) * (cx - bx)
+          + (bx ** 2 + by ** 2) * (ax - cx)
+          + (cx ** 2 + cy ** 2) * (bx - ax)) / d
+    center = App.Vector(ux, uy, 0.0)
+    radius = _math.hypot(ax - ux, ay - uy)
+    if radius < 1e-9:
+        return None
+    return (center, radius)
+
+
+def add_circle_3point(sketch, p1, p2, p3):
+    """3-point circle: the circumcircle through the three rim clicks.
+    Returns the record or None."""
+    params = circle_3point_params(p1, p2, p3)
+    if params is None:
+        return None
+    center, radius = params
+    origin = center.Length <= ORIGIN_SNAP_MM
+    geo = _add_circle_geo(sketch, center, radius)
+    if geo is None:
+        return None
+    try:
+        actual = App.Vector(sketch.Geometry[geo].Center)
+    except Exception:
+        actual = App.Vector(center)
+    return {"kind": "circle", "geo": geo, "center": actual,
+            "radius": radius, "diameter": 2.0 * radius,
+            "origin": origin}
+
+
+def line_point_dir(sketch, geo_id):
+    """(point, unit_dir) of a sketch LineSegment, or None for any
+    other geometry."""
+    try:
+        g = sketch.Geometry[geo_id]
+    except Exception:
+        return None
+    try:
+        if g.TypeId != "Part::GeomLineSegment":
+            return None
+        d = g.EndPoint.sub(g.StartPoint)
+        dl = d.Length
+        if dl < 1e-12:
+            return None
+        return (App.Vector(g.StartPoint), d.multiply(1.0 / dl))
+    except Exception:
+        return None
+
+
+def _line_intersection(p1, u1, p2, u2):
+    """Intersection of two infinite lines (point + unit dir), or None
+    when parallel."""
+    try:
+        cross = u1.x * u2.y - u1.y * u2.x
+        if abs(cross) < 1e-12:
+            return None
+        d = p2.sub(p1)
+        t = (d.x * u2.y - d.y * u2.x) / cross
+        return p1.add(u1 * t)
+    except Exception:
+        return None
+
+
+def tangent_circle_candidates(line1, line2, radius):
+    """Candidate centres of a circle of the given radius tangent to
+    both infinite lines (line = (point, unit_dir)). Intersecting
+    lines: up to 4 (the offset-line intersections); parallel lines:
+    [] here — the parallel case is a midline, handled in
+    tangent_circle_center. Deduped within 1e-9."""
+    try:
+        r = float(radius)
+    except Exception:
+        return []
+    if r < 1e-9:
+        return []
+    try:
+        (p1, u1), (p2, u2) = line1, line2
+        n1 = App.Vector(-u1.y, u1.x, 0.0)
+        n2 = App.Vector(-u2.y, u2.x, 0.0)
+    except Exception:
+        return []
+    out = []
+    for s1 in (1.0, -1.0):
+        for s2 in (1.0, -1.0):
+            # * returns a new vector; multiply() would mutate the
+            # normals across loop iterations (2026-12-07 probe).
+            q1 = p1.add(n1 * (s1 * r))
+            q2 = p2.add(n2 * (s2 * r))
+            c = _line_intersection(q1, u1, q2, u2)
+            if c is None:
+                continue
+            if all((c.sub(o)).Length > 1e-9 for o in out):
+                out.append(c)
+    return out
+
+
+def tangent_circle_center(line1, line2, radius, near_pt):
+    """The centre of the radius-r circle tangent to both lines,
+    nearest near_pt — or None when no such circle exists. Parallel
+    lines: the centre is the projection of near_pt onto the midline,
+    and only when radius is half the line separation."""
+    try:
+        r = float(radius)
+        near = App.Vector(near_pt)
+    except Exception:
+        return None
+    if r < 1e-9:
+        return None
+    cands = tangent_circle_candidates(line1, line2, r)
+    if cands:
+        return min(cands, key=lambda c: (c.sub(near)).Length)
+    # No offset intersection: the lines are parallel (or the radius
+    # is degenerate). The centre lies on the midline.
+    try:
+        (p1, u1), (p2, u2) = line1, line2
+    except Exception:
+        return None
+    try:
+        n1 = App.Vector(-u1.y, u1.x, 0.0)
+        gap = (p2.sub(p1)).dot(n1)
+        if abs(abs(gap) - 2.0 * r) > 1e-6:
+            return None
+        mid = p1.add(n1 * (gap / 2.0))
+        t = (near.sub(mid)).dot(u1)
+        return mid.add(u1 * t)
+    except Exception:
+        return None
+
+
+def tangent_circle_preview(line1, line2, cursor_pt):
+    """(center, radius) of the tangent-circle preview following the
+    cursor, or None. Intersecting lines: the centre is the cursor's
+    projection onto the nearest angle bisector (centres of tangent
+    circles lie on the bisectors), the radius its distance to line 1.
+    Parallel lines: the centre is the cursor's projection onto the
+    midline, the radius half the separation."""
+    try:
+        near = App.Vector(cursor_pt)
+        (p1, u1), (p2, u2) = line1, line2
+    except Exception:
+        return None
+    try:
+        x = _line_intersection(p1, u1, p2, u2)
+    except Exception:
+        return None
+    if x is None:
+        # Parallel: midline + half separation.
+        try:
+            n1 = App.Vector(-u1.y, u1.x, 0.0)
+            gap = (p2.sub(p1)).dot(n1)
+            if abs(gap) < 1e-9:
+                return None
+            mid = p1.add(n1 * (gap / 2.0))
+            t = (near.sub(mid)).dot(u1)
+            center = mid.add(u1 * t)
+            return (center, abs(gap) / 2.0)
+        except Exception:
+            return None
+    try:
+        # The two bisectors through the intersection.
+        best = None
+        for b in (u1.add(u2), u1.sub(u2)):
+            bl = b.Length
+            if bl < 1e-12:
+                continue
+            bu = b * (1.0 / bl)
+            t = (near.sub(x)).dot(bu)
+            center = x.add(bu * t)
+            n1 = App.Vector(-u1.y, u1.x, 0.0)
+            radius = abs((center.sub(p1)).dot(n1))
+            if radius < 1e-9:
+                continue
+            d = (center.sub(near)).Length
+            if best is None or d < best[0]:
+                best = (d, center, radius)
+        if best is None:
+            return None
+        return (best[1], best[2])
+    except Exception:
+        return None
+
+
+def add_circle_2tangent(sketch, geo1, geo2, center, radius):
+    """Circle tangent to two sketch lines. Adds the circle plus a
+    Tangent constraint to each line (curve-curve tangency: geo ids
+    only, no PosId). Returns the record or None."""
+    try:
+        c = App.Vector(center)
+        r = float(radius)
+    except Exception:
+        return None
+    if r < 1e-9:
+        return None
+    try:
+        l1 = line_point_dir(sketch, geo1)
+        l2 = line_point_dir(sketch, geo2)
+    except Exception:
+        return None
+    if l1 is None or l2 is None:
+        return None
+    geo = _add_circle_geo(sketch, c, r, origin_snap=False)
+    if geo is None:
+        return None
+    for other in (geo1, geo2):
+        try:
+            sketch.addConstraint(
+                Sketcher.Constraint("Tangent", geo, other))
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    try:
+        actual = App.Vector(sketch.Geometry[geo].Center)
+    except Exception:
+        actual = App.Vector(c)
+    return {"kind": "circle", "geo": geo, "center": actual,
+            "radius": r, "diameter": 2.0 * r, "origin": False,
+            "tangent_to": [geo1, geo2]}
+
+
+def nearest_line_ref(sketch, target, tolerance=2.0):
+    """(geo_id, distance) of the nearest sketch LineSegment to the
+    target point, or None when none is within tolerance. The
+    2-tangent circle's line picker."""
+    try:
+        t = App.Vector(target)
+        tol = float(tolerance)
+    except Exception:
+        return None
+    best = None
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None
+    for gid, g in enumerate(geos):
+        try:
+            if g.TypeId != "Part::GeomLineSegment":
+                continue
+            a = App.Vector(g.StartPoint)
+            b = App.Vector(g.EndPoint)
+            ab = b.sub(a)
+            l2 = ab.dot(ab)
+            if l2 < 1e-18:
+                d = (t.sub(a)).Length
+            else:
+                s = max(0.0, min(1.0, (t.sub(a)).dot(ab) / l2))
+                d = (t.sub(a.add(ab.multiply(s)))).Length
+            if d <= tol and (best is None or d < best[1]):
+                best = (gid, d)
+        except Exception:
+            continue
+    return best
+
+
+# --- S4 arcs ---------------------------------------------------------------
+
+def arc_3point_params(p1, p2, apex):
+    """(center, radius, a1, a2, start, end) for the arc through
+    p1/p2 with apex on it — or None when degenerate (coincident
+    points, colinear). A CCW arc from p1 to p2 is unique, so when
+    the apex lies on the major side the geometry starts at p2 (the
+    CCW span containing the apex wins) — the same rule the S0 corpus
+    lib's arc3() uses, and the same as the stock 3-point arc. start
+    / end are the GEOMETRY endpoints (p1/p2 in the winning order)."""
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+        c = App.Vector(apex)
+    except Exception:
+        return None
+    if (b.sub(a)).Length < 1e-9 or (c.sub(a)).Length < 1e-9 \
+            or (c.sub(b)).Length < 1e-9:
+        return None
+    circ = circle_3point_params(a, b, c)
+    if circ is None:
+        return None
+    center, radius = circ
+    a1 = _math.atan2(a.y - center.y, a.x - center.x)
+    a2 = _math.atan2(b.y - center.y, b.x - center.x)
+    a3 = _math.atan2(c.y - center.y, c.x - center.x)
+    span12 = (a2 - a1) % (2.0 * _math.pi)
+    if span12 < 1e-12:
+        return None
+    span13 = (a3 - a1) % (2.0 * _math.pi)
+    if span13 <= span12 + 1e-9:
+        return (center, radius, a1, a1 + span12, App.Vector(a),
+                App.Vector(b))
+    span21 = (a1 - a2) % (2.0 * _math.pi)
+    return (center, radius, a2, a2 + span21, App.Vector(b),
+            App.Vector(a))
+
+
+def add_arc_3point(sketch, p1, p2, apex, snap_ref=None):
+    """3-point arc (start, end, apex). snap_ref (geo, pos): an
+    existing sketch point the apex snaps to — recorded as a
+    PointOnObject (the apex is a point ON the arc, not an endpoint,
+    so Coincident would be wrong). Returns the record
+    {"kind", "geo", "center", "radius", "a1", "a2", "start", "end",
+    "snap"} or None."""
+    params = arc_3point_params(p1, p2, apex)
+    if params is None:
+        return None
+    center, radius, a1, a2, _s, _e = params
+    try:
+        arc = Part.ArcOfCircle(
+            Part.Circle(center, App.Vector(0, 0, 1), radius), a1, a2)
+        geo = sketch.addGeometry(arc, False)
+    except Exception:
+        return None
+    snapped = None
+    if snap_ref is not None:
+        try:
+            sgeo, spos = snap_ref
+            sketch.addConstraint(Sketcher.Constraint(
+                "PointOnObject", sgeo, spos, geo))
+            snapped = (sgeo, spos)
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    try:
+        g = sketch.Geometry[geo]
+        start = App.Vector(g.StartPoint)
+        end = App.Vector(g.EndPoint)
+    except Exception:
+        start = App.Vector(p1)
+        end = App.Vector(p2)
+    return {"kind": "arc", "geo": geo, "center": App.Vector(center),
+            "radius": radius, "a1": a1, "a2": a2, "start": start,
+            "end": end, "snap": snapped}
+
+
+def arc_3point_end(start_pt, typed, cursor_pt):
+    """The arc end from a typed chord (along the cursor direction),
+    or the cursor point. The 3-point arc's phase-1 commit."""
+    try:
+        s = App.Vector(start_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = c.sub(s)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    chord = float(typed.get("chord", dl))
+    u = d.multiply(1.0 / dl)
+    return s.add(u.multiply(chord))
+
+
+def arc_apex_from_radius(p1, p2, radius, cursor_pt):
+    """The apex point for a 3-point arc of the given radius through
+    p1/p2, on the cursor's side of the chord — or None when the
+    radius is smaller than half the chord. The typed-radius commit
+    for the arc's apex phase."""
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+        c = App.Vector(cursor_pt)
+        r = float(radius)
+    except Exception:
+        return None
+    chord = b.sub(a)
+    cl = chord.Length
+    if cl < 1e-9 or r < cl / 2.0 - 1e-9:
+        return None
+    # * returns a new vector: chord.multiply(0.5) would halve chord
+    # in place and the normal below (built from chord.x/chord.y)
+    # would come out half-length.
+    mid = a.add(chord * 0.5)
+    n = App.Vector(-chord.y / cl, chord.x / cl, 0.0)
+    if (c.sub(mid)).dot(n) < 0.0:
+        n = n * -1.0
+    sag = r - _math.sqrt(max(0.0, r * r - (cl / 2.0) ** 2))
+    return mid.add(n * sag)
+
+
+def arc_center_params(center, start_pt, sweep):
+    """(center, radius, a1, a2) for a center-point arc: radius from
+    the start point, sweep in radians (signed — positive CCW,
+    negative CW, the drag direction). a1 < a2 always. None when the
+    start coincides with the centre or |sweep| is ~0 or ~2*pi (a
+    full circle is not an arc)."""
+    try:
+        c = App.Vector(center)
+        s = App.Vector(start_pt)
+        sw = float(sweep)
+    except Exception:
+        return None
+    radius = (s.sub(c)).Length
+    if radius < 1e-9:
+        return None
+    if abs(sw) < 1e-9 or abs(sw) >= 2.0 * _math.pi - 1e-9:
+        return None
+    a_start = _math.atan2(s.y - c.y, s.x - c.x)
+    if sw > 0.0:
+        return (c, radius, a_start, a_start + sw)
+    return (c, radius, a_start + sw, a_start)
+
+
+def add_arc_centerpoint(sketch, center, start_pt, sweep):
+    """Center-point arc. Returns the record or None."""
+    params = arc_center_params(center, start_pt, sweep)
+    if params is None:
+        return None
+    c, radius, a1, a2 = params
+    try:
+        arc = Part.ArcOfCircle(
+            Part.Circle(c, App.Vector(0, 0, 1), radius), a1, a2)
+        geo = sketch.addGeometry(arc, False)
+    except Exception:
+        return None
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    try:
+        g = sketch.Geometry[geo]
+        start = App.Vector(g.StartPoint)
+        end = App.Vector(g.EndPoint)
+    except Exception:
+        start = App.Vector(start_pt)
+        end = App.Vector(start_pt)
+    return {"kind": "arc", "geo": geo, "center": App.Vector(c),
+            "radius": radius, "a1": a1, "a2": a2, "start": start,
+            "end": end}
+
+
+def arc_center_end(center, start_pt, sweep):
+    """The arc end from a signed sweep (radians), or None."""
+    params = arc_center_params(center, start_pt, sweep)
+    if params is None:
+        return None
+    c, radius, a1, a2 = params
+    return App.Vector(c.x + radius * _math.cos(a2),
+                      c.y + radius * _math.sin(a2), 0.0)
+
+
+def tangent_arc_start_dir(sketch, geo, pos_id):
+    """(start, tangent_dir) for a tangent arc leaving the picked
+    endpoint (pos 1 or 2) of a line or arc, or None. The tangent
+    leaves the endpoint away from the geometry: for a line at pos 1
+    the direction is start-minus-end; for an arc at pos 1 it is the
+    CCW travel direction reversed."""
+    try:
+        g = sketch.Geometry[geo]
+    except Exception:
+        return None
+    try:
+        if g.TypeId == "Part::GeomLineSegment":
+            if pos_id == 1:
+                start = App.Vector(g.StartPoint)
+                tangent = g.StartPoint.sub(g.EndPoint)
+            elif pos_id == 2:
+                start = App.Vector(g.EndPoint)
+                tangent = g.EndPoint.sub(g.StartPoint)
+            else:
+                return None
+        elif g.TypeId == "Part::GeomArcOfCircle":
+            if pos_id == 1:
+                start = App.Vector(g.StartPoint)
+                radial = g.StartPoint.sub(g.Center)
+                # CCW travel at the start is radial +90; leaving
+                # past the start is the reverse.
+                tangent = App.Vector(radial.y, -radial.x, 0.0)
+            elif pos_id == 2:
+                start = App.Vector(g.EndPoint)
+                radial = g.EndPoint.sub(g.Center)
+                tangent = App.Vector(-radial.y, radial.x, 0.0)
+            else:
+                return None
+        else:
+            return None
+    except Exception:
+        return None
+    return (App.Vector(start), App.Vector(tangent))
+
+
+def arc_center_sweep(center, start_pt, end_pt, direction=1.0):
+    """Signed sweep (radians) from the start ray to the end ray, in
+    the given direction (+1 CCW, -1 CW). None when the end lies on
+    the start ray (sweep 0 or a full turn)."""
+    try:
+        c = App.Vector(center)
+        s = App.Vector(start_pt)
+        e = App.Vector(end_pt)
+    except Exception:
+        return None
+    a1 = _math.atan2(s.y - c.y, s.x - c.x)
+    a2 = _math.atan2(e.y - c.y, e.x - c.x)
+    ccw = (a2 - a1) % (2.0 * _math.pi)
+    if ccw < 1e-9 or ccw > 2.0 * _math.pi - 1e-9:
+        return None
+    if direction >= 0.0:
+        return ccw
+    return ccw - 2.0 * _math.pi
+
+
+def add_tangent_arc_at(sketch, geo, pos_id, end_pt):
+    """Tangent arc from the picked endpoint (pos 1 or 2) of a line
+    or arc, ending at end_pt — the dedicated Tangent Arc tool (the
+    S3 chain's add_tangent_arc is the pos-2 wrapper of this).
+    Endpoint Tangent ONLY (no separate Coincident — the S3 probe:
+    Tangent implies the joint, Coincident + Tangent solves
+    redundant). Returns the segment record (kind "arc") or None."""
+    got = tangent_arc_start_dir(sketch, geo, pos_id)
+    if got is None:
+        return None
+    start, tangent = got
+    params = tangent_arc_params(start, tangent, end_pt)
+    if params is None:
+        return None
+    center, radius, a1, a2 = params
+    try:
+        arc = Part.ArcOfCircle(
+            Part.Circle(center, App.Vector(0, 0, 1), radius), a1, a2)
+        new_geo = sketch.addGeometry(arc, False)
+    except Exception:
+        return None
+    try:
+        sketch.addConstraint(Sketcher.Constraint(
+            "Tangent", geo, pos_id, new_geo, 1))
+    except Exception:
+        pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    try:
+        end = App.Vector(sketch.Geometry[new_geo].EndPoint)
+    except Exception:
+        end = App.Vector(end_pt)
+    return {"kind": "arc", "geo": new_geo, "center": App.Vector(center),
+            "radius": radius, "a1": a1, "a2": a2,
+            "start": App.Vector(start), "end": end,
+            "prev_geo": geo}
+
+
+# --- S4 live-box values for the clone create tools --------------------------
+# The manager's create overlay shows these while a Circle/Arc tool is
+# active; the commit helpers turn typed values into the next click
+# point (same pattern as the S3 rect/midline helpers).
+
+def circle_center_fields(center, cursor_pt):
+    """[(key, label, value, unit, editable)] for the Center-Diameter
+    circle: Diameter (live = 2x the click distance, editable — the
+    value Fusion shows) + Radius (read-only)."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    r = (p.sub(c)).Length
+    return [("diameter", "Diameter", 2.0 * r, "mm", True),
+            ("radius", "Radius", r, "mm", False)]
+
+
+def circle_center_point(center, typed, cursor_pt):
+    """The rim point from a typed diameter (preferred) or radius,
+    along the cursor direction; the cursor point when nothing is
+    typed."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = p.sub(c)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    u = d.multiply(1.0 / dl)
+    if "diameter" in typed:
+        try:
+            return c.add(u.multiply(float(typed["diameter"]) / 2.0))
+        except Exception:
+            return None
+    if "radius" in typed:
+        try:
+            return c.add(u.multiply(float(typed["radius"])))
+        except Exception:
+            return None
+    return App.Vector(p)
+
+
+def circle_2point_fields(p1, cursor_pt):
+    """[(key, label, value, unit, editable)] for the 2-point circle:
+    the Diameter is the distance between the two clicks."""
+    try:
+        a = App.Vector(p1)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    return [("diameter", "Diameter", (p.sub(a)).Length, "mm", True)]
+
+
+def circle_2point_second(p1, typed, cursor_pt):
+    """The second diameter endpoint from a typed diameter (along the
+    cursor direction), or the cursor point."""
+    try:
+        a = App.Vector(p1)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = p.sub(a)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    u = d.multiply(1.0 / dl)
+    if "diameter" in typed:
+        try:
+            return a.add(u.multiply(float(typed["diameter"])))
+        except Exception:
+            return None
+    return App.Vector(p)
+
+
+def circle_3point_phase2_fields(p1, p2, cursor_pt):
+    """[(key, label, value, unit, editable)] while the third rim
+    point is being placed: the circumcircle's Diameter + Radius
+    (read-only — the third point is a free click)."""
+    try:
+        params = circle_3point_params(p1, p2, cursor_pt)
+    except Exception:
+        return []
+    if params is None:
+        return []
+    _c, r = params
+    return [("diameter", "Diameter", 2.0 * r, "mm", False),
+            ("radius", "Radius", r, "mm", False)]
+
+
+def circle_2tangent_fields(line1, line2, cursor_pt):
+    """[(key, label, value, unit, editable)] while a 2-tangent
+    circle is being placed: the preview Radius (editable — typing
+    it places the circle at the candidate centre nearest the
+    cursor)."""
+    try:
+        preview = tangent_circle_preview(line1, line2, cursor_pt)
+    except Exception:
+        return []
+    if preview is None:
+        return []
+    _c, r = preview
+    return [("radius", "Radius", r, "mm", True)]
+
+
+def arc_3point_phase1_fields(start_pt, cursor_pt):
+    """[(key, label, value, unit, editable)] while the arc end is
+    being placed: the Chord (editable)."""
+    try:
+        s = App.Vector(start_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    return [("chord", "Chord", (c.sub(s)).Length, "mm", True)]
+
+
+def arc_center_phase1_fields(center, cursor_pt):
+    """[(key, label, value, unit, editable)] while the arc start is
+    being placed: the Radius (editable)."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    return [("radius", "Radius", (p.sub(c)).Length, "mm", True)]
+
+
+def arc_center_start(center, typed, cursor_pt):
+    """The arc start from a typed radius (along the cursor
+    direction), or the cursor point."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = p.sub(c)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    u = d.multiply(1.0 / dl)
+    if "radius" in typed:
+        try:
+            return c.add(u.multiply(float(typed["radius"])))
+        except Exception:
+            return None
+    return App.Vector(p)
+
+
+def arc_center_phase2_fields(center, start_pt, sweep):
+    """[(key, label, value, unit, editable)] while the arc end is
+    being placed: Radius (read-only) + sweep Angle (editable, in
+    the drag's direction)."""
+    try:
+        c = App.Vector(center)
+        s = App.Vector(start_pt)
+        sw = float(sweep)
+    except Exception:
+        return []
+    r = (s.sub(c)).Length
+    if r < 1e-9:
+        return []
+    return [("radius", "Radius", r, "mm", False),
+            ("angle", "Angle", _math.degrees(abs(sw)), "deg", True)]
+
+
+def arc_tangent_fields(start_pt, tangent_dir, cursor_pt):
+    """[(key, label, value, unit, editable)] while a tangent arc's
+    end is being placed: Chord (editable) + the tangent-arc Radius
+    (read-only)."""
+    try:
+        s = App.Vector(start_pt)
+        p = App.Vector(cursor_pt)
+        params = tangent_arc_params(s, tangent_dir, p)
+    except Exception:
+        return []
+    out = [("chord", "Chord", (p.sub(s)).Length, "mm", True)]
+    if params is not None:
+        out.append(("radius", "Radius", params[1], "mm", False))
+    return out
+
+
+def tangent_arc_end(start_pt, tangent_dir, typed, cursor_pt):
+    """The tangent-arc end from a typed chord (along the cursor
+    direction from the start), or the cursor point."""
+    try:
+        s = App.Vector(start_pt)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = p.sub(s)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    u = d.multiply(1.0 / dl)
+    if "chord" in typed:
+        try:
+            return s.add(u.multiply(float(typed["chord"])))
+        except Exception:
+            return None
+    return App.Vector(p)
 
 
 # ---------------------------------------------------------------------------
@@ -3194,7 +4072,15 @@ if QtWidgets is not None:
                     if self._try_open_datum_editor(event.pos()):
                         return True
                     return False
-                if event.type() == QtCore.QEvent.KeyPress:
+                # S4: Escape on KeyPress AND KeyRelease. A KeyPress
+                # delivered to the GL widget can be consumed upstream
+                # (FreeCAD's own Escape handling) before it reaches
+                # this filter — the KeyRelease does reach it — so
+                # ending the tool on release as well is what makes
+                # Esc reliable for both real users and the gate. The
+                # second end is a no-op (cancel is idempotent).
+                if event.type() in (QtCore.QEvent.KeyPress,
+                                    QtCore.QEvent.KeyRelease):
                     try:
                         if event.key() != QtCore.Qt.Key_Escape:
                             return False
@@ -3371,7 +4257,9 @@ if QtWidgets is not None:
                             "phase": 0, "pts": [], "segments": [],
                             "current_pt": None, "first_pt": None,
                             "geo_count": geo_count,
-                            "txn_open": False}
+                            "txn_open": False,
+                            "lines": [], "tangent_pick": None,
+                            "arc_sweep": 0.0, "arc_last_angle": None}
             self._last_click_time = 0.0
             self._last_click_pos = None
             self._last_mouse_qt = None
@@ -3384,6 +4272,15 @@ if QtWidgets is not None:
                     if pal is not None and widget is not None:
                         pal.show_feature_options(
                             "Rectangle", widget=widget, owner="clone")
+                except Exception:
+                    pass
+            elif tool in ("Circle", "Arc"):
+                widget = self._create_variant_widget(tool)
+                try:
+                    pal = sketch_palette()
+                    if pal is not None and widget is not None:
+                        pal.show_feature_options(
+                            tool, widget=widget, owner="clone")
                 except Exception:
                     pass
             else:
@@ -3480,7 +4377,114 @@ if QtWidgets is not None:
                 if not pts:
                     return "Click the midpoint."
                 return "Click an end point, or type a length."
+            if tool == "Circle":
+                variant = create.get("variant", "center-diameter")
+                pts = create.get("pts") or []
+                if variant == "center-diameter":
+                    if not pts:
+                        return "Click the centre."
+                    return "Click a rim point, or type a Diameter."
+                if variant == "2-point":
+                    if not pts:
+                        return "Click the first diameter point."
+                    return ("Click the second diameter point, "
+                            "or type a Diameter.")
+                if variant == "3-point":
+                    if len(pts) == 0:
+                        return "Click the first rim point."
+                    if len(pts) == 1:
+                        return "Click the second rim point."
+                    return "Click the third rim point."
+                lines = create.get("lines") or []
+                if len(lines) == 0:
+                    return "Click the first tangent line."
+                if len(lines) == 1:
+                    return "Click the second tangent line."
+                return "Click to place the circle, or type a Radius."
+            if tool == "Arc":
+                variant = create.get("variant", "3-point")
+                pts = create.get("pts") or []
+                if variant == "3-point":
+                    if len(pts) == 0:
+                        return "Click the arc start point."
+                    if len(pts) == 1:
+                        return ("Click the arc end point, "
+                                "or type a Chord.")
+                    return "Click the apex point."
+                if variant == "center-point":
+                    if len(pts) == 0:
+                        return "Click the centre."
+                    if len(pts) == 1:
+                        return ("Click the arc start point, "
+                                "or type a Radius.")
+                    return ("Click the arc end point, "
+                            "or type an Angle.")
+                if create.get("tangent_pick") is None:
+                    return ("Click the endpoint to start the "
+                            "tangent arc from.")
+                return ("Click the arc end point, "
+                        "or type a Chord.")
             return ""
+
+        def _create_variant_widget(self, tool):
+            """Feature Options widget for the Circle/Arc tools: prompt
+            label + the variant radios (the Rectangle widget's
+            pattern, generalised). Changing variant resets any
+            partial geometry.
+            """
+            try:
+                if tool == "Circle":
+                    options = (("center-diameter", "Center Diameter"),
+                               ("2-point", "2-Point"),
+                               ("3-point", "3-Point"),
+                               ("2-tangent", "2-Tangent"))
+                else:
+                    options = (("3-point", "3-Point"),
+                               ("center-point", "Center Point"),
+                               ("tangent", "Tangent"))
+                w = QtWidgets.QWidget()
+                layout = QtWidgets.QVBoxLayout(w)
+                layout.setContentsMargins(0, 0, 0, 0)
+                label = QtWidgets.QLabel(self._create_prompt_text(), w)
+                label.setWordWrap(True)
+                layout.addWidget(label)
+                self._create_prompt_label = label
+                self._variant_radios = {}
+                for key, text in options:
+                    radio = QtWidgets.QRadioButton(text, w)
+                    radio.setObjectName("Fusion%sVariant_%s"
+                                        % (tool, key))
+                    radio.setChecked(
+                        (self._create or {}).get("variant", "") == key)
+                    radio.toggled.connect(
+                        lambda checked, k=key:
+                        self._on_create_variant_changed(k)
+                        if checked else None)
+                    layout.addWidget(radio)
+                    self._variant_radios[key] = radio
+                return w
+            except Exception:
+                return None
+
+        def _on_create_variant_changed(self, variant):
+            if self._create is None \
+                    or self._create.get("tool") not in ("Circle", "Arc"):
+                return
+            if self._create.get("variant") == variant:
+                return
+            self._create["variant"] = variant
+            self._create["pts"] = []
+            self._create["phase"] = 0
+            self._create["lines"] = []
+            self._create["tangent_pick"] = None
+            self._create["arc_sweep"] = 0.0
+            self._create["arc_last_angle"] = None
+            try:
+                if self._box is not None:
+                    self._box.hide_box()
+            except Exception:
+                pass
+            self._set_create_prompt(self._create_prompt_text())
 
         def _rect_variant_widget(self):
             """Feature Options widget for the Rectangle tool: prompt
@@ -3585,6 +4589,10 @@ if QtWidgets is not None:
                     self._create_point_click(sk, pt)
                 elif tool == "MidpointLine":
                     self._create_midline_click(sk, pt)
+                elif tool == "Circle":
+                    self._create_circle_click(sk, pt)
+                elif tool == "Arc":
+                    self._create_arc_click(sk, pt)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Fusion %s: click failed (%s)\n" % (tool, exc))
@@ -3790,6 +4798,253 @@ if QtWidgets is not None:
                 pass
             self._set_create_prompt(self._create_prompt_text())
 
+        def _place_circle(self, sk, variant, a, b, c=None, d=None,
+                          diameter=None):
+            """One circle, one undo step. center-diameter: (a=center,
+            b=rim); 2-point: (a, b = diameter ends); 3-point: (a, b,
+            c = rim points); 2-tangent: (a, b = line geos, c=center,
+            d=radius). diameter (typed): the driving Diameter
+            dimension is added (Autodesk: typing a value adds the
+            dimension; clicking places unconstrained)."""
+            try:
+                sk.Document.openTransaction("Fusion Circle")
+            except Exception:
+                pass
+            try:
+                if variant == "center-diameter":
+                    add_circle_center_diameter(sk, a, b,
+                                               diameter=diameter)
+                elif variant == "2-point":
+                    add_circle_2point(sk, a, b, diameter=diameter)
+                elif variant == "3-point":
+                    add_circle_3point(sk, a, b, c)
+                elif variant == "2-tangent":
+                    add_circle_2tangent(sk, a, b, c, d)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Fusion Circle: placement failed (%s)\n" % exc)
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+
+        def _create_circle_click(self, sk, pt):
+            create = self._create
+            variant = create.get("variant", "center-diameter")
+            pts = create["pts"]
+            if variant == "center-diameter":
+                if not pts:
+                    create["pts"] = [snap_to_origin(pt)]
+                    create["first_pt"] = App.Vector(create["pts"][0])
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                self._place_circle(sk, "center-diameter",
+                                   create["pts"][0], pt)
+                create["pts"] = []
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            if variant == "2-point":
+                if not pts:
+                    create["pts"] = [snap_to_origin(pt)]
+                    create["first_pt"] = App.Vector(create["pts"][0])
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                self._place_circle(sk, "2-point",
+                                   create["pts"][0], pt)
+                create["pts"] = []
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            if variant == "3-point":
+                if len(pts) == 0:
+                    create["pts"] = [snap_to_origin(pt)]
+                    create["first_pt"] = App.Vector(create["pts"][0])
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                if len(pts) == 1:
+                    if (pt.sub(pts[0])).Length < 1e-9:
+                        return  # degenerate: stay
+                    create["pts"].append(App.Vector(pt))
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                self._place_circle(sk, "3-point", pts[0], pts[1], pt)
+                create["pts"] = []
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            # 2-tangent: pick two lines, then place by click (the
+            # preview centre/radius follow the cursor).
+            lines = create.setdefault("lines", [])
+            if len(lines) < 2:
+                ref = nearest_line_ref(sk, pt)
+                if ref is None:
+                    self._set_create_prompt(
+                        "Click on a line to pick it as a tangent.")
+                    return
+                if ref[0] in lines:
+                    self._set_create_prompt(
+                        "That line is already picked — click the "
+                        "other tangent line.")
+                    return
+                lines.append(ref[0])
+                # Refresh the box: with two lines picked it shows
+                # the live Radius; with one it stays hidden (no
+                # fields yet) — without this the tick's
+                # _update_create_overlay returns early on a hidden
+                # box and the Radius never appears.
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            l1 = line_point_dir(sk, lines[0])
+            l2 = line_point_dir(sk, lines[1])
+            if l1 is None or l2 is None:
+                self._set_create_prompt(
+                    "The picked lines are gone — pick two lines again.")
+                create["lines"] = []
+                return
+            preview = tangent_circle_preview(l1, l2, pt)
+            if preview is None:
+                self._set_create_prompt(
+                    "Move the cursor to place the tangent circle.")
+                return
+            center, radius = preview
+            self._place_circle(sk, "2-tangent", lines[0], lines[1],
+                               center, radius)
+            create["lines"] = []
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _place_arc(self, sk, variant, a, b, c=None):
+            """One arc, one undo step. 3-point: (a, b = start/end,
+            c = apex — with the apex snap: an apex click near an
+            existing point other than the arc's own endpoints snaps
+            PointOnObject to it). center-point: (a = center,
+            b = start, c = signed sweep radians). tangent: (a, b =
+            picked geo/pos, c = end point)."""
+            try:
+                sk.Document.openTransaction("Fusion Arc")
+            except Exception:
+                pass
+            try:
+                if variant == "3-point":
+                    snap = None
+                    try:
+                        ref = nearest_point_ref(sk, c)
+                    except Exception:
+                        ref = None
+                    if ref is not None:
+                        try:
+                            p = sk.getPoint(ref[0], ref[1])
+                            if (App.Vector(p).sub(App.Vector(a))).Length > 1e-9 \
+                                    and (App.Vector(p).sub(
+                                        App.Vector(b))).Length > 1e-9:
+                                snap = ref
+                        except Exception:
+                            snap = None
+                    add_arc_3point(sk, a, b, c, snap_ref=snap)
+                elif variant == "center-point":
+                    add_arc_centerpoint(sk, a, b, c)
+                elif variant == "tangent":
+                    add_tangent_arc_at(sk, a, b, c)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Fusion Arc: placement failed (%s)\n" % exc)
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+
+        def _create_arc_click(self, sk, pt):
+            create = self._create
+            variant = create.get("variant", "3-point")
+            pts = create["pts"]
+            if variant == "3-point":
+                if len(pts) == 0:
+                    create["pts"] = [snap_to_origin(pt)]
+                    create["first_pt"] = App.Vector(create["pts"][0])
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                if len(pts) == 1:
+                    if (pt.sub(pts[0])).Length < 1e-9:
+                        return  # degenerate: stay
+                    create["pts"].append(App.Vector(pt))
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                self._place_arc(sk, "3-point", pts[0], pts[1], pt)
+                create["pts"] = []
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            if variant == "center-point":
+                if len(pts) == 0:
+                    create["pts"] = [snap_to_origin(pt)]
+                    create["first_pt"] = App.Vector(create["pts"][0])
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                if len(pts) == 1:
+                    if (pt.sub(pts[0])).Length < 1e-9:
+                        return  # degenerate radius: stay
+                    create["pts"].append(App.Vector(pt))
+                    create["arc_sweep"] = 0.0
+                    create["arc_last_angle"] = _math.atan2(
+                        pt.y - pts[0].y, pt.x - pts[0].x)
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                sweep = create.get("arc_sweep") or 0.0
+                direction = 1.0 if sweep >= 0.0 else -1.0
+                sw = arc_center_sweep(pts[0], pts[1], pt, direction)
+                if sw is None:
+                    # No drag tracked and the click is on the start
+                    # ray: try the other direction before giving up.
+                    sw = arc_center_sweep(pts[0], pts[1], pt, -direction)
+                if sw is None:
+                    self._set_create_prompt(
+                        "Pick an end point off the start direction.")
+                    return
+                self._place_arc(sk, "center-point", pts[0], pts[1], sw)
+                create["pts"] = []
+                create["arc_sweep"] = 0.0
+                create["arc_last_angle"] = None
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            # Tangent variant: pick an endpoint, then the end point.
+            pick = create.get("tangent_pick")
+            if pick is None:
+                ref = nearest_point_ref(sk, pt)
+                if ref is None:
+                    self._set_create_prompt(
+                        "Click an endpoint of a line or arc.")
+                    return
+                geo, pos = ref
+                try:
+                    gtype = sk.Geometry[geo].TypeId
+                except Exception:
+                    return
+                if gtype not in ("Part::GeomLineSegment",
+                                 "Part::GeomArcOfCircle"):
+                    self._set_create_prompt(
+                        "Tangent arcs start from a line or arc "
+                        "endpoint — pick one of those.")
+                    return
+                create["tangent_pick"] = (geo, pos)
+                self._set_create_prompt(self._create_prompt_text())
+                self._refresh_create_box(sk, pt)
+                return
+            self._place_arc(sk, "tangent", pick[0], pick[1], pt)
+            create["tangent_pick"] = None
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
         def _create_midline_click(self, sk, pt):
             create = self._create
             pts = create["pts"]
@@ -3856,6 +5111,61 @@ if QtWidgets is not None:
                     if not pts:
                         return []
                     return midline_fields(pts[0], cursor_pt)
+                if tool == "Circle":
+                    variant = create.get("variant", "center-diameter")
+                    pts = create.get("pts") or []
+                    if variant == "center-diameter":
+                        if not pts:
+                            return []
+                        return circle_center_fields(pts[0], cursor_pt)
+                    if variant == "2-point":
+                        if not pts:
+                            return []
+                        return circle_2point_fields(pts[0], cursor_pt)
+                    if variant == "3-point":
+                        if len(pts) == 0:
+                            return []
+                        if len(pts) == 1:
+                            return circle_2point_fields(pts[0],
+                                                        cursor_pt)
+                        return circle_3point_phase2_fields(
+                            pts[0], pts[1], cursor_pt)
+                    lines = create.get("lines") or []
+                    if len(lines) < 2:
+                        return []
+                    l1 = line_point_dir(sk, lines[0])
+                    l2 = line_point_dir(sk, lines[1])
+                    if l1 is None or l2 is None:
+                        return []
+                    return circle_2tangent_fields(l1, l2, cursor_pt)
+                if tool == "Arc":
+                    variant = create.get("variant", "3-point")
+                    pts = create.get("pts") or []
+                    if variant == "3-point":
+                        if len(pts) == 0:
+                            return []
+                        if len(pts) == 1:
+                            return arc_3point_phase1_fields(
+                                pts[0], cursor_pt)
+                        return drag_arc_apex_values(pts[0], pts[1],
+                                                    cursor_pt)
+                    if variant == "center-point":
+                        if len(pts) == 0:
+                            return []
+                        if len(pts) == 1:
+                            return arc_center_phase1_fields(
+                                pts[0], cursor_pt)
+                        return arc_center_phase2_fields(
+                            pts[0], pts[1],
+                            create.get("arc_sweep") or 0.0)
+                    pick = create.get("tangent_pick")
+                    if pick is None:
+                        return []
+                    got = tangent_arc_start_dir(sk, pick[0], pick[1])
+                    if got is None:
+                        return []
+                    start, tangent = got
+                    return arc_tangent_fields(start, tangent, cursor_pt)
                 return []
             except Exception:
                 return []
@@ -3899,6 +5209,53 @@ if QtWidgets is not None:
                     return "Midpoint Line — click the midpoint"
                 return ("Midpoint Line — click an end point, "
                         "or type a length")
+            if tool == "Circle":
+                variant = create.get("variant", "center-diameter")
+                pts = create.get("pts") or []
+                if variant == "center-diameter":
+                    if not pts:
+                        return "Circle — click the centre"
+                    return ("Circle — click a rim point, "
+                            "or type a Diameter")
+                if variant == "2-point":
+                    if not pts:
+                        return "Circle (2-point) — click the first point"
+                    return ("Circle (2-point) — click the second point, "
+                            "or type a Diameter")
+                if variant == "3-point":
+                    if len(pts) == 0:
+                        return "Circle (3-point) — click the first point"
+                    if len(pts) == 1:
+                        return ("Circle (3-point) — click the "
+                                "second point")
+                    return "Circle (3-point) — click the third point"
+                lines = create.get("lines") or []
+                if len(lines) < 2:
+                    return "Circle (2-tangent) — click a tangent line"
+                return ("Circle (2-tangent) — click to place, "
+                        "or type a Radius")
+            if tool == "Arc":
+                variant = create.get("variant", "3-point")
+                pts = create.get("pts") or []
+                if variant == "3-point":
+                    if len(pts) == 0:
+                        return "Arc — click the start point"
+                    if len(pts) == 1:
+                        return ("Arc — click the end point, "
+                                "or type a Chord")
+                    return "Arc — click the apex point"
+                if variant == "center-point":
+                    if len(pts) == 0:
+                        return "Arc (Center) — click the centre"
+                    if len(pts) == 1:
+                        return ("Arc (Center) — click the start point, "
+                                "or type a Radius")
+                    return ("Arc (Center) — click the end point, "
+                            "or type an Angle")
+                if create.get("tangent_pick") is None:
+                    return "Arc (Tangent) — click an endpoint"
+                return ("Arc (Tangent) — click the end point, "
+                        "or type a Chord")
             return tool
 
         def _refresh_create_box(self, sk, cursor_pt, qt_pos=None):
@@ -3928,11 +5285,40 @@ if QtWidgets is not None:
                          "the input.",
                          qpt, "drag")
 
+        def _update_arc_sweep(self, sk, cursor_pt):
+            """Accumulate the signed sweep of a center-point arc drag:
+            the arc follows the drag direction (CW or CCW). Called on
+            every overlay refresh while the end is being placed; the
+            click handler recomputes the sweep from the click point
+            in the tracked direction, so a stale accumulator can
+            never place a wrong arc."""
+            create = self._create
+            if create is None or create.get("tool") != "Arc" \
+                    or create.get("variant") != "center-point":
+                return
+            pts = create.get("pts") or []
+            if len(pts) != 2:
+                return
+            try:
+                ang = _math.atan2(cursor_pt.y - pts[0].y,
+                                  cursor_pt.x - pts[0].x)
+                last = create.get("arc_last_angle")
+                if last is None:
+                    create["arc_last_angle"] = ang
+                    return
+                delta = (ang - last + _math.pi) % (2.0 * _math.pi) \
+                    - _math.pi
+                create["arc_sweep"] = \
+                    (create.get("arc_sweep") or 0.0) + delta
+                create["arc_last_angle"] = ang
+            except Exception:
+                pass
+
         def _update_create_overlay(self, sk):
             if self._create is None:
                 return
             box = self._box_widget()
-            if box is None or not box.isVisible():
+            if box is None:
                 return
             cursor_pt = _cursor_sketch_point(sk, self._last_mouse_qt)
             if cursor_pt is None:
@@ -3941,7 +5327,44 @@ if QtWidgets is not None:
                 self._last_cursor_pt = App.Vector(cursor_pt)
             except Exception:
                 pass
+            self._update_arc_sweep(sk, cursor_pt)
             fields = self._create_fields(sk, cursor_pt)
+            try:
+                if not box.isVisible():
+                    # S4: the box hides on a degenerate click-time
+                    # refresh (the cursor == the anchor, e.g. the
+                    # 3-point circle's 2nd click) and the tick could
+                    # never re-show it. Re-show once the live cursor
+                    # gives non-empty fields.
+                    if fields:
+                        self._refresh_create_box(sk, cursor_pt)
+                    return
+                # S4: the field SET can change mid-phase (the 3-point
+                # arc gains its Radius once the cursor leaves the 2nd
+                # point) but set_live_values only updates fields
+                # already shown — rebuild when the key set differs,
+                # unless the user is typing in a field right now.
+                try:
+                    shown = set(getattr(box, "_fields", {}) or {})
+                except Exception:
+                    shown = set()
+                live_keys = {f[0] for f in (fields or [])}
+                if shown != live_keys:
+                    fw = QtWidgets.QApplication.focusWidget()
+                    typing = False
+                    try:
+                        for _ent in (getattr(box, "_fields", {})
+                                     or {}).values():
+                            if fw is not None and fw is _ent[1]:
+                                typing = True
+                                break
+                    except Exception:
+                        typing = False
+                    if not typing:
+                        self._refresh_create_box(sk, cursor_pt)
+                        return
+            except Exception:
+                pass
             try:
                 box.set_live_values(fields)
             except Exception:
@@ -4020,9 +5443,159 @@ if QtWidgets is not None:
                     if end is None:
                         return
                     self._create_midline_click(sk, end)
+                elif tool == "Circle":
+                    self._create_circle_commit(sk, typed, cursor_pt)
+                elif tool == "Arc":
+                    self._create_arc_commit(sk, typed, cursor_pt)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Fusion %s: typed value failed (%s)\n" % (tool, exc))
+
+        def _create_circle_commit(self, sk, typed, cursor_pt):
+            """Enter in the Circle overlay: complete the current phase
+            from the typed values."""
+            create = self._create
+            variant = create.get("variant", "center-diameter")
+            pts = create.get("pts") or []
+            typed = dict(typed or {})
+
+            def _typed_diameter():
+                try:
+                    if "diameter" in typed:
+                        return float(typed["diameter"])
+                except Exception:
+                    pass
+                return None
+
+            if variant == "center-diameter":
+                if not pts:
+                    return
+                rim = circle_center_point(pts[0], typed, cursor_pt)
+                if rim is None:
+                    return
+                self._place_circle(sk, "center-diameter", pts[0], rim,
+                                   diameter=_typed_diameter())
+                create["pts"] = []
+            elif variant == "2-point":
+                if not pts:
+                    return
+                p2 = circle_2point_second(pts[0], typed, cursor_pt)
+                if p2 is None:
+                    return
+                self._place_circle(sk, "2-point", pts[0], p2,
+                                   diameter=_typed_diameter())
+                create["pts"] = []
+            elif variant == "3-point":
+                if len(pts) == 0:
+                    return
+                if len(pts) == 1:
+                    p2 = circle_2point_second(pts[0], typed, cursor_pt)
+                    if p2 is None:
+                        return
+                    self._create_circle_click(sk, p2)
+                else:
+                    # No editable fields in the third-point phase:
+                    # Enter places the third point at the cursor.
+                    self._create_circle_click(sk, cursor_pt)
+            else:  # 2-tangent
+                lines = create.get("lines") or []
+                if len(lines) < 2:
+                    return
+                l1 = line_point_dir(sk, lines[0])
+                l2 = line_point_dir(sk, lines[1])
+                if l1 is None or l2 is None:
+                    return
+                if "radius" in typed:
+                    try:
+                        r = float(typed["radius"])
+                    except Exception:
+                        return
+                    center = tangent_circle_center(l1, l2, r, cursor_pt)
+                    if center is None:
+                        self._set_create_prompt(
+                            "No tangent circle of that radius exists "
+                            "for these lines.")
+                        return
+                else:
+                    preview = tangent_circle_preview(l1, l2, cursor_pt)
+                    if preview is None:
+                        return
+                    center, r = preview
+                self._place_circle(sk, "2-tangent", lines[0], lines[1],
+                                   center, r)
+                create["lines"] = []
+            self._refresh_create_box(sk, cursor_pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _create_arc_commit(self, sk, typed, cursor_pt):
+            """Enter in the Arc overlay: complete the current phase
+            from the typed values."""
+            create = self._create
+            variant = create.get("variant", "3-point")
+            pts = create.get("pts") or []
+            typed = dict(typed or {})
+            if variant == "3-point":
+                if len(pts) == 0:
+                    return
+                if len(pts) == 1:
+                    end = arc_3point_end(pts[0], typed, cursor_pt)
+                    if end is None:
+                        return
+                    self._create_arc_click(sk, end)
+                else:
+                    if "radius" in typed:
+                        try:
+                            apex = arc_apex_from_radius(
+                                pts[0], pts[1], float(typed["radius"]),
+                                cursor_pt)
+                        except Exception:
+                            apex = None
+                        if apex is None:
+                            self._set_create_prompt(
+                                "That radius is smaller than half the "
+                                "chord — pick a larger radius.")
+                            return
+                        self._create_arc_click(sk, apex)
+                    else:
+                        self._create_arc_click(sk, cursor_pt)
+            elif variant == "center-point":
+                if len(pts) == 0:
+                    return
+                if len(pts) == 1:
+                    start = arc_center_start(pts[0], typed, cursor_pt)
+                    if start is None:
+                        return
+                    self._create_arc_click(sk, start)
+                else:
+                    if "angle" in typed:
+                        try:
+                            ang = float(typed["angle"])
+                        except Exception:
+                            return
+                        sweep = create.get("arc_sweep") or 0.0
+                        sign = 1.0 if sweep >= 0.0 else -1.0
+                        end = arc_center_end(
+                            pts[0], pts[1],
+                            sign * _math.radians(ang))
+                        if end is None:
+                            return
+                        self._create_arc_click(sk, end)
+                    else:
+                        self._create_arc_click(sk, cursor_pt)
+            else:  # tangent
+                pick = create.get("tangent_pick")
+                if pick is None:
+                    return
+                got = tangent_arc_start_dir(sk, pick[0], pick[1])
+                if got is None:
+                    return
+                start, tangent = got
+                end = tangent_arc_end(start, tangent, typed, cursor_pt)
+                if end is None:
+                    return
+                self._create_arc_click(sk, end)
+            self._refresh_create_box(sk, cursor_pt)
+            self._set_create_prompt(self._create_prompt_text())
 
         def _create_rect_commit(self, sk, typed, cursor_pt):
             """Enter in the Rectangle overlay: complete the current
@@ -4896,6 +6469,28 @@ class FusionMidpointLineCommand(_FusionCreateToolCommand):
                 "then click an end point — the other end mirrors "
                 "about the midpoint (Symmetric). A midpoint near the "
                 "origin snaps to it.")
+
+
+class FusionCircleCommand(_FusionCreateToolCommand):
+    _tool = "Circle"
+    _variant = "center-diameter"
+    _menu_text = "Fusion Circle…"
+    _tooltip = ("Circle with Center Diameter, 2-Point, 3-Point and "
+                "2-Tangent variants (Feature Options): click-click, "
+                "values typed in-canvas. The live value is the "
+                "Diameter for Center Diameter / 2-Point; typing a "
+                "Diameter adds the dimension automatically.")
+
+
+class FusionArcCommand(_FusionCreateToolCommand):
+    _tool = "Arc"
+    _variant = "3-point"
+    _menu_text = "Fusion Arc…"
+    _tooltip = ("Arc with 3-Point, Center Point and Tangent variants "
+                "(Feature Options): click-click, values typed "
+                "in-canvas. The 3-point apex snaps to an existing "
+                "point; the Tangent arc starts from a line or arc "
+                "endpoint.")
 
 
 # ---------------------------------------------------------------------------
