@@ -184,6 +184,22 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_Dimension",
             ModernDisplaySketch.ModernDimensionCommand(),
         )
+        Gui.addCommand(
+            "Modern_Line",
+            ModernDisplaySketch.ModernLineCommand(),
+        )
+        Gui.addCommand(
+            "Modern_Rectangle",
+            ModernDisplaySketch.ModernRectangleCommand(),
+        )
+        Gui.addCommand(
+            "Modern_Point",
+            ModernDisplaySketch.ModernPointCommand(),
+        )
+        Gui.addCommand(
+            "Modern_MidpointLine",
+            ModernDisplaySketch.ModernMidpointLineCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -266,6 +282,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_SplitBody",
                 "Modern_CreateSketch",
                 "Modern_Dimension",
+                "Modern_Line",
+                "Modern_Rectangle",
+                "Modern_Point",
+                "Modern_MidpointLine",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",

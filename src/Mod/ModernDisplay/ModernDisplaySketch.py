@@ -1033,6 +1033,698 @@ def apply_arc_exact_chord(sketch, geo_id, chord):
 
 
 # ---------------------------------------------------------------------------
+# S3 create tools (headless-safe): Line chain, Rectangles, Point,
+# Midpoint Line. The GUI (manager + commands below) calls these; nothing
+# here touches Qt or the view.
+#
+# Two probes shape this section (2026-12-07, stock 26.3, Xvfb):
+# - A left-drag starting ON a line endpoint moves the endpoint (35.7 mm
+#   on a 30 mm drag) — the stock drag-move runs under any click-drag
+#   with no tool active. The tangent-arc gesture therefore RESTORES the
+#   chain tail (delete + re-add, see restore_chain_tail) before placing
+#   the arc; it never trusts the endpoint to have stayed put.
+#   setGeometry/movePoint do NOT exist in this build (the P9 finding),
+#   so delete + re-add is the restore path.
+# - `Sketcher_CreateRectangle3Points` does NOT exist as a command in
+#   26.3 (the stock-measurement doc's C4 command name is wrong): the
+#   3-point rectangle is a MODE of `Sketcher_CreateRectangle`
+#   (ConstructionMethod::ThreePoints, chosen in the tool widget). The
+#   clone therefore implements all three rectangle variants itself
+#   (add_rectangle) instead of driving the stock mode combo — the S2
+#   finding that stock tool widgets cannot be driven applies here too.
+# ---------------------------------------------------------------------------
+
+import Part
+import Sketcher
+
+# Snap tolerances (sketch mm / degrees). The line axis snap mirrors the
+# stock line handler's auto H/V suggestion; the origin snap mirrors the
+# S1 E9 prompt ("snap the first point to the origin"). Both are
+# inferences the S8b assumption log will surface; S3 records them here.
+ORIGIN_SNAP_MM = 2.0
+AXIS_SNAP_DEG = 3.0
+
+
+def snap_to_origin(pt, tolerance=ORIGIN_SNAP_MM):
+    """App.Vector(pt) snapped to the origin when within tolerance."""
+    try:
+        p = App.Vector(pt)
+    except Exception:
+        return None
+    if p.Length <= tolerance:
+        return App.Vector(0.0, 0.0, 0.0)
+    return p
+
+
+def snap_line_axis(start_pt, end_pt, tol_deg=AXIS_SNAP_DEG):
+    """(snapped_end, kind) for a line start -> end.
+
+    When the segment is within ``tol_deg`` of an axis, the end is
+    snapped exactly onto that axis through the start point and kind is
+    "horizontal" or "vertical"; otherwise the end is unchanged and kind
+    is None.
+    """
+    try:
+        s = App.Vector(start_pt)
+        e = App.Vector(end_pt)
+    except Exception:
+        return None, None
+    dx = e.x - s.x
+    dy = e.y - s.y
+    if abs(dx) < 1e-12 and abs(dy) < 1e-12:
+        return e, None
+    angle = _math.degrees(_math.atan2(dy, dx)) % 180.0
+    d_h = min(angle, 180.0 - angle)
+    d_v = abs(angle - 90.0)
+    if d_h <= tol_deg and d_h <= d_v:
+        return App.Vector(e.x, s.y, 0.0), "horizontal"
+    if d_v <= tol_deg:
+        return App.Vector(s.x, e.y, 0.0), "vertical"
+    return e, None
+
+
+def add_chain_segment(sketch, start_pt, end_pt, prev_geo=None):
+    """Add one line segment of a chain.
+
+    Returns {"geo", "start", "end", "axis", "origin"} or None for a
+    zero-length segment. Axis snap (see snap_line_axis) adds the H/V
+    constraint; origin snap places a start within ORIGIN_SNAP_MM of
+    the origin exactly at the origin with a Coincident to (-1, 1);
+    Coincident(prev end, this start) joins the chain when prev_geo is
+    given. "kind" is "line" (the restore path's discriminator).
+    """
+    try:
+        s = App.Vector(start_pt)
+        e = App.Vector(end_pt)
+    except Exception:
+        return None
+    if (e.sub(s)).Length < 1e-9:
+        return None
+    origin_snapped = False
+    if s.Length <= ORIGIN_SNAP_MM:
+        s = App.Vector(0.0, 0.0, 0.0)
+        origin_snapped = True
+    e, axis_kind = snap_line_axis(s, e)
+    if (e.sub(s)).Length < 1e-9:
+        return None
+    try:
+        geo = sketch.addGeometry(
+            Part.LineSegment(App.Vector(s), App.Vector(e)), False)
+    except Exception:
+        return None
+    if origin_snapped:
+        try:
+            sketch.addConstraint(
+                Sketcher.Constraint("Coincident", geo, 1, -1, 1))
+        except Exception:
+            pass
+    if prev_geo is not None:
+        try:
+            sketch.addConstraint(
+                Sketcher.Constraint("Coincident", prev_geo, 2, geo, 1))
+        except Exception:
+            pass
+    if axis_kind == "horizontal":
+        try:
+            sketch.addConstraint(Sketcher.Constraint("Horizontal", geo))
+        except Exception:
+            pass
+    elif axis_kind == "vertical":
+        try:
+            sketch.addConstraint(Sketcher.Constraint("Vertical", geo))
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return {"kind": "line", "geo": geo, "start": App.Vector(s),
+            "end": App.Vector(e), "axis": axis_kind,
+            "origin": origin_snapped, "prev_geo": prev_geo}
+
+
+def tangent_arc_params(start_pt, tangent_dir, end_pt):
+    """(center, radius, a1, a2) for the arc starting at start_pt,
+    tangent to tangent_dir there, ending at end_pt — or None when the
+    end lies on the tangent line (degenerate, no arc) or coincides
+    with the start. Angles in radians; the arc is CCW from a1 to a2
+    (a2 > a1), the centre on the left of the travel direction.
+    """
+    try:
+        s = App.Vector(start_pt)
+        d = App.Vector(tangent_dir)
+        e = App.Vector(end_pt)
+    except Exception:
+        return None
+    try:
+        dl = d.Length
+        if dl < 1e-12:
+            return None
+        d = d.multiply(1.0 / dl)
+    except Exception:
+        return None
+    v = e.sub(s)
+    if v.Length < 1e-9:
+        return None
+    # Normal to the tangent, pointing toward the end point.
+    n = App.Vector(-d.y, d.x, 0.0)
+    if n.dot(v) < 0.0:
+        n = n.multiply(-1.0)
+    nv = n.dot(v)
+    if nv <= 1e-9:
+        return None
+    t = (v.dot(v)) / (2.0 * nv)
+    center = s.add(n.multiply(t))
+    radius = abs(t)
+    a1 = _math.atan2(s.y - center.y, s.x - center.x)
+    a2 = _math.atan2(e.y - center.y, e.x - center.x)
+    span = (a2 - a1) % (2.0 * _math.pi)
+    if span < 1e-12:
+        return None
+    return (center, radius, a1, a1 + span)
+
+
+def add_tangent_arc(sketch, prev_geo, end_pt):
+    """Arc from the end of prev_geo, tangent to it, ending at end_pt.
+
+    prev_geo is a line segment or an arc (the chain tail). Adds the
+    endpoint Tangent(prev end, arc start) ONLY — no separate
+    Coincident: the endpoint Tangent already implies the joint (the
+    stock Polyline adds Tangent XOR Coincident, never both, and
+    Coincident + Tangent together solve RedundantConstraints, rc -2
+    — probed 2026-12-07). Returns the segment record (kind "arc":
+    {"geo", "center", "radius", "a1", "a2", "start", "end",
+    "prev_geo"}) or None when degenerate.
+    """
+    try:
+        g = sketch.Geometry[prev_geo]
+    except Exception:
+        return None
+    try:
+        if g.TypeId == "Part::GeomLineSegment":
+            start = App.Vector(g.EndPoint)
+            tangent = g.EndPoint.sub(g.StartPoint)
+        elif g.TypeId == "Part::GeomArcOfCircle":
+            start = App.Vector(g.EndPoint)
+            # CCW arc: the tangent at the end is the radius rotated
+            # +90 degrees (the direction of travel).
+            radial = g.EndPoint.sub(g.Center)
+            tangent = App.Vector(-radial.y, radial.x, 0.0)
+        else:
+            return None
+    except Exception:
+        return None
+    params = tangent_arc_params(start, tangent, end_pt)
+    if params is None:
+        return None
+    center, radius, a1, a2 = params
+    try:
+        arc = Part.ArcOfCircle(
+            Part.Circle(center, App.Vector(0, 0, 1), radius), a1, a2)
+        geo = sketch.addGeometry(arc, False)
+    except Exception:
+        return None
+    try:
+        # Endpoint Tangent only (see the docstring): it implies the
+        # joint coincidence.
+        sketch.addConstraint(
+            Sketcher.Constraint("Tangent", prev_geo, 2, geo, 1))
+    except Exception:
+        pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    try:
+        end = App.Vector(sketch.Geometry[geo].EndPoint)
+    except Exception:
+        end = App.Vector(end_pt)
+    return {"kind": "arc", "geo": geo, "center": App.Vector(center),
+            "radius": radius, "a1": a1, "a2": a2,
+            "start": App.Vector(start), "end": end,
+            "prev_geo": prev_geo}
+
+
+def restore_chain_tail(sketch, record):
+    """Undo a stock drag-move of the chain's tail geometry.
+
+    Deletes the moved geometry and re-adds it at its recorded
+    endpoints with its constraints rebuilt (the record is a segment
+    dict from add_chain_segment / add_tangent_arc). The record must
+    be the NEWEST geometry — deleting it removes only its own
+    constraints, and the re-add takes the same geo id. Returns the
+    new geo id, or None.
+    """
+    if record is None:
+        return None
+    try:
+        geo = record["geo"]
+        prev_geo = record.get("prev_geo")
+        sketch.delGeometry(geo)
+    except Exception:
+        return None
+    try:
+        if record["kind"] == "arc":
+            arc = Part.ArcOfCircle(
+                Part.Circle(record["center"], App.Vector(0, 0, 1),
+                            record["radius"]),
+                record["a1"], record["a2"])
+            new_geo = sketch.addGeometry(arc, False)
+            try:
+                sketch.addConstraint(
+                    Sketcher.Constraint("Tangent", prev_geo, 2,
+                                        new_geo, 1))
+            except Exception:
+                pass
+        else:
+            new_geo = sketch.addGeometry(
+                Part.LineSegment(App.Vector(record["start"]),
+                                 App.Vector(record["end"])), False)
+            if record.get("origin"):
+                try:
+                    sketch.addConstraint(
+                        Sketcher.Constraint("Coincident", new_geo, 1,
+                                            -1, 1))
+                except Exception:
+                    pass
+            if prev_geo is not None:
+                try:
+                    sketch.addConstraint(
+                        Sketcher.Constraint("Coincident", prev_geo, 2,
+                                            new_geo, 1))
+                except Exception:
+                    pass
+            if record.get("axis") == "horizontal":
+                try:
+                    sketch.addConstraint(
+                        Sketcher.Constraint("Horizontal", new_geo))
+                except Exception:
+                    pass
+            elif record.get("axis") == "vertical":
+                try:
+                    sketch.addConstraint(
+                        Sketcher.Constraint("Vertical", new_geo))
+                except Exception:
+                    pass
+    except Exception:
+        return None
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return new_geo
+
+
+def rect_corners_2point(p1, p2):
+    """Ordered corners [p1, (p2.x, p1.y), p2, (p1.x, p2.y)], or None."""
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+    except Exception:
+        return None
+    if (b.sub(a)).Length < 1e-9:
+        return None
+    return [App.Vector(a),
+            App.Vector(b.x, a.y, 0.0),
+            App.Vector(b),
+            App.Vector(a.x, b.y, 0.0)]
+
+
+def rect_corners_3point(p1, p2, p3):
+    """Ordered corners for the 3-point rectangle: p1 -> p2 is the
+    width edge; p3 sets the height on its side of that edge.
+    Returns None when p3 is colinear with p1-p2 (no height) or the
+    width edge is degenerate.
+    """
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+        c = App.Vector(p3)
+    except Exception:
+        return None
+    edge = b.sub(a)
+    el = edge.Length
+    if el < 1e-9:
+        return None
+    u = edge.multiply(1.0 / el)
+    n = App.Vector(-u.y, u.x, 0.0)
+    h = (c.sub(a)).dot(n)
+    if abs(h) < 1e-9:
+        return None
+    off = n.multiply(h)
+    return [App.Vector(a), App.Vector(b),
+            b.add(off), a.add(off)]
+
+
+def rect_corners_center(center, corner):
+    """Ordered corners for the centre rectangle, or None when the
+    corner shares the centre's x or y (no width / no height).
+    """
+    try:
+        c = App.Vector(center)
+        k = App.Vector(corner)
+    except Exception:
+        return None
+    dx = k.x - c.x
+    dy = k.y - c.y
+    if abs(dx) < 1e-9 or abs(dy) < 1e-9:
+        return None
+    return [App.Vector(c.x - dx, c.y - dy, 0.0),
+            App.Vector(c.x + dx, c.y - dy, 0.0),
+            App.Vector(c.x + dx, c.y + dy, 0.0),
+            App.Vector(c.x - dx, c.y + dy, 0.0)]
+
+
+def add_rectangle(sketch, corners, snap=None, center_point=False):
+    """Create a 4-line rectangle from ordered corners + the stock
+    alignment constraints (the DrawSketchHandlerRectangle rule: 2H+2V
+    when the edges are axis-aligned, else 2 Parallel + 1
+    Perpendicular). snap: None | "corner0" (Coincident corners[0] to
+    the origin) | "center" (the centre point is Coincident to the
+    origin). center_point: the Center variant always creates a
+    construction point at the centre + Symmetric(diagonal corners,
+    point) — that is what makes the rectangle centre-anchored and
+    parametric; snap="center" implies center_point. The origin
+    Coincident is only added when the centre is origin-snapped.
+    Returns (geo_ids, extra_constraint_indices) or None when
+    degenerate.
+    """
+    if corners is None or len(corners) != 4:
+        return None
+    try:
+        pts = [App.Vector(c) for c in corners]
+    except Exception:
+        return None
+    for i in range(4):
+        if (pts[(i + 1) % 4].sub(pts[i])).Length < 1e-9:
+            return None
+    try:
+        geos = []
+        for i in range(4):
+            geos.append(sketch.addGeometry(
+                Part.LineSegment(pts[i], pts[(i + 1) % 4]), False))
+    except Exception:
+        return None
+    for i in range(4):
+        try:
+            sketch.addConstraint(Sketcher.Constraint(
+                "Coincident", geos[i], 2, geos[(i + 1) % 4], 1))
+        except Exception:
+            pass
+    # Alignment: axis-aligned edges take H/V, a rotated rectangle
+    # takes the Parallel + Perpendicular set (3 constraints — a 4th
+    # perpendicular would be redundant: 3 right angles imply the 4th).
+    axis_aligned = True
+    for i in range(4):
+        d = pts[(i + 1) % 4].sub(pts[i])
+        if abs(d.x) >= 1e-9 and abs(d.y) >= 1e-9:
+            axis_aligned = False
+            break
+    if axis_aligned:
+        for g in geos:
+            try:
+                gg = sketch.Geometry[g]
+                d = gg.EndPoint.sub(gg.StartPoint)
+                if abs(d.y) < 1e-9:
+                    sketch.addConstraint(
+                        Sketcher.Constraint("Horizontal", g))
+                elif abs(d.x) < 1e-9:
+                    sketch.addConstraint(
+                        Sketcher.Constraint("Vertical", g))
+            except Exception:
+                continue
+    else:
+        try:
+            sketch.addConstraint(Sketcher.Constraint(
+                "Parallel", geos[0], geos[2]))
+        except Exception:
+            pass
+        try:
+            sketch.addConstraint(Sketcher.Constraint(
+                "Parallel", geos[1], geos[3]))
+        except Exception:
+            pass
+        try:
+            sketch.addConstraint(Sketcher.Constraint(
+                "Perpendicular", geos[0], geos[1]))
+        except Exception:
+            pass
+    extra = []
+    if snap == "corner0":
+        try:
+            extra.append(sketch.addConstraint(
+                Sketcher.Constraint("Coincident", geos[0], 1, -1, 1)))
+        except Exception:
+            pass
+    # Centre anchor: the construction centre point + Symmetric are
+    # what make a Center-variant rectangle centre-anchored (moving
+    # the point moves the rectangle); they are created whether or
+    # not the centre is origin-snapped. snap="center" implies
+    # center_point. The origin Coincident is only added when the
+    # centre is origin-snapped.
+    if snap == "center" or center_point:
+        try:
+            cx = sum(p.x for p in pts) / 4.0
+            cy = sum(p.y for p in pts) / 4.0
+            pt_geo = sketch.addGeometry(
+                Part.Point(App.Vector(cx, cy, 0.0)), True)
+            extra.append(sketch.addConstraint(
+                Sketcher.Constraint("Symmetric", geos[0], 1, geos[2], 1,
+                                    pt_geo, 1)))
+            if snap == "center":
+                extra.append(sketch.addConstraint(
+                    Sketcher.Constraint("Coincident", pt_geo, 1, -1, 1)))
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return (geos, extra)
+
+
+def add_point(sketch, pt):
+    """Add a sketch point; origin snap + Coincident when within
+    ORIGIN_SNAP_MM of the origin. Returns (geo_id, actual_pt) or None.
+    """
+    try:
+        p = App.Vector(pt)
+    except Exception:
+        return None
+    snapped = p.Length <= ORIGIN_SNAP_MM
+    if snapped:
+        p = App.Vector(0.0, 0.0, 0.0)
+    try:
+        geo = sketch.addGeometry(Part.Point(App.Vector(p)), False)
+    except Exception:
+        return None
+    if snapped:
+        try:
+            sketch.addConstraint(
+                Sketcher.Constraint("Coincident", geo, 1, -1, 1))
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return (geo, App.Vector(p))
+
+
+def midpoint_line_endpoints(mid_pt, end_pt):
+    """(a, b): the line through mid_pt and end_pt, symmetric about
+    mid_pt — or None when the two points coincide.
+    """
+    try:
+        m = App.Vector(mid_pt)
+        e = App.Vector(end_pt)
+    except Exception:
+        return None
+    d = e.sub(m)
+    if d.Length < 1e-9:
+        return None
+    return (m.sub(d), m.add(d))
+
+
+def add_midpoint_line(sketch, mid_pt, end_pt):
+    """Line centred on mid_pt through end_pt: a construction point at
+    the midpoint + Symmetric(endpoints, midpoint). When the midpoint
+    is origin-snapped the symmetry point is the origin itself
+    ((-1, 1)) and no construction point is needed. Returns
+    (line_geo, mid_geo_or_None, [constraint indices]) or None.
+    """
+    ends = midpoint_line_endpoints(mid_pt, end_pt)
+    if ends is None:
+        return None
+    a, b = ends
+    try:
+        m = App.Vector(mid_pt)
+    except Exception:
+        return None
+    mid_snapped = m.Length <= ORIGIN_SNAP_MM
+    if mid_snapped:
+        m = App.Vector(0.0, 0.0, 0.0)
+    try:
+        line_geo = sketch.addGeometry(
+            Part.LineSegment(App.Vector(a), App.Vector(b)), False)
+    except Exception:
+        return None
+    idxs = []
+    mid_geo = None
+    try:
+        if mid_snapped:
+            idxs.append(sketch.addConstraint(
+                Sketcher.Constraint("Symmetric", line_geo, 1,
+                                    line_geo, 2, -1, 1)))
+        else:
+            mid_geo = sketch.addGeometry(
+                Part.Point(App.Vector(m)), True)
+            idxs.append(sketch.addConstraint(
+                Sketcher.Constraint("Symmetric", line_geo, 1,
+                                    line_geo, 2, mid_geo, 1)))
+    except Exception:
+        pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return (line_geo, mid_geo, idxs)
+
+
+# --- S3 live-box values for the clone create tools --------------------------
+# The manager's drag overlay reuses drag_live_values() for Line (length +
+# angle) and Rectangle 2-point (W/H); the helpers below cover the cases
+# drag_live_values does not: 3-point rectangle phases, centre rectangle
+# (full W/H), and Midpoint Line (full length).
+
+def rect_3point_phase1_fields(p1, cursor_pt):
+    """[(key, label, value, unit, editable)] while the width edge is
+    being placed: its length + angle."""
+    try:
+        a = App.Vector(p1)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    d = c.sub(a)
+    return [("length", "Length", d.Length, "mm", True),
+            ("angle", "Angle",
+             _math.degrees(_math.atan2(d.y, d.x)) % 360.0, "deg", True)]
+
+
+def rect_3point_phase1_point(p1, typed, cursor_pt):
+    """The width-edge end from typed length/angle (untyped fields
+    follow the cursor)."""
+    try:
+        a = App.Vector(p1)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = c.sub(a)
+    angle = _math.radians(float(typed.get(
+        "angle", _math.degrees(_math.atan2(d.y, d.x)))))
+    length = float(typed.get("length", d.Length))
+    return App.Vector(a.x + length * _math.cos(angle),
+                      a.y + length * _math.sin(angle), 0.0)
+
+
+def rect_3point_phase2_fields(p1, p2, cursor_pt):
+    """[(key, label, value, unit, editable)] while the height is being
+    placed: the perpendicular distance of the cursor from the p1-p2
+    edge."""
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    edge = b.sub(a)
+    el = edge.Length
+    if el < 1e-12:
+        return []
+    n = App.Vector(-edge.y / el, edge.x / el, 0.0)
+    return [("height", "Height", abs((c.sub(a)).dot(n)), "mm", True)]
+
+
+def rect_3point_phase2_point(p1, p2, typed, cursor_pt):
+    """The height point from a typed height: the cursor projected onto
+    the width edge, offset by the typed height on the cursor's side."""
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    edge = b.sub(a)
+    el = edge.Length
+    if el < 1e-12:
+        return None
+    u = edge.multiply(1.0 / el)
+    n = App.Vector(-u.y, u.x, 0.0)
+    side = 1.0 if (c.sub(a)).dot(n) >= 0.0 else -1.0
+    h = float(typed.get("height", abs((c.sub(a)).dot(n))))
+    foot = a.add(u.multiply((c.sub(a)).dot(u)))
+    return foot.add(n.multiply(side * h))
+
+
+def rect_center_fields(center, cursor_pt):
+    """[(key, label, value, unit, editable)] for the centre rectangle:
+    the FULL width/height (twice the centre-to-corner extents)."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    return [("width", "W", 2.0 * abs(p.x - c.x), "mm", True),
+            ("height", "H", 2.0 * abs(p.y - c.y), "mm", True)]
+
+
+def rect_center_corner(center, typed, cursor_pt):
+    """The corner from typed full W/H, keeping the drag quadrant."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    sx = 1.0 if p.x >= c.x else -1.0
+    sy = 1.0 if p.y >= c.y else -1.0
+    w = float(typed.get("width", 2.0 * abs(p.x - c.x)))
+    h = float(typed.get("height", 2.0 * abs(p.y - c.y)))
+    return App.Vector(c.x + sx * w / 2.0, c.y + sy * h / 2.0, 0.0)
+
+
+def midline_fields(mid_pt, cursor_pt):
+    """[(key, label, value, unit, editable)] for the Midpoint Line:
+    the FULL length (twice the midpoint-to-cursor distance)."""
+    try:
+        m = App.Vector(mid_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    return [("length", "Length", 2.0 * (c.sub(m)).Length, "mm", True)]
+
+
+def midline_end(mid_pt, typed, cursor_pt):
+    """The endpoint from a typed full length, along the drag
+    direction from the midpoint."""
+    try:
+        m = App.Vector(mid_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = c.sub(m)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    length = float(typed.get("length", 2.0 * dl))
+    u = d.multiply(1.0 / dl)
+    return m.add(u.multiply(length / 2.0))
+
+
+# ---------------------------------------------------------------------------
 # GUI-only helpers: sketch in edit, active tool, view, finish
 # ---------------------------------------------------------------------------
 
@@ -2289,6 +2981,46 @@ if QtWidgets is not None:
             self._dim_commit_scheduled = False
             self._synthetic_click = False
             self._last_mouse_qt = None
+            # S3 clone create tools: None, or the active tool's state:
+            # {"tool": "Line"|"Rectangle"|"Point"|"MidpointLine",
+            #  "variant": "2-point"|"3-point"|"center" (Rectangle only),
+            #  "phase": 0|1|2 (Rectangle 3-point),
+            #  "pts": [sketch-plane App.Vector, ...],
+            #  "segments": [record dicts from add_chain_segment /
+            #               add_tangent_arc, ...],
+            #  "first_pt": App.Vector (the first click, for the box),
+            #  "geo_count": int (geometry count at tool start)}.
+            # Create tools and the Dimension tool are mutually exclusive;
+            # starting one ends the other. Stock-tool drags (_drag) are a
+            # separate path and never run while a create tool is active.
+            self._create = None
+            # Last good canvas cursor point (sketch-plane Vector), for
+            # the typed-commit fallback: when the mouse is not over
+            # the canvas at Enter time, _cursor_sketch_point returns
+            # None and the commit would otherwise fall back to the
+            # anchor itself — a zero direction, and the typed value
+            # silently does nothing. Reset on every tool start so one
+            # tool never inherits another tool's cursor.
+            self._last_cursor_pt = None
+            # Double-click detection for the create tools (the Qt
+            # DblClick event is the primary path — see eventFilter —
+            # this is the fallback for when it arrives out of order):
+            # (time, raw px) of the last canvas click.
+            self._last_click_time = 0.0
+            self._last_click_pos = None
+            # Tangent-arc drags: the DOWN position (raw px + sketch
+            # point + time) of the current press, for the drag test.
+            self._down_sketch_pt = None
+            self._down_time = 0.0
+
+        def create_tool_active(self):
+            return self._create is not None
+
+        def create_tool_name(self):
+            try:
+                return self._create["tool"] if self._create else None
+            except Exception:
+                return None
 
         # -- lifecycle ------------------------------------------------------
         def start(self):
@@ -2330,6 +3062,8 @@ if QtWidgets is not None:
                     self._end_drag()
             if tool in DRAG_TOOLS and self._drag is not None:
                 self._update_drag_overlay(sk)
+            if self._create is not None:
+                self._update_create_overlay(sk)
             if self._pending_exact is not None:
                 try:
                     if len(sk.Geometry) > self._pending_exact["geo_count"]:
@@ -2346,6 +3080,10 @@ if QtWidgets is not None:
             self._tool_last = None
             self._pending_exact = None
             self._dim = None
+            self._create = None
+            self._last_click_time = 0.0
+            self._last_click_pos = None
+            self._down_sketch_pt = None
             try:
                 self._geo_count = len(sk.Geometry)
             except Exception:
@@ -2361,6 +3099,7 @@ if QtWidgets is not None:
         def _end_session(self):
             self._end_drag()
             self.cancel_dimension_tool()
+            self.cancel_create_tool()
             self._remove_view_handlers()
             self._session_sketch = None
             self._tool_last = None
@@ -2442,6 +3181,16 @@ if QtWidgets is not None:
                             return False
                     except Exception:
                         return False
+                    # S3: a double-click ends the Line chain (the Modern
+                    # way) — and never opens the datum editor mid-chain.
+                    # For the other create tools the second click of the
+                    # pair is swallowed by the view callback's own
+                    # double-click detection, so the datum editor stays
+                    # out of the way there too.
+                    if self._create is not None:
+                        if self._create.get("tool") == "Line":
+                            self._end_create_tool()
+                        return True
                     if self._try_open_datum_editor(event.pos()):
                         return True
                     return False
@@ -2454,6 +3203,24 @@ if QtWidgets is not None:
                     if self._dim is not None:
                         self.cancel_dimension_tool()
                         return True
+                    # S3: Esc with the GL focused ends the active create
+                    # tool (the Line chain, or the current Rectangle /
+                    # Point / Midpoint Line). Esc inside the value box
+                    # only cancels the input — that path is the box's
+                    # own cancel dispatcher, not this filter.
+                    if self._create is not None:
+                        self._end_create_tool()
+                        return True
+                    # S3: Esc during a stock-tool drag also ends the
+                    # manager's drag state. The stock tool cancels
+                    # the drag but stays active, and without this the
+                    # overlay box keeps showing live values for a
+                    # cancelled drag — and worse, the next click
+                    # would be treated as the drag's completing click
+                    # from the stale first point. The event still goes
+                    # through to the tool (False).
+                    if self._drag is not None:
+                        self._end_drag()
                     return False
             except Exception:
                 return False
@@ -2475,6 +3242,29 @@ if QtWidgets is not None:
                 state = event.get("State")
                 if state == "DOWN":
                     self._down_pos = (int(pos[0]), int(pos[1]))
+                    # S3: record the DOWN sketch point + time for the
+                    # tangent-arc drag test (Line chain only — a drag
+                    # starting on the chain end is a tangent arc, not
+                    # a click). The point is recomputed at UP if the
+                    # DOWN record is missing (a press before the
+                    # session started is the only way that happens).
+                    self._down_sketch_pt = None
+                    self._down_time = time.time()
+                    if self._create is not None:
+                        try:
+                            sk = self.session_sketch()
+                            vp = _viewport_size()
+                            if sk is not None and vp is not None:
+                                view = Gui.ActiveDocument.ActiveView
+                                ray = camera_ray(
+                                    view, int(pos[0]), int(pos[1]),
+                                    vp[0], vp[1])
+                                if ray is not None:
+                                    self._down_sketch_pt = \
+                                        _sketch_plane_hit(
+                                            sk, ray[0], ray[1])
+                        except Exception:
+                            self._down_sketch_pt = None
                     return
                 if state != "UP":
                     return
@@ -2482,9 +3272,16 @@ if QtWidgets is not None:
                     return
                 dx = int(pos[0]) - self._down_pos[0]
                 dy = int(pos[1]) - self._down_pos[1]
+                down_pos = self._down_pos
                 self._down_pos = None
                 if dx * dx + dy * dy > self._CLICK_TOL_SQ:
-                    return  # a drag, not a click
+                    # A drag, not a click. For the clone Line tool a
+                    # drag from the chain end is the tangent-arc
+                    # gesture; every other drag belongs to stock.
+                    if self._create is not None:
+                        self._on_create_drag(int(pos[0]), int(pos[1]),
+                                             down_pos)
+                    return
                 self._on_canvas_click(int(pos[0]), int(pos[1]))
             except Exception:
                 pass
@@ -2496,6 +3293,10 @@ if QtWidgets is not None:
             # The Dimension tool owns clicks while it is active.
             if self._dim is not None:
                 self._on_dim_canvas_click(px, py)
+                return
+            # S3: the clone create tools own clicks while active.
+            if self._create is not None:
+                self._on_create_click(px, py)
                 return
             tool = active_sketch_tool()
             if tool not in DRAG_TOOLS:
@@ -2539,6 +3340,726 @@ if QtWidgets is not None:
                 return
             # Rectangle: the click completes the drag.
             self._end_drag()
+
+        # -- S3 clone create tools -------------------------------------------
+        # Line chain, Rectangles (2-point / 3-point / Center), Point,
+        # Midpoint Line — observer-driven clone tools that create
+        # geometry via the S3 App builders (add_chain_segment,
+        # add_rectangle, add_point, add_midpoint_line). They do NOT
+        # drive the stock tools: the stock Line ends after one segment,
+        # the stock Polyline ends on right-click (not double-click) and
+        # its tangent arc is an M-key cycle (not click-drag), and the
+        # 3-point rectangle is a stock tool-widget mode (the S2 finding
+        # that stock widgets cannot be driven). The tools stay active
+        # until Esc or a tool switch (Modern-like); the Line chain ends
+        # on double-click or Esc.
+        def start_create_tool(self, tool, variant=None):
+            sk = self.session_sketch()
+            if sk is None:
+                App.Console.PrintWarning(
+                    "Modern %s: no sketch in edit\n" % tool)
+                return False
+            self.cancel_dimension_tool()
+            self.cancel_create_tool()
+            self._end_drag()
+            try:
+                geo_count = len(sk.Geometry)
+            except Exception:
+                geo_count = 0
+            self._create = {"tool": tool,
+                            "variant": variant or "2-point",
+                            "phase": 0, "pts": [], "segments": [],
+                            "current_pt": None, "first_pt": None,
+                            "geo_count": geo_count,
+                            "txn_open": False}
+            self._last_click_time = 0.0
+            self._last_click_pos = None
+            self._last_mouse_qt = None
+            self._last_cursor_pt = None
+            self._create_prompt_label = None
+            if tool == "Rectangle":
+                widget = self._rect_variant_widget()
+                try:
+                    pal = sketch_palette()
+                    if pal is not None and widget is not None:
+                        pal.show_feature_options(
+                            "Rectangle", widget=widget, owner="clone")
+                except Exception:
+                    pass
+            else:
+                self._set_create_prompt(self._create_prompt_text())
+            return True
+
+        def cancel_create_tool(self):
+            if self._create is None:
+                return
+            # A Line chain holds one open transaction (one undo step
+            # for the whole chain); commit it so the chain survives
+            # the tool end — Esc ends the tool, it never discards
+            # geometry.
+            if self._create.get("txn_open"):
+                try:
+                    doc = App.ActiveDocument
+                    if doc is not None:
+                        doc.commitTransaction()
+                except Exception:
+                    pass
+            self._create = None
+            self._create_prompt_label = None
+            self._last_click_time = 0.0
+            self._last_click_pos = None
+            self._down_sketch_pt = None
+            try:
+                if self._box is not None:
+                    self._box.hide_box()
+            except Exception:
+                pass
+            try:
+                pal = sketch_palette()
+                if pal is not None:
+                    pal.clear_feature_options(owner="clone")
+            except Exception:
+                pass
+
+        def _end_create_tool(self):
+            self.cancel_create_tool()
+
+        def _set_create_prompt(self, text):
+            try:
+                label = getattr(self, "_create_prompt_label", None)
+                if label is not None:
+                    try:
+                        label.objectName()
+                        label.setText(text)
+                        return
+                    except Exception:
+                        self._create_prompt_label = None
+            except Exception:
+                pass
+            try:
+                pal = sketch_palette()
+                if pal is not None and self._create is not None:
+                    pal.show_feature_options(self._create["tool"],
+                                             note=text, owner="clone")
+            except Exception:
+                pass
+
+        def _create_prompt_text(self):
+            create = self._create
+            if create is None:
+                return ""
+            tool = create["tool"]
+            if tool == "Line":
+                if not create.get("segments") \
+                        and create.get("current_pt") is None:
+                    return "Click the start point."
+                return ("Click the next point — the chain continues. "
+                        "Double-click or Esc to end; drag from the "
+                        "last point for a tangent arc.")
+            if tool == "Rectangle":
+                variant = create.get("variant", "2-point")
+                pts = create.get("pts") or []
+                if variant == "2-point":
+                    if not pts:
+                        return "Click the first corner."
+                    return "Click the second corner, or type W x H."
+                if variant == "3-point":
+                    if len(pts) == 0:
+                        return "Click the first corner."
+                    if len(pts) == 1:
+                        return "Click the width point (second corner)."
+                    return "Click the height point, or type a height."
+                if not pts:
+                    return "Click the centre."
+                return "Click a corner, or type W x H."
+            if tool == "Point":
+                return ("Click to place a point. The tool stays "
+                        "active — Esc to exit.")
+            if tool == "MidpointLine":
+                pts = create.get("pts") or []
+                if not pts:
+                    return "Click the midpoint."
+                return "Click an end point, or type a length."
+            return ""
+
+        def _rect_variant_widget(self):
+            """Feature Options widget for the Rectangle tool: prompt
+            label + the three variant radios (2-Point / 3-Point /
+            Center). Changing variant resets any partial rectangle.
+            """
+            try:
+                w = QtWidgets.QWidget()
+                layout = QtWidgets.QVBoxLayout(w)
+                layout.setContentsMargins(0, 0, 0, 0)
+                label = QtWidgets.QLabel(self._create_prompt_text(), w)
+                label.setWordWrap(True)
+                layout.addWidget(label)
+                self._create_prompt_label = label
+                self._rect_radios = {}
+                for key, text in (
+                        ("2-point", "2-Point Rectangle"),
+                        ("3-point", "3-Point Rectangle"),
+                        ("center", "Center Rectangle")):
+                    radio = QtWidgets.QRadioButton(text, w)
+                    radio.setObjectName("ModernRectVariant_%s" % key)
+                    radio.setChecked(
+                        (self._create or {}).get("variant", "2-point")
+                        == key)
+                    radio.toggled.connect(
+                        lambda checked, k=key:
+                        self._on_rect_variant_changed(k)
+                        if checked else None)
+                    layout.addWidget(radio)
+                    self._rect_radios[key] = radio
+                return w
+            except Exception:
+                return None
+
+        def _on_rect_variant_changed(self, variant):
+            if self._create is None \
+                    or self._create.get("tool") != "Rectangle":
+                return
+            if self._create.get("variant") == variant:
+                return
+            self._create["variant"] = variant
+            self._create["pts"] = []
+            self._create["phase"] = 0
+            try:
+                if self._box is not None:
+                    self._box.hide_box()
+            except Exception:
+                pass
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _create_click_point(self, px, py):
+            """Sketch-plane point under a canvas click (raw px)."""
+            sk = self.session_sketch()
+            if sk is None:
+                return None
+            vp = _viewport_size()
+            if vp is None:
+                return None
+            try:
+                view = Gui.ActiveDocument.ActiveView
+                ray = camera_ray(view, px, py, vp[0], vp[1])
+                if ray is None:
+                    return None
+                return _sketch_plane_hit(sk, ray[0], ray[1])
+            except Exception:
+                return None
+
+        def _on_create_click(self, px, py):
+            sk = self.session_sketch()
+            if sk is None or self._create is None:
+                return
+            now = time.time()
+            # Double-click fallback (the Qt DblClick event is the
+            # primary path — see eventFilter — this covers it arriving
+            # out of order): a second click within 350 ms and 5 px of
+            # the previous one is the second half of a double-click,
+            # not a new point. For the Line chain it ends the chain;
+            # for the other tools it is swallowed (one gesture = one
+            # point).
+            if (self._last_click_pos is not None
+                    and (now - self._last_click_time) <= 0.35
+                    and (px - self._last_click_pos[0]) ** 2
+                    + (py - self._last_click_pos[1]) ** 2
+                    <= self._CLICK_TOL_SQ):
+                if self._create.get("tool") == "Line":
+                    self._end_create_tool()
+                self._last_click_time = 0.0
+                self._last_click_pos = None
+                return
+            self._last_click_time = now
+            self._last_click_pos = (px, py)
+            pt = self._create_click_point(px, py)
+            if pt is None:
+                return
+            tool = self._create["tool"]
+            try:
+                if tool == "Line":
+                    self._create_line_click(sk, pt)
+                elif tool == "Rectangle":
+                    self._create_rect_click(sk, pt)
+                elif tool == "Point":
+                    self._create_point_click(sk, pt)
+                elif tool == "MidpointLine":
+                    self._create_midline_click(sk, pt)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Modern %s: click failed (%s)\n" % (tool, exc))
+
+        def _on_create_drag(self, px, py, down_pos):
+            """A drag while a create tool is active. Only the Line
+            chain has a drag gesture: a drag starting on the chain end
+            is a tangent arc to the release point. Every other drag
+            belongs to stock (rubber-band / geometry move) and is
+            ignored here.
+            """
+            if self._create is None \
+                    or self._create.get("tool") != "Line":
+                return
+            segments = self._create.get("segments") or []
+            if not segments:
+                return
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            down_pt = self._down_sketch_pt
+            if down_pt is None:
+                try:
+                    vp = _viewport_size()
+                    view = Gui.ActiveDocument.ActiveView
+                    ray = camera_ray(view, down_pos[0], down_pos[1],
+                                     vp[0], vp[1])
+                    if ray is not None:
+                        down_pt = _sketch_plane_hit(sk, ray[0], ray[1])
+                except Exception:
+                    down_pt = None
+            if down_pt is None:
+                return
+            tail = segments[-1]
+            chain_end = App.Vector(tail["end"])
+            if (down_pt.sub(chain_end)).Length > 2.0:
+                return  # the drag did not start on the chain end
+            up_pt = self._create_click_point(px, py)
+            if up_pt is None:
+                return
+            if (up_pt.sub(chain_end)).Length < 1e-9:
+                return
+            # The stock drag-move has moved the tail endpoint by now
+            # (probed 2026-12-07: 35.7 mm on a 30 mm drag): restore
+            # it (delete + re-add — setGeometry/movePoint do not exist
+            # in this build) and place the arc from the RECORDED chain
+            # end, inside the chain's open transaction.
+            try:
+                new_geo = restore_chain_tail(sk, tail)
+                if new_geo is None:
+                    raise RuntimeError("tail restore failed")
+                tail = dict(tail)
+                tail["geo"] = new_geo
+                segments[-1] = tail
+                arc = add_tangent_arc(sk, new_geo, up_pt)
+                if arc is None:
+                    # Degenerate: the drag stayed on the tangent line.
+                    # The chain is restored; nothing is added.
+                    self._set_create_prompt(
+                        "Drag off the line direction for a tangent arc.")
+                else:
+                    segments.append(arc)
+                    self._create["current_pt"] = App.Vector(arc["end"])
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Modern Line: tangent arc failed (%s)\n" % exc)
+            self._refresh_create_box(sk, up_pt)
+
+        def _place_rectangle(self, sk, corners, snap, center_point=False):
+            """One rectangle, one undo step. Returns the
+            add_rectangle output or None."""
+            try:
+                sk.Document.openTransaction("Modern Rectangle")
+            except Exception:
+                pass
+            out = None
+            try:
+                out = add_rectangle(sk, corners, snap=snap,
+                                    center_point=center_point)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Modern Rectangle: placement failed (%s)\n" % exc)
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            return out
+
+        def _create_line_click(self, sk, pt):
+            create = self._create
+            segments = create["segments"]
+            if create.get("current_pt") is None:
+                # Snap at record time (not placement): the box's live
+                # values and any typed commit are then measured from
+                # the snapped start, and add_chain_segment's own snap
+                # is a no-op.
+                create["current_pt"] = snap_to_origin(pt)
+                create["first_pt"] = App.Vector(create["current_pt"])
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            start = create["current_pt"]
+            prev_geo = segments[-1]["geo"] if segments else None
+            if not segments and not create.get("txn_open"):
+                try:
+                    sk.Document.openTransaction("Modern Line")
+                    create["txn_open"] = True
+                except Exception:
+                    pass
+            rec = add_chain_segment(sk, start, pt, prev_geo=prev_geo)
+            if rec is None:
+                return  # zero-length: stay in the tool, no geometry
+            segments.append(rec)
+            create["current_pt"] = App.Vector(rec["end"])
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _create_rect_click(self, sk, pt):
+            create = self._create
+            variant = create.get("variant", "2-point")
+            pts = create["pts"]
+            if variant == "2-point":
+                if not pts:
+                    create["pts"] = [snap_to_origin(pt)]
+                    create["first_pt"] = App.Vector(create["pts"][0])
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                p1 = snap_to_origin(pts[0])
+                snap = "corner0" if p1.Length < 1e-12 else None
+                corners = rect_corners_2point(p1, pt)
+                if corners is None:
+                    return
+                self._place_rectangle(sk, corners, snap)
+                create["pts"] = []
+                create["phase"] = 0
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            if variant == "3-point":
+                if len(pts) == 0:
+                    create["pts"] = [snap_to_origin(pt)]
+                    create["first_pt"] = App.Vector(create["pts"][0])
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                if len(pts) == 1:
+                    if (pt.sub(pts[0])).Length < 1e-9:
+                        return  # degenerate width edge: stay
+                    create["pts"].append(App.Vector(pt))
+                    create["phase"] = 1
+                    self._refresh_create_box(sk, pt)
+                    self._set_create_prompt(self._create_prompt_text())
+                    return
+                p1 = snap_to_origin(pts[0])
+                snap = "corner0" if p1.Length < 1e-12 else None
+                corners = rect_corners_3point(p1, pts[1], pt)
+                if corners is None:
+                    self._set_create_prompt(
+                        "The third point must be off the width edge — "
+                        "pick a height point.")
+                    return
+                self._place_rectangle(sk, corners, snap)
+                create["pts"] = []
+                create["phase"] = 0
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            # Center variant.
+            if not pts:
+                create["pts"] = [snap_to_origin(pt)]
+                create["first_pt"] = App.Vector(create["pts"][0])
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            c = snap_to_origin(pts[0])
+            snap = "center" if c.Length < 1e-12 else None
+            corners = rect_corners_center(c, pt)
+            if corners is None:
+                return
+            # The Center variant always gets its construction centre
+            # point + Symmetric; the origin Coincident only when the
+            # centre is origin-snapped (snap="center").
+            self._place_rectangle(sk, corners, snap, center_point=True)
+            create["pts"] = []
+            create["phase"] = 0
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _create_point_click(self, sk, pt):
+            try:
+                sk.Document.openTransaction("Modern Point")
+            except Exception:
+                pass
+            try:
+                add_point(sk, pt)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Modern Point: placement failed (%s)\n" % exc)
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _create_midline_click(self, sk, pt):
+            create = self._create
+            pts = create["pts"]
+            if not pts:
+                create["pts"] = [snap_to_origin(pt)]
+                create["first_pt"] = App.Vector(create["pts"][0])
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            mid = pts[0]
+            if (pt.sub(mid)).Length < 1e-9:
+                return  # degenerate: stay in the tool
+            try:
+                sk.Document.openTransaction("Modern Midpoint Line")
+            except Exception:
+                pass
+            try:
+                add_midpoint_line(sk, mid, pt)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Modern Midpoint Line: placement failed (%s)\n"
+                    % exc)
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            create["pts"] = []
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _create_fields(self, sk, cursor_pt):
+            """Box fields for the active create state, or []."""
+            create = self._create
+            if create is None:
+                return []
+            tool = create["tool"]
+            try:
+                if tool == "Line":
+                    start = create.get("current_pt")
+                    if start is None:
+                        return []
+                    return drag_live_values("Line", start, cursor_pt)
+                if tool == "Rectangle":
+                    variant = create.get("variant", "2-point")
+                    pts = create.get("pts") or []
+                    if variant == "2-point":
+                        if not pts:
+                            return []
+                        return drag_live_values("Rectangle", pts[0],
+                                                cursor_pt)
+                    if variant == "3-point":
+                        if len(pts) == 0:
+                            return []
+                        if len(pts) == 1:
+                            return rect_3point_phase1_fields(
+                                pts[0], cursor_pt)
+                        return rect_3point_phase2_fields(
+                            pts[0], pts[1], cursor_pt)
+                    if not pts:
+                        return []
+                    return rect_center_fields(pts[0], cursor_pt)
+                if tool == "MidpointLine":
+                    pts = create.get("pts") or []
+                    if not pts:
+                        return []
+                    return midline_fields(pts[0], cursor_pt)
+                return []
+            except Exception:
+                return []
+
+        def _create_title(self):
+            create = self._create
+            if create is None:
+                return ""
+            tool = create["tool"]
+            if tool == "Line":
+                if not create.get("segments") \
+                        and create.get("current_pt") is None:
+                    return "Line — click the start point"
+                return "Line — click the next point, or type a length"
+            if tool == "Rectangle":
+                variant = create.get("variant", "2-point")
+                pts = create.get("pts") or []
+                if variant == "2-point":
+                    if not pts:
+                        return "Rectangle — click the first corner"
+                    return ("Rectangle — drag the second corner, "
+                            "or type W x H")
+                if variant == "3-point":
+                    if len(pts) == 0:
+                        return "Rectangle (3-point) — click the " \
+                            "first corner"
+                    if len(pts) == 1:
+                        return "Rectangle (3-point) — click the " \
+                            "width point"
+                    return ("Rectangle (3-point) — click the height "
+                            "point, or type a height")
+                if not pts:
+                    return "Rectangle (Center) — click the centre"
+                return ("Rectangle (Center) — drag the corner, "
+                        "or type W x H")
+            if tool == "Point":
+                return "Point — click to place a point"
+            if tool == "MidpointLine":
+                pts = create.get("pts") or []
+                if not pts:
+                    return "Midpoint Line — click the midpoint"
+                return ("Midpoint Line — click an end point, "
+                        "or type a length")
+            return tool
+
+        def _refresh_create_box(self, sk, cursor_pt, qt_pos=None):
+            box = self._box_widget()
+            if box is None:
+                return
+            if self._create is None:
+                box.hide_box()
+                return
+            fields = self._create_fields(sk, cursor_pt) \
+                if sk is not None else []
+            if not fields:
+                # No live values yet (no point placed, or the Point
+                # tool): hide — the box reappears on the next click.
+                box.hide_box()
+                return
+            if qt_pos is None:
+                qt_pos = _live_cursor_qt(self._last_mouse_qt)
+                if qt_pos is None:
+                    qt_pos = QtCore.QPoint(0, 0)
+            try:
+                qpt = QtCore.QPoint(int(qt_pos[0]), int(qt_pos[1]))
+            except Exception:
+                qpt = QtCore.QPoint(0, 0)
+            box.show_for(fields, self._create_title(),
+                         "Enter applies the typed value; Esc cancels "
+                         "the input.",
+                         qpt, "drag")
+
+        def _update_create_overlay(self, sk):
+            if self._create is None:
+                return
+            box = self._box_widget()
+            if box is None or not box.isVisible():
+                return
+            cursor_pt = _cursor_sketch_point(sk, self._last_mouse_qt)
+            if cursor_pt is None:
+                return
+            try:
+                self._last_cursor_pt = App.Vector(cursor_pt)
+            except Exception:
+                pass
+            fields = self._create_fields(sk, cursor_pt)
+            try:
+                box.set_live_values(fields)
+            except Exception:
+                pass
+            try:
+                qpt = _live_cursor_qt(self._last_mouse_qt)
+                if qpt is not None:
+                    box.move_near(qpt)
+            except Exception:
+                pass
+
+        def _on_create_box_commit(self, values):
+            """Enter in the create-tool overlay: place the geometry
+            from the typed values directly (no synthetic click — the
+            clone tools create geometry via the App API, unlike the
+            stock-tool drag overlay)."""
+            if self._create is None:
+                return
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            create = self._create
+            tool = create["tool"]
+            cursor_pt = _cursor_sketch_point(sk, self._last_mouse_qt)
+            if cursor_pt is None:
+                # The mouse is not over the canvas (over a dock, or
+                # the move never landed — e.g. an off-screen QTest
+                # move): fall back to the last good canvas cursor
+                # point, so a typed commit still has a direction.
+                # Only when there is no last point either does it
+                # fall back to the anchor itself — which gives a zero
+                # direction, caught below.
+                cursor_pt = self._last_cursor_pt
+                if cursor_pt is None:
+                    cursor_pt = create.get("current_pt")
+                    if cursor_pt is None:
+                        pts = create.get("pts") or []
+                        cursor_pt = pts[0] if pts else None
+                if cursor_pt is None:
+                    return
+            # A cursor point equal to the anchor gives a zero
+            # direction: the commit cannot place anything. Warn
+            # instead of silently doing nothing.
+            anchor = create.get("current_pt")
+            if anchor is None:
+                _pts = create.get("pts") or []
+                anchor = _pts[0] if _pts else None
+            if anchor is not None and cursor_pt is not None:
+                try:
+                    if (App.Vector(cursor_pt).sub(
+                            App.Vector(anchor))).Length < 1e-9:
+                        self._set_create_prompt(
+                            "Move the mouse over the canvas to set the "
+                            "direction, then press Enter.")
+                        return
+                except Exception:
+                    pass
+            typed = dict(values or {})
+            try:
+                if tool == "Line":
+                    start = create.get("current_pt")
+                    if start is None:
+                        return
+                    end = drag_commit_point("Line", start, typed,
+                                            cursor_pt)
+                    if end is None:
+                        return
+                    self._create_line_click(sk, end)
+                elif tool == "Rectangle":
+                    self._create_rect_commit(sk, typed, cursor_pt)
+                elif tool == "MidpointLine":
+                    pts = create.get("pts") or []
+                    if not pts:
+                        return
+                    end = midline_end(pts[0], typed, cursor_pt)
+                    if end is None:
+                        return
+                    self._create_midline_click(sk, end)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Modern %s: typed value failed (%s)\n" % (tool, exc))
+
+        def _create_rect_commit(self, sk, typed, cursor_pt):
+            """Enter in the Rectangle overlay: complete the current
+            phase from the typed values."""
+            create = self._create
+            variant = create.get("variant", "2-point")
+            pts = create.get("pts") or []
+            if variant == "2-point":
+                if not pts:
+                    return
+                end = drag_commit_point("Rectangle", pts[0], typed,
+                                        cursor_pt)
+                if end is None:
+                    return
+                self._create_rect_click(sk, end)
+            elif variant == "3-point":
+                if len(pts) == 0:
+                    return
+                if len(pts) == 1:
+                    p2 = rect_3point_phase1_point(pts[0], typed,
+                                                  cursor_pt)
+                    if p2 is None:
+                        return
+                    self._create_rect_click(sk, p2)
+                else:
+                    p3 = rect_3point_phase2_point(pts[0], pts[1],
+                                                  typed, cursor_pt)
+                    if p3 is None:
+                        return
+                    self._create_rect_click(sk, p3)
+            else:  # center
+                if not pts:
+                    return
+                corner = rect_center_corner(pts[0], typed, cursor_pt)
+                if corner is None:
+                    return
+                self._create_rect_click(sk, corner)
 
         # -- drag overlay ---------------------------------------------------
         def _box_widget(self):
@@ -3189,10 +4710,13 @@ def dimension_manager():
 
 
 def _dimension_box_commit_from_gui(values):
-    """Box commit dispatcher: routes to the drag or dimension flow."""
+    """Box commit dispatcher: routes to the create, drag or dimension flow."""
     try:
         manager = dimension_manager()
         if manager is None:
+            return
+        if manager._create is not None:
+            manager._on_create_box_commit(values)
             return
         if manager._drag is not None:
             manager._on_box_commit(values)
@@ -3285,6 +4809,93 @@ class ModernDimensionCommand:
         except Exception as exc:  # noqa: BLE001 - report, don't strand
             App.Console.PrintError(
                 "Modern Dimension: could not start (%s)\\n" % exc)
+
+
+# ---------------------------------------------------------------------------
+# S3 clone create tools — Line, Rectangle, Point, Midpoint Line (GUI only)
+# ---------------------------------------------------------------------------
+
+class _ModernCreateToolCommand:
+    """Base for the S3 clone create-tool commands. The command only
+    starts the tool in the manager; the manager owns the clicks, the
+    value box, and the geometry (S3 App builders). Re-activating a
+    tool while another create tool runs switches tools (the current
+    tool's transaction is committed first); the Dimension tool is
+    ended on switch. Guided panels are the only dialogs that block
+    these commands — the sketch edit itself is expected.
+    """
+
+    _tool = None
+    _variant = None
+    _menu_text = ""
+    _tooltip = ""
+
+    def GetResources(self):
+        return {"MenuText": self._menu_text, "ToolTip": self._tooltip}
+
+    def IsActive(self):
+        if Gui is None:
+            return False
+        try:
+            if sketch_in_edit() is None:
+                return False
+        except Exception:
+            return False
+        try:
+            import ModernDisplayGuided as _Guided
+            if _Guided.guided_panel_open():
+                return False
+        except Exception:
+            pass
+        return True
+
+    def Activated(self):
+        try:
+            manager = dimension_manager()
+            if manager is None:
+                return
+            manager.start()
+            manager.start_create_tool(self._tool, self._variant)
+        except Exception as exc:  # noqa: BLE001 - report, don't strand
+            App.Console.PrintError(
+                "Modern %s: could not start (%s)\n" % (self._tool, exc))
+
+
+class ModernLineCommand(_ModernCreateToolCommand):
+    _tool = "Line"
+    _menu_text = "Modern Line…"
+    _tooltip = ("Line chain, click-click: each click adds a segment "
+                "and the chain continues. Double-click or Esc ends "
+                "the chain. Drag from the last point for a tangent "
+                "arc. Near-horizontal/vertical segments snap to the "
+                "axis; a start near the origin snaps to it.")
+
+
+class ModernRectangleCommand(_ModernCreateToolCommand):
+    _tool = "Rectangle"
+    _variant = "2-point"
+    _menu_text = "Modern Rectangle…"
+    _tooltip = ("Rectangle with 2-Point, 3-Point and Center variants "
+                "(Feature Options): click-click, values typed "
+                "in-canvas. Auto H/V constraints; a first corner "
+                "near the origin snaps to it.")
+
+
+class ModernPointCommand(_ModernCreateToolCommand):
+    _tool = "Point"
+    _menu_text = "Modern Point…"
+    _tooltip = ("Place a sketch point with a click. A point near the "
+                "origin snaps to it. The tool stays active — Esc to "
+                "exit.")
+
+
+class ModernMidpointLineCommand(_ModernCreateToolCommand):
+    _tool = "MidpointLine"
+    _menu_text = "Modern Midpoint Line…"
+    _tooltip = ("Line centred on its midpoint: click the midpoint, "
+                "then click an end point — the other end mirrors "
+                "about the midpoint (Symmetric). A midpoint near the "
+                "origin snaps to it.")
 
 
 # ---------------------------------------------------------------------------
