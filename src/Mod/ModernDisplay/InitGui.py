@@ -185,6 +185,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
             ModernDisplaySketch.ModernDimensionCommand(),
         )
         Gui.addCommand(
+            "Modern_ToggleDimensionDriving",
+            ModernDisplaySketch.ModernToggleDimensionDrivingCommand(),
+        )
+        Gui.addCommand(
             "Modern_Line",
             ModernDisplaySketch.ModernLineCommand(),
         )
@@ -310,6 +314,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_SplitBody",
                 "Modern_CreateSketch",
                 "Modern_Dimension",
+                "Modern_ToggleDimensionDriving",
                 "Modern_Line",
                 "Modern_Rectangle",
                 "Modern_Point",

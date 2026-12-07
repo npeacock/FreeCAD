@@ -635,6 +635,17 @@ def spec_measured_value(sketch, spec):
     refs = spec.get("refs") or []
     unit = spec.get("unit", "mm")
     try:
+        if kind in ("distance_x", "distance_y"):
+            # S9: signed second-minus-first (per the S0 corpus note).
+            # The distance branch never handled these kinds, so a
+            # DistanceX/Y spec measured None.
+            pa = _point_of_ref(sketch, refs[0])
+            pb = _point_of_ref(sketch, refs[1])
+            if pa is None or pb is None:
+                return (None, unit)
+            if kind == "distance_x":
+                return (float(pb.x - pa.x), unit)
+            return (float(pb.y - pa.y), unit)
         if kind == "distance":
             if len(refs) == 2 and refs[0][1] == 0:
                 # Point-to-line: refs are [(line_geo, 0), (pt_geo, pos)].
@@ -736,11 +747,25 @@ def edit_dimension(sketch, index, value):
 
     Returns the datum's new value. Live-reshapes dependents: the
     solve runs at once.
+
+    Raises on a driven (reference) dimension: stock ``setDatum`` on
+    a driven constraint is a silent no-op (the datum is the measured
+    value, probe 2026-12-07), so the clone must not pretend to edit
+    it — make it driving first (see ``set_dimension_driving``).
     """
     try:
         ctype = sketch.Constraints[index].Type
     except Exception:
         raise ValueError("no constraint %r" % (index,))
+    try:
+        if not dimension_is_driving(sketch, index):
+            raise ValueError(
+                "constraint %d is a driven (reference) dimension — "
+                "make it driving before editing its value" % index)
+    except ValueError:
+        raise
+    except Exception:
+        pass
     if ctype == "Angle":
         qty = App.Units.Quantity("%s deg" % float(value))
     else:
@@ -769,20 +794,371 @@ def dimension_current_value(sketch, index):
 
 
 def dimensional_constraint_indices(sketch):
-    """Indices of the driving dimensional constraints (the datum set)."""
+    """Indices of the driving dimensional constraints (the datum set).
+
+    S9 fix: this used to read ``con.isDriving`` — which does not
+    exist on a ``Sketcher.Constraint`` (probe 2026-12-07: the
+    attribute access raises), so ``getattr(..., True)`` returned True
+    for every constraint and driven dimensions were listed as
+    driving. The driving state lives on the sketch
+    (``sketch.getDriving(i)``), not on the constraint object.
+    """
     out = []
     try:
         for i, con in enumerate(sketch.Constraints):
             try:
                 if con.Type in ("Distance", "DistanceX", "DistanceY",
                                 "Diameter", "Radius", "Angle"):
-                    if getattr(con, "isDriving", True):
+                    if dimension_is_driving(sketch, i):
                         out.append(i)
             except Exception:
                 continue
     except Exception:
         pass
     return out
+
+
+def all_dimensional_constraint_indices(sketch):
+    """Indices of every dimensional constraint, driving or driven."""
+    out = []
+    try:
+        for i, con in enumerate(sketch.Constraints):
+            try:
+                if con.Type in ("Distance", "DistanceX", "DistanceY",
+                                "Diameter", "Radius", "Angle"):
+                    out.append(i)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def dimension_is_driving(sketch, index):
+    """True when the dimensional constraint is driving, False when
+    it is a driven (reference) dimension. Raises ValueError on a bad
+    index."""
+    try:
+        return bool(sketch.getDriving(int(index)))
+    except Exception:
+        raise ValueError("no constraint %r" % (index,))
+
+
+# ---------------------------------------------------------------------------
+# S9 driving/driven + over-constrain (headless-safe).
+#
+# Stock solver status, from src/Mod/Sketcher/App/SketchAnalysis.h
+# (enum SketchSolveStatus): Success 0, SolverError -1,
+# RedundantConstraints -2, ConflictingConstraints -3, Overconstrained
+# -4, MalformedConstraints -5, InvalidGeometry -6. Two probes shape
+# this section (2026-12-07, stock 26.3, FreeCADCmd):
+# - ``addConstraint`` does NOT raise for a redundant or conflicting
+#   dimension — it returns the index and the failure surfaces in
+#   ``solve()``'s return code plus ``RedundantConstraints`` /
+#   ``ConflictingConstraints``. (``apply_dimension``'s old docstring
+#   claimed it raises; it does not.)
+# - ``RedundantConstraints`` / ``ConflictingConstraints`` are
+#   1-based: a redundant constraint at index 5 is listed as 6, a
+#   conflicting pair at indices 4,5 as [5, 6]. Map with -1.
+# - ``setDriving(idx, False)`` clears a redundancy (solve back to 0)
+#   and a driven datum reads the MEASURED value (``getDatum`` returns
+#   the geometry's value, not the typed one); ``setDatum`` on a driven
+#   constraint is a silent no-op. ``setDriving(idx, True)`` never
+#   raises when another dimension already drives — the failure
+#   surfaces as solve rc -2/-3/-4 afterwards, so the toggle must
+#   check and revert.
+# - Overconstrained (-4) is DoF < 0: more constraints than parameters
+#   where the extra ones are not redundant (e.g. 60 mm against a
+#   driving 50 mm) — it names NO conflicting constraints, so the
+#   message falls back to the ref-overlap scan.
+# ---------------------------------------------------------------------------
+
+_SOLVE_OK = 0
+_SOLVE_ERROR = -1
+_SOLVE_REDUNDANT = -2
+_SOLVE_CONFLICTING = -3
+_SOLVE_OVERCONSTRAINED = -4
+_SOLVE_MALFORMED = -5
+_SOLVE_INVALID_GEOMETRY = -6
+
+_DIMENSIONAL_TYPES = ("Distance", "DistanceX", "DistanceY",
+                      "Diameter", "Radius", "Angle")
+
+
+def solver_state(sketch):
+    """(rc, redundant, conflicting) after a solve.
+
+    ``redundant`` / ``conflicting`` are 0-based constraint indices
+    (the stock lists are 1-based; out-of-range entries are dropped).
+    """
+    try:
+        rc = int(sketch.solve())
+    except Exception:
+        rc = _SOLVE_ERROR
+    red = set()
+    conf = set()
+    try:
+        for cid in sketch.RedundantConstraints:
+            i = int(cid) - 1
+            if 0 <= i < len(sketch.Constraints):
+                red.add(i)
+    except Exception:
+        pass
+    try:
+        for cid in sketch.ConflictingConstraints:
+            i = int(cid) - 1
+            if 0 <= i < len(sketch.Constraints):
+                conf.add(i)
+    except Exception:
+        pass
+    return (rc, red, conf)
+
+
+def check_dimension_overconstrains(sketch, spec, value):
+    """Would adding this dimension (driving) over-constrain the sketch?
+
+    Tentatively adds the constraint, solves, and deletes it again —
+    the sketch is left exactly as found (same constraint count,
+    same solve state). Returns a verdict dict:
+
+    - ``{"verdict": "ok", "measured": (value, unit)}`` — safe to add
+      driving.
+    - ``{"verdict": "redundant" | "conflicting" | "overconstrained"
+      | "solver-error", "measured": ..., "other": [indices]}`` — the
+      dimension would over-constrain. ``measured`` is what the
+      geometry measures now (what a driven dimension would show);
+      ``other`` names the existing constraints the solver implicates
+      (0-based, the new one excluded; empty when the solver names
+      nobody, which the -4 state sometimes does).
+
+    Attribution is by DELTA: only redundant/conflicting entries that
+    appear because of this constraint count. A sketch that is
+    already redundant before the check does not make every new
+    dimension "over-constraining" — the new constraint is judged on
+    what it adds.
+    """
+    con = _constraint_for_spec(spec, value)
+    if con is None:
+        raise ValueError("no constraint for spec %r" % (spec,))
+    measured, unit = spec_measured_value(sketch, spec)
+    before_rc, before_red, before_conf = solver_state(sketch)
+    before_count = len(sketch.Constraints)
+    idx = sketch.addConstraint(con)
+    if idx is None or idx < 0:
+        raise ValueError("addConstraint refused spec %r" % (spec,))
+    idx = int(idx)
+    after_rc, after_red, after_conf = solver_state(sketch)
+    new_red = after_red - before_red
+    new_conf = after_conf - before_conf
+    caused = (idx in new_red) or (idx in new_conf) \
+        or (after_rc in (_SOLVE_REDUNDANT, _SOLVE_CONFLICTING,
+                         _SOLVE_OVERCONSTRAINED)
+            and (new_red or new_conf or before_rc == _SOLVE_OK))
+    # The add+delete leaves the sketch as found; the caller owns the
+    # transaction (or none — a scratch doc is fine).
+    try:
+        sketch.delConstraint(idx)
+    except Exception:
+        pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    if len(sketch.Constraints) != before_count:
+        raise ValueError("over-constrain check left the sketch changed")
+    if not caused:
+        return {"verdict": "ok", "measured": (measured, unit),
+                "other": []}
+    # The verdict follows the solver's own status (-2 redundant, -3
+    # conflicting, -4 overconstrained); ``other`` names the existing
+    # constraints the solver implicates, the new one excluded. Note
+    # -4 CAN name a conflicting pair (probe 2026-12-07: conf={4, 6}
+    # for the 60-vs-50 DistanceX) — the earlier "empty lists" reading
+    # came from a probe that only printed the redundant list.
+    other = sorted((new_conf | new_red) - {idx})
+    if after_rc == _SOLVE_REDUNDANT:
+        verdict = "redundant"
+    elif after_rc == _SOLVE_CONFLICTING:
+        verdict = "conflicting"
+    elif after_rc == _SOLVE_OVERCONSTRAINED:
+        verdict = "overconstrained"
+    else:
+        verdict = "solver-error"
+    return {"verdict": verdict, "measured": (measured, unit),
+            "other": other}
+
+
+def apply_dimension_driven(sketch, spec, value):
+    """Add the constraint as a DRIVEN (reference) dimension.
+
+    Returns its index. The datum shows the measured value after the
+    solve — the typed value does not drive the geometry (probe
+    2026-12-07: a driven DistanceX typed 60 reads back 50.0, the
+    geometry's value). The caller owns the transaction.
+    """
+    con = _constraint_for_spec(spec, value)
+    if con is None:
+        raise ValueError("no constraint for spec %r" % (spec,))
+    idx = sketch.addConstraint(con)
+    if idx is None or idx < 0:
+        raise ValueError("addConstraint refused spec %r" % (spec,))
+    idx = int(idx)
+    try:
+        sketch.setDriving(idx, False)
+    except Exception:
+        try:
+            sketch.delConstraint(idx)
+        except Exception:
+            pass
+        raise
+    sketch.solve()
+    return idx
+
+
+def _dimension_ref_geos(sketch, index):
+    """Geo ids a dimensional constraint touches (First/Second)."""
+    try:
+        con = sketch.Constraints[index]
+    except Exception:
+        return set()
+    out = set()
+    try:
+        for g in (con.First, con.Second):
+            if g is not None and int(g) >= 0:
+                out.add(int(g))
+    except Exception:
+        pass
+    return out
+
+
+def _driving_dimension_conflicts(sketch, index):
+    """Driving dimensional constraints sharing geometry with ``index``.
+
+    The "other dimension already drives this" candidates for the
+    toggle error: stock's over-constrained state (-4) names no
+    conflicting constraints, so the message falls back to this
+    ref-overlap scan. Sorted 0-based indices, ``index`` excluded.
+    """
+    try:
+        geos = _dimension_ref_geos(sketch, index)
+    except Exception:
+        return []
+    out = []
+    try:
+        for i in dimensional_constraint_indices(sketch):
+            if i == index:
+                continue
+            try:
+                if _dimension_ref_geos(sketch, i) & geos:
+                    out.append(i)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return sorted(out)
+
+
+def _describe_constraint(sketch, index):
+    """Short text for a constraint, for messages ("#5 DistanceX
+    50.0000 mm")."""
+    try:
+        con = sketch.Constraints[index]
+    except Exception:
+        return "#%d" % (index + 1)
+    try:
+        value, unit = dimension_current_value(sketch, index)
+        if value is None:
+            return "#%d %s" % (index + 1, con.Type)
+        return "#%d %s %s" % (index + 1, con.Type,
+                              format_dimension_value(value, unit))
+    except Exception:
+        return "#%d %s" % (index + 1, con.Type)
+
+
+def set_dimension_driving(sketch, index, driving):
+    """Set a dimensional constraint driving (True) or driven (False).
+
+    Returns ``(ok, error)``. Driving -> driven always succeeds.
+    Driven -> driving follows Lars's rule: if another dimension
+    already drives that DoF, the toggle is reverted and the error
+    names the other constraint — the dimension stays driven
+    (reference). ``setDriving`` itself never raises for this (probe
+    2026-12-07), so the check is the post-toggle solve state.
+    """
+    try:
+        index = int(index)
+        con = sketch.Constraints[index]
+    except Exception:
+        return (False, "no dimension %r" % (index,))
+    if con.Type not in _DIMENSIONAL_TYPES:
+        return (False, "#%d is a %s constraint, not a dimension"
+                % (index + 1, con.Type))
+    try:
+        current = dimension_is_driving(sketch, index)
+    except Exception:
+        return (False, "no dimension %r" % (index,))
+    if bool(driving) == current:
+        return (True, None)
+    if not driving:
+        try:
+            sketch.setDriving(index, False)
+            sketch.solve()
+        except Exception as exc:
+            return (False, "could not make #%d driven (%s)"
+                    % (index + 1, exc))
+        return (True, None)
+    # Driven -> driving: attempt, then check the solve state.
+    before_rc, before_red, before_conf = solver_state(sketch)
+    try:
+        sketch.setDriving(index, True)
+    except Exception as exc:
+        return (False, "could not make #%d driving (%s)"
+                % (index + 1, exc))
+    after_rc, after_red, after_conf = solver_state(sketch)
+    new_red = after_red - before_red
+    new_conf = after_conf - before_conf
+    bad = (index in new_red) or (index in new_conf) \
+        or (after_rc in (_SOLVE_REDUNDANT, _SOLVE_CONFLICTING,
+                         _SOLVE_OVERCONSTRAINED)
+            and (new_red or new_conf or before_rc == _SOLVE_OK))
+    if not bad:
+        return (True, None)
+    try:
+        sketch.setDriving(index, False)
+        sketch.solve()
+    except Exception:
+        pass
+    others = _driving_dimension_conflicts(sketch, index)
+    if others:
+        names = ", ".join(_describe_constraint(sketch, o)
+                          for o in others)
+        return (False,
+                "Another dimension already drives this (%s) — "
+                "constraint #%d stays driven (reference)."
+                % (names, index + 1))
+    return (False,
+            "Another dimension already drives this — constraint #%d "
+            "stays driven (reference)." % (index + 1))
+
+
+def toggle_dimension_driving(sketch, index):
+    """Flip a dimension's driving state. Returns
+    ``(new_driving, error)`` — ``new_driving`` is None on failure."""
+    try:
+        con = sketch.Constraints[int(index)]
+    except Exception:
+        return (None, "no dimension %r" % (index,))
+    if con.Type not in _DIMENSIONAL_TYPES:
+        return (None, "#%d is a %s constraint, not a dimension"
+                % (int(index) + 1, con.Type))
+    try:
+        current = dimension_is_driving(sketch, index)
+    except Exception:
+        return (None, "no dimension %r" % (index,))
+    ok, error = set_dimension_driving(sketch, index, not current)
+    if not ok:
+        return (None, error)
+    return (not current, None)
 
 
 def dimension_anchor(sketch, index):
@@ -802,6 +1178,17 @@ def dimension_anchor(sketch, index):
         if con.Type in ("Distance", "DistanceX", "DistanceY"):
             g1, p1, g2, p2 = con.First, con.FirstPos, con.Second, \
                 con.SecondPos
+            if g2 == -2000:
+                # Stock single-geometry datum (e.g.
+                # Constraint("Distance", geo, value)): no second
+                # geometry — the two-point branch below would return
+                # None and the menu/editor could never find it. The
+                # datum label sits on the geometry; anchor there.
+                try:
+                    geo = sketch.Geometry[g1]
+                    return geo.StartPoint.add(geo.EndPoint).multiply(0.5)
+                except Exception:
+                    return None
             if g1 == g2:
                 geo = sketch.Geometry[g1]
                 try:
@@ -6357,6 +6744,9 @@ if QtWidgets is not None:
             self.hint_label.setObjectName("ModernDimBoxHint")
             self.hint_label.setWordWrap(True)
             layout.addWidget(self.hint_label)
+            self.actions_layout = QtWidgets.QHBoxLayout()
+            layout.addLayout(self.actions_layout)
+            self._action_buttons = {}
             self.setStyleSheet(
                 "ModernDimensionValueBox, #ModernDimensionValueBox {"
                 " background: palette(window);"
@@ -6374,14 +6764,35 @@ if QtWidgets is not None:
                         w.deleteLater()
                 except Exception:
                     pass
+            while self.actions_layout.count():
+                item = self.actions_layout.takeAt(0)
+                try:
+                    w = item.widget()
+                    if w is not None:
+                        w.setParent(None)
+                        w.deleteLater()
+                except Exception:
+                    pass
             self._fields = {}
             self._typed = set()
+            self._action_buttons = {}
 
-        def show_for(self, fields, title, hint, at_qt_point, mode):
+        def set_hint(self, text):
+            """Replace the hint line (S9: the toggle error lands here)."""
+            try:
+                self.hint_label.setText(text)
+            except Exception:
+                pass
+
+        def show_for(self, fields, title, hint, at_qt_point, mode,
+                     actions=None):
             """Show the box with ``fields`` at a GL-local Qt point.
 
             ``fields``: [(key, label, value, unit, editable)].
             ``mode``: "drag" | "dimension" | "edit".
+            ``actions`` (S9, optional): [(label, callback)] rendered
+            as buttons under the hint — the datum editor's
+            driving/driven toggle. Callers that pass none get no row.
             """
             self._mode = mode
             self._clear_fields()
@@ -6408,6 +6819,17 @@ if QtWidgets is not None:
                 self.fields_layout.addWidget(lab)
                 self.fields_layout.addWidget(edit)
                 self._fields[key] = (lab, edit)
+            for label, callback in (actions or []):
+                try:
+                    btn = QtWidgets.QPushButton(label, self)
+                    btn.setObjectName(
+                        "ModernDimBoxAction_%s"
+                        % "".join(c for c in label if c.isalnum()))
+                    btn.clicked.connect(callback)
+                    self.actions_layout.addWidget(btn)
+                    self._action_buttons[label] = btn
+                except Exception:
+                    continue
             self.adjustSize()
             try:
                 gl = self.parent()
@@ -6978,6 +7400,36 @@ if QtWidgets is not None:
                     if getattr(self, "_handle_drag", None) is not None:
                         self._on_handle_drag_move()
                         return True
+                    return False
+                if event.type() == QtCore.QEvent.MouseButtonPress:
+                    # S9: right-click near a datum anchor opens the
+                    # dimension menu (Modern's right-click driving/
+                    # driven toggle, adapted to the clone's anchor
+                    # hit-test — datum labels are not pickable, so
+                    # the menu is hit-tested, not selection-based).
+                    # Idle state only: while a tool runs, the
+                    # right-click belongs to that tool (stock tools
+                    # end on right-click; the clone's tools own it).
+                    # Anywhere else the event passes through to stock.
+                    try:
+                        if event.button() != QtCore.Qt.RightButton:
+                            return False
+                    except Exception:
+                        return False
+                    if self._dim is not None or self._drag is not None \
+                            or self._create is not None \
+                            or self._constraint is not None:
+                        return False
+                    try:
+                        if active_sketch_tool() is not None:
+                            return False
+                    except Exception:
+                        pass
+                    try:
+                        if self._show_dimension_menu(event.pos()):
+                            return True
+                    except Exception:
+                        return False
                     return False
                 if event.type() == QtCore.QEvent.MouseButtonDblClick:
                     try:
@@ -11268,6 +11720,74 @@ if QtWidgets is not None:
                 return
             self._commit_dimension()
 
+        def _offer_driven_dimension(self, verdict, value, spec):
+            """Ask whether an over-constraining dimension should be
+            created driven instead (S9, Lars's over-constrain offer).
+
+            Returns True when the user picks "Create driven dimension".
+            Modern shows the same notification; the dialog is the one
+            place the clone uses a modal — the dimension tool cannot
+            proceed without the answer. ``verdict`` is the
+            ``check_dimension_overconstrains`` dict; ``value`` is the
+            typed value.
+            """
+            try:
+                measured, munit = verdict.get("measured", (None, "mm"))
+                typed_txt = format_dimension_value(
+                    value, spec.get("unit", "mm"))
+                if measured is None:
+                    measured_txt = "the current value"
+                else:
+                    measured_txt = format_dimension_value(measured, munit)
+                kind = verdict.get("verdict", "overconstrained")
+                if kind == "redundant":
+                    reason = ("This dimension is already determined by "
+                              "the sketch's other constraints — it adds "
+                              "nothing new.")
+                elif kind == "conflicting":
+                    others = verdict.get("other") or []
+                    try:
+                        sk = self.session_sketch()
+                        names = ", ".join(
+                            _describe_constraint(sk, o) for o in others)
+                    except Exception:
+                        names = ""
+                    reason = ("This dimension conflicts with %s."
+                              % (names if names else
+                                 "a dimension that already drives it"))
+                elif kind == "overconstrained":
+                    reason = ("This dimension over-constrains the "
+                              "sketch — the value disagrees with a "
+                              "dimension that already drives it.")
+                else:
+                    reason = ("The solver cannot accept this dimension "
+                              "as a driving dimension.")
+                text = ("%s\n\nCreate it as a driven (reference) "
+                        "dimension instead? It will show the measured "
+                        "value %s — your typed %s will not drive the "
+                        "geometry."
+                        % (reason, measured_txt, typed_txt))
+                parent = None
+                try:
+                    parent = Gui.getMainWindow()
+                except Exception:
+                    pass
+                box = QtWidgets.QMessageBox(parent)
+                box.setWindowTitle("Dimension over-constrains the sketch")
+                box.setIcon(QtWidgets.QMessageBox.Icon.Warning)
+                box.setText(text)
+                box.setObjectName("ModernOverconstrainOffer")
+                accept = box.addButton(
+                    "Create driven dimension",
+                    QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+                box.addButton("Cancel",
+                              QtWidgets.QMessageBox.ButtonRole.RejectRole)
+                box.setDefaultButton(accept)
+                box.exec()
+                return box.clickedButton() is accept
+            except Exception:
+                return False
+
         def _commit_dimension(self):
             if self._dim is None:
                 return
@@ -11294,10 +11814,52 @@ if QtWidgets is not None:
                 value, _unit = spec_measured_value(sk, spec)
             if value is None:
                 return
+            # S9: check BEFORE opening the transaction, so the
+            # tentative add+delete in the check leaves no undo step.
             try:
-                sk.Document.openTransaction("Modern Dimension")
+                verdict = check_dimension_overconstrains(
+                    sk, spec, float(value))
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                self._set_dim_prompt(
+                    "Could not place that dimension (%s) — pick "
+                    "something else." % exc)
+                self._dim["spec_a"] = None
+                self._dim["spec"] = None
+                self._dim["box_open"] = False
                 try:
-                    idx = apply_dimension(sk, spec, float(value))
+                    if box is not None:
+                        box.hide_box()
+                except Exception:
+                    pass
+                return
+            driven = False
+            if verdict.get("verdict") != "ok":
+                if not self._offer_driven_dimension(
+                        verdict, float(value), spec):
+                    self._set_dim_prompt(
+                        "Dimension not placed — it would over-constrain "
+                        "the sketch. Pick something else, or Esc to "
+                        "finish.")
+                    self._dim["spec_a"] = None
+                    self._dim["spec"] = None
+                    self._dim["box_open"] = False
+                    try:
+                        if box is not None:
+                            box.hide_box()
+                    except Exception:
+                        pass
+                    return
+                driven = True
+            try:
+                sk.Document.openTransaction(
+                    "Modern Dimension (driven)" if driven
+                    else "Modern Dimension")
+                try:
+                    if driven:
+                        idx = apply_dimension_driven(
+                            sk, spec, float(value))
+                    else:
+                        idx = apply_dimension(sk, spec, float(value))
                     sk.Document.commitTransaction()
                 except Exception:
                     try:
@@ -11326,31 +11888,37 @@ if QtWidgets is not None:
             self._dim["spec_a"] = None
             self._dim["spec"] = None
             self._dim["box_open"] = False
-            self._set_dim_prompt(
-                "Dimension placed: %s — select the next geometry, or "
-                "Esc to finish."
-                % format_dimension_value(value, spec.get("unit", "mm")))
+            if driven:
+                measured, munit = verdict.get("measured", (value, "mm"))
+                self._set_dim_prompt(
+                    "Driven (reference) dimension placed: %s — it "
+                    "shows the measured value. Select the next "
+                    "geometry, or Esc to finish."
+                    % (format_dimension_value(measured, munit)
+                       if measured is not None
+                       else format_dimension_value(
+                           value, spec.get("unit", "mm"))))
+            else:
+                self._set_dim_prompt(
+                    "Dimension placed: %s — select the next geometry, or "
+                    "Esc to finish."
+                    % format_dimension_value(value, spec.get("unit", "mm")))
 
         # -- double-click datum editor --------------------------------------
-        def _try_open_datum_editor(self, qt_pos):
+        def _nearest_datum_anchor(self, qt_pos):
+            """(index, distance_px) of the nearest dimensional datum
+            anchor to a GL-local Qt point, driving or driven — or
+            (None, None). Shared by the double-click editor, the
+            right-click menu and the toggle command (S9)."""
             sk = self.session_sketch()
             if sk is None:
-                return False
-            if self._dim is not None:
-                return False
-            if self._drag is not None:
-                return False
-            try:
-                if active_sketch_tool() is not None:
-                    return False
-            except Exception:
-                pass
+                return (None, None)
             try:
                 raw = _qt_to_raw_viewport(qt_pos)
                 view = Gui.ActiveDocument.ActiveView
                 best = None
                 best_d = None
-                for idx in dimensional_constraint_indices(sk):
+                for idx in all_dimensional_constraint_indices(sk):
                     anchor = dimension_anchor(sk, idx)
                     if anchor is None:
                         continue
@@ -11366,23 +11934,196 @@ if QtWidgets is not None:
                     if best_d is None or d < best_d:
                         best_d = d
                         best = idx
+                return (best, best_d)
+            except Exception:
+                return (None, None)
+
+        def _toggle_datum_driving(self, index, qt_pos):
+            """Toggle a dimension's driving state from the editor or
+            the right-click menu (S9). On success the editor re-opens
+            in its new state; on Lars's error the message lands in
+            the box hint and the editor stays open. Returns True on
+            success."""
+            sk = self.session_sketch()
+            if sk is None:
+                return False
+            try:
+                new_driving, error = toggle_dimension_driving(sk, index)
+            except Exception as exc:
+                new_driving, error = None, str(exc)
+            if new_driving is None:
+                try:
+                    box = self._box_widget()
+                    if box is not None and box.isVisible():
+                        box.set_hint(
+                            "Could not make it %s: %s"
+                            % ("driving"
+                               if not dimension_is_driving(sk, index)
+                               else "driven",
+                               error or "unknown error"))
+                except Exception:
+                    pass
+                try:
+                    self._set_dim_prompt(
+                        "Could not toggle driving: %s" % (error or ""))
+                except Exception:
+                    pass
+                return False
+            try:
+                self._close_datum_editor(restore=False)
+            except Exception:
+                pass
+            try:
+                Gui.updateGui()
+            except Exception:
+                pass
+            try:
+                if qt_pos is not None:
+                    self._try_open_datum_editor(qt_pos)
+            except Exception:
+                pass
+            try:
+                self._set_dim_prompt(
+                    "Dimension #%d is now %s."
+                    % (index + 1,
+                       "driving" if new_driving
+                       else "driven (reference)"))
+            except Exception:
+                pass
+            return True
+
+        def toggle_driving_at_cursor(self):
+            """Toggle the dimension nearest the recorded cursor
+            position (S9, the Modern_ToggleDimensionDriving command).
+            Returns (index, new_driving, error); the caller reports.
+            """
+            sk = self.session_sketch()
+            if sk is None:
+                return (None, None, "no sketch in edit")
+            try:
+                qt_pos = getattr(self, "_last_mouse_qt", None)
+                if qt_pos is None:
+                    return (None, None,
+                            "move the cursor over a dimension first")
+                index, dist = self._nearest_datum_anchor(qt_pos)
+                if index is None or dist is None \
+                        or dist > self._DATUM_PICK_PX:
+                    return (None, None,
+                            "no dimension under the cursor — move it "
+                            "over a dimension and try again")
+                new_driving, error = toggle_dimension_driving(sk, index)
+                return (index, new_driving, error)
+            except Exception as exc:
+                return (None, None, str(exc))
+
+        def _show_dimension_menu(self, qt_pos):
+            """Right-click dimension menu at a GL-local Qt point (S9).
+
+            Returns True when the menu was shown (the event is then
+            swallowed). The menu offers the driving/driven toggle for
+            the dimension under the cursor plus Edit dimension; it
+            only appears near a datum anchor.
+            """
+            sk = self.session_sketch()
+            if sk is None:
+                return False
+            index, dist = self._nearest_datum_anchor(qt_pos)
+            if index is None or dist is None \
+                    or dist > self._DATUM_PICK_PX:
+                return False
+            try:
+                driving = dimension_is_driving(sk, index)
+            except Exception:
+                driving = True
+            try:
+                value, unit = dimension_current_value(sk, index)
+                label = ("%s %s" % (
+                    _describe_constraint(sk, index),
+                    format_dimension_value(value, unit)
+                    if value is not None else "")).strip()
+            except Exception:
+                label = "Dimension #%d" % (index + 1)
+            menu = QtWidgets.QMenu()
+            menu.setObjectName("ModernDimensionMenu")
+            title = menu.addAction(label)
+            title.setEnabled(False)
+            menu.addSeparator()
+            toggle = menu.addAction(
+                "Make driven (reference)" if driving else "Make driving")
+            toggle.setObjectName("ModernDimensionMenuToggle")
+            edit = menu.addAction("Edit dimension")
+            edit.setObjectName("ModernDimensionMenuEdit")
+            try:
+                gl = _gl_widget()
+                global_pos = gl.mapToGlobal(qt_pos) \
+                    if gl is not None else QtGui.QCursor.pos()
+            except Exception:
+                global_pos = QtGui.QCursor.pos()
+            picked = menu.exec(global_pos)
+            if picked is toggle:
+                self._toggle_datum_driving(index, qt_pos)
+            elif picked is edit:
+                self._try_open_datum_editor(qt_pos)
+            return True
+
+        def _try_open_datum_editor(self, qt_pos):
+            sk = self.session_sketch()
+            if sk is None:
+                return False
+            if self._dim is not None:
+                return False
+            if self._drag is not None:
+                return False
+            try:
+                if active_sketch_tool() is not None:
+                    return False
+            except Exception:
+                pass
+            try:
+                best, best_d = self._nearest_datum_anchor(qt_pos)
                 if best is None or best_d is None \
                         or best_d > self._DATUM_PICK_PX:
                     return False
                 value, unit = dimension_current_value(sk, best)
                 if value is None:
                     return False
-                self._edit_state = {"index": best, "original": value,
-                                    "unit": unit}
                 box = self._box_widget()
                 if box is None:
                     return False
-                box.show_for([("value", "Value", value, unit, True)],
-                             "Edit dimension",
-                             "Type a value — it applies live. Enter "
-                             "commits, Esc restores %s."
-                             % format_dimension_value(value, unit),
-                             qt_pos, "edit")
+                # S9: a driven dimension renders as reference and its
+                # value is read-only — stock setDatum on a driven
+                # constraint is a silent no-op, so the editor must
+                # not pretend to edit it. It offers "Make driving"
+                # instead; a driving dimension offers "Make driven".
+                try:
+                    driving = dimension_is_driving(sk, best)
+                except Exception:
+                    driving = True
+                self._edit_state = {"index": best, "original": value,
+                                    "unit": unit, "driven": not driving}
+                if driving:
+                    box.show_for(
+                        [("value", "Value", value, unit, True)],
+                        "Edit dimension",
+                        "Type a value — it applies live. Enter "
+                        "commits, Esc restores %s."
+                        % format_dimension_value(value, unit),
+                        qt_pos, "edit",
+                        actions=[("Make driven (reference)",
+                                  lambda: self._toggle_datum_driving(
+                                      best, qt_pos))])
+                else:
+                    box.show_for(
+                        [("value", "Value (reference)", value, unit,
+                          False)],
+                        "Reference dimension",
+                        "Driven (reference) — it shows the measured "
+                        "value %s. Make it driving to edit it."
+                        % format_dimension_value(value, unit),
+                        qt_pos, "edit",
+                        actions=[("Make driving",
+                                  lambda: self._toggle_datum_driving(
+                                      best, qt_pos))])
                 return True
             except Exception:
                 return False
@@ -11390,7 +12131,10 @@ if QtWidgets is not None:
         def _close_datum_editor(self, restore):
             try:
                 edit = getattr(self, "_edit_state", None)
-                if edit is not None and restore:
+                # S9: a driven dimension has no editable value to
+                # restore — the datum is the measured value.
+                if edit is not None and restore \
+                        and not edit.get("driven"):
                     sk = self.session_sketch()
                     if sk is not None:
                         try:
@@ -11519,6 +12263,79 @@ class ModernDimensionCommand:
         except Exception as exc:  # noqa: BLE001 - report, don't strand
             App.Console.PrintError(
                 "Modern Dimension: could not start (%s)\\n" % exc)
+
+
+class ModernToggleDimensionDrivingCommand:
+    """Toggle a dimension driving/driven (S9): the dimension under
+    the cursor flips between driving and driven (reference). The
+    driven -> driving flip follows Lars's rule — when another
+    dimension already drives that DoF the toggle is refused and the
+    dimension stays driven. Same handler as the right-click menu
+    and the datum editor's toggle button."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Modern Toggle Dimension Driving…",
+            "ToolTip": "Toggle the dimension under the cursor between "
+                       "driving and driven (reference). A driven "
+                       "dimension shows the measured value; making it "
+                       "driving again is refused when another dimension "
+                       "already drives it.",
+        }
+
+    def IsActive(self):
+        if Gui is None:
+            return False
+        try:
+            if sketch_in_edit() is None:
+                return False
+        except Exception:
+            return False
+        try:
+            import ModernDisplayGuided as _Guided
+            if _Guided.guided_panel_open():
+                return False
+        except Exception:
+            pass
+        return True
+
+    def Activated(self):
+        try:
+            manager = dimension_manager()
+            if manager is None:
+                return
+            manager.start()
+            index, new_driving, error = \
+                manager.toggle_driving_at_cursor()
+            if index is None:
+                App.Console.PrintWarning(
+                    "Modern Toggle Driving: %s\\n" % (error or ""))
+                try:
+                    manager._set_dim_prompt(
+                        "Toggle driving: %s" % (error or ""))
+                except Exception:
+                    pass
+                return
+            if new_driving is None:
+                App.Console.PrintWarning(
+                    "Modern Toggle Driving: %s\\n" % (error or ""))
+                try:
+                    manager._set_dim_prompt(
+                        "Could not toggle driving: %s" % (error or ""))
+                except Exception:
+                    pass
+                return
+            try:
+                manager._set_dim_prompt(
+                    "Dimension #%d is now %s."
+                    % (index + 1,
+                       "driving" if new_driving
+                       else "driven (reference)"))
+            except Exception:
+                pass
+        except Exception as exc:  # noqa: BLE001 - report, don't strand
+            App.Console.PrintError(
+                "Modern Toggle Driving: could not toggle (%s)\\n" % exc)
 
 
 # ---------------------------------------------------------------------------
