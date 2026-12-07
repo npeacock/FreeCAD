@@ -208,6 +208,22 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion_Arc",
             FusionDisplaySketch.FusionArcCommand(),
         )
+        Gui.addCommand(
+            "Fusion_Ellipse",
+            FusionDisplaySketch.FusionEllipseCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_Slot",
+            FusionDisplaySketch.FusionSlotCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_Polygon",
+            FusionDisplaySketch.FusionPolygonCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_Text",
+            FusionDisplaySketch.FusionTextCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -296,6 +312,10 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "Fusion_MidpointLine",
                 "Fusion_Circle",
                 "Fusion_Arc",
+                "Fusion_Ellipse",
+                "Fusion_Slot",
+                "Fusion_Polygon",
+                "Fusion_Text",
                 "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",

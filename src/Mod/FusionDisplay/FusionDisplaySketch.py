@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Fusion sketch S1 — Guided sketch entry + Sketch Palette shell.
+S2 added in-canvas dimension boxes + the Dimension tool flow; S3
+Line/Rectangle/Point/Midpoint Line; S4 Circle/Arc; S5 Ellipse/Slot/
+Polygon/Text (this piece — see the S5 section in the file).
 
 Gui Python only. Drives the stock Sketcher App calls (``create_sketch``,
 ``Sketcher`` geometry/constraints) and the stock sketch edit mode — no
@@ -499,6 +502,9 @@ def parse_angle_value(text):
 def format_dimension_value(value, unit="mm"):
     """Display text for a dimension value: 4 decimals, as Fusion shows."""
     try:
+        if unit == "text":
+            # S5 Text tool: the field holds raw text, not a number.
+            return str(value)
         if unit == "deg":
             return "%.2f deg" % float(value)
         return "%.4f mm" % float(value)
@@ -2602,6 +2608,792 @@ def tangent_arc_end(start_pt, tangent_dir, typed, cursor_pt):
     return App.Vector(p)
 
 
+# --- S5: Ellipse, Slot, Polygon, Text --------------------------------------
+# Headless App builders + live-box value helpers for the S5 create tools.
+# The GUI state machine (SketchDimensionManager._create) drives these;
+# the core gates (s5_core.py) exercise them headless via FreeCADCmd.
+# Vector rule (S4): Vector.multiply() mutates in place — use * whenever
+# the operand is read again afterwards.
+
+# --- Ellipse ---
+def ellipse_minor_radius(center, major_pt, minor_pt):
+    """Minor radius of the ellipse through minor_pt, or None when the
+    point cannot define one (on the major axis, or at the centre).
+    The stock handler's formula (DrawSketchHandlerEllipse.h:394-403):
+    project the point onto the major axis (x) and its perpendicular
+    (y); b = |y| / sin(acos(x / a)); when the point is beyond the
+    major vertex (x > a) the handler takes b = |y|."""
+    try:
+        c = App.Vector(center)
+        m = App.Vector(major_pt)
+        p = App.Vector(minor_pt)
+    except Exception:
+        return None
+    d = m.sub(c)
+    a = d.Length
+    if a < 1e-9:
+        return None
+    u = d * (1.0 / a)
+    rel = p.sub(c)
+    x = rel.x * u.x + rel.y * u.y
+    y = rel.x * (-u.y) + rel.y * u.x
+    if abs(y) < 1e-9:
+        return None
+    if abs(x) >= a:
+        return abs(y)
+    try:
+        s = _math.sin(_math.acos(max(-1.0, min(1.0, x / a))))
+    except Exception:
+        return None
+    if abs(s) < 1e-9:
+        return None
+    return abs(y) / abs(s)
+
+
+def _ellipse_raw_params(center, major_pt, minor_pt):
+    """(center, a, b, angle_deg) for the ellipse through the three
+    points, BEFORE the axis swap: a is the centre -> major_pt
+    distance, b the handler-formula minor radius, angle the
+    major-point direction from +X, in (-180, 180]. None when the
+    points cannot define an ellipse."""
+    try:
+        c = App.Vector(center)
+        m = App.Vector(major_pt)
+    except Exception:
+        return None
+    d = m.sub(c)
+    a = d.Length
+    if a < 1e-9:
+        return None
+    b = ellipse_minor_radius(center, major_pt, minor_pt)
+    if b is None or b < 1e-9:
+        return None
+    angle = _math.degrees(_math.atan2(d.y, d.x))
+    return (c, a, b, angle)
+
+
+def ellipse_params(center, major_pt, minor_pt):
+    """(center, major, minor, angle_deg) for the ellipse through the
+    three points, or None. The major axis is the centre -> major_pt
+    direction; the angle is measured from +X, in (-180, 180]. When
+    the computed minor exceeds the major, the axes swap (the stock
+    handler does the same — DrawSketchHandlerEllipse.h:430-433) so
+    major is always the longer axis."""
+    raw = _ellipse_raw_params(center, major_pt, minor_pt)
+    if raw is None:
+        return None
+    c, a, b, angle = raw
+    if b > a:
+        a, b = b, a
+        angle += 90.0
+        if angle > 180.0:
+            angle -= 360.0
+    return (c, a, b, angle)
+
+
+def _add_ellipse_axes(sketch, ellipse_geo, center, major, minor,
+                      angle_deg):
+    """The ellipse's two auto construction lines — Fusion: an ellipse
+    naturally includes a construction line (Moore video, frame
+    f_470: both axes, full spans through the centre). They are tied
+    to the ellipse with InternalAlignment constraints (the stock
+    ellipse handler's own mechanism — DrawSketchHandlerEllipse.h
+    references firstCurve+1/+2 as the major/minor lines), so the
+    lines ARE the axes: they follow the centre, the radii and the
+    rotation. Returns (major_line, minor_line) or (None, None)."""
+    try:
+        c = App.Vector(center)
+        ang = _math.radians(float(angle_deg))
+        u = App.Vector(_math.cos(ang), _math.sin(ang), 0)
+        v = App.Vector(-u.y, u.x, 0)
+        maj = sketch.addGeometry(
+            Part.LineSegment(c - u * float(major),
+                             c + u * float(major)), True)
+        mino = sketch.addGeometry(
+            Part.LineSegment(c - v * float(minor),
+                             c + v * float(minor)), True)
+    except Exception:
+        return (None, None)
+    try:
+        # NOTE the argument order: addInternalAlignmentEllipseMajor-
+        # Diameter swaps its two ids and then requires geoId1 to be
+        # the ellipse — so First is the LINE and Second the ellipse.
+        # (ellipse, line) is malformed (probed 2026-12-07).
+        sketch.addConstraint(Sketcher.Constraint(
+            "InternalAlignment:EllipseMajorDiameter", maj, ellipse_geo))
+    except Exception:
+        pass
+    try:
+        sketch.addConstraint(Sketcher.Constraint(
+            "InternalAlignment:EllipseMinorDiameter", mino, ellipse_geo))
+    except Exception:
+        pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return (maj, mino)
+
+
+def add_ellipse(sketch, center, major_pt, minor_pt, major=None,
+                minor=None):
+    """Ellipse through the three clicks + its auto construction
+    lines. major/minor (typed): driving Distance dimensions from the
+    centre to the major/minor line's start point (= the radius, the
+    stock ellipse handler's own dimension — DSHEllipseController).
+    Click-placed (no typed values): unconstrained, like the circle.
+    Returns {"kind", "geo", "major_line", "minor_line", "center",
+    "major", "minor", "angle"} or None."""
+    params = _ellipse_raw_params(center, major_pt, minor_pt)
+    if params is None:
+        return None
+    c, a, b, angle = params
+    # The typed values replace the CLICK-derived radii (the
+    # major-point distance and the minor-point radius), BEFORE the
+    # axis swap: a typed major smaller than the minor point's radius
+    # swaps the axes and the typed value becomes the minor radius
+    # (the swap-aware dimension targeting below follows it).
+    if major is not None:
+        try:
+            a = float(major)
+        except Exception:
+            return None
+        if a < 1e-9:
+            return None
+    if minor is not None:
+        try:
+            b = float(minor)
+        except Exception:
+            return None
+        if b < 1e-9:
+            return None
+    if b > a:
+        a, b = b, a
+        angle += 90.0
+        if angle > 180.0:
+            angle -= 360.0
+    origin = c.Length <= ORIGIN_SNAP_MM
+    if origin:
+        c = App.Vector(0.0, 0.0, 0.0)
+    try:
+        el = Part.Ellipse(App.Vector(c), float(a), float(b))
+        if abs(angle) > 1e-9:
+            # rotate() rotates about the placement's base point —
+            # probed: Placement(center, Rotation) keeps the centre.
+            el.rotate(App.Placement(
+                App.Vector(c),
+                App.Rotation(App.Vector(0, 0, 1), float(angle))))
+        geo = sketch.addGeometry(el, False)
+    except Exception:
+        return None
+    if origin:
+        try:
+            sketch.addConstraint(
+                Sketcher.Constraint("Coincident", geo, 3, -1, 1))
+        except Exception:
+            pass
+    maj, mino = _add_ellipse_axes(sketch, geo, c, a, b, angle)
+    if major is not None:
+        # The typed value dimensions the line whose length it IS:
+        # after an axis swap the typed major is the minor radius.
+        try:
+            target = maj if abs(float(major) - a) <= 1e-9 else mino
+            sketch.addConstraint(Sketcher.Constraint(
+                "Distance", geo, 3, target, 1, float(major)))
+            sketch.solve()
+        except Exception:
+            pass
+    if minor is not None:
+        try:
+            target = mino if abs(float(minor) - b) <= 1e-9 else maj
+            sketch.addConstraint(Sketcher.Constraint(
+                "Distance", geo, 3, target, 1, float(minor)))
+            sketch.solve()
+        except Exception:
+            pass
+    try:
+        actual = App.Vector(sketch.Geometry[geo].Center)
+    except Exception:
+        actual = App.Vector(c)
+    return {"kind": "ellipse", "geo": geo, "major_line": maj,
+            "minor_line": mino, "center": actual, "major": a,
+            "minor": b, "angle": angle, "origin": origin}
+
+
+def ellipse_phase1_fields(center, cursor_pt):
+    """Live box while the major point is placed: Major editable,
+    Angle read-only (the direction the major axis will take)."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    d = p.sub(c)
+    if d.Length < 1e-9:
+        return []
+    return [("major", "Major", d.Length, "mm", True),
+            ("angle", "Angle",
+             _math.degrees(_math.atan2(d.y, d.x)), "deg", False)]
+
+
+def ellipse_phase1_point(center, typed, cursor_pt):
+    """Major point at the typed Major along the cursor direction, or
+    the cursor point."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    d = p.sub(c)
+    if d.Length < 1e-9:
+        return None
+    u = d * (1.0 / d.Length)
+    typed = typed or {}
+    if "major" in typed:
+        try:
+            return c.add(u * float(typed["major"]))
+        except Exception:
+            return None
+    return App.Vector(p)
+
+
+def ellipse_phase2_fields(center, major_pt, cursor_pt):
+    """Live box while the minor point is placed: Minor editable."""
+    try:
+        b = ellipse_minor_radius(center, major_pt, cursor_pt)
+    except Exception:
+        return []
+    if b is None:
+        return []
+    return [("minor", "Minor", b, "mm", True)]
+
+
+def ellipse_phase2_point(center, major_pt, typed, cursor_pt):
+    """Third point for the typed Minor: the minor-axis endpoint on
+    the cursor's side of the major axis — or the cursor point."""
+    try:
+        c = App.Vector(center)
+        m = App.Vector(major_pt)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    d = m.sub(c)
+    a = d.Length
+    if a < 1e-9:
+        return None
+    u = d * (1.0 / a)
+    v = App.Vector(-u.y, u.x, 0)
+    typed = typed or {}
+    if "minor" in typed:
+        try:
+            b = float(typed["minor"])
+        except Exception:
+            return None
+        if b < 1e-9:
+            return None
+        rel = p.sub(c)
+        side = 1.0 if (rel.x * v.x + rel.y * v.y) >= 0.0 else -1.0
+        return c.add(v * (side * b))
+    return App.Vector(p)
+
+
+# --- Slot ---
+def slot_centers(variant, p1, p2, radius):
+    """(c1, c2) arc centres for the slot variant, or None when the
+    clicks cannot make one: overall-length needs the length to
+    exceed the width (the centres would cross), center-to-end needs
+    the end beyond the second centre. Center-to-center takes any
+    positive radius (a fat slot is still a closed stadium)."""
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+        r = float(radius)
+    except Exception:
+        return None
+    if r < 1e-9:
+        return None
+    d = b.sub(a)
+    length = d.Length
+    if length < 1e-9:
+        return None
+    u = d * (1.0 / length)
+    if variant == "center-to-center":
+        return (a, b)
+    if variant == "overall":
+        if length <= 2.0 * r:
+            return None
+        return (a.add(u * r), b.sub(u * r))
+    if variant == "center-to-end":
+        if length <= r:
+            return None
+        return (a, b.sub(u * r))
+    return None
+
+
+def slot_arcs(sketch, c1, c2, radius):
+    """The slot's two arcs + two lines from the arc centres. Returns
+    {"arc1", "arc2", "l1", "l2"} geo ids, or None. The arcs are the
+    semicircles facing away from each other; the lines join their
+    endpoints (the stock slot handler's layout)."""
+    try:
+        a = App.Vector(c1)
+        b = App.Vector(c2)
+        r = float(radius)
+    except Exception:
+        return None
+    d = b.sub(a)
+    length = d.Length
+    if length < 1e-9 or r < 1e-9:
+        return None
+    u = d * (1.0 / length)
+    ang = _math.atan2(u.y, u.x)
+    try:
+        arc1 = Part.ArcOfCircle(
+            Part.Circle(a, App.Vector(0, 0, 1), r),
+            ang + _math.pi / 2, ang + 3 * _math.pi / 2)
+        arc2 = Part.ArcOfCircle(
+            Part.Circle(b, App.Vector(0, 0, 1), r),
+            ang - _math.pi / 2, ang + _math.pi / 2)
+        g1 = sketch.addGeometry(arc1, False)
+        g2 = sketch.addGeometry(arc2, False)
+        p11 = sketch.Geometry[g1].StartPoint
+        p12 = sketch.Geometry[g1].EndPoint
+        p21 = sketch.Geometry[g2].StartPoint
+        p22 = sketch.Geometry[g2].EndPoint
+        l1 = sketch.addGeometry(Part.LineSegment(p11, p22), False)
+        l2 = sketch.addGeometry(Part.LineSegment(p12, p21), False)
+    except Exception:
+        return None
+    return {"arc1": g1, "arc2": g2, "l1": l1, "l2": l2}
+
+
+def _slot_joint_constraints(sketch, g):
+    """The slot's joints: endpoint Tangent at all four arc/line
+    joints (Tangent implies the coincidence — the S3 rule) + Equal
+    on the two arcs. NO Parallel on the lines: with Equal + the four
+    tangents the lines are parallel as a consequence, and adding
+    Parallel solves RedundantConstraints (rc -2, probed)."""
+    try:
+        sketch.addConstraint([
+            Sketcher.Constraint("Tangent", g["arc1"], 1, g["l1"], 1),
+            Sketcher.Constraint("Tangent", g["arc1"], 2, g["l2"], 1),
+            Sketcher.Constraint("Tangent", g["arc2"], 1, g["l2"], 2),
+            Sketcher.Constraint("Tangent", g["arc2"], 2, g["l1"], 2),
+            Sketcher.Constraint("Equal", g["arc1"], g["arc2"]),
+        ])
+    except Exception:
+        pass
+
+
+def add_slot(sketch, variant, p1, p2, radius, length=None,
+             width=None):
+    """A slot from the two clicks + the radius. length/width (typed):
+    driving dimensions — Distance on the construction centreline for
+    the length, Radius on the first arc for the width (Sketcher has
+    no line-to-line Distance: the two-geo Distance form only takes
+    circle/arc first — Sketch.cpp addDistanceConstraint — so the
+    width is dimensioned the stock slot's way, as a Radius).
+    The construction centreline is centre-to-centre, edge-to-edge
+    (overall) or centre-to-end, matching the variant. Returns the
+    slot record or None."""
+    centers = slot_centers(variant, p1, p2, radius)
+    if centers is None:
+        return None
+    c1, c2 = centers
+    try:
+        r = float(radius)
+    except Exception:
+        return None
+    if r < 1e-9:
+        return None
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+    except Exception:
+        return None
+    # Construction centreline, per variant.
+    try:
+        if variant == "center-to-center":
+            cl = sketch.addGeometry(Part.LineSegment(a, b), True)
+        elif variant == "overall":
+            cl = sketch.addGeometry(Part.LineSegment(a, b), True)
+        else:  # center-to-end
+            cl = sketch.addGeometry(Part.LineSegment(a, b), True)
+    except Exception:
+        return None
+    g = slot_arcs(sketch, c1, c2, r)
+    if g is None:
+        return None
+    _slot_joint_constraints(sketch, g)
+    try:
+        if variant == "center-to-center":
+            sketch.addConstraint([
+                Sketcher.Constraint("Coincident", cl, 1, g["arc1"], 3),
+                Sketcher.Constraint("Coincident", cl, 2, g["arc2"], 3),
+            ])
+        elif variant == "overall":
+            sketch.addConstraint([
+                Sketcher.Constraint("PointOnObject", g["arc1"], 3, cl),
+                Sketcher.Constraint("PointOnObject", g["arc2"], 3, cl),
+                Sketcher.Constraint("Distance", cl, 1, g["arc1"], 3, r),
+                Sketcher.Constraint("Distance", cl, 2, g["arc2"], 3, r),
+            ])
+        else:  # center-to-end
+            sketch.addConstraint([
+                Sketcher.Constraint("Coincident", cl, 1, g["arc1"], 3),
+                Sketcher.Constraint("PointOnObject", g["arc2"], 3, cl),
+                Sketcher.Constraint("Distance", cl, 2, g["arc2"], 3, r),
+            ])
+    except Exception:
+        pass
+    if length is not None:
+        try:
+            sketch.addConstraint(Sketcher.Constraint(
+                "Distance", cl, float(length)))
+            sketch.solve()
+        except Exception:
+            pass
+    if width is not None:
+        try:
+            sketch.addConstraint(Sketcher.Constraint(
+                "Radius", g["arc1"], float(width) / 2.0))
+            sketch.solve()
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return {"kind": "slot", "variant": variant, "arc1": g["arc1"],
+            "arc2": g["arc2"], "l1": g["l1"], "l2": g["l2"],
+            "centreline": cl, "c1": c1, "c2": c2, "radius": r}
+
+
+def slot_phase2_fields(p1, cursor_pt):
+    """Live box while the second point is placed: Length editable."""
+    try:
+        a = App.Vector(p1)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    d = p.sub(a)
+    if d.Length < 1e-9:
+        return []
+    return [("length", "Length", d.Length, "mm", True)]
+
+
+def slot_phase2_point(p1, typed, cursor_pt):
+    """Second point at the typed Length along the cursor direction,
+    or the cursor point."""
+    try:
+        a = App.Vector(p1)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    d = p.sub(a)
+    if d.Length < 1e-9:
+        return None
+    u = d * (1.0 / d.Length)
+    typed = typed or {}
+    if "length" in typed:
+        try:
+            return a.add(u * float(typed["length"]))
+        except Exception:
+            return None
+    return App.Vector(p)
+
+
+def slot_phase3_radius(p1, p2, cursor_pt):
+    """The slot radius from the cursor: perpendicular distance from
+    the centreline to the cursor point, or None on the line."""
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    d = b.sub(a)
+    length = d.Length
+    if length < 1e-9:
+        return None
+    u = d * (1.0 / length)
+    rel = p.sub(a)
+    perp = rel.sub(u * (rel.x * u.x + rel.y * u.y))
+    if perp.Length < 1e-9:
+        return None
+    return perp.Length
+
+
+def slot_phase3_fields(p1, p2, cursor_pt):
+    """Live box while the width is placed: Width editable (the full
+    slot width; the radius is half of it)."""
+    r = slot_phase3_radius(p1, p2, cursor_pt)
+    if r is None:
+        return []
+    return [("width", "Width", 2.0 * r, "mm", True)]
+
+
+# --- Polygon ---
+def polygon_points(center, radius, sides, inscribed, angle=0.0):
+    """Vertex list for a regular polygon. Inscribed (Autodesk: the
+    polygon is inscribed in the circle): radius is the circumradius
+    and the first vertex sits at ``angle``. Circumscribed (the circle
+    is inscribed in the polygon): radius is the apothem and the first
+    vertex sits at angle + pi/sides. Returns [] for sides < 3."""
+    try:
+        c = App.Vector(center)
+        r = float(radius)
+        n = int(sides)
+    except Exception:
+        return []
+    if n < 3 or r < 1e-9:
+        return []
+    step = 2.0 * _math.pi / n
+    off = 0.0 if inscribed else _math.pi / n
+    rad = r if inscribed else r / _math.cos(_math.pi / n)
+    pts = []
+    for i in range(n):
+        a = float(angle) + off + i * step
+        pts.append(App.Vector(c.x + rad * _math.cos(a),
+                              c.y + rad * _math.sin(a), 0))
+    return pts
+
+
+def add_polygon(sketch, center, point, sides, inscribed,
+                radius=None):
+    """Regular polygon from the centre click + the corner/midpoint
+    click: N lines + the construction circumcircle, with Coincident
+    joints + Equal sides + PointOnObject on the circle — the stock
+    ProfileLib.RegularPolygon structure, built directly (that module
+    imports FreeCADGui, so it cannot run headless). radius (typed):
+    a driving dimension — Radius on the construction circle for
+    Inscribed (the typed value IS the circumradius), or a
+    point-to-line Distance from the centre to the first side for
+    Circumscribed (the typed value is the apothem). Returns the
+    record or None."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(point)
+        n = int(sides)
+    except Exception:
+        return None
+    if n < 3:
+        return None
+    d = p.sub(c)
+    drag = d.Length
+    if drag < 1e-9:
+        return None
+    angle = _math.atan2(d.y, d.x)
+    if radius is not None:
+        try:
+            drag = float(radius)
+        except Exception:
+            return None
+        if drag < 1e-9:
+            return None
+    origin = c.Length <= ORIGIN_SNAP_MM
+    if origin:
+        c = App.Vector(0.0, 0.0, 0.0)
+    pts = polygon_points(c, drag, n, inscribed, angle)
+    if not pts:
+        return None
+    try:
+        geos = []
+        for i in range(n):
+            geos.append(sketch.addGeometry(
+                Part.LineSegment(pts[i], pts[(i + 1) % n]), False))
+        circ = sketch.addGeometry(
+            Part.Circle(App.Vector(c), App.Vector(0, 0, 1),
+                        pts[0].sub(c).Length), False)
+        sketch.setConstruction(circ, True)
+    except Exception:
+        return None
+    try:
+        cons = []
+        for i in range(n):
+            cons.append(Sketcher.Constraint(
+                "Coincident", geos[i], 2, geos[(i + 1) % n], 1))
+        for i in range(1, n):
+            cons.append(Sketcher.Constraint("Equal", geos[0], geos[i]))
+        for i in range(n):
+            cons.append(Sketcher.Constraint(
+                "PointOnObject", geos[i], 2, circ))
+        sketch.addConstraint(cons)
+    except Exception:
+        pass
+    if origin:
+        try:
+            sketch.addConstraint(
+                Sketcher.Constraint("Coincident", circ, 3, -1, 1))
+        except Exception:
+            pass
+    if radius is not None:
+        try:
+            if inscribed:
+                sketch.addConstraint(Sketcher.Constraint(
+                    "Radius", circ, float(radius)))
+            else:
+                sketch.addConstraint(Sketcher.Constraint(
+                    "Distance", circ, 3, geos[0], float(radius)))
+            sketch.solve()
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return {"kind": "polygon", "geos": geos, "circle": circ,
+            "center": c, "radius": drag, "sides": n,
+            "inscribed": bool(inscribed), "origin": origin}
+
+
+def polygon_fields(center, cursor_pt):
+    """Live box while the corner/midpoint is placed: Radius editable
+    (circumradius for Inscribed, apothem for Circumscribed — in both
+    cases the drag distance)."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    d = p.sub(c)
+    if d.Length < 1e-9:
+        return []
+    return [("radius", "Radius", d.Length, "mm", True)]
+
+
+def polygon_point(center, typed, cursor_pt):
+    """Corner/midpoint at the typed Radius along the cursor
+    direction, or the cursor point."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    d = p.sub(c)
+    if d.Length < 1e-9:
+        return None
+    u = d * (1.0 / d.Length)
+    typed = typed or {}
+    if "radius" in typed:
+        try:
+            return c.add(u * float(typed["radius"]))
+        except Exception:
+            return None
+    return App.Vector(p)
+
+
+# --- Text ---
+def default_text_font():
+    """The stock text tool's default font, headless-safe (no Gui):
+    osifont-lgpl3fe under the FreeCAD home first, then DejaVu Sans
+    from the system fonts, then the first .ttf found. None when no
+    font file exists at all."""
+    try:
+        home = App.getHomePath()
+    except Exception:
+        home = ""
+    if home:
+        try:
+            import glob as _glob
+            hits = _glob.glob(
+                home + "**/osifont-lgpl3fe.ttf", recursive=True)
+            if hits:
+                return sorted(hits)[0]
+        except Exception:
+            pass
+    try:
+        import glob as _glob
+        for pat in ("/usr/share/fonts/**/DejaVuSans.ttf",
+                    "/usr/share/fonts/**/*.ttf"):
+            hits = _glob.glob(pat, recursive=True)
+            if hits:
+                if "DejaVuSans" in pat:
+                    return sorted(hits)[0]
+                for h in sorted(hits):
+                    if "DejaVuSans.ttf" in h:
+                        return h
+                return sorted(hits)[0]
+    except Exception:
+        pass
+    return None
+
+
+def add_text(sketch, anchor, text, height=10.0, font=None):
+    """Sketch text at the anchor: a construction handle line
+    (vertical, anchor -> anchor + height) + a Text constraint +
+    setTextAndFont — the stock text tool's own flow
+    (DrawSketchHandlerText). isHeight=True, so the handle length IS
+    the text height and the text reads left-to-right from the
+    anchor. Empty text, no font, or a non-positive height -> None.
+    Returns {"kind", "handle", "constraint", "text", "height",
+    "font"} or None."""
+    try:
+        txt = str(text)
+    except Exception:
+        return None
+    if not txt.strip():
+        return None
+    try:
+        h = float(height)
+    except Exception:
+        return None
+    if h < 1e-9:
+        return None
+    if font is None:
+        font = default_text_font()
+    if not font:
+        return None
+    try:
+        a = App.Vector(anchor)
+    except Exception:
+        return None
+    origin = a.Length <= ORIGIN_SNAP_MM
+    if origin:
+        a = App.Vector(0.0, 0.0, 0.0)
+    try:
+        handle = sketch.addGeometry(
+            Part.LineSegment(App.Vector(a),
+                             App.Vector(a.x, a.y + h, 0)), True)
+    except Exception:
+        return None
+    try:
+        ci = sketch.addConstraint(Sketcher.Constraint(
+            "Text", [handle, 0], txt, font, True))
+    except Exception:
+        return None
+    try:
+        sketch.setTextAndFont(ci, txt, font, True, False)
+    except Exception:
+        return None
+    try:
+        count = len(sketch.Geometry)
+    except Exception:
+        count = 0
+    if count <= handle + 1:
+        # setTextAndFont added no text wires (bad font?): drop the
+        # handle + constraint rather than stranding an empty Text.
+        try:
+            sketch.delConstraint(ci)
+            sketch.delGeometry(handle)
+        except Exception:
+            pass
+        return None
+    if origin:
+        try:
+            sketch.addConstraint(
+                Sketcher.Constraint("Coincident", handle, 1, -1, 1))
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return {"kind": "text", "handle": handle, "constraint": ci,
+            "text": txt, "height": h, "font": font,
+            "origin": origin}
+
+
 # ---------------------------------------------------------------------------
 # GUI-only helpers: sketch in edit, active tool, view, finish
 # ---------------------------------------------------------------------------
@@ -3634,6 +4426,10 @@ if QtWidgets is not None:
                 try:
                     if key in self._typed:
                         continue
+                    if unit == "text":
+                        # S5 Text tool: a text field has no live
+                        # value — never overwrite what the user typed.
+                        continue
                     edit.blockSignals(True)
                     try:
                         edit.setText(format_dimension_value(value, unit))
@@ -3676,10 +4472,14 @@ if QtWidgets is not None:
                 except Exception:
                     continue
                 # Angle fields parse as degrees; the rest as mm.
+                # S5 Text tool: the "text" field is a raw string —
+                # an empty string is invalid (the tool refuses it).
                 value = None
                 try:
                     if key == "angle":
                         value = parse_angle_value(text)
+                    elif key == "text":
+                        value = text if text.strip() else None
                     else:
                         value = parse_dimension_value(text)
                 except Exception:
@@ -3704,6 +4504,8 @@ if QtWidgets is not None:
                     continue
                 if key == "angle":
                     value = parse_angle_value(text)
+                elif key == "text":
+                    value = text if text.strip() else None
                 else:
                     value = parse_dimension_value(text)
                 if value is not None:
@@ -4259,7 +5061,8 @@ if QtWidgets is not None:
                             "geo_count": geo_count,
                             "txn_open": False,
                             "lines": [], "tangent_pick": None,
-                            "arc_sweep": 0.0, "arc_last_angle": None}
+                            "arc_sweep": 0.0, "arc_last_angle": None,
+                            "sides": 6}
             self._last_click_time = 0.0
             self._last_click_pos = None
             self._last_mouse_qt = None
@@ -4274,7 +5077,16 @@ if QtWidgets is not None:
                             "Rectangle", widget=widget, owner="clone")
                 except Exception:
                     pass
-            elif tool in ("Circle", "Arc"):
+            elif tool == "Polygon":
+                widget = self._polygon_variant_widget()
+                try:
+                    pal = sketch_palette()
+                    if pal is not None and widget is not None:
+                        pal.show_feature_options(
+                            "Polygon", widget=widget, owner="clone")
+                except Exception:
+                    pass
+            elif tool in ("Circle", "Arc", "Slot"):
                 widget = self._create_variant_widget(tool)
                 try:
                     pal = sketch_palette()
@@ -4424,6 +5236,45 @@ if QtWidgets is not None:
                             "tangent arc from.")
                 return ("Click the arc end point, "
                         "or type a Chord.")
+            if tool == "Ellipse":
+                pts = create.get("pts") or []
+                if len(pts) == 0:
+                    return "Click the centre."
+                if len(pts) == 1:
+                    return ("Click the major-axis point, "
+                            "or type a Major.")
+                return ("Click the minor-axis point, "
+                        "or type a Minor.")
+            if tool == "Slot":
+                variant = create.get("variant", "center-to-center")
+                pts = create.get("pts") or []
+                if len(pts) == 0:
+                    if variant == "center-to-center":
+                        return "Click the first arc centre."
+                    if variant == "overall":
+                        return "Click the first outer end."
+                    return "Click the arc centre."
+                if len(pts) == 1:
+                    if variant == "center-to-center":
+                        return ("Click the second arc centre, "
+                                "or type a Length.")
+                    if variant == "overall":
+                        return ("Click the second outer end, "
+                                "or type a Length.")
+                    return ("Click the far outer end, "
+                            "or type a Length.")
+                return "Click to set the width, or type a Width."
+            if tool == "Polygon":
+                variant = create.get("variant", "inscribed")
+                pts = create.get("pts") or []
+                if not pts:
+                    return "Click the centre."
+                if variant == "inscribed":
+                    return ("Click a corner, or type a Radius.")
+                return ("Click an edge midpoint, or type a Radius.")
+            if tool == "Text":
+                return ("Click to place the text anchor, then type "
+                        "the text in the box at the cursor.")
             return ""
 
         def _create_variant_widget(self, tool):
@@ -4438,6 +5289,10 @@ if QtWidgets is not None:
                                ("2-point", "2-Point"),
                                ("3-point", "3-Point"),
                                ("2-tangent", "2-Tangent"))
+                elif tool == "Slot":
+                    options = (("center-to-center", "Center to Center"),
+                               ("overall", "Overall Length"),
+                               ("center-to-end", "Center to End"))
                 else:
                     options = (("3-point", "3-Point"),
                                ("center-point", "Center Point"),
@@ -4468,7 +5323,8 @@ if QtWidgets is not None:
 
         def _on_create_variant_changed(self, variant):
             if self._create is None \
-                    or self._create.get("tool") not in ("Circle", "Arc"):
+                    or self._create.get("tool") not in ("Circle", "Arc",
+                                                       "Slot"):
                 return
             if self._create.get("variant") == variant:
                 return
@@ -4535,6 +5391,89 @@ if QtWidgets is not None:
                 pass
             self._set_create_prompt(self._create_prompt_text())
 
+        def _polygon_variant_widget(self):
+            """Feature Options widget for the Polygon tool: prompt
+            label + Inscribed/Circumscribed radios + a Sides
+            spinbox. Changing variant resets any partial polygon;
+            changing the side count does not (the centre stays, the
+            corner is re-placed)."""
+            try:
+                w = QtWidgets.QWidget()
+                layout = QtWidgets.QVBoxLayout(w)
+                layout.setContentsMargins(0, 0, 0, 0)
+                label = QtWidgets.QLabel(self._create_prompt_text(), w)
+                label.setWordWrap(True)
+                layout.addWidget(label)
+                self._create_prompt_label = label
+                self._polygon_radios = {}
+                for key, text in (
+                        ("inscribed", "Inscribed"),
+                        ("circumscribed", "Circumscribed")):
+                    radio = QtWidgets.QRadioButton(text, w)
+                    radio.setObjectName("FusionPolygonVariant_%s" % key)
+                    radio.setChecked(
+                        (self._create or {}).get("variant", "inscribed")
+                        == key)
+                    radio.toggled.connect(
+                        lambda checked, k=key:
+                        self._on_polygon_variant_changed(k)
+                        if checked else None)
+                    layout.addWidget(radio)
+                    self._polygon_radios[key] = radio
+                row = QtWidgets.QHBoxLayout()
+                sides_label = QtWidgets.QLabel("Sides:", w)
+                row.addWidget(sides_label)
+                sides = QtWidgets.QSpinBox(w)
+                sides.setObjectName("FusionPolygonSides")
+                sides.setRange(3, 64)
+                try:
+                    sides.setValue(int((self._create or {}).get(
+                        "sides", 6)))
+                except Exception:
+                    sides.setValue(6)
+                sides.valueChanged.connect(self._on_polygon_sides_changed)
+                row.addWidget(sides)
+                self._polygon_sides = sides
+                layout.addLayout(row)
+                return w
+            except Exception:
+                return None
+
+        def _on_polygon_variant_changed(self, variant):
+            if self._create is None \
+                    or self._create.get("tool") != "Polygon":
+                return
+            if self._create.get("variant") == variant:
+                return
+            self._create["variant"] = variant
+            self._create["pts"] = []
+            self._create["phase"] = 0
+            try:
+                if self._box is not None:
+                    self._box.hide_box()
+            except Exception:
+                pass
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _on_polygon_sides_changed(self, sides):
+            if self._create is None \
+                    or self._create.get("tool") != "Polygon":
+                return
+            try:
+                self._create["sides"] = int(sides)
+            except Exception:
+                return
+            # The side count changes the shape, not the state: the
+            # centre stays and the live box refreshes.
+            try:
+                sk = self.session_sketch()
+                if sk is not None:
+                    cursor = self._last_cursor_pt
+                    if cursor is not None:
+                        self._refresh_create_box(sk, cursor)
+            except Exception:
+                pass
+
         def _create_click_point(self, px, py):
             """Sketch-plane point under a canvas click (raw px)."""
             sk = self.session_sketch()
@@ -4593,6 +5532,14 @@ if QtWidgets is not None:
                     self._create_circle_click(sk, pt)
                 elif tool == "Arc":
                     self._create_arc_click(sk, pt)
+                elif tool == "Ellipse":
+                    self._create_ellipse_click(sk, pt)
+                elif tool == "Slot":
+                    self._create_slot_click(sk, pt)
+                elif tool == "Polygon":
+                    self._create_polygon_click(sk, pt)
+                elif tool == "Text":
+                    self._create_text_click(sk, pt)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Fusion %s: click failed (%s)\n" % (tool, exc))
@@ -5075,6 +6022,193 @@ if QtWidgets is not None:
             self._refresh_create_box(sk, pt)
             self._set_create_prompt(self._create_prompt_text())
 
+        # -- S5 clone create tools ----------------------------------------
+        # Ellipse, Slot, Polygon, Text — the S5 App builders
+        # (add_ellipse, add_slot, add_polygon, add_text), the same
+        # click-click + in-canvas box pattern as S3/S4. The Ellipse
+        # carries its two auto construction axes; the Slot's three
+        # variants share the same three clicks with the centres
+        # derived per variant; the Polygon's side count lives in the
+        # Feature Options spinbox; Text commits from the box itself
+        # (the click only places the anchor).
+        def _place_ellipse(self, sk, center, major_pt, minor_pt,
+                           major=None, minor=None):
+            """One ellipse, one undo step. Returns the add_ellipse
+            record or None."""
+            try:
+                sk.Document.openTransaction("Fusion Ellipse")
+            except Exception:
+                pass
+            out = None
+            try:
+                out = add_ellipse(sk, center, major_pt, minor_pt,
+                                  major=major, minor=minor)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Fusion Ellipse: placement failed (%s)\n" % exc)
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            return out
+
+        def _create_ellipse_click(self, sk, pt):
+            create = self._create
+            pts = create["pts"]
+            if len(pts) == 0:
+                create["pts"] = [snap_to_origin(pt)]
+                create["first_pt"] = App.Vector(create["pts"][0])
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            if len(pts) == 1:
+                if (pt.sub(pts[0])).Length < 1e-9:
+                    return  # degenerate major: stay
+                create["pts"].append(App.Vector(pt))
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            if ellipse_minor_radius(pts[0], pts[1], pt) is None:
+                # On the major axis (or at the centre): no minor
+                # radius exists — stay in the tool and say so.
+                self._set_create_prompt(
+                    "The third point must be off the major axis — "
+                    "pick a point that gives the ellipse a width.")
+                return
+            self._place_ellipse(sk, pts[0], pts[1], pt,
+                                major=create.get("typed_major"))
+            create["pts"] = []
+            create["typed_major"] = None
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _place_slot(self, sk, variant, p1, p2, radius,
+                        length=None, width=None):
+            """One slot, one undo step. Returns the add_slot record
+            or None."""
+            try:
+                sk.Document.openTransaction("Fusion Slot")
+            except Exception:
+                pass
+            out = None
+            try:
+                out = add_slot(sk, variant, p1, p2, radius,
+                               length=length, width=width)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Fusion Slot: placement failed (%s)\n" % exc)
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            return out
+
+        def _create_slot_click(self, sk, pt):
+            create = self._create
+            variant = create.get("variant", "center-to-center")
+            pts = create["pts"]
+            if len(pts) == 0:
+                create["pts"] = [snap_to_origin(pt)]
+                create["first_pt"] = App.Vector(create["pts"][0])
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            if len(pts) == 1:
+                if (pt.sub(pts[0])).Length < 1e-9:
+                    return  # degenerate length: stay
+                create["pts"].append(App.Vector(pt))
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            r = slot_phase3_radius(pts[0], pts[1], pt)
+            if r is None:
+                self._set_create_prompt(
+                    "The width point must be off the centreline — "
+                    "pick a point away from it.")
+                return
+            if slot_centers(variant, pts[0], pts[1], r) is None:
+                # Overall-length with the length inside the width, or
+                # center-to-end with the end inside the radius.
+                self._set_create_prompt(
+                    "That width is too large for this length — "
+                    "pick a smaller width or a longer slot.")
+                return
+            self._place_slot(sk, variant, pts[0], pts[1], r)
+            create["pts"] = []
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _place_polygon(self, sk, center, point, sides, inscribed,
+                           radius=None):
+            """One polygon, one undo step. Returns the add_polygon
+            record or None."""
+            try:
+                sk.Document.openTransaction("Fusion Polygon")
+            except Exception:
+                pass
+            out = None
+            try:
+                out = add_polygon(sk, center, point, sides, inscribed,
+                                  radius=radius)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Fusion Polygon: placement failed (%s)\n" % exc)
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            return out
+
+        def _create_polygon_click(self, sk, pt):
+            create = self._create
+            pts = create["pts"]
+            if len(pts) == 0:
+                create["pts"] = [snap_to_origin(pt)]
+                create["first_pt"] = App.Vector(create["pts"][0])
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            if (pt.sub(pts[0])).Length < 1e-9:
+                return  # degenerate radius: stay
+            sides = create.get("sides", 6)
+            inscribed = create.get("variant", "inscribed") == "inscribed"
+            self._place_polygon(sk, pts[0], pt, sides, inscribed)
+            create["pts"] = []
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _place_text(self, sk, anchor, text, height=10.0, font=None):
+            """One text, one undo step. Returns the add_text record
+            or None."""
+            try:
+                sk.Document.openTransaction("Fusion Text")
+            except Exception:
+                pass
+            out = None
+            try:
+                out = add_text(sk, anchor, text, height=height,
+                               font=font)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Fusion Text: placement failed (%s)\n" % exc)
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            return out
+
+        def _create_text_click(self, sk, pt):
+            """The Text click only places the anchor: the box opens
+            with the text + height fields and the user types there —
+            Enter commits. The tool stays active after the commit
+            (like Point)."""
+            create = self._create
+            create["pts"] = [snap_to_origin(pt)]
+            create["first_pt"] = App.Vector(create["pts"][0])
+            create["phase"] = 1
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
         def _create_fields(self, sk, cursor_pt):
             """Box fields for the active create state, or []."""
             create = self._create
@@ -5166,6 +6300,32 @@ if QtWidgets is not None:
                         return []
                     start, tangent = got
                     return arc_tangent_fields(start, tangent, cursor_pt)
+                if tool == "Ellipse":
+                    pts = create.get("pts") or []
+                    if len(pts) == 0:
+                        return []
+                    if len(pts) == 1:
+                        return ellipse_phase1_fields(pts[0], cursor_pt)
+                    return ellipse_phase2_fields(pts[0], pts[1],
+                                                 cursor_pt)
+                if tool == "Slot":
+                    pts = create.get("pts") or []
+                    if len(pts) == 0:
+                        return []
+                    if len(pts) == 1:
+                        return slot_phase2_fields(pts[0], cursor_pt)
+                    return slot_phase3_fields(pts[0], pts[1], cursor_pt)
+                if tool == "Polygon":
+                    pts = create.get("pts") or []
+                    if not pts:
+                        return []
+                    return polygon_fields(pts[0], cursor_pt)
+                if tool == "Text":
+                    pts = create.get("pts") or []
+                    if create.get("phase") != 1 or not pts:
+                        return []
+                    return [("text", "Text", "", "text", True),
+                            ("height", "Height", 10.0, "mm", True)]
                 return []
             except Exception:
                 return []
@@ -5256,6 +6416,41 @@ if QtWidgets is not None:
                     return "Arc (Tangent) — click an endpoint"
                 return ("Arc (Tangent) — click the end point, "
                         "or type a Chord")
+            if tool == "Ellipse":
+                pts = create.get("pts") or []
+                if len(pts) == 0:
+                    return "Ellipse — click the centre"
+                if len(pts) == 1:
+                    return ("Ellipse — click the major-axis point, "
+                            "or type a Major")
+                return ("Ellipse — click the minor-axis point, "
+                        "or type a Minor")
+            if tool == "Slot":
+                variant = create.get("variant", "center-to-center")
+                pts = create.get("pts") or []
+                if len(pts) == 0:
+                    if variant == "center-to-center":
+                        return "Slot — click the first arc centre"
+                    if variant == "overall":
+                        return "Slot — click the first outer end"
+                    return "Slot — click the arc centre"
+                if len(pts) == 1:
+                    return ("Slot — click the second point, "
+                            "or type a Length")
+                return ("Slot — click to set the width, "
+                        "or type a Width")
+            if tool == "Polygon":
+                variant = create.get("variant", "inscribed")
+                pts = create.get("pts") or []
+                if not pts:
+                    return "Polygon — click the centre"
+                if variant == "inscribed":
+                    return ("Polygon — click a corner, "
+                            "or type a Radius")
+                return ("Polygon — click an edge midpoint, "
+                        "or type a Radius")
+            if tool == "Text":
+                return "Text — type the text, then Enter to place"
             return tool
 
         def _refresh_create_box(self, sk, cursor_pt, qt_pos=None):
@@ -5447,6 +6642,14 @@ if QtWidgets is not None:
                     self._create_circle_commit(sk, typed, cursor_pt)
                 elif tool == "Arc":
                     self._create_arc_commit(sk, typed, cursor_pt)
+                elif tool == "Ellipse":
+                    self._create_ellipse_commit(sk, typed, cursor_pt)
+                elif tool == "Slot":
+                    self._create_slot_commit(sk, typed, cursor_pt)
+                elif tool == "Polygon":
+                    self._create_polygon_commit(sk, typed, cursor_pt)
+                elif tool == "Text":
+                    self._create_text_commit(sk, typed, cursor_pt)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Fusion %s: typed value failed (%s)\n" % (tool, exc))
@@ -5633,6 +6836,145 @@ if QtWidgets is not None:
                 if corner is None:
                     return
                 self._create_rect_click(sk, corner)
+
+        def _create_ellipse_commit(self, sk, typed, cursor_pt):
+            """Enter in the Ellipse overlay: complete the current
+            phase from the typed values."""
+            create = self._create
+            pts = create.get("pts") or []
+            typed = dict(typed or {})
+            if len(pts) == 0:
+                return
+            if len(pts) == 1:
+                major_pt = ellipse_phase1_point(pts[0], typed,
+                                                cursor_pt)
+                if major_pt is None:
+                    return
+                # Remember a typed Major: the phase-2 click places
+                # the ellipse, and the dimension must survive it
+                # (the click path alone cannot know it was typed).
+                if "major" in typed:
+                    try:
+                        create["typed_major"] = float(typed["major"])
+                    except Exception:
+                        create["typed_major"] = None
+                self._create_ellipse_click(sk, major_pt)
+            else:
+                if "minor" in typed:
+                    minor_pt = ellipse_phase2_point(
+                        pts[0], pts[1], typed, cursor_pt)
+                    if minor_pt is None:
+                        return
+                    out = self._place_ellipse(
+                        sk, pts[0], pts[1], minor_pt,
+                        major=create.get("typed_major"),
+                        minor=float(typed["minor"]))
+                    if out is None:
+                        return
+                    create["pts"] = []
+                    create["typed_major"] = None
+                else:
+                    self._create_ellipse_click(sk, cursor_pt)
+            self._refresh_create_box(sk, cursor_pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _create_slot_commit(self, sk, typed, cursor_pt):
+            """Enter in the Slot overlay: complete the current phase
+            from the typed values."""
+            create = self._create
+            variant = create.get("variant", "center-to-center")
+            pts = create.get("pts") or []
+            typed = dict(typed or {})
+            if len(pts) == 0:
+                return
+            if len(pts) == 1:
+                p2 = slot_phase2_point(pts[0], typed, cursor_pt)
+                if p2 is None:
+                    return
+                self._create_slot_click(sk, p2)
+            else:
+                if "width" in typed:
+                    try:
+                        w = float(typed["width"])
+                    except Exception:
+                        return
+                    if w < 1e-9:
+                        return
+                    r = w / 2.0
+                    if slot_centers(variant, pts[0], pts[1], r) is None:
+                        self._set_create_prompt(
+                            "That width is too large for this length "
+                            "— type a smaller width or a longer slot.")
+                        return
+                    self._place_slot(sk, variant, pts[0], pts[1], r,
+                                     width=w)
+                    create["pts"] = []
+                else:
+                    self._create_slot_click(sk, cursor_pt)
+            self._refresh_create_box(sk, cursor_pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _create_polygon_commit(self, sk, typed, cursor_pt):
+            """Enter in the Polygon overlay: complete the placement
+            from the typed Radius."""
+            create = self._create
+            pts = create.get("pts") or []
+            typed = dict(typed or {})
+            if not pts:
+                return
+            sides = create.get("sides", 6)
+            inscribed = create.get("variant", "inscribed") == "inscribed"
+            if "radius" in typed:
+                try:
+                    r = float(typed["radius"])
+                except Exception:
+                    return
+                if r < 1e-9:
+                    return
+                point = polygon_point(pts[0], typed, cursor_pt)
+                if point is None:
+                    return
+                out = self._place_polygon(sk, pts[0], point, sides,
+                                          inscribed, radius=r)
+                if out is None:
+                    return
+                create["pts"] = []
+            else:
+                self._create_polygon_click(sk, cursor_pt)
+            self._refresh_create_box(sk, cursor_pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _create_text_commit(self, sk, typed, cursor_pt):
+            """Enter in the Text overlay: commit the typed text at
+            the anchor. Empty text is refused (read_typed marks it
+            invalid, so the box refuses the commit itself — this is
+            the fallback). The tool stays active for the next text."""
+            create = self._create
+            pts = create.get("pts") or []
+            typed = dict(typed or {})
+            if create.get("phase") != 1 or not pts:
+                return
+            text = typed.get("text")
+            if text is None or not str(text).strip():
+                self._set_create_prompt(
+                    "Type the text first, then press Enter.")
+                return
+            height = typed.get("height")
+            try:
+                height = float(height) if height is not None else 10.0
+            except Exception:
+                height = 10.0
+            out = self._place_text(sk, pts[0], str(text),
+                                   height=height)
+            if out is None:
+                self._set_create_prompt(
+                    "Could not place that text — the font may be "
+                    "unavailable. Try again or pick another text.")
+                return
+            create["pts"] = []
+            create["phase"] = 0
+            self._refresh_create_box(sk, cursor_pt)
+            self._set_create_prompt(self._create_prompt_text())
 
         # -- drag overlay ---------------------------------------------------
         def _box_widget(self):
@@ -6491,6 +7833,46 @@ class FusionArcCommand(_FusionCreateToolCommand):
                 "in-canvas. The 3-point apex snaps to an existing "
                 "point; the Tangent arc starts from a line or arc "
                 "endpoint.")
+
+
+class FusionEllipseCommand(_FusionCreateToolCommand):
+    _tool = "Ellipse"
+    _menu_text = "Fusion Ellipse…"
+    _tooltip = ("Ellipse: click the centre, then the major-axis "
+                "point, then the minor-axis point — values typed "
+                "in-canvas. The ellipse carries its two construction "
+                "axes automatically; the centre snaps to the origin "
+                "when near it.")
+
+
+class FusionSlotCommand(_FusionCreateToolCommand):
+    _tool = "Slot"
+    _variant = "center-to-center"
+    _menu_text = "Fusion Slot…"
+    _tooltip = ("Slot with Center to Center, Overall Length and "
+                "Center to End variants (Feature Options): click the "
+                "two points, then set the width — values typed "
+                "in-canvas. The arcs and lines are joined with "
+                "tangent constraints.")
+
+
+class FusionPolygonCommand(_FusionCreateToolCommand):
+    _tool = "Polygon"
+    _variant = "inscribed"
+    _menu_text = "Fusion Polygon…"
+    _tooltip = ("Regular polygon with Inscribed and Circumscribed "
+                "variants and a Sides count (Feature Options): click "
+                "the centre, then a corner (Inscribed) or an edge "
+                "midpoint (Circumscribed) — values typed in-canvas.")
+
+
+class FusionTextCommand(_FusionCreateToolCommand):
+    _tool = "Text"
+    _menu_text = "Fusion Text…"
+    _tooltip = ("Sketch text: click the anchor, type the text in "
+                "the box at the cursor, Enter to place. The text "
+                "height is typed in the same box. The tool stays "
+                "active — Esc to exit.")
 
 
 # ---------------------------------------------------------------------------
