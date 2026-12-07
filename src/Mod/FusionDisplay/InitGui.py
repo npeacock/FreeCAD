@@ -55,6 +55,7 @@ class FusionDisplayWorkbench(Gui.Workbench):
         # methods, see the note at the top.
         import FusionDisplayCmd
         import FusionDisplayGuided
+        import FusionDisplaySketch
 
         Gui.addCommand(
             "FusionDisplay_ApplyPack", FusionDisplayCmd.ApplyPackCommand()
@@ -175,6 +176,10 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion_SplitBody",
             FusionDisplayGuided.FusionSplitBodyCommand(),
         )
+        Gui.addCommand(
+            "Fusion_CreateSketch",
+            FusionDisplaySketch.FusionCreateSketchCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -225,6 +230,19 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "FusionDisplay: timeline strip could not be created "
                 "(%s)\n" % exc
             )
+        # Sketch Palette (piece S1): a runtime-added dock is NOT
+        # restored by Qt on a fresh launch (E2), so the workbench
+        # re-creates it on EVERY activation; the palette itself stays
+        # hidden until a sketch enters edit.
+        try:
+            import FusionDisplaySketch as Sketch
+
+            Sketch.ensure_sketch_palette_dock()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "FusionDisplay: sketch palette could not be created "
+                "(%s)\n" % exc
+            )
         # Menu only for now — no toolbar/widget code until piece (b).
         self.appendMenu(
             "Fusion Display",
@@ -242,6 +260,7 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "Fusion_Sweep",
                 "Fusion_OffsetPlane",
                 "Fusion_SplitBody",
+                "Fusion_CreateSketch",
                 "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",

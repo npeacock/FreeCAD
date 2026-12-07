@@ -11,6 +11,7 @@ SET(FusionDisplay_SRCS
     FusionDisplayTaskStrip.py
     FusionDisplayTimeline.py
     FusionDisplayGuided.py
+    FusionDisplaySketch.py
 )
 
 SET(FusionDisplay_Data_SRCS
