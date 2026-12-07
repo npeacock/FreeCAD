@@ -180,6 +180,10 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion_CreateSketch",
             FusionDisplaySketch.FusionCreateSketchCommand(),
         )
+        Gui.addCommand(
+            "Fusion_Dimension",
+            FusionDisplaySketch.FusionDimensionCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -261,6 +265,7 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "Fusion_OffsetPlane",
                 "Fusion_SplitBody",
                 "Fusion_CreateSketch",
+                "Fusion_Dimension",
                 "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",

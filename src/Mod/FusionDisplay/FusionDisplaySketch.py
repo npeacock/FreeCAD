@@ -75,7 +75,7 @@ except Exception:  # noqa: BLE001 - FreeCADCmd has no Gui
     Gui = None
 
 try:
-    from PySide import QtCore, QtWidgets
+    from PySide import QtCore, QtWidgets, QtGui
 except Exception:  # noqa: BLE001 - headless
     QtCore = None
     QtWidgets = None
@@ -433,6 +433,603 @@ def restore_sketch_defaults(prev, snap_touched):
         return True
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------------------
+# S2 dimension engine (headless-safe): kinds, specs, apply/edit, anchors,
+# drag values. The GUI (overlay, Dimension tool, double-click editor)
+# calls these; nothing here touches Qt or the view.
+# ---------------------------------------------------------------------------
+
+import math as _math
+
+
+def parse_dimension_value(text):
+    """float millimetres from typed text, or None when unparsable.
+
+    Accepts bare numbers ("50.8"), numbers with a unit ("50.8 mm",
+    "2 in"), and angles ("45 deg"). ``App.Units.Quantity`` does the
+    parsing; a bare number is millimetres. Negative and zero are
+    rejected (a dimension value must be positive).
+    """
+    if text is None:
+        return None
+    try:
+        txt = str(text).strip()
+    except Exception:
+        return None
+    if not txt:
+        return None
+    try:
+        qty = App.Units.Quantity(txt)
+    except Exception:
+        return None
+    try:
+        value = float(qty.Value)
+    except Exception:
+        return None
+    if not _math.isfinite(value) or value <= 0.0:
+        return None
+    return value
+
+
+def parse_angle_value(text):
+    """float degrees from typed text, or None. Accepts "45", "45 deg"."""
+    if text is None:
+        return None
+    try:
+        txt = str(text).strip()
+    except Exception:
+        return None
+    if not txt:
+        return None
+    try:
+        qty = App.Units.Quantity(txt)
+    except Exception:
+        return None
+    try:
+        value = float(qty.Value)
+    except Exception:
+        return None
+    if not _math.isfinite(value) or value <= 0.0 or value >= 360.0:
+        return None
+    return value
+
+
+def format_dimension_value(value, unit="mm"):
+    """Display text for a dimension value: 4 decimals, as Fusion shows."""
+    try:
+        if unit == "deg":
+            return "%.2f deg" % float(value)
+        return "%.4f mm" % float(value)
+    except Exception:
+        return str(value)
+
+
+# A dimension spec: {"kind", "refs", "unit"} where refs is a list of
+# (geo_id, pos_id) with pos_id 0 for "the whole geometry".
+# kinds: distance (length / point-point / point-line), diameter,
+# radius, angle, distance_x, distance_y.
+def dimension_spec_for_edge(sketch, geo_id):
+    """Spec for a whole-edge pick, or None for an undimensionable type."""
+    try:
+        geo = sketch.Geometry[geo_id]
+    except Exception:
+        return None
+    try:
+        type_id = geo.TypeId
+    except Exception:
+        return None
+    if type_id == "Part::GeomLineSegment":
+        return {"kind": "distance", "refs": [(geo_id, 1), (geo_id, 2)],
+                "unit": "mm", "label": "Length"}
+    if type_id == "Part::GeomCircle":
+        return {"kind": "diameter", "refs": [(geo_id, 0)],
+                "unit": "mm", "label": "Diameter"}
+    if type_id == "Part::GeomArcOfCircle":
+        return {"kind": "radius", "refs": [(geo_id, 0)],
+                "unit": "mm", "label": "Radius"}
+    return None
+
+
+def dimension_spec_for_point(sketch, geo_id, pos_id):
+    """Spec for a vertex pick: distance from the sketch origin."""
+    try:
+        sketch.getPoint(geo_id, pos_id)
+    except Exception:
+        return None
+    return {"kind": "distance", "refs": [(geo_id, pos_id), (-1, 1)],
+            "unit": "mm", "label": "Distance from origin"}
+
+
+def _point_of_ref(sketch, ref):
+    """App.Vector for a (geo_id, pos_id) ref, or None."""
+    try:
+        return sketch.getPoint(ref[0], ref[1])
+    except Exception:
+        return None
+
+
+def _geo_type(sketch, geo_id):
+    try:
+        return sketch.Geometry[geo_id].TypeId
+    except Exception:
+        return None
+
+
+def dimension_spec_for_pair(sketch, spec_a, spec_b):
+    """Combined spec for a second pick, or None when the pair is invalid.
+
+    Two points -> distance between them; two lines -> angle between
+    them; a point + a line -> point-to-line distance. Anything else
+    (circle/arc pairs, point + circle, ...) is None: the tool stays
+    in pick mode and says so.
+    """
+    if spec_a is None or spec_b is None:
+        return None
+    def _point_ref(spec):
+        """The real point ref of a point spec, or None."""
+        try:
+            refs = spec["refs"]
+        except Exception:
+            return None
+        if spec.get("kind") != "distance" or len(refs) != 2:
+            return None
+        real = [r for r in refs if r != (-1, 1)]
+        if len(real) == 1:
+            return real[0]
+        return None
+
+    def _line_geo(spec):
+        """The geo id of a line-length spec, or None."""
+        try:
+            refs = spec["refs"]
+        except Exception:
+            return None
+        if (spec.get("kind") == "distance" and len(refs) == 2
+                and refs[0][0] == refs[1][0]
+                and refs[0][1] == 1 and refs[1][1] == 2
+                and _geo_type(sketch, refs[0][0])
+                == "Part::GeomLineSegment"):
+            return refs[0][0]
+        return None
+
+    pa = _point_ref(spec_a)
+    pb = _point_ref(spec_b)
+    if pa is not None and pb is not None:
+        if pa == pb:
+            return None
+        return {"kind": "distance", "refs": [pa, pb],
+                "unit": "mm", "label": "Distance"}
+    ga = _line_geo(spec_a)
+    gb = _line_geo(spec_b)
+    if ga is not None and gb is not None:
+        if ga == gb:
+            return None
+        return {"kind": "angle", "refs": [(ga, 0), (gb, 0)],
+                "unit": "deg", "label": "Angle"}
+    for point_ref, line_geo in ((pa, gb), (pb, ga)):
+        if point_ref is not None and line_geo is not None:
+            return {"kind": "distance",
+                    "refs": [(line_geo, 0), point_ref],
+                    "unit": "mm", "label": "Distance"}
+    return None
+
+
+def spec_measured_value(sketch, spec):
+    """(value, unit) the spec measures on the current geometry."""
+    if spec is None:
+        return (None, "mm")
+    kind = spec.get("kind")
+    refs = spec.get("refs") or []
+    unit = spec.get("unit", "mm")
+    try:
+        if kind == "distance":
+            if len(refs) == 2 and refs[0][1] == 0:
+                # Point-to-line: refs are [(line_geo, 0), (pt_geo, pos)].
+                line = sketch.Geometry[refs[0][0]]
+                pt = _point_of_ref(sketch, refs[1])
+                if pt is None:
+                    return (None, unit)
+                try:
+                    dist = line.distanceToPoint(pt)
+                except Exception:
+                    # Fallback: perpendicular distance by hand.
+                    a = line.StartPoint
+                    b = line.EndPoint
+                    ab = b.sub(a)
+                    dist = abs(ab.cross(pt.sub(a)).z) / ab.Length
+                return (float(dist), unit)
+            pa = _point_of_ref(sketch, refs[0])
+            pb = _point_of_ref(sketch, refs[1])
+            if pa is None or pb is None:
+                return (None, unit)
+            return (float((pb.sub(pa)).Length), unit)
+        if kind == "diameter":
+            return (float(sketch.Geometry[refs[0][0]].Radius) * 2.0, unit)
+        if kind == "radius":
+            return (float(sketch.Geometry[refs[0][0]].Radius), unit)
+        if kind == "angle":
+            ga = sketch.Geometry[refs[0][0]]
+            gb = sketch.Geometry[refs[1][0]]
+            da = ga.EndPoint.sub(ga.StartPoint)
+            db = gb.EndPoint.sub(gb.StartPoint)
+            cosv = da.dot(db) / (da.Length * db.Length)
+            cosv = max(-1.0, min(1.0, cosv))
+            return (_math.degrees(_math.acos(cosv)), unit)
+    except Exception:
+        return (None, unit)
+    return (None, unit)
+
+
+def _constraint_for_spec(spec, value):
+    """Sketcher.Constraint for the spec + value, or None."""
+    try:
+        import Sketcher
+    except Exception:
+        return None
+    kind = spec.get("kind")
+    refs = spec.get("refs") or []
+    try:
+        if kind == "distance":
+            if len(refs) == 2 and refs[0][1] == 0:
+                # Point-to-line.
+                return Sketcher.Constraint(
+                    "Distance", refs[0][0], refs[1][0], refs[1][1],
+                    float(value))
+            return Sketcher.Constraint(
+                "Distance", refs[0][0], refs[0][1],
+                refs[1][0], refs[1][1], float(value))
+        if kind == "diameter":
+            return Sketcher.Constraint(
+                "Diameter", refs[0][0], float(value))
+        if kind == "radius":
+            return Sketcher.Constraint(
+                "Radius", refs[0][0], float(value))
+        if kind == "angle":
+            return Sketcher.Constraint(
+                "Angle", refs[0][0], refs[1][0],
+                _math.radians(float(value)))
+        if kind == "distance_x":
+            return Sketcher.Constraint(
+                "DistanceX", refs[0][0], refs[0][1],
+                refs[1][0], refs[1][1], float(value))
+        if kind == "distance_y":
+            return Sketcher.Constraint(
+                "DistanceY", refs[0][0], refs[0][1],
+                refs[1][0], refs[1][1], float(value))
+    except Exception:
+        return None
+    return None
+
+
+def apply_dimension(sketch, spec, value):
+    """Add the driving constraint for the spec + value; returns its index.
+
+    Raises on failure (bad spec, conflicting/redundant constraint).
+    The caller owns the transaction; the geometry re-solves at once —
+    a placed dimension drives the geometry immediately.
+    """
+    con = _constraint_for_spec(spec, value)
+    if con is None:
+        raise ValueError("no constraint for spec %r" % (spec,))
+    idx = sketch.addConstraint(con)
+    if idx is None or idx < 0:
+        raise ValueError("addConstraint refused spec %r" % (spec,))
+    sketch.solve()
+    return int(idx)
+
+
+def edit_dimension(sketch, index, value):
+    """Set a placed datum to ``value`` (mm, or degrees for an angle).
+
+    Returns the datum's new value. Live-reshapes dependents: the
+    solve runs at once.
+    """
+    try:
+        ctype = sketch.Constraints[index].Type
+    except Exception:
+        raise ValueError("no constraint %r" % (index,))
+    if ctype == "Angle":
+        qty = App.Units.Quantity("%s deg" % float(value))
+    else:
+        qty = App.Units.Quantity("%s mm" % float(value))
+    sketch.setDatum(index, qty)
+    sketch.solve()
+    return dimension_current_value(sketch, index)
+
+
+def dimension_current_value(sketch, index):
+    """(value, unit) of a placed dimensional constraint."""
+    try:
+        con = sketch.Constraints[index]
+    except Exception:
+        return (None, "mm")
+    try:
+        datum = sketch.getDatum(index)
+    except Exception:
+        return (None, "mm")
+    try:
+        if con.Type == "Angle":
+            return (float(datum.Value), "deg")
+        return (float(datum.Value), "mm")
+    except Exception:
+        return (None, "mm")
+
+
+def dimensional_constraint_indices(sketch):
+    """Indices of the driving dimensional constraints (the datum set)."""
+    out = []
+    try:
+        for i, con in enumerate(sketch.Constraints):
+            try:
+                if con.Type in ("Distance", "DistanceX", "DistanceY",
+                                "Diameter", "Radius", "Angle"):
+                    if getattr(con, "isDriving", True):
+                        out.append(i)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def dimension_anchor(sketch, index):
+    """App.Vector anchor of a placed dimensional constraint.
+
+    The datum label is drawn next to this point (line midpoint,
+    circle/arc centre, midpoint between two points, line
+    intersection for an angle, the point itself for a point-to-line
+    distance) — the double-click editor opens on a click near it.
+    Returns None when the anchor cannot be computed.
+    """
+    try:
+        con = sketch.Constraints[index]
+    except Exception:
+        return None
+    try:
+        if con.Type in ("Distance", "DistanceX", "DistanceY"):
+            g1, p1, g2, p2 = con.First, con.FirstPos, con.Second, \
+                con.SecondPos
+            if g1 == g2:
+                geo = sketch.Geometry[g1]
+                try:
+                    return geo.StartPoint.add(geo.EndPoint).multiply(0.5)
+                except Exception:
+                    return None
+            pa = _point_of_ref(sketch, (g1, p1))
+            pb = _point_of_ref(sketch, (g2, p2))
+            if pa is None or pb is None:
+                return None
+            if g1 < 0 or g2 < 0:
+                # One end is the origin: anchor on the real point.
+                return pa if g2 < 0 else pb
+            return pa.add(pb).multiply(0.5)
+        if con.Type in ("Diameter", "Radius"):
+            geo = sketch.Geometry[con.First]
+            try:
+                return geo.Center
+            except Exception:
+                return None
+        if con.Type == "Angle":
+            ga = sketch.Geometry[con.First]
+            gb = sketch.Geometry[con.Second]
+            try:
+                a1, a2 = ga.StartPoint, ga.EndPoint
+                b1, b2 = gb.StartPoint, gb.EndPoint
+                da = a2.sub(a1)
+                db = b2.sub(b1)
+                denom = da.x * db.y - da.y * db.x
+                if abs(denom) < 1e-12:
+                    return a1
+                t = ((b1.x - a1.x) * db.y - (b1.y - a1.y) * db.x) / denom
+                return a1.add(da.multiply(t))
+            except Exception:
+                return None
+    except Exception:
+        return None
+    return None
+
+
+# --- drag values (headless-safe geometry) ----------------------------------
+
+DRAG_TOOLS = ("Rectangle", "Line", "Arc")
+
+
+def drag_live_values(tool, first_pt, cursor_pt):
+    """[(key, label, value, unit, editable)] for the live drag box.
+
+    ``first_pt`` / ``cursor_pt`` are sketch-plane App.Vectors (z = 0).
+    Rectangle: W/H from the corner extents. Line: length + angle.
+    Arc (rim phase, one point set): chord to the cursor; the apex
+    phase (two points set) is covered by drag_arc_apex_values().
+    """
+    try:
+        f = App.Vector(first_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    dx = c.x - f.x
+    dy = c.y - f.y
+    if tool == "Rectangle":
+        return [("width", "W", abs(dx), "mm", True),
+                ("height", "H", abs(dy), "mm", True)]
+    if tool == "Line":
+        length = _math.hypot(dx, dy)
+        angle = _math.degrees(_math.atan2(dy, dx)) % 360.0
+        return [("length", "Length", length, "mm", True),
+                ("angle", "Angle", angle, "deg", True)]
+    if tool == "Arc":
+        return [("chord", "Chord", _math.hypot(dx, dy), "mm", True)]
+    return []
+
+
+def drag_arc_apex_values(rim1, rim2, cursor_pt):
+    """[(key, label, value, unit, editable)] for the arc apex drag.
+
+    The chord is fixed by the two rim points (shown read-only); the
+    radius follows the cursor as the apex. Typing a radius in v1 is
+    NOT offered — a radius alone does not fix the apex point (two
+    mirror positions), so the field is display-only.
+    """
+    try:
+        a = App.Vector(rim1)
+        b = App.Vector(rim2)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    chord = (b.sub(a)).Length
+    try:
+        # Circumradius of the triangle rim1/rim2/cursor.
+        ab = (b.sub(a)).Length
+        bc = (c.sub(b)).Length
+        ca = (a.sub(c)).Length
+        area2 = abs((b.x - a.x) * (c.y - a.y)
+                    - (c.x - a.x) * (b.y - a.y))
+        # R = a*b*c / (4*Area); area2 above is 2*Area, so R = abc/(2*area2).
+        radius = (ab * bc * ca / (2.0 * area2)) if area2 > 1e-12 else None
+    except Exception:
+        radius = None
+    out = [("chord", "Chord", chord, "mm", False)]
+    if radius is not None:
+        out.append(("radius", "Radius", radius, "mm", False))
+    return out
+
+
+def drag_commit_point(tool, first_pt, typed, cursor_pt):
+    """Sketch-plane point the completing click should land on.
+
+    ``typed`` maps field key -> value (only the fields the user
+    typed); untyped fields follow the cursor. Rectangle: the typed
+    W/H from the first corner, keeping the drag's quadrant. Line:
+    the typed length along the drag angle (or the typed angle at
+    the drag length). Arc (rim phase): the typed chord along the
+    drag direction.
+    """
+    try:
+        f = App.Vector(first_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    dx = c.x - f.x
+    dy = c.y - f.y
+    typed = typed or {}
+    if tool == "Rectangle":
+        sx = 1.0 if dx >= 0 else -1.0
+        sy = 1.0 if dy >= 0 else -1.0
+        w = float(typed.get("width", abs(dx)))
+        h = float(typed.get("height", abs(dy)))
+        return App.Vector(f.x + sx * w, f.y + sy * h, 0.0)
+    if tool == "Line":
+        angle = _math.radians(float(typed.get(
+            "angle", _math.degrees(_math.atan2(dy, dx)))))
+        length = float(typed.get("length", _math.hypot(dx, dy)))
+        return App.Vector(f.x + length * _math.cos(angle),
+                          f.y + length * _math.sin(angle), 0.0)
+    if tool == "Arc":
+        dist = _math.hypot(dx, dy)
+        if dist < 1e-12:
+            return App.Vector(c)
+        chord = float(typed.get("chord", dist))
+        return App.Vector(f.x + chord * dx / dist,
+                          f.y + chord * dy / dist, 0.0)
+    return None
+
+
+def nearest_point_ref(sketch, target, tolerance=1.0):
+    """(geo_id, pos_id) of the sketch point nearest ``target`` (mm).
+
+    Searches every geometry endpoint (and the origin, (-1, 1)).
+    Returns None beyond ``tolerance``.
+    """
+    best = None
+    best_d = None
+    try:
+        target = App.Vector(target)
+    except Exception:
+        return None
+    try:
+        if target.Length < tolerance:
+            return (-1, 1)
+    except Exception:
+        pass
+    try:
+        for geo_id, geo in enumerate(sketch.Geometry):
+            for pos_id in (1, 2):
+                try:
+                    pt = sketch.getPoint(geo_id, pos_id)
+                except Exception:
+                    continue
+                try:
+                    d = (pt.sub(target)).Length
+                except Exception:
+                    continue
+                if best_d is None or d < best_d:
+                    best_d = d
+                    best = (geo_id, pos_id)
+    except Exception:
+        return None
+    if best is not None and best_d is not None and best_d <= tolerance:
+        return best
+    return None
+
+
+def apply_rect_exact_dims(sketch, first_pt, second_pt, width, height):
+    """Pin a placed rectangle to the exact typed W/H.
+
+    Finds the corner points nearest the two drag corners and adds
+    driving DistanceX (width) + DistanceY (height) between them.
+    Returns the [x_index, y_index] constraint indices (either may
+    be None when that extent is already exact or unconstrainable).
+    """
+    out = [None, None]
+    try:
+        ref_a = nearest_point_ref(sketch, first_pt, tolerance=1.0)
+        ref_b = nearest_point_ref(sketch, second_pt, tolerance=1.0)
+    except Exception:
+        return out
+    if ref_a is None or ref_b is None or ref_a == ref_b:
+        return out
+    # DistanceX/Y are signed (second-minus-first, per the S0 corpus
+    # note): keep the drag's quadrant, the typed W/H are magnitudes.
+    try:
+        sx = 1.0 if App.Vector(second_pt).x >= App.Vector(first_pt).x \
+            else -1.0
+        sy = 1.0 if App.Vector(second_pt).y >= App.Vector(first_pt).y \
+            else -1.0
+    except Exception:
+        sx = sy = 1.0
+    for i, (kind, value) in enumerate(
+            (("distance_x", sx * width), ("distance_y", sy * height))):
+        try:
+            spec = {"kind": kind, "refs": [ref_a, ref_b],
+                    "unit": "mm", "label": kind}
+            out[i] = apply_dimension(sketch, spec, float(value))
+        except Exception:
+            out[i] = None
+    sketch.solve()
+    return out
+
+
+def apply_line_exact_length(sketch, geo_id, length):
+    """Pin a placed line to the exact typed length. Returns the index."""
+    spec = {"kind": "distance", "refs": [(geo_id, 1), (geo_id, 2)],
+            "unit": "mm", "label": "Length"}
+    idx = apply_dimension(sketch, spec, float(length))
+    sketch.solve()
+    return idx
+
+
+def apply_arc_exact_chord(sketch, geo_id, chord):
+    """Pin a placed arc's chord to the exact typed value. Index or None."""
+    try:
+        spec = {"kind": "distance", "refs": [(geo_id, 1), (geo_id, 2)],
+                "unit": "mm", "label": "Chord"}
+        idx = apply_dimension(sketch, spec, float(chord))
+        sketch.solve()
+        return idx
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1086,6 +1683,15 @@ def ensure_sketch_palette_dock():
             dock.hide()
         else:
             dock.show()
+        # S2 dimension manager (drag overlay + Dimension tool +
+        # double-click datum editor): self-polling, started on
+        # activation; harmless when no sketch is in edit.
+        try:
+            _mgr = dimension_manager()
+            if _mgr is not None:
+                _mgr.start()
+        except Exception:
+            pass
         return dock
     except Exception as exc:  # noqa: BLE001 - dock never breaks activation
         App.Console.PrintWarning(
@@ -1102,6 +1708,1583 @@ def hide_sketch_palette_dock():
             dock.hide()
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------------------
+# S2 GUI: floating value box, dimension manager (drag overlay + Dimension
+# tool + double-click datum editor). Gui Python only.
+#
+# What the probes established (2026-12-07, stock 26.3, Xvfb):
+# - The stock tools' task-panel QuantitySpinBoxes DO show live drag
+#   values, but they lag, freeze, accumulate stale siblings across
+#   tool activations, and a programmatic setValue() corrupts the tool
+#   (probe_s2_override: the rect never completed afterwards). The
+#   clone therefore NEVER writes the stock spinboxes. Live values
+#   come from the clone's own geometry (camera_ray + the drag start),
+#   and a typed value is applied by clicking the computed point
+#   (the public click path) and then pinning the exact value with a
+#   driving dimension (the S2 engine) — the value the user typed is
+#   exact, not click-quantised.
+# - Datum labels are NOT getObjectInfo-pickable (scans find nothing
+#   even on the geometry itself), so the double-click editor locates
+#   the datum by its anchor (dimension_anchor) instead.
+# - Clicking exactly on the origin as a rectangle's first corner
+#   breaks the stock rect tool (probe_s2_shot vs probe_s2_stock3);
+#   the gates start rect drags off-origin.
+# ---------------------------------------------------------------------------
+
+def _sketch_plane_hit(sketch, ray_origin, ray_dir):
+    """Sketch-local (x, y) point where the ray meets the sketch plane."""
+    try:
+        placement = sketch.Placement
+        normal = placement.Rotation.multVec(App.Vector(0, 0, 1))
+        hit = ray_plane_hit(ray_origin, ray_dir, placement.Base, normal)
+        if hit is None:
+            return None
+        local = placement.inverse().multVec(hit[1])
+        return App.Vector(local.x, local.y, 0.0)
+    except Exception:
+        return None
+
+
+def _sketch_local_to_global(sketch, local_pt):
+    """Global 3D point for a sketch-local (x, y, 0) point."""
+    try:
+        return sketch.Placement.multVec(App.Vector(local_pt))
+    except Exception:
+        return None
+
+
+def _gl_widget():
+    """The 3D view's QOpenGLWidget, or None (S1 _viewport_size pattern)."""
+    if Gui is None or QtWidgets is None:
+        return None
+    try:
+        mw = Gui.getMainWindow()
+        if mw is None:
+            return None
+        for area in mw.findChildren(QtWidgets.QMdiArea):
+            sub = area.activeSubWindow()
+            if sub is None or sub.widget() is None:
+                continue
+            for w in sub.widget().findChildren(QtWidgets.QWidget):
+                if w.metaObject().className() == "QOpenGLWidget":
+                    return w
+    except Exception:
+        return None
+    return None
+
+
+def _to_gl_local(vec3d):
+    """Qt coords (Y from top) in the GL widget for a global 3D point.
+
+    The S1 corrected mapping: getPointOnViewport returns raw viewport
+    pixels (Y from the bottom); divide by the device pixel ratio and
+    flip Y for Qt.
+    """
+    if Gui is None:
+        return None
+    try:
+        view = Gui.ActiveDocument.ActiveView
+        px = view.getPointOnViewport(vec3d)
+        try:
+            x, y = int(px[0]), int(px[1])
+        except Exception:
+            x, y = int(px.x), int(px.y)
+        gl = _gl_widget()
+        try:
+            dpr = gl.devicePixelRatio() or 1.0 if gl is not None else 1.0
+        except Exception:
+            dpr = 1.0
+        height = gl.height() if gl is not None else 0
+        return QtCore.QPoint(int(round(x / dpr)),
+                             int(round(height - y / dpr - 1)))
+    except Exception:
+        return None
+
+
+def _qt_to_raw_viewport(qt_point):
+    """Raw viewport coords (Y from bottom) for a GL-local Qt point."""
+    try:
+        gl = _gl_widget()
+        dpr = gl.devicePixelRatio() or 1.0 if gl is not None else 1.0
+        height = gl.height() if gl is not None else 0
+        return (qt_point.x() * dpr, (height - qt_point.y() - 1) * dpr)
+    except Exception:
+        return None
+
+
+def _live_cursor_qt(recorded=None):
+    """GL-local Qt point for the LIVE system cursor, or ``recorded``.
+
+    The system cursor is the reliable source — QTest moves it and
+    real mice move it (proven by probe). The recorded MouseMove
+    position is only a fallback for when the system cursor is not
+    over the GL widget. A recorded position goes stale the moment
+    the tool that produced it stops delivering moves (the 3-point
+    arc handler grabs them — the filter never fires during an arc
+    drag), so it must never override the live cursor: a stale
+    recorded point once made the arc chord read 64.31 mm for a
+    27.94 mm drag.
+    """
+    try:
+        gl = _gl_widget()
+        if gl is not None:
+            pos = gl.mapFromGlobal(QtGui.QCursor.pos())
+            if 0 <= pos.x() <= gl.width() \
+                    and 0 <= pos.y() <= gl.height():
+                return pos
+    except Exception:
+        pass
+    return recorded
+
+
+def _cursor_sketch_point(sketch, qt_pos=None):
+    """Sketch-local point under the mouse cursor, or None.
+
+    ``qt_pos`` is the last recorded GL-local Qt mouse position (the
+    manager's event filter records every MouseMove it sees). It is
+    only a fallback — the live system cursor wins whenever it is
+    over the GL widget (see _live_cursor_qt). The cursor must be
+    over the GL widget; otherwise None (the poll keeps the last
+    values instead of jumping).
+    """
+    if Gui is None or QtWidgets is None:
+        return None
+    try:
+        gl = _gl_widget()
+        if gl is None:
+            return None
+        pos = _live_cursor_qt(qt_pos)
+        if pos is None:
+            return None
+        if pos.x() < 0 or pos.y() < 0:
+            return None
+        if pos.x() > gl.width() or pos.y() > gl.height():
+            return None
+        raw = _qt_to_raw_viewport(pos)
+        vp = _viewport_size()
+        if raw is None or vp is None:
+            return None
+        view = Gui.ActiveDocument.ActiveView
+        ray = camera_ray(view, raw[0], raw[1], vp[0], vp[1])
+        if ray is None:
+            return None
+        return _sketch_plane_hit(sketch, ray[0], ray[1])
+    except Exception:
+        return None
+
+
+def _point_near_sketch_geometry(sketch, pt, tol_mm):
+    """True when a sketch-plane point is within tol of any geometry."""
+    try:
+        pt = App.Vector(pt)
+    except Exception:
+        return False
+    try:
+        for geo in sketch.Geometry:
+            try:
+                if geo.TypeId == "Part::GeomLineSegment":
+                    a, b = geo.StartPoint, geo.EndPoint
+                    ab = b.sub(a)
+                    denom = ab.Length ** 2
+                    if denom < 1e-18:
+                        d = (pt.sub(a)).Length
+                    else:
+                        t = max(0.0, min(1.0, (pt.sub(a)).dot(ab) / denom))
+                        d = (pt.sub(a.add(ab.multiply(t)))).Length
+                    if d <= tol_mm:
+                        return True
+                elif geo.TypeId in ("Part::GeomCircle",
+                                    "Part::GeomArcOfCircle"):
+                    d = abs((pt.sub(geo.Center)).Length - geo.Radius)
+                    if d <= tol_mm:
+                        return True
+                else:
+                    for end in (geo.StartPoint, geo.EndPoint):
+                        if (pt.sub(end)).Length <= tol_mm:
+                            return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
+if QtWidgets is not None:
+
+    class DimensionValueBox(QtWidgets.QWidget):
+        """Floating in-canvas value box (S2): live drag values, the
+        Dimension tool's value entry, and the double-click datum
+        editor — one widget, three modes.
+
+        A child of the GL widget, positioned near the cursor. Fields
+        are (key, label, value, unit, editable) rows; typing in a
+        field marks it user-typed (live updates never overwrite a
+        typed or focused field). Return commits, Esc cancels. In
+        "edit" mode every valid keystroke applies live (setDatum +
+        solve) through on_live_change.
+        """
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self._fields = {}  # key -> (label_widget, line_edit)
+            self._typed = set()
+            self._mode = None
+            self.on_commit = None
+            self.on_cancel = None
+            self.on_live_change = None
+            self._build()
+
+        def _build(self):
+            self.setObjectName("FusionDimensionValueBox")
+            self.setWindowFlags(QtCore.Qt.Widget)
+            self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, False)
+            layout = QtWidgets.QVBoxLayout(self)
+            layout.setContentsMargins(6, 4, 6, 4)
+            self.title_label = QtWidgets.QLabel("", self)
+            self.title_label.setObjectName("FusionDimBoxTitle")
+            self.title_label.setWordWrap(True)
+            layout.addWidget(self.title_label)
+            self.fields_layout = QtWidgets.QHBoxLayout()
+            layout.addLayout(self.fields_layout)
+            self.hint_label = QtWidgets.QLabel("", self)
+            self.hint_label.setObjectName("FusionDimBoxHint")
+            self.hint_label.setWordWrap(True)
+            layout.addWidget(self.hint_label)
+            self.setStyleSheet(
+                "FusionDimensionValueBox, #FusionDimensionValueBox {"
+                " background: palette(window);"
+                " border: 1px solid palette(mid);"
+                " border-radius: 4px; }")
+            self.hide()
+
+        def _clear_fields(self):
+            while self.fields_layout.count():
+                item = self.fields_layout.takeAt(0)
+                try:
+                    w = item.widget()
+                    if w is not None:
+                        w.setParent(None)
+                        w.deleteLater()
+                except Exception:
+                    pass
+            self._fields = {}
+            self._typed = set()
+
+        def show_for(self, fields, title, hint, at_qt_point, mode):
+            """Show the box with ``fields`` at a GL-local Qt point.
+
+            ``fields``: [(key, label, value, unit, editable)].
+            ``mode``: "drag" | "dimension" | "edit".
+            """
+            self._mode = mode
+            self._clear_fields()
+            self.title_label.setText(title)
+            self.hint_label.setText(hint)
+            for key, label, value, unit, editable in fields:
+                lab = QtWidgets.QLabel("%s:" % label, self)
+                edit = QtWidgets.QLineEdit(self)
+                edit.setObjectName("FusionDimBoxField_%s" % key)
+                edit.setText(format_dimension_value(value, unit))
+                edit.setReadOnly(not editable)
+                edit.setMinimumWidth(90)
+                # Return/Escape must work while a field has focus: a
+                # QLineEdit consumes Return itself, so the box's own
+                # keyPressEvent never sees it — the fields are filtered
+                # here instead (the box-level keyPressEvent stays as a
+                # fallback for when no field has focus).
+                edit.installEventFilter(self)
+                if editable:
+                    edit.textEdited.connect(
+                        lambda _t, k=key: self._on_text_edited(k))
+                    edit.textChanged.connect(
+                        lambda _t, k=key: self._on_text_changed(k))
+                self.fields_layout.addWidget(lab)
+                self.fields_layout.addWidget(edit)
+                self._fields[key] = (lab, edit)
+            self.adjustSize()
+            try:
+                gl = self.parent()
+                if gl is not None:
+                    x = max(0, min(at_qt_point.x() + 16,
+                                   gl.width() - self.width() - 4))
+                    y = max(0, min(at_qt_point.y() - 8,
+                                   gl.height() - self.height() - 4))
+                    self.move(x, y)
+            except Exception:
+                pass
+            self.show()
+            self.raise_()
+            self.focus_first_field()
+
+        def focus_first_field(self):
+            for _key, (_lab, edit) in self._fields.items():
+                try:
+                    if not edit.isReadOnly():
+                        edit.setFocus()
+                        edit.selectAll()
+                        return True
+                except Exception:
+                    continue
+            return False
+
+        def move_near(self, at_qt_point):
+            """Follow the cursor (drag mode); keeps the box on-screen."""
+            try:
+                gl = self.parent()
+                if gl is None or not self.isVisible():
+                    return
+                x = max(0, min(at_qt_point.x() + 16,
+                               gl.width() - self.width() - 4))
+                y = max(0, min(at_qt_point.y() - 8,
+                               gl.height() - self.height() - 4))
+                self.move(x, y)
+            except Exception:
+                pass
+
+        def set_live_values(self, values):
+            """Refresh non-typed fields with live values.
+
+            Only a field the user has TYPED in is skipped. A field
+            that merely HAS FOCUS still shows the live drag value —
+            that is the Fusion behaviour (the box follows the drag
+            until the user types over it; the first keystroke marks
+            the field typed via _on_text_edited, so there is no race
+            with the 100 ms tick). Skipping focused fields as well
+            froze the arc's single chord field permanently: show_for
+            focuses it, the user has typed nothing, and the live
+            value never appears.
+            """
+            for key, _label, value, unit, _editable in values:
+                try:
+                    _lab, edit = self._fields[key]
+                except Exception:
+                    continue
+                try:
+                    if key in self._typed:
+                        continue
+                    edit.blockSignals(True)
+                    try:
+                        edit.setText(format_dimension_value(value, unit))
+                    finally:
+                        edit.blockSignals(False)
+                except Exception:
+                    continue
+
+        def _on_text_edited(self, key):
+            self._typed.add(key)
+            self._mark_valid(key, True)
+
+        def _on_text_changed(self, key):
+            if self._mode != "edit" or self.on_live_change is None:
+                return
+            values = self.read_typed()
+            if key in values:
+                try:
+                    self.on_live_change(values)
+                except Exception:
+                    pass
+
+        def _mark_valid(self, key, valid):
+            try:
+                _lab, edit = self._fields[key]
+                edit.setStyleSheet(
+                    "" if valid else "QLineEdit { border: 1px solid red; }")
+            except Exception:
+                pass
+
+        def read_typed(self):
+            """{key: float} for user-typed fields that parse; marks bad ones."""
+            out = {}
+            all_valid = True
+            for key, (_lab, edit) in self._fields.items():
+                if key not in self._typed:
+                    continue
+                try:
+                    text = edit.text()
+                except Exception:
+                    continue
+                # Angle fields parse as degrees; the rest as mm.
+                value = None
+                try:
+                    if key == "angle":
+                        value = parse_angle_value(text)
+                    else:
+                        value = parse_dimension_value(text)
+                except Exception:
+                    value = None
+                if value is None:
+                    self._mark_valid(key, False)
+                    all_valid = False
+                else:
+                    self._mark_valid(key, True)
+                    out[key] = value
+            return out if all_valid else None
+
+        def read_all(self):
+            """{key: float} for every editable field that parses."""
+            out = {}
+            for key, (_lab, edit) in self._fields.items():
+                try:
+                    if edit.isReadOnly():
+                        continue
+                    text = edit.text()
+                except Exception:
+                    continue
+                if key == "angle":
+                    value = parse_angle_value(text)
+                else:
+                    value = parse_dimension_value(text)
+                if value is not None:
+                    out[key] = value
+            return out
+
+        def eventFilter(self, obj, event):
+            try:
+                if event.type() == QtCore.QEvent.KeyPress:
+                    if event.key() in (QtCore.Qt.Key_Return,
+                                       QtCore.Qt.Key_Enter):
+                        self._commit()
+                        return True
+                    if event.key() == QtCore.Qt.Key_Escape:
+                        self._cancel()
+                        return True
+            except Exception:
+                pass
+            return super().eventFilter(obj, event)
+
+        def keyPressEvent(self, event):
+            try:
+                if event.key() in (QtCore.Qt.Key_Return,
+                                   QtCore.Qt.Key_Enter):
+                    self._commit()
+                    return
+                if event.key() == QtCore.Qt.Key_Escape:
+                    self._cancel()
+                    return
+            except Exception:
+                pass
+            super().keyPressEvent(event)
+
+        def _commit(self):
+            if self.on_commit is None:
+                self.hide()
+                return
+            try:
+                values = self.read_typed()
+                if values is None:
+                    # A typed field is invalid: refuse, say so.
+                    try:
+                        self.hint_label.setText(
+                            "Fix the red value, then press Enter.")
+                    except Exception:
+                        pass
+                    return
+                if not values:
+                    values = self.read_all()
+                self.on_commit(values)
+            except Exception:
+                pass
+
+        def _cancel(self):
+            try:
+                if self.on_cancel is not None:
+                    self.on_cancel()
+            except Exception:
+                pass
+            self.hide()
+
+        def hide_box(self):
+            try:
+                self.hide()
+            except Exception:
+                pass
+
+
+    class _DimensionPickObserver:
+        """Selection observer for the Dimension tool (S1 pick pattern).
+
+        Only the selection path: a canvas click on geometry selects
+        it, and addSelection queues the pick deferred (singleShot(0))
+        — no document work inside the notification. The view-button
+        callback (the manager's) handles commit clicks on empty
+        space; the two never race because the commit checks whether
+        the click landed near geometry.
+        """
+
+        def __init__(self, manager):
+            self._manager = manager
+
+        def addSelection(self, doc, obj, sub, pnt):
+            try:
+                manager = self._manager
+                if manager is None or not manager.dim_tool_active():
+                    return
+                doc_obj = (App.getDocument(doc)
+                           if isinstance(doc, str) else doc)
+                target = (doc_obj.getObject(obj)
+                          if doc_obj is not None and isinstance(obj, str)
+                          else obj)
+                if target is None:
+                    return
+                if manager.session_sketch() is None:
+                    return
+                if target.Name != manager.session_sketch().Name:
+                    return
+                manager.queue_dim_pick(
+                    sub if isinstance(sub, str) else "",
+                    App.Vector(pnt) if pnt is not None else None)
+            except Exception:
+                pass
+
+        def removeSelection(self, doc, obj, sub):
+            pass
+
+        def clearSelection(self, doc):
+            pass
+
+        def setSelection(self, doc):
+            pass
+
+
+    class SketchDimensionManager(QtCore.QObject):
+        """Owns S2's live behaviour for one sketch session: the drag
+        overlay (stock Rectangle/Line/Arc tools), the Fusion_Dimension
+        tool, and the double-click datum editor.
+
+        Self-polling (100 ms, the palette pattern): the poll detects
+        session start/end, follows the active stock tool, updates the
+        overlay's live values from the cursor, and applies pending
+        exact dimensions when the geometry they belong to appears.
+        Clicks come from the view's SoMouseButtonEvent callback (the
+        S1 pattern: DOWN records, UP within 5 px is a click); Esc and
+        double-click come from an event filter on the GL widget.
+        """
+
+        _POLL_MS = 100
+        _CLICK_TOL_SQ = 25  # 5 px squared
+        _DATUM_PICK_PX = 30  # double-click radius around a datum anchor
+        _GEOM_PICK_MM = 1.0  # click-near-geometry tolerance, sketch mm
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self._timer = QtCore.QTimer(self)
+            self._timer.timeout.connect(self._tick_safe)
+            self._session_sketch = None
+            self._gl = None
+            self._view = None
+            self._view_cb = None
+            self._down_pos = None
+            self._box = None
+            self._drag = None  # {tool, first_pt, clicks, phase}
+            self._tool_last = None
+            self._pending_exact = None  # {tool, typed, first_pt,
+            #   commit_pt, geo_count}
+            self._geo_count = 0
+            self._dim = None  # {spec, spec_a, box_open, qt_pos}
+            self._dim_observer = None
+            self._dim_pick_queue = []
+            self._dim_pick_scheduled = False
+            self._dim_commit_scheduled = False
+            self._synthetic_click = False
+            self._last_mouse_qt = None
+
+        # -- lifecycle ------------------------------------------------------
+        def start(self):
+            if not self._timer.isActive():
+                self._timer.start(self._POLL_MS)
+
+        def session_sketch(self):
+            try:
+                if self._session_sketch is None:
+                    return None
+                return App.ActiveDocument.getObject(self._session_sketch)
+            except Exception:
+                return None
+
+        def dim_tool_active(self):
+            return self._dim is not None
+
+        def _tick_safe(self):
+            try:
+                self._tick()
+            except Exception as exc:  # noqa: BLE001 - poll never breaks UI
+                App.Console.PrintWarning(
+                    "Fusion Dimension: poll failed (%s)\\n" % exc)
+
+        def _tick(self):
+            sk = sketch_in_edit()
+            if sk is None:
+                if self._session_sketch is not None:
+                    self._end_session()
+                return
+            if self._session_sketch != sk.Name:
+                self._begin_session(sk)
+            if self._dim is not None:
+                return  # pick-driven; the poll stays out of the way
+            tool = active_sketch_tool()
+            if tool != self._tool_last:
+                self._tool_last = tool
+                if tool not in DRAG_TOOLS:
+                    self._end_drag()
+            if tool in DRAG_TOOLS and self._drag is not None:
+                self._update_drag_overlay(sk)
+            if self._pending_exact is not None:
+                try:
+                    if len(sk.Geometry) > self._pending_exact["geo_count"]:
+                        self._apply_pending_exact(sk)
+                except Exception:
+                    self._pending_exact = None
+
+        def _begin_session(self, sk):
+            if self._session_sketch is not None \
+                    and self._session_sketch != sk.Name:
+                self._end_session()
+            self._session_sketch = sk.Name
+            self._drag = None
+            self._tool_last = None
+            self._pending_exact = None
+            self._dim = None
+            try:
+                self._geo_count = len(sk.Geometry)
+            except Exception:
+                self._geo_count = 0
+            self._install_view_handlers()
+            try:
+                pal = sketch_palette()
+                if pal is not None:
+                    pass
+            except Exception:
+                pass
+
+        def _end_session(self):
+            self._end_drag()
+            self.cancel_dimension_tool()
+            self._remove_view_handlers()
+            self._session_sketch = None
+            self._tool_last = None
+            self._pending_exact = None
+            try:
+                if self._box is not None:
+                    self._box.hide_box()
+            except Exception:
+                pass
+
+        def _install_view_handlers(self):
+            try:
+                gl = _gl_widget()
+                if gl is not None and gl is not self._gl:
+                    try:
+                        if self._gl is not None:
+                            self._gl.removeEventFilter(self)
+                    except Exception:
+                        pass
+                    self._gl = gl
+                    try:
+                        # Hover moves must reach the event filter (the
+                        # drag overlay follows the cursor): enable
+                        # mouse tracking on the GL widget. Harmless —
+                        # it only increases event delivery.
+                        gl.setMouseTracking(True)
+                    except Exception:
+                        pass
+                    try:
+                        gl.installEventFilter(self)
+                    except Exception:
+                        pass
+                elif gl is None:
+                    self._gl = None
+            except Exception:
+                pass
+            try:
+                view = Gui.ActiveDocument.ActiveView
+                if view is not None and self._view_cb is None:
+                    self._view = view
+                    self._view_cb = self._on_view_button
+                    view.addEventCallback("SoMouseButtonEvent",
+                                          self._view_cb)
+            except Exception:
+                self._view_cb = None
+
+        def _remove_view_handlers(self):
+            try:
+                if self._gl is not None:
+                    self._gl.removeEventFilter(self)
+            except Exception:
+                pass
+            self._gl = None
+            if self._view is not None and self._view_cb is not None:
+                try:
+                    self._view.removeEventCallback(
+                        "SoMouseButtonEvent", self._view_cb)
+                except Exception:
+                    pass
+            self._view = None
+            self._view_cb = None
+
+        # -- event filter: mouse-move record + double-click datum edit + Esc
+        def eventFilter(self, obj, event):
+            try:
+                if event.type() == QtCore.QEvent.MouseMove:
+                    # Record every mouse move (Qt-level, so QTest
+                    # moves count too — QCursor.pos() does NOT move
+                    # under QTest). The drag overlay reads this, not
+                    # the system cursor. Never swallowed.
+                    try:
+                        self._last_mouse_qt = event.pos()
+                    except Exception:
+                        pass
+                    return False
+                if event.type() == QtCore.QEvent.MouseButtonDblClick:
+                    try:
+                        if event.button() != QtCore.Qt.LeftButton:
+                            return False
+                    except Exception:
+                        return False
+                    if self._try_open_datum_editor(event.pos()):
+                        return True
+                    return False
+                if event.type() == QtCore.QEvent.KeyPress:
+                    try:
+                        if event.key() != QtCore.Qt.Key_Escape:
+                            return False
+                    except Exception:
+                        return False
+                    if self._dim is not None:
+                        self.cancel_dimension_tool()
+                        return True
+                    return False
+            except Exception:
+                return False
+            return False
+
+        # -- view button callback: drag clicks + dim commit clicks ---------
+        def _on_view_button(self, event):
+            try:
+                if self._session_sketch is None:
+                    return
+                if event.get("Button") != "BUTTON1":
+                    return
+                if (event.get("ShiftDown") or event.get("CtrlDown")
+                        or event.get("AltDown")):
+                    return
+                pos = event.get("Position")
+                if pos is None:
+                    return
+                state = event.get("State")
+                if state == "DOWN":
+                    self._down_pos = (int(pos[0]), int(pos[1]))
+                    return
+                if state != "UP":
+                    return
+                if self._down_pos is None:
+                    return
+                dx = int(pos[0]) - self._down_pos[0]
+                dy = int(pos[1]) - self._down_pos[1]
+                self._down_pos = None
+                if dx * dx + dy * dy > self._CLICK_TOL_SQ:
+                    return  # a drag, not a click
+                self._on_canvas_click(int(pos[0]), int(pos[1]))
+            except Exception:
+                pass
+
+        def _on_canvas_click(self, px, py):
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            # The Dimension tool owns clicks while it is active.
+            if self._dim is not None:
+                self._on_dim_canvas_click(px, py)
+                return
+            tool = active_sketch_tool()
+            if tool not in DRAG_TOOLS:
+                return
+            if self._synthetic_click:
+                # The overlay's own Enter-click: the drag ends on it
+                # like any click (the tick applies the exact dims).
+                self._synthetic_click = False
+            vp = _viewport_size()
+            if vp is None:
+                return
+            try:
+                view = Gui.ActiveDocument.ActiveView
+                ray = camera_ray(view, px, py, vp[0], vp[1])
+                if ray is None:
+                    return
+                pt = _sketch_plane_hit(sk, ray[0], ray[1])
+                if pt is None:
+                    return
+            except Exception:
+                return
+            if self._drag is None:
+                self._begin_drag(tool, pt)
+                return
+            # A second (or later) click while dragging.
+            if tool == "Line":
+                # Chain mode: this click ends one segment and starts
+                # the next at the same point.
+                self._drag["first_pt"] = pt
+                self._drag["clicks"] += 1
+                self._refresh_drag_box(sk, pt)
+                return
+            if tool == "Arc":
+                if self._drag.get("phase") == "rim":
+                    self._drag["rim2"] = pt
+                    self._drag["phase"] = "apex"
+                    self._drag["clicks"] += 1
+                    self._refresh_drag_box(sk, pt)
+                    return
+                self._end_drag()
+                return
+            # Rectangle: the click completes the drag.
+            self._end_drag()
+
+        # -- drag overlay ---------------------------------------------------
+        def _box_widget(self):
+            try:
+                if self._box is not None:
+                    self._box.objectName()
+                    return self._box
+            except Exception:
+                self._box = None
+            try:
+                gl = _gl_widget()
+                if gl is None:
+                    return None
+                self._box = DimensionValueBox(gl)
+                self._box.on_commit = _dimension_box_commit_from_gui
+                self._box.on_cancel = _dimension_box_cancel_from_gui
+                self._box.on_live_change = self._on_box_live_change
+                return self._box
+            except Exception:
+                return None
+
+        def _begin_drag(self, tool, pt):
+            self._drag = {"tool": tool, "first_pt": pt, "clicks": 1,
+                          "phase": "rim" if tool == "Arc" else None}
+            # A new drag starts with no recorded mouse position — a
+            # stale one from the previous drag would override the
+            # live cursor (see _live_cursor_qt).
+            self._last_mouse_qt = None
+            self._refresh_drag_box(None, pt)
+
+        def _drag_fields(self, sk, cursor_pt):
+            drag = self._drag
+            if drag is None:
+                return []
+            tool = drag["tool"]
+            try:
+                if tool == "Arc" and drag.get("phase") == "apex":
+                    rim1 = drag["first_pt"]
+                    rim2 = drag.get("rim2")
+                    if rim2 is None:
+                        return []
+                    return drag_arc_apex_values(rim1, rim2, cursor_pt)
+                return drag_live_values(tool, drag["first_pt"], cursor_pt)
+            except Exception:
+                return []
+
+        def _drag_title(self):
+            drag = self._drag
+            if drag is None:
+                return ""
+            tool = drag["tool"]
+            if tool == "Rectangle":
+                return "Rectangle — drag the second corner, or type W x H"
+            if tool == "Line":
+                return "Line — drag the end point, or type a length"
+            if tool == "Arc":
+                if drag.get("phase") == "apex":
+                    return "Arc — click the apex (chord is set)"
+                return "Arc — drag the second rim point, or type a chord"
+            return tool
+
+        def _refresh_drag_box(self, sk, cursor_pt, qt_pos=None):
+            box = self._box_widget()
+            if box is None:
+                return
+            if self._drag is None:
+                box.hide_box()
+                return
+            fields = self._drag_fields(sk, cursor_pt) \
+                if sk is not None else []
+            if not fields and sk is None:
+                # First click: no cursor value yet — show the fields
+                # with the drag start as the live value (0.0).
+                drag = self._drag
+                fields = drag_live_values(
+                    drag["tool"], drag["first_pt"], drag["first_pt"])
+            if qt_pos is None:
+                qt_pos = _live_cursor_qt(self._last_mouse_qt)
+                if qt_pos is None:
+                    qt_pos = QtCore.QPoint(0, 0)
+            try:
+                qpt = QtCore.QPoint(int(qt_pos[0]), int(qt_pos[1]))
+            except Exception:
+                qpt = QtCore.QPoint(0, 0)
+            box.show_for(fields, self._drag_title(),
+                         "Enter applies the typed value; Esc leaves "
+                         "the drag alone.",
+                         qpt, "drag")
+
+        def _update_drag_overlay(self, sk):
+            if self._drag is None:
+                return
+            box = self._box_widget()
+            if box is None or not box.isVisible():
+                return
+            cursor_pt = _cursor_sketch_point(sk, self._last_mouse_qt)
+            if cursor_pt is None:
+                return
+            fields = self._drag_fields(sk, cursor_pt)
+            try:
+                box.set_live_values(fields)
+            except Exception:
+                pass
+            try:
+                qpt = _live_cursor_qt(self._last_mouse_qt)
+                if qpt is not None:
+                    box.move_near(qpt)
+            except Exception:
+                pass
+
+        def _end_drag(self):
+            self._drag = None
+            self._last_mouse_qt = None
+            try:
+                if self._box is not None and self._box._mode == "drag":
+                    self._box.hide_box()
+            except Exception:
+                pass
+
+        def _on_box_commit(self, values):
+            """Enter in the drag overlay: click the computed point,
+            then pin the exact typed values with dimensions."""
+            if self._drag is None:
+                return
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            drag = dict(self._drag)
+            tool = drag["tool"]
+            cursor_pt = _cursor_sketch_point(sk, self._last_mouse_qt)
+            if cursor_pt is None:
+                cursor_pt = drag["first_pt"]
+            try:
+                geo_count = len(sk.Geometry)
+            except Exception:
+                geo_count = 0
+            commit_pt = drag_commit_point(tool, drag["first_pt"], values,
+                                          cursor_pt)
+            if commit_pt is None:
+                return
+            global_pt = _sketch_local_to_global(sk, commit_pt)
+            qpt = _to_gl_local(global_pt) if global_pt is not None else None
+            # Arm the exact dims BEFORE the click: the tick applies
+            # them when the geometry appears. Only typed values are
+            # pinned (an untyped Enter just clicks at the cursor).
+            typed = dict(values or {})
+            if typed:
+                self._pending_exact = {
+                    "tool": tool, "typed": typed,
+                    "first_pt": drag["first_pt"],
+                    "commit_pt": commit_pt, "geo_count": geo_count}
+            else:
+                self._pending_exact = None
+            self._synthetic_click = True
+            try:
+                if self._box is not None:
+                    self._box.hide_box()
+            except Exception:
+                pass
+            if qpt is not None:
+                try:
+                    from PySide6.QtTest import QTest
+                    gl = _gl_widget()
+                    if gl is not None:
+                        QTest.mouseClick(gl, QtCore.Qt.LeftButton,
+                                         QtCore.Qt.NoModifier, qpt)
+                except Exception:
+                    self._synthetic_click = False
+                    self._pending_exact = None
+            # The drag ends on the click (the view callback ends it);
+            # the Line chain restarts it at the commit point, which is
+            # the stock chain behaviour.
+
+        def _on_box_cancel(self):
+            # Esc in the overlay: leave the drag alone (the stock tool
+            # keeps its own Esc behaviour); just hide the box.
+            try:
+                if self._box is not None:
+                    self._box.hide_box()
+            except Exception:
+                pass
+
+        def _on_box_live_change(self, values):
+            # Edit mode only: every valid keystroke re-solves.
+            try:
+                edit = getattr(self, "_edit_state", None)
+                if edit is None:
+                    return
+                sk = self.session_sketch()
+                if sk is None:
+                    return
+                value = values.get("value")
+                if value is None:
+                    return
+                edit_dimension(sk, edit["index"], float(value))
+                try:
+                    Gui.updateGui()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+        def _apply_pending_exact(self, sk):
+            pending = self._pending_exact
+            self._pending_exact = None
+            if pending is None:
+                return
+            try:
+                tool = pending["tool"]
+                typed = pending["typed"]
+                if tool == "Rectangle":
+                    try:
+                        w = float(typed.get("width"))
+                    except Exception:
+                        w = None
+                    try:
+                        h = float(typed.get("height"))
+                    except Exception:
+                        h = None
+                    if w is None and h is None:
+                        return
+                    # Only pin the extents the user typed; the other
+                    # follows the click. Use the live extent for the
+                    # untyped one so the rect is not half-pinned.
+                    try:
+                        live = drag_live_values(
+                            "Rectangle", pending["first_pt"],
+                            pending["commit_pt"])
+                        live_map = {k: v for k, _l, v, _u, _e in live}
+                    except Exception:
+                        live_map = {}
+                    w = w if w is not None else live_map.get("width")
+                    h = h if h is not None else live_map.get("height")
+                    if w is not None and h is not None:
+                        sk.Document.openTransaction(
+                            "Fusion Rect Exact Size")
+                        try:
+                            apply_rect_exact_dims(
+                                sk, pending["first_pt"],
+                                pending["commit_pt"], float(w), float(h))
+                            sk.Document.commitTransaction()
+                        except Exception:
+                            try:
+                                sk.Document.abortTransaction()
+                            except Exception:
+                                pass
+                elif tool == "Line":
+                    try:
+                        length = float(typed.get("length"))
+                    except Exception:
+                        return
+                    try:
+                        geo_id = len(sk.Geometry) - 1
+                        if sk.Geometry[geo_id].TypeId \
+                                != "Part::GeomLineSegment":
+                            return
+                    except Exception:
+                        return
+                    sk.Document.openTransaction("Fusion Line Exact Length")
+                    try:
+                        apply_line_exact_length(sk, geo_id, length)
+                        sk.Document.commitTransaction()
+                    except Exception:
+                        try:
+                            sk.Document.abortTransaction()
+                        except Exception:
+                            pass
+                elif tool == "Arc":
+                    try:
+                        chord = float(typed.get("chord"))
+                    except Exception:
+                        return
+                    try:
+                        geo_id = len(sk.Geometry) - 1
+                        if sk.Geometry[geo_id].TypeId \
+                                != "Part::GeomArcOfCircle":
+                            return
+                    except Exception:
+                        return
+                    sk.Document.openTransaction("Fusion Arc Exact Chord")
+                    try:
+                        apply_arc_exact_chord(sk, geo_id, chord)
+                        sk.Document.commitTransaction()
+                    except Exception:
+                        try:
+                            sk.Document.abortTransaction()
+                        except Exception:
+                            pass
+            except Exception as exc:  # noqa: BLE001 - report, don't break
+                App.Console.PrintWarning(
+                    "Fusion Dimension: exact value could not be applied "
+                    "(%s)\\n" % exc)
+
+        # -- Dimension tool -------------------------------------------------
+        def start_dimension_tool(self):
+            sk = self.session_sketch()
+            if sk is None:
+                App.Console.PrintWarning(
+                    "Fusion Dimension: no sketch in edit\\n")
+                return False
+            if self._dim is not None:
+                return True
+            self._end_drag()
+            self._dim = {"spec": None, "spec_a": None, "box_open": False,
+                         "qt_pos": None, "click_consumed": False}
+            try:
+                if self._dim_observer is None:
+                    self._dim_observer = _DimensionPickObserver(self)
+                    Gui.Selection.addObserver(self._dim_observer)
+            except Exception:
+                pass
+            self._set_dim_prompt(
+                "Select geometry to dimension — click a line, circle, "
+                "arc or point.")
+            return True
+
+        def cancel_dimension_tool(self):
+            if self._dim is None:
+                return
+            self._dim = None
+            self._dim_pick_queue = []
+            try:
+                if self._dim_observer is not None:
+                    Gui.Selection.removeObserver(self._dim_observer)
+            except Exception:
+                pass
+            self._dim_observer = None
+            try:
+                if self._box is not None and self._box._mode == "dimension":
+                    self._box.hide_box()
+            except Exception:
+                pass
+            try:
+                pal = sketch_palette()
+                if pal is not None:
+                    pal.clear_feature_options(owner="clone")
+            except Exception:
+                pass
+
+        def _set_dim_prompt(self, text):
+            try:
+                pal = sketch_palette()
+                if pal is not None:
+                    pal.show_feature_options("Dimension", note=text,
+                                             owner="clone")
+            except Exception:
+                pass
+
+        def queue_dim_pick(self, sub, pnt):
+            self._dim_pick_queue.append((sub, pnt))
+            if not self._dim_pick_scheduled:
+                self._dim_pick_scheduled = True
+                try:
+                    QtCore.QTimer.singleShot(0, self._process_dim_picks)
+                except Exception:
+                    self._process_dim_picks()
+
+        def _process_dim_picks(self):
+            self._dim_pick_scheduled = False
+            while self._dim_pick_queue:
+                sub, pnt = self._dim_pick_queue.pop(0)
+                try:
+                    self._handle_dim_pick(sub, pnt)
+                except Exception:
+                    continue
+
+        def _handle_dim_pick(self, sub, pnt):
+            if self._dim is None:
+                return
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            spec = None
+            try:
+                if isinstance(sub, str) and sub.startswith("Edge"):
+                    geo_id = int(sub[4:]) - 1
+                    spec = dimension_spec_for_edge(sk, geo_id)
+                elif isinstance(sub, str) and sub.startswith("Vertex"):
+                    # The pick point is global; nearest_point_ref works
+                    # in sketch-local coords.
+                    try:
+                        local_pnt = sk.Placement.inverse().multVec(
+                            App.Vector(pnt)) if pnt is not None else None
+                    except Exception:
+                        local_pnt = None
+                    ref = nearest_point_ref(sk, local_pnt, tolerance=2.0) \
+                        if local_pnt is not None else None
+                    if ref is not None and ref != (-1, 1):
+                        spec = dimension_spec_for_point(sk, ref[0], ref[1])
+                    elif ref == (-1, 1):
+                        spec = None
+            except Exception:
+                spec = None
+            if spec is None:
+                self._set_dim_prompt(
+                    "That can't be dimensioned — pick a line, circle, "
+                    "arc or point.")
+                return
+            if self._dim.get("spec_a") is None:
+                self._dim["spec_a"] = spec
+                self._dim["spec"] = spec
+                self._show_dim_box(sk, spec, pnt)
+                return
+            # Second pick: try a pair; a bad pair keeps the first.
+            pair = dimension_spec_for_pair(sk, self._dim["spec_a"], spec)
+            if pair is None:
+                self._set_dim_prompt(
+                    "Those two can't be dimensioned together — pick "
+                    "one thing, or two points / two lines.")
+                return
+            self._dim["spec"] = pair
+            self._dim["click_consumed"] = True
+            self._show_dim_box(sk, pair, pnt)
+
+        def _show_dim_box(self, sk, spec, pnt):
+            box = self._box_widget()
+            if box is None:
+                return
+            value, unit = spec_measured_value(sk, spec)
+            if value is None:
+                self._set_dim_prompt(
+                    "Could not measure that — pick something else.")
+                self._dim["spec_a"] = None
+                self._dim["spec"] = None
+                return
+            # Box position: at the pick point (or the cursor).
+            qpt = None
+            try:
+                if pnt is not None:
+                    qpt = _to_gl_local(App.Vector(pnt))
+                if qpt is None:
+                    gl = _gl_widget()
+                    qpt = gl.mapFromGlobal(QtGui.QCursor.pos()) \
+                        if gl is not None else QtCore.QPoint(100, 100)
+            except Exception:
+                qpt = QtCore.QPoint(100, 100)
+            self._dim["box_open"] = True
+            self._dim["qt_pos"] = qpt
+            label = spec.get("label", "Dimension")
+            box.show_for([("value", label, value, unit, True)],
+                         "Dimension — %s" % label,
+                         "Type the value, then Enter or click empty "
+                         "space to place. Click a second entity for a "
+                         "two-entity dimension.",
+                         qpt, "dimension")
+            self._set_dim_prompt(
+                "Type the value, then Enter or click empty space to "
+                "place it.")
+
+        def _on_dim_canvas_click(self, px, py):
+            """A canvas click while the Dimension tool is active."""
+            if self._dim is None:
+                return
+            if not self._dim.get("box_open"):
+                return  # the pick observer owns clicks before the box
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            # Clicked near geometry? The selection path owns it (a
+            # second pick for a pair). Only empty-space clicks commit.
+            try:
+                vp = _viewport_size()
+                view = Gui.ActiveDocument.ActiveView
+                ray = camera_ray(view, px, py, vp[0], vp[1])
+                pt = _sketch_plane_hit(sk, ray[0], ray[1]) \
+                    if ray is not None else None
+                if pt is not None:
+                    try:
+                        cam_h = None
+                        import re as _re
+                        m = _re.search(r"height\s+([-+0-9.eE]+)",
+                                       view.getCamera())
+                        if m:
+                            cam_h = float(m.group(1))
+                        tol = 5.0 * cam_h / vp[1] if cam_h else 1.0
+                    except Exception:
+                        tol = 1.0
+                    if _point_near_sketch_geometry(sk, pt, tol):
+                        return
+            except Exception:
+                pass
+            # Commit, deferred (the pick dispatch runs first).
+            if not self._dim_commit_scheduled:
+                self._dim_commit_scheduled = True
+                try:
+                    QtCore.QTimer.singleShot(0, self._process_dim_commit)
+                except Exception:
+                    self._process_dim_commit()
+
+        def _process_dim_commit(self):
+            self._dim_commit_scheduled = False
+            if self._dim is None or not self._dim.get("box_open"):
+                return
+            if self._dim.get("click_consumed"):
+                self._dim["click_consumed"] = False
+                return
+            self._commit_dimension()
+
+        def _commit_dimension(self):
+            if self._dim is None:
+                return
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            spec = self._dim.get("spec")
+            if spec is None:
+                return
+            box = self._box_widget()
+            value = None
+            try:
+                if box is not None:
+                    typed = box.read_typed()
+                    if typed is not None and "value" in typed:
+                        value = typed["value"]
+                    elif typed is None:
+                        self._set_dim_prompt(
+                            "Fix the red value, then press Enter.")
+                        return
+            except Exception:
+                pass
+            if value is None:
+                value, _unit = spec_measured_value(sk, spec)
+            if value is None:
+                return
+            try:
+                sk.Document.openTransaction("Fusion Dimension")
+                try:
+                    idx = apply_dimension(sk, spec, float(value))
+                    sk.Document.commitTransaction()
+                except Exception:
+                    try:
+                        sk.Document.abortTransaction()
+                    except Exception:
+                        pass
+                    raise
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                self._set_dim_prompt(
+                    "Could not place that dimension (%s) — pick "
+                    "something else." % exc)
+                self._dim["spec_a"] = None
+                self._dim["spec"] = None
+                self._dim["box_open"] = False
+                try:
+                    if box is not None:
+                        box.hide_box()
+                except Exception:
+                    pass
+                return
+            try:
+                if box is not None:
+                    box.hide_box()
+            except Exception:
+                pass
+            self._dim["spec_a"] = None
+            self._dim["spec"] = None
+            self._dim["box_open"] = False
+            self._set_dim_prompt(
+                "Dimension placed: %s — select the next geometry, or "
+                "Esc to finish."
+                % format_dimension_value(value, spec.get("unit", "mm")))
+
+        # -- double-click datum editor --------------------------------------
+        def _try_open_datum_editor(self, qt_pos):
+            sk = self.session_sketch()
+            if sk is None:
+                return False
+            if self._dim is not None:
+                return False
+            if self._drag is not None:
+                return False
+            try:
+                if active_sketch_tool() is not None:
+                    return False
+            except Exception:
+                pass
+            try:
+                raw = _qt_to_raw_viewport(qt_pos)
+                view = Gui.ActiveDocument.ActiveView
+                best = None
+                best_d = None
+                for idx in dimensional_constraint_indices(sk):
+                    anchor = dimension_anchor(sk, idx)
+                    if anchor is None:
+                        continue
+                    try:
+                        proj = view.getPointOnViewport(anchor)
+                        ax, ay = int(proj[0]), int(proj[1])
+                    except Exception:
+                        try:
+                            ax, ay = int(proj.x), int(proj.y)
+                        except Exception:
+                            continue
+                    d = ((ax - raw[0]) ** 2 + (ay - raw[1]) ** 2) ** 0.5
+                    if best_d is None or d < best_d:
+                        best_d = d
+                        best = idx
+                if best is None or best_d is None \
+                        or best_d > self._DATUM_PICK_PX:
+                    return False
+                value, unit = dimension_current_value(sk, best)
+                if value is None:
+                    return False
+                self._edit_state = {"index": best, "original": value,
+                                    "unit": unit}
+                box = self._box_widget()
+                if box is None:
+                    return False
+                box.show_for([("value", "Value", value, unit, True)],
+                             "Edit dimension",
+                             "Type a value — it applies live. Enter "
+                             "commits, Esc restores %s."
+                             % format_dimension_value(value, unit),
+                             qt_pos, "edit")
+                return True
+            except Exception:
+                return False
+
+        def _close_datum_editor(self, restore):
+            try:
+                edit = getattr(self, "_edit_state", None)
+                if edit is not None and restore:
+                    sk = self.session_sketch()
+                    if sk is not None:
+                        try:
+                            edit_dimension(sk, edit["index"],
+                                           float(edit["original"]))
+                        except Exception:
+                            pass
+                self._edit_state = None
+            except Exception:
+                pass
+            try:
+                if self._box is not None and self._box._mode == "edit":
+                    self._box.hide_box()
+            except Exception:
+                pass
+
+
+_DIMENSION_MANAGER = None
+
+
+def dimension_manager():
+    """The live S2 manager (singleton, created on first use)."""
+    global _DIMENSION_MANAGER
+    if _DIMENSION_MANAGER is None and QtWidgets is not None:
+        _DIMENSION_MANAGER = SketchDimensionManager()
+    return _DIMENSION_MANAGER
+
+
+def _dimension_box_commit_from_gui(values):
+    """Box commit dispatcher: routes to the drag or dimension flow."""
+    try:
+        manager = dimension_manager()
+        if manager is None:
+            return
+        if manager._drag is not None:
+            manager._on_box_commit(values)
+            return
+        if manager._dim is not None and manager._dim.get("box_open"):
+            manager._commit_dimension()
+            return
+        if getattr(manager, "_edit_state", None) is not None:
+            manager._close_datum_editor(restore=False)
+    except Exception:
+        pass
+
+
+def _dimension_box_cancel_from_gui():
+    """Box cancel dispatcher (Esc in the box)."""
+    try:
+        manager = dimension_manager()
+        if manager is None:
+            return
+        if getattr(manager, "_edit_state", None) is not None:
+            manager._close_datum_editor(restore=True)
+            return
+        if manager._dim is not None and manager._dim.get("box_open"):
+            # Esc cancels the current pick, the tool stays active.
+            manager._dim["spec_a"] = None
+            manager._dim["spec"] = None
+            manager._dim["box_open"] = False
+            try:
+                if manager._box is not None:
+                    manager._box.hide_box()
+            except Exception:
+                pass
+            manager._set_dim_prompt(
+                "Select geometry to dimension — click a line, circle, "
+                "arc or point.")
+            return
+        manager._on_box_cancel()
+    except Exception:
+        pass
+
+
+class FusionDimensionCommand:
+    """Fusion Dimension tool (S2): pick an entity, type the value
+    in the box at the cursor, Enter or click empty space to place —
+    the placed dimension drives the geometry at once. No modal."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Fusion Dimension…",
+            "ToolTip": "Dimension a sketch entity in-canvas: pick a "
+                       "line, circle, arc or point (or two for a "
+                       "distance / angle), type the value at the "
+                       "cursor, Enter or click empty space to place. "
+                       "Double-click a placed dimension to edit it.",
+        }
+
+    def IsActive(self):
+        if Gui is None:
+            return False
+        try:
+            if sketch_in_edit() is None:
+                return False
+        except Exception:
+            return False
+        # NOTE: no activeTaskDialog check here, unlike
+        # FusionCreateSketchCommand — the sketch edit itself IS a task
+        # dialog, and this tool runs inside it. Guided panels are the
+        # only dialogs that block it.
+        try:
+            import FusionDisplayGuided as _Guided
+            if _Guided.guided_panel_open():
+                return False
+        except Exception:
+            pass
+        try:
+            manager = dimension_manager()
+            if manager is not None and manager.dim_tool_active():
+                return False
+        except Exception:
+            pass
+        return True
+
+    def Activated(self):
+        try:
+            manager = dimension_manager()
+            if manager is None:
+                return
+            manager.start()
+            manager.start_dimension_tool()
+        except Exception as exc:  # noqa: BLE001 - report, don't strand
+            App.Console.PrintError(
+                "Fusion Dimension: could not start (%s)\\n" % exc)
 
 
 # ---------------------------------------------------------------------------
