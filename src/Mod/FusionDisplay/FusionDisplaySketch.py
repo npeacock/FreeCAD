@@ -3395,6 +3395,330 @@ def add_text(sketch, anchor, text, height=10.0, font=None):
 
 
 # ---------------------------------------------------------------------------
+# S6 Splines — Fit-Point + Control-Point (headless-safe builders)
+# ---------------------------------------------------------------------------
+# Fusion's two spline types, as stock Sketcher geometry underneath:
+# a fit-point spline is an interpolating BSplineCurve (the stock
+# Sketcher_CreateBSplineByInterpolation geometry, without its tool
+# widget); a control-point spline is a BSplineCurve built from its
+# poles (the stock Sketcher_CreateBSpline geometry). Neither stock
+# tool has tangent handles — the clone adds them as a transient coin
+# overlay in the manager (below); the builders only carry the
+# tangent data the handles edit.
+#
+# Tangent model. Fit-point: the tangent at each fit point is a
+# vector (direction + magnitude = intensity) fed to
+# BSplineCurve.interpolate — the curve passes exactly through every
+# fit point and the tangent vectors reshape it. Control-point: the
+# endpoint tangent is the direction from the endpoint pole to the
+# adjacent pole; the handle swings that pole around the endpoint,
+# keeping its distance (a pure tangent-direction control — dragging
+# the pole itself, in the stock editor, changes the distance too).
+# A rebuild is delGeometry + addGeometry: setGeometry/movePoint do
+# not exist in this build (S3), and a rebuild is 0.7 ms (probed) —
+# cheap enough to run on every handle-drag mouse move. addGeometry
+# reuses the freed geo id, and the only constraint a rebuild can
+# drop is the origin Coincident, which the rebuild re-adds.
+
+SPLINE_HANDLE_FRAC = 1.0 / 3.0
+SPLINE_HANDLE_EXTEND = 1.6
+
+
+def _spline_points_ok(points):
+    """>= 2 points, no two consecutive (near-)duplicates."""
+    try:
+        pts = [App.Vector(p) for p in points]
+    except Exception:
+        return None
+    if len(pts) < 2:
+        return None
+    for i in range(1, len(pts)):
+        if (pts[i].sub(pts[i - 1])).Length < 1e-9:
+            return None
+    return pts
+
+
+def fit_spline_curve(points, tangents=None):
+    """Interpolating BSplineCurve through the points, or None.
+
+    ``tangents`` maps a point index to a tangent Vector: 0 and
+    len(points)-1 are the endpoint tangents, interior keys are
+    per-point tangents. A tangent is honoured exactly — direction
+    AND magnitude (magnitude is the intensity, Fusion-style).
+
+    Two binding facts shape this (probed, BSplineCurvePyImp.cpp
+    interpolate): (1) when InitialTangent/FinalTangent are both
+    given, the per-point Tangents list is IGNORED — so tangents
+    always go through the Tangents/TangentFlags list, one entry
+    per point; (2) the list is only honoured with Scale=False —
+    with the default Scale=True OCC rescales every tangent and
+    the magnitude (intensity) is lost. Unset entries take the
+    natural direction at that point at 1/3 of the adjacent chord
+    (the Fusion default handle length). No tangents at all returns
+    the plain interpolation."""
+    pts = _spline_points_ok(points)
+    if pts is None:
+        return None
+    try:
+        plain = Part.BSplineCurve()
+        plain.interpolate(pts)
+    except Exception:
+        return None
+    tan = dict(tangents or {})
+    if not tan:
+        return plain
+    n = len(pts)
+    try:
+        knots = plain.getKnots()
+        nat_dir = []
+        for i in range(n):
+            d = plain.tangent(knots[i])[0]
+            if d.Length < 1e-12:
+                return plain
+            nat_dir.append(d * (1.0 / d.Length))
+    except Exception:
+        return plain
+    for i, t in tan.items():
+        try:
+            if App.Vector(t).Length < 1e-12:
+                return plain
+        except Exception:
+            return plain
+    try:
+        tlist = []
+        flags = []
+        for i in range(n):
+            if i in tan:
+                tlist.append(App.Vector(tan[i]))
+            else:
+                if i == 0:
+                    chord = (pts[1].sub(pts[0])).Length
+                elif i == n - 1:
+                    chord = (pts[-1].sub(pts[-2])).Length
+                else:
+                    chord = min((pts[i].sub(pts[i - 1])).Length,
+                                (pts[i + 1].sub(pts[i])).Length)
+                tlist.append(nat_dir[i] * (chord * SPLINE_HANDLE_FRAC))
+            flags.append(True)
+        out = Part.BSplineCurve()
+        out.interpolate(Points=pts, PeriodicFlag=False,
+                        Tolerance=1e-6, Tangents=tlist,
+                        TangentFlags=flags, Scale=False)
+        return out
+    except Exception:
+        return plain
+
+
+def control_spline_curve(poles):
+    """BSplineCurve built from control poles, or None. Degree is
+    min(3, n-1): cubic for 4+ poles, quadratic for 3, linear for 2."""
+    pts = _spline_points_ok(poles)
+    if pts is None:
+        return None
+    try:
+        out = Part.BSplineCurve()
+        out.buildFromPoles(pts, False, min(3, len(pts) - 1))
+        return out
+    except Exception:
+        return None
+
+
+def spline_natural_tangents(points):
+    """(start_dir, end_dir) unit tangents of the plain interpolation
+    through the points, or None."""
+    pts = _spline_points_ok(points)
+    if pts is None:
+        return None
+    try:
+        curve = Part.BSplineCurve()
+        curve.interpolate(pts)
+        s = curve.tangent(curve.FirstParameter)[0]
+        e = curve.tangent(curve.LastParameter)[0]
+        if s.Length < 1e-12 or e.Length < 1e-12:
+            return None
+        return (s * (1.0 / s.Length), e * (1.0 / e.Length))
+    except Exception:
+        return None
+
+
+def spline_handle_points_fitpoint(points, tangents=None):
+    """{"start": (anchor, handle), "end": (anchor, handle)} for a
+    fit-point spline. A set tangent keeps its own magnitude
+    (intensity); an unset one takes the natural direction at 1/3
+    of the adjacent chord — the Illustrator/Fusion default."""
+    pts = _spline_points_ok(points)
+    if pts is None:
+        return None
+    tan = dict(tangents or {})
+    nat = spline_natural_tangents(pts)
+    if nat is None:
+        return None
+    t0 = tan.get(0)
+    if t0 is None:
+        t0 = nat[0] * ((pts[1].sub(pts[0])).Length
+                       * SPLINE_HANDLE_FRAC)
+    else:
+        try:
+            t0 = App.Vector(t0)
+        except Exception:
+            return None
+    t1 = tan.get(len(pts) - 1)
+    if t1 is None:
+        t1 = nat[1] * ((pts[-1].sub(pts[-2])).Length
+                       * SPLINE_HANDLE_FRAC)
+    else:
+        try:
+            t1 = App.Vector(t1)
+        except Exception:
+            return None
+    if t0.Length < 1e-12 or t1.Length < 1e-12:
+        return None
+    return {"start": (App.Vector(pts[0]), App.Vector(pts[0]).add(t0)),
+            "end": (App.Vector(pts[-1]), App.Vector(pts[-1]).add(t1))}
+
+
+def spline_handle_points_controlpoint(poles):
+    """{"start": (anchor, handle), "end": (anchor, handle)} for a
+    control-point spline. The handle end sits beyond the adjacent
+    pole on the endpoint-tangent ray (1.6x the pole distance), so
+    the handle is a distinct grab target from the pole itself."""
+    pts = _spline_points_ok(poles)
+    if pts is None:
+        return None
+    try:
+        d0 = pts[1].sub(pts[0])
+        d1 = pts[-2].sub(pts[-1])
+        if d0.Length < 1e-12 or d1.Length < 1e-12:
+            return None
+        h0 = App.Vector(pts[0]).add(d0 * SPLINE_HANDLE_EXTEND)
+        h1 = App.Vector(pts[-1]).add(d1 * SPLINE_HANDLE_EXTEND)
+    except Exception:
+        return None
+    return {"start": (App.Vector(pts[0]), h0),
+            "end": (App.Vector(pts[-1]), h1)}
+
+
+def spline_passes_through(curve, points, tol=1e-6):
+    """True when the curve passes through every point (within tol).
+    Uses Curve.parameter() — the parameter of the point projected
+    on the curve — falling back to a dense discretisation."""
+    try:
+        pts = [App.Vector(p) for p in points]
+    except Exception:
+        return False
+    try:
+        for p in pts:
+            u = curve.parameter(p)
+            if (curve.value(u).sub(p)).Length > tol:
+                return False
+        return True
+    except Exception:
+        pass
+    try:
+        samples = curve.discretize(Number=200)
+        for p in pts:
+            if min((s.sub(p)).Length for s in samples) > 1e-3:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _add_spline_origin(sketch, geo):
+    """Coincident the spline's start point to the origin. Best
+    effort — a failure never blocks the placement."""
+    try:
+        sketch.addConstraint(Sketcher.Constraint(
+            "Coincident", geo, 1, -1, 1))
+    except Exception:
+        pass
+
+
+def add_spline_fitpoint(sketch, points, tangents=None,
+                        origin_snap=False):
+    """Place a fit-point spline: interpolating BSpline + solve.
+    origin_snap pins the start point to the origin. Returns
+    {"kind", "geo", "points", "tangents", "origin"} or None."""
+    curve = fit_spline_curve(points, tangents)
+    if curve is None:
+        return None
+    pts = [App.Vector(p) for p in points]
+    try:
+        geo = sketch.addGeometry(curve, False)
+    except Exception:
+        return None
+    origin = False
+    if origin_snap:
+        try:
+            if pts[0].Length < 1e-9:
+                _add_spline_origin(sketch, geo)
+                origin = True
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return {"kind": "fit-point", "geo": geo, "points": pts,
+            "tangents": dict(tangents or {}), "origin": origin}
+
+
+def add_spline_controlpoint(sketch, poles, origin_snap=False):
+    """Place a control-point spline: BSpline from poles + solve.
+    origin_snap pins the first pole to the origin. Returns
+    {"kind", "geo", "points", "tangents", "origin"} or None."""
+    curve = control_spline_curve(poles)
+    if curve is None:
+        return None
+    pts = [App.Vector(p) for p in poles]
+    try:
+        geo = sketch.addGeometry(curve, False)
+    except Exception:
+        return None
+    origin = False
+    if origin_snap:
+        try:
+            if pts[0].Length < 1e-9:
+                _add_spline_origin(sketch, geo)
+                origin = True
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return {"kind": "control-point", "geo": geo, "points": pts,
+            "tangents": {}, "origin": origin}
+
+
+def rebuild_spline_fitpoint(sketch, geo_id, points, tangents=None,
+                            origin_snap=False):
+    """Rebuild a fit-point spline in place: delGeometry + addGeometry
+    (the freed geo id is reused, and the origin Coincident is
+    re-added when the start point is origin-snapped — a rebuild
+    drops the constraints on the deleted geometry). Returns the new
+    record or None."""
+    try:
+        sketch.delGeometry(geo_id)
+    except Exception:
+        return None
+    return add_spline_fitpoint(sketch, points, tangents,
+                               origin_snap)
+
+
+def rebuild_spline_controlpoint(sketch, geo_id, poles,
+                                origin_snap=False):
+    """Rebuild a control-point spline in place (same del+add
+    pattern as rebuild_spline_fitpoint). Returns the new record
+    or None."""
+    try:
+        sketch.delGeometry(geo_id)
+    except Exception:
+        return None
+    return add_spline_controlpoint(sketch, poles, origin_snap)
+
+
+# ---------------------------------------------------------------------------
 # GUI-only helpers: sketch in edit, active tool, view, finish
 # ---------------------------------------------------------------------------
 
@@ -4237,6 +4561,31 @@ def _cursor_sketch_point(sketch, qt_pos=None):
         return None
 
 
+def _sketch_point_from_qt(sketch, qt_pos):
+    """Sketch-local point under a GL-local Qt position — no live
+    cursor involved. For event-driven handlers (a drag move), the
+    event's own position IS the current mouse position, and it is
+    the accurate source: probed S6, during a press+move drag
+    QCursor.pos() stays frozen at the press point while the
+    event.pos() tracks every move (the live cursor is only
+    reliable for hover moves). _cursor_sketch_point prefers the
+    live cursor and must not be used here."""
+    if Gui is None or QtWidgets is None or qt_pos is None:
+        return None
+    try:
+        raw = _qt_to_raw_viewport(qt_pos)
+        vp = _viewport_size()
+        if raw is None or vp is None:
+            return None
+        view = Gui.ActiveDocument.ActiveView
+        ray = camera_ray(view, raw[0], raw[1], vp[0], vp[1])
+        if ray is None:
+            return None
+        return _sketch_plane_hit(sketch, ray[0], ray[1])
+    except Exception:
+        return None
+
+
 def _point_near_sketch_geometry(sketch, pt, tol_mm):
     """True when a sketch-plane point is within tol of any geometry."""
     try:
@@ -4271,6 +4620,28 @@ def _point_near_sketch_geometry(sketch, pt, tol_mm):
     except Exception:
         pass
     return False
+
+
+_coin = None
+_coin_tried = False
+
+
+def _coin_module():
+    """pivy.coin, imported lazily once (S6 spline tangent handles).
+
+    Mirrors the P4 gap-marker pattern in FusionDisplayGuided: returns
+    None when pivy is unavailable — the handles are then simply not
+    drawn, and the spline tools still place geometry."""
+    global _coin, _coin_tried
+    if _coin_tried:
+        return _coin
+    _coin_tried = True
+    try:
+        from pivy import coin as _c
+        _coin = _c
+    except Exception:
+        _coin = None
+    return _coin
 
 
 if QtWidgets is not None:
@@ -4692,6 +5063,13 @@ if QtWidgets is not None:
             # point + time) of the current press, for the drag test.
             self._down_sketch_pt = None
             self._down_time = 0.0
+            # S6 spline tangent handles: the drag in progress
+            # ({"which": "start"|"end"}), and the transient coin
+            # overlay node showing the handles (P4 gap-marker
+            # pattern — a scene-graph node, never document geometry).
+            self._handle_drag = None
+            self._spline_handle_node = None
+            self._spline_handle_sketch = None
 
         def create_tool_active(self):
             return self._create is not None
@@ -4854,6 +5232,13 @@ if QtWidgets is not None:
                         self._last_mouse_qt = event.pos()
                     except Exception:
                         pass
+                    # S6: a MouseMove during a handle drag updates
+                    # the spline live and is swallowed, so stock
+                    # never rubber-bands or drags geometry under the
+                    # same moves.
+                    if getattr(self, "_handle_drag", None) is not None:
+                        self._on_handle_drag_move()
+                        return True
                     return False
                 if event.type() == QtCore.QEvent.MouseButtonDblClick:
                     try:
@@ -4863,13 +5248,17 @@ if QtWidgets is not None:
                         return False
                     # S3: a double-click ends the Line chain (the Fusion
                     # way) — and never opens the datum editor mid-chain.
-                    # For the other create tools the second click of the
-                    # pair is swallowed by the view callback's own
+                    # S6: a double-click finishes the spline (the tool
+                    # stays active; the finished spline's handles stay
+                    # live). For the other create tools the second click
+                    # of the pair is swallowed by the view callback's own
                     # double-click detection, so the datum editor stays
                     # out of the way there too.
                     if self._create is not None:
                         if self._create.get("tool") == "Line":
                             self._end_create_tool()
+                        elif self._create.get("tool") == "Spline":
+                            self._finish_spline()
                         return True
                     if self._try_open_datum_editor(event.pos()):
                         return True
@@ -4928,7 +5317,19 @@ if QtWidgets is not None:
                 if pos is None:
                     return
                 state = event.get("State")
+                # S6: an UP ends a handle drag (the DOWN that started
+                # it never set _down_pos, so the normal UP path would
+                # return early without ending the drag).
+                if getattr(self, "_handle_drag", None) is not None:
+                    if state == "UP":
+                        self._end_handle_drag()
+                    return
                 if state == "DOWN":
+                    # S6: a DOWN near a spline handle marker starts a
+                    # handle drag instead of a click.
+                    if self._try_start_handle_drag(int(pos[0]),
+                                                   int(pos[1])):
+                        return
                     self._down_pos = (int(pos[0]), int(pos[1]))
                     # S3: record the DOWN sketch point + time for the
                     # tangent-arc drag test (Line chain only — a drag
@@ -5062,7 +5463,16 @@ if QtWidgets is not None:
                             "txn_open": False,
                             "lines": [], "tangent_pick": None,
                             "arc_sweep": 0.0, "arc_last_angle": None,
-                            "sides": 6}
+                            "sides": 6,
+                            # S6 spline state: the placed spline's geo
+                            # id, the endpoint tangents (index -> Vector,
+                            # fit-point only), whether the first point
+                            # was origin-snapped, and whether the
+                            # current spline is finished (its handles
+                            # stay live until the next spline starts).
+                            "spline_geo": None, "tangents": {},
+                            "origin_snap": False, "finished": False,
+                            "handle_txn": False}
             self._last_click_time = 0.0
             self._last_click_pos = None
             self._last_mouse_qt = None
@@ -5086,7 +5496,7 @@ if QtWidgets is not None:
                             "Polygon", widget=widget, owner="clone")
                 except Exception:
                     pass
-            elif tool in ("Circle", "Arc", "Slot"):
+            elif tool in ("Circle", "Arc", "Slot", "Spline"):
                 widget = self._create_variant_widget(tool)
                 try:
                     pal = sketch_palette()
@@ -5102,6 +5512,10 @@ if QtWidgets is not None:
         def cancel_create_tool(self):
             if self._create is None:
                 return
+            # S6: a handle drag never outlives the tool, and the
+            # transient handle overlay is removed with it.
+            self._handle_drag = None
+            self._hide_spline_handles()
             # A Line chain holds one open transaction (one undo step
             # for the whole chain); commit it so the chain survives
             # the tool end — Esc ends the tool, it never discards
@@ -5275,6 +5689,24 @@ if QtWidgets is not None:
             if tool == "Text":
                 return ("Click to place the text anchor, then type "
                         "the text in the box at the cursor.")
+            if tool == "Spline":
+                variant = create.get("variant", "fit-point")
+                pts = create.get("pts") or []
+                if create.get("finished"):
+                    return ("Spline placed — drag a handle to adjust "
+                            "the tangent, or click to start a new "
+                            "spline.")
+                if variant == "fit-point":
+                    if not pts:
+                        return "Click the first fit point."
+                    return ("Click the next fit point — double-click "
+                            "or Enter to finish; drag a handle to "
+                            "adjust the tangent.")
+                if not pts:
+                    return "Click the first control point."
+                return ("Click the next control point — double-click "
+                        "or Enter to finish; drag a handle to adjust "
+                        "the tangent.")
             return ""
 
         def _create_variant_widget(self, tool):
@@ -5293,6 +5725,9 @@ if QtWidgets is not None:
                     options = (("center-to-center", "Center to Center"),
                                ("overall", "Overall Length"),
                                ("center-to-end", "Center to End"))
+                elif tool == "Spline":
+                    options = (("fit-point", "Fit-Point"),
+                               ("control-point", "Control-Point"))
                 else:
                     options = (("3-point", "3-Point"),
                                ("center-point", "Center Point"),
@@ -5324,10 +5759,24 @@ if QtWidgets is not None:
         def _on_create_variant_changed(self, variant):
             if self._create is None \
                     or self._create.get("tool") not in ("Circle", "Arc",
-                                                       "Slot"):
+                                                       "Slot", "Spline"):
                 return
             if self._create.get("variant") == variant:
                 return
+            # S6: a spline mid-placement already has geometry in an
+            # open transaction — switching variant resets the partial
+            # spline, so abort that transaction (the geometry goes
+            # with it) rather than stranding a half-built spline.
+            if self._create.get("tool") == "Spline" \
+                    and self._create.get("txn_open"):
+                try:
+                    doc = App.ActiveDocument
+                    if doc is not None:
+                        doc.abortTransaction()
+                except Exception:
+                    pass
+                self._create["txn_open"] = False
+                self._create["handle_txn"] = False
             self._create["variant"] = variant
             self._create["pts"] = []
             self._create["phase"] = 0
@@ -5335,6 +5784,12 @@ if QtWidgets is not None:
             self._create["tangent_pick"] = None
             self._create["arc_sweep"] = 0.0
             self._create["arc_last_angle"] = None
+            self._create["spline_geo"] = None
+            self._create["tangents"] = {}
+            self._create["origin_snap"] = False
+            self._create["finished"] = False
+            self._handle_drag = None
+            self._hide_spline_handles()
             try:
                 if self._box is not None:
                     self._box.hide_box()
@@ -5510,6 +5965,11 @@ if QtWidgets is not None:
                     <= self._CLICK_TOL_SQ):
                 if self._create.get("tool") == "Line":
                     self._end_create_tool()
+                elif self._create.get("tool") == "Spline":
+                    # S6: the second half of a double-click finishes
+                    # the spline (the Qt DblClick event is the primary
+                    # path — this covers it arriving out of order).
+                    self._finish_spline()
                 self._last_click_time = 0.0
                 self._last_click_pos = None
                 return
@@ -5540,6 +6000,8 @@ if QtWidgets is not None:
                     self._create_polygon_click(sk, pt)
                 elif tool == "Text":
                     self._create_text_click(sk, pt)
+                elif tool == "Spline":
+                    self._create_spline_click(sk, pt)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Fusion %s: click failed (%s)\n" % (tool, exc))
@@ -6209,6 +6671,401 @@ if QtWidgets is not None:
             self._refresh_create_box(sk, pt)
             self._set_create_prompt(self._create_prompt_text())
 
+        # -- S6 clone create tools ----------------------------------------
+        # Fit-Point + Control-Point splines — the S6 App builders
+        # (add_spline_fitpoint / add_spline_controlpoint, rebuild_*
+        # on every click and every handle-drag move). The spline is
+        # rebuilt live as points are added (one open transaction
+        # for the whole spline, like the Line chain), and its two
+        # endpoint tangent handles are a transient coin overlay —
+        # never document geometry — dragged through the manager's
+        # event filter. Double-click or Enter finishes the spline;
+        # the tool stays active and the finished spline's handles
+        # stay live until the next spline starts. Esc ends the tool
+        # and keeps the geometry (cancel commits the open
+        # transaction, S3 pattern).
+        def _rebuild_spline(self, sk):
+            """Rebuild the in-progress spline from create["pts"]
+            (+ tangents for fit-point). Returns True on success."""
+            create = self._create
+            pts = create.get("pts") or []
+            if len(pts) < 2:
+                return False
+            variant = create.get("variant", "fit-point")
+            geo = create.get("spline_geo")
+            origin_snap = create.get("origin_snap", False)
+            try:
+                if variant == "fit-point":
+                    if geo is None:
+                        rec = add_spline_fitpoint(
+                            sk, pts,
+                            tangents=create.get("tangents") or None,
+                            origin_snap=origin_snap)
+                    else:
+                        rec = rebuild_spline_fitpoint(
+                            sk, geo, pts,
+                            tangents=create.get("tangents") or None,
+                            origin_snap=origin_snap)
+                else:
+                    if geo is None:
+                        rec = add_spline_controlpoint(
+                            sk, pts, origin_snap=origin_snap)
+                    else:
+                        rec = rebuild_spline_controlpoint(
+                            sk, geo, pts, origin_snap=origin_snap)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Fusion Spline: rebuild failed (%s)\n" % exc)
+                return False
+            if rec is None:
+                return False
+            create["spline_geo"] = rec["geo"]
+            return True
+
+        def _create_spline_click(self, sk, pt):
+            create = self._create
+            if create.get("finished"):
+                # Starting a new spline: clear the finished state.
+                # The finished spline's geometry stays in the sketch;
+                # only the tool state resets.
+                create["pts"] = []
+                create["tangents"] = {}
+                create["spline_geo"] = None
+                create["origin_snap"] = False
+                create["finished"] = False
+                self._hide_spline_handles()
+            pts = create["pts"]
+            if not pts:
+                create["pts"] = [snap_to_origin(pt)]
+                create["first_pt"] = App.Vector(create["pts"][0])
+                create["origin_snap"] = \
+                    create["pts"][0].Length < 1e-9
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            if (pt.sub(pts[-1])).Length < 0.5:
+                # Duplicate point: stay. 0.5 mm, not 1e-9 — a click
+                # quantises ~0.1 mm through the viewport, so the
+                # first click of a double-click to finish lands just
+                # off the last point and must not append a spurious
+                # near-duplicate point (the S3/S4 0.5 mm click
+                # tolerance). A deliberate sub-0.5 mm pair of fit
+                # points is not a meaningful spline input.
+                return
+            pts.append(App.Vector(pt))
+            if not create.get("txn_open"):
+                try:
+                    sk.Document.openTransaction("Fusion Spline")
+                    create["txn_open"] = True
+                except Exception:
+                    pass
+            if not self._rebuild_spline(sk):
+                # Degenerate rebuild: drop the point, stay in the tool.
+                pts.pop()
+                self._set_create_prompt(
+                    "That point does not change the spline — "
+                    "pick another point.")
+                return
+            self._refresh_spline_handles()
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _finish_spline(self):
+            """Double-click / Enter: commit the in-progress spline.
+            The tool stays active and the finished spline's handles
+            stay live until the next spline starts."""
+            create = self._create
+            if create is None or create.get("tool") != "Spline":
+                return
+            if len(create.get("pts") or []) < 2:
+                self._set_create_prompt(
+                    "Click at least two points for a spline.")
+                return
+            if create.get("txn_open"):
+                try:
+                    doc = App.ActiveDocument
+                    if doc is not None:
+                        doc.commitTransaction()
+                except Exception:
+                    pass
+                create["txn_open"] = False
+                create["handle_txn"] = False
+            create["finished"] = True
+            self._refresh_spline_handles()
+            try:
+                sk = self.session_sketch()
+                if sk is not None:
+                    self._refresh_create_box(
+                        sk, self._last_cursor_pt
+                        or (create["pts"] or [None])[-1])
+            except Exception:
+                pass
+            self._set_create_prompt(self._create_prompt_text())
+
+        # -- S6 tangent handles (transient coin overlay) -------------------
+        def _spline_handle_points(self):
+            """{"start": (anchor, handle), "end": (anchor, handle)}
+            for the current spline, or None. The handle end is the
+            drag target: fit-point, the tangent vector's tip;
+            control-point, a point beyond the adjacent pole."""
+            create = self._create
+            if create is None or create.get("tool") != "Spline":
+                return None
+            pts = create.get("pts") or []
+            if len(pts) < 2:
+                return None
+            try:
+                if create.get("variant", "fit-point") == "fit-point":
+                    return spline_handle_points_fitpoint(
+                        pts, create.get("tangents") or {})
+                return spline_handle_points_controlpoint(pts)
+            except Exception:
+                return None
+
+        def _show_spline_handles(self):
+            """Draw the two endpoint tangent handles as a transient
+            coin overlay on the sketch's root node (the P4
+            gap-marker pattern). Rebuilt, never mutated in place."""
+            self._hide_spline_handles()
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            handles = self._spline_handle_points()
+            if handles is None:
+                return
+            coin = _coin_module()
+            if coin is None:
+                return
+            try:
+                root = sk.ViewObject.RootNode
+                if root is None:
+                    return
+            except Exception:
+                return
+            try:
+                a0, h0 = handles["start"]
+                a1, h1 = handles["end"]
+                group = coin.SoGroup()
+                coords = coin.SoCoordinate3()
+                coords.point.setValues([
+                    (float(a0.x), float(a0.y), float(a0.z)),
+                    (float(h0.x), float(h0.y), float(h0.z)),
+                    (float(a1.x), float(a1.y), float(a1.z)),
+                    (float(h1.x), float(h1.y), float(h1.z)),
+                ])
+                line_col = coin.SoBaseColor()
+                line_col.rgb.setValue(1.0, 0.5, 0.0)
+                lines = coin.SoLineSet()
+                lines.numVertices.setValues([2, 2])
+                group.addChild(coords)
+                group.addChild(line_col)
+                group.addChild(lines)
+                mark_col = coin.SoBaseColor()
+                mark_col.rgb.setValue(1.0, 1.0, 0.0)
+                marker = coin.SoMarkerSet()
+                try:
+                    marker.markerIndex = coin.SoMarkerSet.SQUARE_9_9
+                except Exception:
+                    try:
+                        marker.markerIndex = \
+                            coin.SoMarkerSet.PLUS_9_9
+                    except Exception:
+                        pass
+                # The markers share the coordinate node: they sit on
+                # the handle ends (indices 1 and 3 of the coords).
+                mark_coords = coin.SoCoordinate3()
+                mark_coords.point.setValues([
+                    (float(h0.x), float(h0.y), float(h0.z)),
+                    (float(h1.x), float(h1.y), float(h1.z)),
+                ])
+                mark_sep = coin.SoSeparator()
+                mark_sep.addChild(mark_col)
+                mark_sep.addChild(mark_coords)
+                mark_sep.addChild(marker)
+                group.addChild(mark_sep)
+                root.addChild(group)
+                self._spline_handle_node = group
+                self._spline_handle_sketch = sk
+            except Exception:
+                self._spline_handle_node = None
+                self._spline_handle_sketch = None
+
+        def _hide_spline_handles(self):
+            node = getattr(self, "_spline_handle_node", None)
+            sk = getattr(self, "_spline_handle_sketch", None)
+            self._spline_handle_node = None
+            self._spline_handle_sketch = None
+            if node is None or sk is None:
+                return
+            try:
+                root = sk.ViewObject.RootNode
+                if root is not None:
+                    root.removeChild(node)
+            except Exception:
+                pass
+
+        def _refresh_spline_handles(self):
+            """Rebuild the handle overlay from the current spline
+            state (after a click, a drag move, or a finish)."""
+            if self._create is None \
+                    or self._create.get("tool") != "Spline":
+                self._hide_spline_handles()
+                return
+            self._show_spline_handles()
+
+        def _try_start_handle_drag(self, px, py):
+            """A DOWN near a handle marker starts a handle drag.
+            Returns True when the drag started (the DOWN is then
+            swallowed — it is not a click). The drag's MouseMoves
+            are swallowed by the event filter, so stock never
+            receives a move and cannot drag geometry under the
+            drag — no geometry guard is needed on the press."""
+            if getattr(self, "_handle_drag", None) is not None:
+                return False
+            create = self._create
+            if create is None or create.get("tool") != "Spline":
+                return False
+            pts = create.get("pts") or []
+            if len(pts) < 2 or create.get("spline_geo") is None:
+                return False
+            sk = self.session_sketch()
+            if sk is None:
+                return False
+            try:
+                view = Gui.ActiveDocument.ActiveView
+                handles = self._spline_handle_points()
+                if handles is None:
+                    return False
+                # Nearest handle within 10 raw px wins (not first
+                # match): two handles can sit close together on
+                # screen — a tent-shaped control polygon puts both
+                # ends near the top — and first-match would always
+                # favour "start".
+                best = None
+                best_d2 = None
+                for which in ("start", "end"):
+                    h = handles[which][1]
+                    try:
+                        proj = view.getPointOnViewport(h)
+                        hx, hy = float(proj[0]), float(proj[1])
+                    except Exception:
+                        continue
+                    d2 = (px - hx) ** 2 + (py - hy) ** 2
+                    if d2 <= 100.0 and (best_d2 is None
+                                        or d2 < best_d2):
+                        best = which
+                        best_d2 = d2
+                if best is not None:
+                    which = best
+                    # No geometry guard is needed here: the press is
+                    # on the handle marker (a coin node, not sketch
+                    # geometry), and every MouseMove of the drag is
+                    # swallowed by the event filter — so even if stock
+                    # also noticed the press, it never receives a move
+                    # and cannot drag anything under the drag.
+                    # A finished spline has no open transaction — the
+                    # drag gets its own (one undo step per drag).
+                    if not create.get("txn_open"):
+                        try:
+                            sk.Document.openTransaction(
+                                "Fusion Spline Handle")
+                            create["txn_open"] = True
+                            create["handle_txn"] = True
+                        except Exception:
+                            pass
+                    self._handle_drag = {"which": which}
+                    return True
+            except Exception:
+                return False
+            return False
+
+        def _on_handle_drag_move(self):
+            """A MouseMove during a handle drag: update the tangent
+            (fit-point) or swing the adjacent pole (control-point)
+            and rebuild the spline live. Swallowed by the event
+            filter so stock never rubber-bands or drags geometry
+            under the same moves."""
+            drag = getattr(self, "_handle_drag", None)
+            if drag is None:
+                return
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            cursor_pt = _sketch_point_from_qt(sk, self._last_mouse_qt)
+            if cursor_pt is None:
+                return
+            create = self._create
+            if create is None:
+                return
+            pts = create.get("pts") or []
+            if len(pts) < 2:
+                return
+            which = drag.get("which")
+            variant = create.get("variant", "fit-point")
+            try:
+                if variant == "fit-point":
+                    tangents = dict(create.get("tangents") or {})
+                    if which == "start":
+                        vec = App.Vector(cursor_pt).sub(pts[0])
+                        if vec.Length < 1e-6:
+                            return
+                        tangents[0] = vec
+                    else:
+                        vec = App.Vector(cursor_pt).sub(pts[-1])
+                        if vec.Length < 1e-6:
+                            return
+                        tangents[len(pts) - 1] = vec
+                    create["tangents"] = tangents
+                else:
+                    if which == "start":
+                        r = (pts[1].sub(pts[0])).Length
+                        vec = App.Vector(cursor_pt).sub(pts[0])
+                        if vec.Length < 1e-6 or r < 1e-9:
+                            return
+                        unit = vec * (1.0 / vec.Length)
+                        pts[1] = pts[0].add(unit * r)
+                    else:
+                        r = (pts[-2].sub(pts[-1])).Length
+                        vec = App.Vector(cursor_pt).sub(pts[-1])
+                        if vec.Length < 1e-6 or r < 1e-9:
+                            return
+                        unit = vec * (1.0 / vec.Length)
+                        pts[-2] = pts[-1].add(unit * r)
+            except Exception:
+                return
+            if not self._rebuild_spline(sk):
+                return
+            self._refresh_spline_handles()
+            try:
+                self._refresh_create_box(sk, cursor_pt)
+            except Exception:
+                pass
+            try:
+                if Gui is not None:
+                    Gui.updateGui()
+            except Exception:
+                pass
+
+        def _end_handle_drag(self):
+            """An UP ends the handle drag: commit the drag's own
+            transaction when it has one (a drag on a finished
+            spline), and refresh the handles."""
+            drag = getattr(self, "_handle_drag", None)
+            if drag is None:
+                return
+            self._handle_drag = None
+            create = self._create
+            if create is not None and create.get("handle_txn"):
+                try:
+                    doc = App.ActiveDocument
+                    if doc is not None:
+                        doc.commitTransaction()
+                except Exception:
+                    pass
+                create["txn_open"] = False
+                create["handle_txn"] = False
+            self._refresh_spline_handles()
+
         def _create_fields(self, sk, cursor_pt):
             """Box fields for the active create state, or []."""
             create = self._create
@@ -6326,6 +7183,22 @@ if QtWidgets is not None:
                         return []
                     return [("text", "Text", "", "text", True),
                             ("height", "Height", 10.0, "mm", True)]
+                if tool == "Spline":
+                    # A spline has no typed per-phase value — the box
+                    # shows the live Length (read-only) once the
+                    # curve exists, so the user sees the curve grow
+                    # as points are added and handles are dragged.
+                    pts = create.get("pts") or []
+                    if len(pts) < 2:
+                        return []
+                    geo = create.get("spline_geo")
+                    if geo is None:
+                        return []
+                    try:
+                        length = sk.Geometry[geo].length()
+                    except Exception:
+                        return []
+                    return [("length", "Length", length, "mm", False)]
                 return []
             except Exception:
                 return []
@@ -6451,6 +7324,18 @@ if QtWidgets is not None:
                         "or type a Radius")
             if tool == "Text":
                 return "Text — type the text, then Enter to place"
+            if tool == "Spline":
+                variant = create.get("variant", "fit-point")
+                pts = create.get("pts") or []
+                if variant == "fit-point":
+                    if not pts:
+                        return "Fit-Point Spline — click the first point"
+                    return ("Fit-Point Spline — click the next point, "
+                            "double-click or Enter to finish")
+                if not pts:
+                    return "Control-Point Spline — click the first point"
+                return ("Control-Point Spline — click the next point, "
+                        "double-click or Enter to finish")
             return tool
 
         def _refresh_create_box(self, sk, cursor_pt, qt_pos=None):
@@ -6603,6 +7488,12 @@ if QtWidgets is not None:
             # A cursor point equal to the anchor gives a zero
             # direction: the commit cannot place anything. Warn
             # instead of silently doing nothing.
+            # S6: Enter in the spline box finishes the spline — it
+            # takes no typed value and needs no cursor direction,
+            # so it runs before the anchor check below.
+            if tool == "Spline":
+                self._finish_spline()
+                return
             anchor = create.get("current_pt")
             if anchor is None:
                 _pts = create.get("pts") or []
@@ -7873,6 +8764,19 @@ class FusionTextCommand(_FusionCreateToolCommand):
                 "the box at the cursor, Enter to place. The text "
                 "height is typed in the same box. The tool stays "
                 "active — Esc to exit.")
+
+
+class FusionSplineCommand(_FusionCreateToolCommand):
+    _tool = "Spline"
+    _variant = "fit-point"
+    _menu_text = "Fusion Spline…"
+    _tooltip = ("Spline with Fit-Point and Control-Point variants "
+                "(Feature Options): click-click points, double-click "
+                "or Enter to finish. Fit-point splines pass through "
+                "every point; control-point splines sit inside the "
+                "control polygon. Both have draggable tangent handles "
+                "at the endpoints — the handles stay live on the "
+                "finished spline until the next spline starts.")
 
 
 # ---------------------------------------------------------------------------
