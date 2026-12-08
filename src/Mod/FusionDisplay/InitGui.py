@@ -261,6 +261,34 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion_SketchChamfer",
             FusionDisplaySketch.FusionChamferCommand(),
         )
+        # S12: Mirror / Patterns / Move / Scale / Copy register
+        # under the Fusion_Sketch* prefix — the guided solid
+        # Mirror (P10c) and Pattern (P10b) already own
+        # Fusion_Mirror / Fusion_Pattern (the S11 precedent).
+        Gui.addCommand(
+            "Fusion_SketchMirror",
+            FusionDisplaySketch.FusionSketchMirrorCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_SketchRectPattern",
+            FusionDisplaySketch.FusionSketchRectPatternCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_SketchCircPattern",
+            FusionDisplaySketch.FusionSketchCircPatternCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_SketchMove",
+            FusionDisplaySketch.FusionSketchMoveCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_SketchScale",
+            FusionDisplaySketch.FusionSketchScaleCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_SketchCopy",
+            FusionDisplaySketch.FusionSketchCopyCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -361,6 +389,12 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "Fusion_Offset",
                 "Fusion_SketchFillet",
                 "Fusion_SketchChamfer",
+                "Fusion_SketchMirror",
+                "Fusion_SketchRectPattern",
+                "Fusion_SketchCircPattern",
+                "Fusion_SketchMove",
+                "Fusion_SketchScale",
+                "Fusion_SketchCopy",
                 "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",
