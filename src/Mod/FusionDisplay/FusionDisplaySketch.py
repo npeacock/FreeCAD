@@ -7,7 +7,9 @@ handles; S7 the missing three constraints (emulation first); S8
 inferred constraints + constraint UI (snap / inference engine,
 hover-suggest + snap legend, grey-out, tangent line, glyph delete)
 — see the S8 section in the file; S8b the assumption log + decline
-levels (this piece) — see the S8b section in the file.
+levels (this piece) — see the S8b section in the file; S9b named
+parameters + expressions + rebuild on change — see the S9b section
+in the file.
 
 Gui Python only. Drives the stock Sketcher App calls (``create_sketch``,
 ``Sketcher`` geometry/constraints) and the stock sketch edit mode — no
@@ -73,6 +75,7 @@ guards and the lazy ``FusionDisplayGuided`` import in GUI-only
 functions.
 """
 
+import re as _re
 import time
 
 import FreeCAD as App
@@ -1227,6 +1230,780 @@ def dimension_anchor(sketch, index):
     except Exception:
         return None
     return None
+
+
+# --- parameters (S9b, headless-safe) -----------------------------------------
+#
+# Fusion's Change Parameters: named user parameters (a stock
+# App::VarSet named "Parameters") + expressions. The clone wires
+# values through the stock expression engine underneath — no new App
+# code. A sketch dimension is bound with
+# sketch.setExpression("Constraints[i]", expr); a parameter change
+# recomputes the document and the geometry follows.
+#
+# A bad expression fails LOUD with the parameter named:
+# setExpression itself never raises (probe 2026-12-07), so every
+# bind validates first with evalExpression — which raises
+# RuntimeError naming the missing property — and checks the
+# recompute state after ("Invalid" in the object's State). A bind
+# that fails the post-check is removed again, never left half-bound.
+# setDatum on an expression-bound datum is a silent no-op in effect
+# (it shows until the next recompute restores the expression value,
+# probe 2026-12-07) — so any plain-value edit of a bound dimension
+# unbinds it first; see _on_box_live_change.
+#
+# Expression text the user types: a leading "=" marks an expression
+# ("=width * 2", "=length / 2"); a bare parameter name alone
+# ("width") is the same as "=width". Bare names inside an expression
+# are normalized to the "Parameters.<name>" form the engine needs —
+# names already qualified ("Parameters.width") are left alone.
+
+PARAMETERS_OBJECT_NAME = "Parameters"
+PARAMETERS_GROUP = "Parameters"
+PARAMETER_UNITS = ("mm", "deg", "")
+_PARAMETER_NAME_RE = _re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PARAMETER_TOKEN_RE = _re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PARAMETER_REF_RE_TEMPLATE = r"(?<![\w.])Parameters\.%s(?![\w])"
+
+_PARAMETER_PROPERTY_TYPES = {
+    "mm": "App::PropertyLength",
+    "deg": "App::PropertyAngle",
+    "": "App::PropertyFloat",
+}
+
+
+def expression_is_shaped(text):
+    """True when typed text is expression-shaped, not a plain value.
+
+    A leading "=" marks an expression; a bare identifier alone is a
+    parameter name. Used by the dimension box so expression text is
+    not red-marked as an unparsable number — the commit path resolves
+    it (and fails loud there when the name does not exist).
+    """
+    try:
+        txt = str(text).strip()
+    except Exception:
+        return False
+    if not txt:
+        return False
+    if txt.startswith("="):
+        return True
+    return _PARAMETER_NAME_RE.match(txt) is not None
+
+
+def get_parameters_object(doc, create=False):
+    """The document's VarSet ("Parameters"), or None.
+
+    Prefers the VarSet actually named "Parameters"; falls back to any
+    VarSet in the document (a stock-created one); creates one only
+    when ``create`` is set. The caller owns the transaction.
+    """
+    if doc is None:
+        return None
+    try:
+        objects = list(doc.Objects)
+    except Exception:
+        return None
+    for obj in objects:
+        try:
+            if obj.Name == PARAMETERS_OBJECT_NAME \
+                    and obj.TypeId == "App::VarSet":
+                return obj
+        except Exception:
+            continue
+    for obj in objects:
+        try:
+            if obj.TypeId == "App::VarSet":
+                return obj
+        except Exception:
+            continue
+    if not create:
+        return None
+    try:
+        vs = doc.addObject("App::VarSet", PARAMETERS_OBJECT_NAME)
+    except Exception:
+        return None
+    try:
+        vs.Label = PARAMETERS_OBJECT_NAME
+    except Exception:
+        pass
+    return vs
+
+
+def _parameter_unit_of(vs, name):
+    """("mm" | "deg" | "", type) for a VarSet property, or None."""
+    try:
+        tid = vs.getTypeIdOfProperty(name)
+    except Exception:
+        return None
+    if tid == "App::PropertyLength":
+        return ("mm", "length")
+    if tid == "App::PropertyAngle":
+        return ("deg", "angle")
+    if tid == "App::PropertyFloat":
+        return ("", "number")
+    return None
+
+
+def list_parameters(doc):
+    """[{name, value, unit, type, expression, comment}] for the doc.
+
+    Only properties in the "Parameters" group count — the VarSet's
+    built-ins (Label, Visibility, ExpressionEngine) are not user
+    parameters. Sorted by name.
+    """
+    vs = get_parameters_object(doc)
+    if vs is None:
+        return []
+    try:
+        engine = dict(vs.ExpressionEngine or [])
+    except Exception:
+        engine = {}
+    out = []
+    try:
+        names = list(vs.PropertiesList)
+    except Exception:
+        return []
+    for name in sorted(names):
+        try:
+            if vs.getGroupOfProperty(name) != PARAMETERS_GROUP:
+                continue
+        except Exception:
+            continue
+        unit_of = _parameter_unit_of(vs, name)
+        if unit_of is None:
+            continue
+        unit, ptype = unit_of
+        try:
+            raw = getattr(vs, name)
+        except Exception:
+            continue
+        try:
+            value = float(raw.Value) if hasattr(raw, "Value") \
+                else float(raw)
+        except Exception:
+            continue
+        try:
+            comment = vs.getDocumentationOfProperty(name) or ""
+        except Exception:
+            comment = ""
+        out.append({"name": name, "value": value, "unit": unit,
+                    "type": ptype, "expression": engine.get(name, ""),
+                    "comment": comment})
+    return out
+
+
+def is_valid_parameter_name(name):
+    """A parameter name is a plain identifier (no spaces, no digits first)."""
+    try:
+        return _PARAMETER_NAME_RE.match(str(name)) is not None
+    except Exception:
+        return False
+
+
+def _set_parameter_property_value(vs, name, unit, value):
+    """Assign a plain float to a VarSet property (length/angle/float)."""
+    try:
+        setattr(vs, name, float(value))
+    except Exception as exc:
+        raise ValueError("could not set parameter '%s': %s"
+                         % (name, exc))
+
+
+def _invalid_object_names(doc):
+    """Names of objects whose State contains "Invalid" after a recompute."""
+    out = []
+    try:
+        objects = list(doc.Objects)
+    except Exception:
+        return out
+    for obj in objects:
+        try:
+            if "Invalid" in (obj.State or []):
+                out.append(obj.Name)
+        except Exception:
+            continue
+    return out
+
+
+def normalize_expression(text, doc):
+    """User-typed expression text -> the engine form.
+
+    Strips a leading "="; bare parameter names become
+    "Parameters.<name>". Names already qualified (preceded by ".")
+    are left alone, so "=Parameters.width * 2" is unchanged and
+    "=width * 2" becomes "Parameters.width * 2". Raises ValueError
+    on empty text.
+    """
+    try:
+        txt = str(text).strip()
+    except Exception:
+        raise ValueError("empty expression")
+    if txt.startswith("="):
+        txt = txt[1:].strip()
+    if not txt:
+        raise ValueError("empty expression")
+    try:
+        known = {p["name"] for p in list_parameters(doc)} \
+            if doc is not None else set()
+    except Exception:
+        known = set()
+
+    def _sub(match):
+        word = match.group(0)
+        start = match.start()
+        if start > 0 and txt[start - 1] == ".":
+            return word
+        if word in known:
+            return "Parameters." + word
+        return word
+
+    return _PARAMETER_TOKEN_RE.sub(_sub, txt)
+
+
+def display_expression(expression, doc):
+    """Engine-form expression -> the user form ("Parameters.width" -> "width").
+
+    Only names that are parameters of this document are shortened.
+    """
+    try:
+        txt = str(expression)
+    except Exception:
+        return ""
+    if not txt:
+        return ""
+    try:
+        known = {p["name"] for p in list_parameters(doc)} \
+            if doc is not None else set()
+    except Exception:
+        known = set()
+    if not known:
+        return txt
+
+    def _sub(match):
+        name = match.group(1)
+        if name in known:
+            return name
+        return match.group(0)
+
+    return _re.sub(r"Parameters\.([A-Za-z_][A-Za-z0-9_]*)", _sub, txt)
+
+
+def _expression_float_value(result, unit, expression):
+    """float value of an evalExpression result, with a unit check.
+
+    ``unit`` is the datum's unit ("mm" or "deg"). A length result is
+    accepted for a length datum, an angle result for an angle datum;
+    a dimensionless result (plain number, or a Quantity with an empty
+    unit) is accepted as the datum's unit. Anything else fails loud,
+    naming the expression and the expected unit.
+    """
+    try:
+        import FreeCAD as _App
+    except Exception:
+        _App = App
+    if isinstance(result, (int, float)):
+        return float(result)
+    try:
+        qty = result.Value
+    except Exception:
+        raise ValueError(
+            "expression %r did not evaluate to a number" % (expression,))
+    try:
+        result_unit = result.Unit
+    except Exception:
+        result_unit = None
+    if result_unit is not None:
+        try:
+            if unit == "mm":
+                ok = result_unit == _App.Units.Unit("mm") \
+                    or result_unit == _App.Units.Unit("")
+            else:
+                ok = result_unit == _App.Units.Unit("deg") \
+                    or result_unit == _App.Units.Unit("")
+        except Exception:
+            ok = True
+        if not ok:
+            raise ValueError(
+                "expression %r evaluates to %s, but this dimension "
+                "needs %s" % (expression, result_unit, unit))
+    return float(qty)
+
+
+def resolve_dimension_text(text, sketch, unit):
+    """Typed dimension-box text -> ("value", float) or
+    ("expression", normalized, float).
+
+    A plain number parses as a value (mm, or degrees for an angle
+    datum). Expression-shaped text ("=width * 2", "width") is
+    normalized and validated with evalExpression — a missing
+    parameter raises ValueError naming it — and its unit is checked
+    against the datum. Raises ValueError on anything unusable.
+    """
+    try:
+        txt = str(text).strip()
+    except Exception:
+        raise ValueError("empty dimension value")
+    if not txt:
+        raise ValueError("empty dimension value")
+    if not expression_is_shaped(txt):
+        if unit == "deg":
+            value = parse_angle_value(txt)
+        else:
+            value = parse_dimension_value(txt)
+        if value is None:
+            raise ValueError("could not read %r as a %s value"
+                             % (text, "degrees" if unit == "deg"
+                                else "millimetres"))
+        return ("value", float(value))
+    normalized = normalize_expression(txt, sketch.Document)
+    try:
+        result = sketch.evalExpression(normalized)
+    except Exception as exc:
+        raise ValueError("expression %r failed: %s" % (txt, exc))
+    return ("expression", normalized,
+            _expression_float_value(result, unit, txt))
+
+
+def dimension_expression(sketch, index):
+    """The expression bound to a dimensional constraint, or None."""
+    try:
+        engine = sketch.ExpressionEngine or []
+    except Exception:
+        return None
+    path = "Constraints[%d]" % int(index)
+    for entry_path, expr in engine:
+        try:
+            if entry_path == path:
+                return expr
+        except Exception:
+            continue
+    return None
+
+
+def _dimensional_constraint_type(sketch, index):
+    """The constraint's Type when it is dimensional, else None."""
+    try:
+        ctype = sketch.Constraints[index].Type
+    except Exception:
+        return None
+    if ctype in ("Distance", "DistanceX", "DistanceY",
+                 "Diameter", "Radius", "Angle"):
+        return ctype
+    return None
+
+
+def bind_dimension_to_expression(sketch, index, expression):
+    """Bind a driving dimensional constraint to an expression.
+
+    ``expression`` is user text ("=width * 2") or the engine form;
+    it is normalized and validated (evalExpression + unit check)
+    before anything is written. A driven (reference) dimension
+    refuses — stock setExpression raises "Reference constraints
+    cannot be set!" there (probe 2026-12-07). On a post-recompute
+    Invalid the binding is removed again and ValueError is raised
+    with the expression named. Returns the evaluated value.
+    The caller owns the transaction.
+    """
+    ctype = _dimensional_constraint_type(sketch, index)
+    if ctype is None:
+        raise ValueError(
+            "constraint %d is not a dimensional constraint" % index)
+    try:
+        if not dimension_is_driving(sketch, index):
+            raise ValueError(
+                "constraint %d is a driven (reference) dimension — "
+                "expressions bind to driving dimensions only" % index)
+    except ValueError:
+        raise
+    unit = "deg" if ctype == "Angle" else "mm"
+    normalized = normalize_expression(expression, sketch.Document)
+    try:
+        result = sketch.evalExpression(normalized)
+    except Exception as exc:
+        raise ValueError("expression %r failed: %s"
+                         % (expression, exc))
+    value = _expression_float_value(result, unit, expression)
+    path = "Constraints[%d]" % int(index)
+    sketch.setExpression(path, normalized)
+    try:
+        sketch.Document.recompute()
+    except Exception:
+        pass
+    if "Invalid" in (sketch.State or []):
+        try:
+            sketch.setExpression(path, None)
+        except Exception:
+            pass
+        try:
+            sketch.Document.recompute()
+        except Exception:
+            pass
+        raise ValueError(
+            "expression %r did not recompute for constraint %d — "
+            "the binding was removed" % (expression, index))
+    return value
+
+
+def unbind_dimension(sketch, index):
+    """Clear a dimension's expression binding, keeping its value.
+
+    The datum keeps its current value as a plain static value.
+    Returns the value, or None when there was no binding.
+    The caller owns the transaction.
+    """
+    if dimension_expression(sketch, index) is None:
+        try:
+            value, _unit = dimension_current_value(sketch, index)
+        except Exception:
+            value = None
+        return value
+    try:
+        value, _unit = dimension_current_value(sketch, index)
+    except Exception:
+        value = None
+    path = "Constraints[%d]" % int(index)
+    try:
+        sketch.setExpression(path, None)
+    except Exception:
+        pass
+    if value is not None:
+        try:
+            edit_dimension(sketch, index, float(value))
+        except Exception:
+            pass
+    try:
+        sketch.Document.recompute()
+    except Exception:
+        pass
+    return value
+
+
+def _check_expression_result_unit(result, unit, name, expression):
+    """The eval result of a parameter expression must fit the
+    parameter's unit: a length result (or a plain number) for a
+    length parameter, an angle result (or a plain number) for an
+    angle parameter, a plain number only for a unitless one. A
+    mismatched unit fails loud naming the parameter — assigning a
+    length to a plain number would silently drop the unit.
+    """
+    try:
+        import FreeCAD as _App
+    except Exception:
+        _App = App
+    if isinstance(result, (int, float)):
+        return
+    try:
+        result_unit = result.Unit
+    except Exception:
+        return
+    try:
+        if unit == "mm":
+            ok = result_unit == _App.Units.Unit("mm") \
+                or result_unit == _App.Units.Unit("")
+        elif unit == "deg":
+            ok = result_unit == _App.Units.Unit("deg") \
+                or result_unit == _App.Units.Unit("")
+        else:
+            ok = result_unit == _App.Units.Unit("")
+    except Exception:
+        return
+    if not ok:
+        raise ValueError(
+            "expression %r for parameter '%s' evaluates to %s, "
+            "but '%s' is a %s parameter"
+            % (expression, name, result_unit, name,
+               "length" if unit == "mm"
+               else "angle" if unit == "deg" else "unitless"))
+
+
+def add_parameter(doc, name, value, unit="mm", expression=None,
+                  comment=""):
+    """Add a user parameter; returns its list_parameters() dict.
+
+    ``expression`` (user text, "=" optional) makes the parameter
+    itself expression-driven; otherwise ``value`` is the static
+    value. A bad name, a duplicate, a bad expression, or a failed
+    recompute raises ValueError naming the parameter — a failed add
+    removes the property again, so the document is left as it was.
+    The caller owns the transaction.
+    """
+    if not is_valid_parameter_name(name):
+        raise ValueError(
+            "'%s' is not a valid parameter name — use letters, "
+            "digits and _, not starting with a digit" % (name,))
+    if unit not in PARAMETER_UNITS:
+        raise ValueError("unknown unit %r for parameter '%s'"
+                         % (unit, name))
+    vs = get_parameters_object(doc, create=True)
+    if vs is None:
+        raise ValueError(
+            "could not create the Parameters object for '%s'" % name)
+    if name in (vs.PropertiesList or []):
+        raise ValueError("parameter '%s' already exists" % name)
+    expr_text = None
+    if expression is not None and str(expression).strip() != "":
+        expr_text = normalize_expression(expression, doc)
+        try:
+            result = vs.evalExpression(expr_text)
+        except Exception as exc:
+            raise ValueError(
+                "expression %r for parameter '%s' failed: %s"
+                % (expression, name, exc))
+        _check_expression_result_unit(result, unit, name, expression)
+    try:
+        vs.addProperty(_PARAMETER_PROPERTY_TYPES[unit], name,
+                       PARAMETERS_GROUP, comment or "")
+    except Exception as exc:
+        raise ValueError("could not add parameter '%s': %s"
+                         % (name, exc))
+    try:
+        if expr_text is not None:
+            vs.setExpression(name, expr_text)
+        else:
+            _set_parameter_property_value(vs, name, unit, float(value))
+        doc.recompute()
+    except Exception as exc:
+        try:
+            vs.removeProperty(name)
+        except Exception:
+            pass
+        try:
+            doc.recompute()
+        except Exception:
+            pass
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError("could not add parameter '%s': %s"
+                         % (name, exc))
+    if "Invalid" in (vs.State or []):
+        try:
+            vs.removeProperty(name)
+        except Exception:
+            pass
+        try:
+            doc.recompute()
+        except Exception:
+            pass
+        raise ValueError(
+            "parameter '%s' did not recompute — it was not added"
+            % name)
+    for entry in list_parameters(doc):
+        if entry["name"] == name:
+            return entry
+    raise ValueError("parameter '%s' was not added" % name)
+
+
+def set_parameter_value(doc, name, value):
+    """Set a parameter's static value and rebuild the document.
+
+    Refuses when the parameter is expression-driven (edit the
+    expression instead — a plain set would be silently overwritten
+    on recompute, probe 2026-12-07). On a failed rebuild the old
+    value is restored and ValueError names the parameter and the
+    objects left invalid. Returns the new value.
+    The caller owns the transaction.
+    """
+    vs = get_parameters_object(doc)
+    if vs is None:
+        raise ValueError("no Parameters object in this document")
+    params = {p["name"]: p for p in list_parameters(doc)}
+    if name not in params:
+        raise ValueError("no parameter '%s'" % name)
+    entry = params[name]
+    if entry["expression"]:
+        raise ValueError(
+            "parameter '%s' is driven by the expression %r — edit "
+            "the expression instead of its value"
+            % (name, entry["expression"]))
+    old = entry["value"]
+    _set_parameter_property_value(vs, name, entry["unit"], float(value))
+    doc.recompute()
+    invalid = _invalid_object_names(doc)
+    if invalid:
+        try:
+            _set_parameter_property_value(vs, name, entry["unit"], old)
+        except Exception:
+            pass
+        try:
+            doc.recompute()
+        except Exception:
+            pass
+        raise ValueError(
+            "setting '%s' to %s left %s invalid — the old value "
+            "%s was restored"
+            % (name, value, ", ".join(invalid), old))
+    return float(value)
+
+
+def set_parameter_expression(doc, name, expression):
+    """Set (or clear) a parameter's expression and rebuild.
+
+    An empty expression clears the binding and keeps the current
+    value. A bad expression raises ValueError naming the parameter
+    before anything is written; a failed rebuild restores the old
+    expression and value. Returns the parameter's dict.
+    The caller owns the transaction.
+    """
+    vs = get_parameters_object(doc)
+    if vs is None:
+        raise ValueError("no Parameters object in this document")
+    params = {p["name"]: p for p in list_parameters(doc)}
+    if name not in params:
+        raise ValueError("no parameter '%s'" % name)
+    entry = params[name]
+    old_expr = entry["expression"]
+    old_value = entry["value"]
+    expr_text = None
+    if expression is not None and str(expression).strip() != "":
+        expr_text = normalize_expression(expression, doc)
+        try:
+            result = vs.evalExpression(expr_text)
+        except Exception as exc:
+            raise ValueError(
+                "expression %r for parameter '%s' failed: %s"
+                % (expression, name, exc))
+        _check_expression_result_unit(result, entry["unit"], name,
+                                      expression)
+    try:
+        vs.setExpression(name, expr_text)
+        if expr_text is None:
+            _set_parameter_property_value(vs, name, entry["unit"],
+                                          old_value)
+        doc.recompute()
+    except Exception as exc:
+        try:
+            vs.setExpression(name, old_expr if old_expr else None)
+            if not old_expr:
+                _set_parameter_property_value(vs, name, entry["unit"],
+                                              old_value)
+        except Exception:
+            pass
+        try:
+            doc.recompute()
+        except Exception:
+            pass
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError(
+            "could not set the expression for '%s': %s" % (name, exc))
+    invalid = _invalid_object_names(doc)
+    if invalid:
+        try:
+            vs.setExpression(name, old_expr if old_expr else None)
+            if not old_expr:
+                _set_parameter_property_value(vs, name, entry["unit"],
+                                              old_value)
+        except Exception:
+            pass
+        try:
+            doc.recompute()
+        except Exception:
+            pass
+        raise ValueError(
+            "expression %r for '%s' left %s invalid — the old "
+            "expression was restored"
+            % (expression, name, ", ".join(invalid)))
+    for item in list_parameters(doc):
+        if item["name"] == name:
+            return item
+    raise ValueError("parameter '%s' was not updated" % name)
+
+
+def rename_parameter(doc, old_name, new_name):
+    """Rename a parameter; stock rewrites referencing expressions.
+
+    Raises ValueError on a bad or duplicate new name. Returns the
+    parameter's dict under its new name.
+    The caller owns the transaction.
+    """
+    if not is_valid_parameter_name(new_name):
+        raise ValueError(
+            "'%s' is not a valid parameter name — use letters, "
+            "digits and _, not starting with a digit" % (new_name,))
+    vs = get_parameters_object(doc)
+    if vs is None:
+        raise ValueError("no Parameters object in this document")
+    if old_name not in (vs.PropertiesList or []):
+        raise ValueError("no parameter '%s'" % old_name)
+    if new_name in (vs.PropertiesList or []):
+        raise ValueError("parameter '%s' already exists" % new_name)
+    try:
+        vs.renameProperty(old_name, new_name)
+    except Exception as exc:
+        raise ValueError("could not rename '%s' to '%s': %s"
+                         % (old_name, new_name, exc))
+    try:
+        doc.recompute()
+    except Exception:
+        pass
+    for entry in list_parameters(doc):
+        if entry["name"] == new_name:
+            return entry
+    raise ValueError("parameter '%s' was not renamed" % old_name)
+
+
+def find_parameter_references(doc, name):
+    """[(object Name, expression path)] referencing a parameter.
+
+    Scans every object's ExpressionEngine for the
+    "Parameters.<name>" token (the form the clone always stores).
+    A stock binding written as "<<Parameters>>.<name>" is not
+    matched — the clone never writes that form.
+    """
+    if doc is None:
+        return []
+    try:
+        pattern = _re.compile(
+            _PARAMETER_REF_RE_TEMPLATE % _re.escape(name))
+    except Exception:
+        return []
+    refs = []
+    try:
+        objects = list(doc.Objects)
+    except Exception:
+        return []
+    for obj in objects:
+        try:
+            engine = obj.ExpressionEngine or []
+        except Exception:
+            continue
+        for path, expr in engine:
+            try:
+                if pattern.search(str(expr)):
+                    refs.append((obj.Name, str(path)))
+            except Exception:
+                continue
+    return refs
+
+
+def delete_parameter(doc, name):
+    """Delete a parameter — refuses when anything references it.
+
+    The refusal names the referring objects, so the user can unbind
+    them first. Returns True. The caller owns the transaction.
+    """
+    vs = get_parameters_object(doc)
+    if vs is None:
+        raise ValueError("no Parameters object in this document")
+    if name not in (vs.PropertiesList or []):
+        raise ValueError("no parameter '%s'" % name)
+    refs = find_parameter_references(doc, name)
+    if refs:
+        who = ", ".join("%s (%s)" % (obj, path) for obj, path in refs)
+        raise ValueError(
+            "parameter '%s' is used by %s — remove those bindings "
+            "first" % (name, who))
+    try:
+        vs.removeProperty(name)
+    except Exception as exc:
+        raise ValueError("could not delete parameter '%s': %s"
+                         % (name, exc))
+    try:
+        doc.recompute()
+    except Exception:
+        pass
+    return True
 
 
 # --- drag values (headless-safe geometry) ----------------------------------
@@ -5967,6 +6744,18 @@ if QtWidgets is not None:
                 self.assumption_group)
             self.assumption_group.hide()
             layout.addWidget(self.assumption_group)
+            # S9b mounting point: a named, empty Parameters section
+            # the manager's panel attaches to when a sketch session
+            # starts. Hidden until something is mounted. See
+            # mount_parameters_panel() below. Always shows Add — an
+            # empty parameter list is the normal starting state.
+            self.parameters_group = QtWidgets.QGroupBox("Parameters", self)
+            self.parameters_group.setObjectName(
+                "FusionSketchParametersSection")
+            self._parameters_layout = QtWidgets.QVBoxLayout(
+                self.parameters_group)
+            self.parameters_group.hide()
+            layout.addWidget(self.parameters_group)
             layout.addStretch(1)
             # Finish Sketch (returns to the flow via P5/P9).
             self.finish_btn = QtWidgets.QPushButton("Finish Sketch", self)
@@ -6073,6 +6862,38 @@ if QtWidgets is not None:
                 except Exception:
                     pass
             self.assumption_group.hide()
+            return True
+
+        def mount_parameters_panel(self, widget):
+            """Attach the S9b Parameters panel to the palette.
+
+            S1 leaves the section empty and hidden; S9b calls this
+            with its panel widget, which makes the section visible.
+            Returns True. No panel content is built here.
+            """
+            try:
+                widget.setParent(self.parameters_group)
+            except Exception:
+                pass
+            self._parameters_layout.addWidget(widget)
+            try:
+                widget.show()
+            except Exception:
+                pass
+            self.parameters_group.show()
+            return True
+
+        def unmount_parameters_panel(self):
+            """Detach any mounted Parameters panel; hide the section."""
+            while self._parameters_layout.count():
+                item = self._parameters_layout.takeAt(0)
+                try:
+                    w = item.widget()
+                    if w is not None:
+                        w.setParent(None)
+                except Exception:
+                    pass
+            self.parameters_group.hide()
             return True
 
         # -- S7 Constraints section ----------------------------------------
@@ -6950,12 +7771,40 @@ if QtWidgets is not None:
                 except Exception:
                     value = None
                 if value is None:
+                    # S9b: expression-shaped text ("=width * 2" or a
+                    # bare parameter name) is not a plain value — it
+                    # is valid, but it is not a float. Mark it valid
+                    # and leave it out of the numbers; the commit path
+                    # reads the raw text and resolves it (failing loud
+                    # there when the name does not exist).
+                    try:
+                        if expression_is_shaped(text):
+                            self._mark_valid(key, True)
+                            continue
+                    except Exception:
+                        pass
                     self._mark_valid(key, False)
                     all_valid = False
                 else:
                     self._mark_valid(key, True)
                     out[key] = value
             return out if all_valid else None
+
+        def read_typed_raw(self):
+            """{key: text} for user-typed fields, unparsed (S9b).
+
+            The commit path resolves expression-shaped text from
+            here; read_typed() only carries plain numbers.
+            """
+            out = {}
+            for key, (_lab, edit) in self._fields.items():
+                if key not in self._typed:
+                    continue
+                try:
+                    out[key] = edit.text()
+                except Exception:
+                    continue
+            return out
 
         def read_all(self):
             """{key: float} for every editable field that parses."""
@@ -7205,6 +8054,14 @@ if QtWidgets is not None:
             self._action_seq = 0
             self._assumption_log = None
             self._assumption_log_palette = None
+            # S9b Parameters panel: the panel widget (built lazily),
+            # its table + message line, and the palette it was
+            # mounted into (the dock can be re-created between
+            # sessions, so the mount follows the palette).
+            self._parameters_panel = None
+            self._parameters_palette = None
+            self._parameters_table = None
+            self._parameters_message = None
 
         def create_tool_active(self):
             return self._create is not None
@@ -7302,6 +8159,16 @@ if QtWidgets is not None:
                 pass
             try:
                 self._refresh_assumption_log()
+            except Exception:
+                pass
+            # S9b: the Parameters panel mounts into the live palette
+            # and refreshes from the document's parameter list.
+            try:
+                self._mount_parameters_panel()
+            except Exception:
+                pass
+            try:
+                self._refresh_parameters_panel()
             except Exception:
                 pass
 
@@ -8765,6 +9632,432 @@ if QtWidgets is not None:
                         pass
             except Exception:
                 pass
+
+        # -- S9b: Parameters panel (Change Parameters) ----------------------
+        def _mount_parameters_panel(self):
+            """Mount the S9b Parameters panel into the live palette's
+            Parameters section (S1's mount point, made visible by the
+            palette's mount_parameters_panel), once per palette object
+            — the dock can be re-created between sessions, so the
+            mount follows the palette."""
+            try:
+                pal = sketch_palette()
+            except Exception:
+                pal = None
+            if pal is None:
+                return False
+            try:
+                widget = self._parameters_widget()
+            except Exception:
+                return False
+            if widget is None:
+                return False
+            try:
+                if self._parameters_palette is pal:
+                    return True
+                pal.mount_parameters_panel(widget)
+                self._parameters_palette = pal
+                return True
+            except Exception:
+                return False
+
+        def _parameters_widget(self):
+            """The S9b panel widget (built once): a parameters table
+            (Name / Value / Unit / Expression / Comment) above an
+            Add / Edit / Delete row and a message line."""
+            if QtWidgets is None:
+                return None
+            if self._parameters_panel is not None:
+                try:
+                    self._parameters_panel.objectName()
+                    return self._parameters_panel
+                except Exception:
+                    self._parameters_panel = None
+            widget = QtWidgets.QWidget()
+            widget.setObjectName("FusionSketchParametersPanel")
+            layout = QtWidgets.QVBoxLayout(widget)
+            layout.setContentsMargins(0, 0, 0, 0)
+            table = QtWidgets.QTableWidget(0, 5, widget)
+            table.setObjectName("FusionSketchParametersTable")
+            table.setHorizontalHeaderLabels(
+                ["Name", "Value", "Unit", "Expression", "Comment"])
+            try:
+                table.horizontalHeader().setSectionResizeMode(
+                    0, QtWidgets.QHeaderView.Stretch)
+                table.horizontalHeader().setSectionResizeMode(
+                    3, QtWidgets.QHeaderView.Stretch)
+            except Exception:
+                pass
+            table.verticalHeader().setVisible(False)
+            table.setSelectionBehavior(
+                QtWidgets.QAbstractItemView.SelectRows)
+            table.setSelectionMode(
+                QtWidgets.QAbstractItemView.SingleSelection)
+            table.setEditTriggers(
+                QtWidgets.QAbstractItemView.NoEditTriggers)
+            table.itemDoubleClicked.connect(
+                lambda _item: self._on_parameter_edit())
+            layout.addWidget(table)
+            self._parameters_table = table
+            buttons = QtWidgets.QHBoxLayout()
+            for label, slot in (("Add…", self._on_parameter_add),
+                                ("Edit…", self._on_parameter_edit),
+                                ("Delete", self._on_parameter_delete)):
+                btn = QtWidgets.QPushButton(label, widget)
+                btn.setObjectName(
+                    "FusionSketchParameters%s"
+                    % "".join(c for c in label if c.isalnum()))
+                try:
+                    btn.clicked.connect(slot)
+                except Exception:
+                    pass
+                buttons.addWidget(btn)
+            buttons.addStretch(1)
+            layout.addLayout(buttons)
+            message = QtWidgets.QLabel("", widget)
+            message.setObjectName("FusionSketchParametersMessage")
+            message.setWordWrap(True)
+            layout.addWidget(message)
+            self._parameters_message = message
+            self._parameters_panel = widget
+            return widget
+
+        def _set_parameters_message(self, text):
+            try:
+                if self._parameters_message is not None:
+                    self._parameters_message.setText(text or "")
+            except Exception:
+                pass
+
+        def _refresh_parameters_panel(self):
+            """Rebuild the Parameters table from the document's
+            parameter list. Never raises — the poll must not break
+            the UI. The section stays visible whenever a sketch
+            session is active (Add is always available); the rows
+            show the live values after any rebuild."""
+            try:
+                sk = self.session_sketch()
+                if sk is None:
+                    return
+                doc = sk.Document
+            except Exception:
+                return
+            try:
+                table = getattr(self, "_parameters_table", None)
+                if table is None:
+                    return
+                params = list_parameters(doc)
+                table.setRowCount(len(params))
+                for row, entry in enumerate(params):
+                    try:
+                        table.setItem(
+                            row, 0, QtWidgets.QTableWidgetItem(
+                                str(entry["name"])))
+                        unit = entry["unit"]
+                        if unit == "deg":
+                            shown = format_dimension_value(
+                                entry["value"], "deg")
+                        elif unit == "mm":
+                            shown = format_dimension_value(
+                                entry["value"], "mm")
+                        else:
+                            shown = "%.4f" % float(entry["value"])
+                        table.setItem(row, 1,
+                                      QtWidgets.QTableWidgetItem(shown))
+                        table.setItem(
+                            row, 2, QtWidgets.QTableWidgetItem(unit))
+                        expr = entry["expression"]
+                        shown_expr = ("=" + display_expression(expr, doc)
+                                      if expr else "")
+                        table.setItem(
+                            row, 3, QtWidgets.QTableWidgetItem(shown_expr))
+                        table.setItem(
+                            row, 4, QtWidgets.QTableWidgetItem(
+                                str(entry["comment"] or "")))
+                    except Exception:
+                        continue
+                try:
+                    table.resizeColumnsToContents()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+        def _selected_parameter_name(self):
+            """Name of the table's selected row, or None."""
+            try:
+                table = getattr(self, "_parameters_table", None)
+                if table is None:
+                    return None
+                rows = table.selectionModel().selectedRows()
+                if not rows:
+                    return None
+                item = table.item(int(rows[0].row()), 0)
+                if item is None:
+                    return None
+                return str(item.text())
+            except Exception:
+                return None
+
+        def _parameter_dialog(self, existing=None):
+            """Add/Edit dialog; returns the field dict on accept, None
+            on cancel. Validation happens in the apply step, not here
+            — the dialog only collects. ``existing`` is a
+            list_parameters() dict for edits, None for adds."""
+            if QtWidgets is None:
+                return None
+            try:
+                sk = self.session_sketch()
+                if sk is None:
+                    return None
+                doc = sk.Document
+            except Exception:
+                return None
+            dialog = QtWidgets.QDialog()
+            dialog.setObjectName("FusionParameterDialog")
+            dialog.setWindowTitle(
+                "Edit parameter" if existing is not None
+                else "Add parameter")
+            form = QtWidgets.QFormLayout(dialog)
+            name_edit = QtWidgets.QLineEdit(dialog)
+            name_edit.setObjectName("FusionParameterDialogName")
+            if existing is not None:
+                name_edit.setText(str(existing["name"]))
+            form.addRow("Name:", name_edit)
+            value_edit = QtWidgets.QLineEdit(dialog)
+            value_edit.setObjectName("FusionParameterDialogValue")
+            if existing is not None:
+                if existing["unit"] == "deg":
+                    value_edit.setText("%.2f"
+                                       % float(existing["value"]))
+                elif existing["unit"] == "mm":
+                    value_edit.setText("%.4f"
+                                       % float(existing["value"]))
+                else:
+                    value_edit.setText("%.4f"
+                                       % float(existing["value"]))
+                if existing["expression"]:
+                    value_edit.setReadOnly(True)
+                    value_edit.setToolTip(
+                        "Driven by the expression below — edit the "
+                        "expression to change the value.")
+            form.addRow("Value:", value_edit)
+            unit_box = QtWidgets.QComboBox(dialog)
+            unit_box.setObjectName("FusionParameterDialogUnit")
+            unit_box.addItems(["mm", "deg", "unitless"])
+            if existing is not None:
+                unit_box.setCurrentText(
+                    existing["unit"] if existing["unit"] else "unitless")
+            form.addRow("Unit:", unit_box)
+            expr_edit = QtWidgets.QLineEdit(dialog)
+            expr_edit.setObjectName("FusionParameterDialogExpression")
+            expr_edit.setPlaceholderText(
+                "Optional — e.g. =width * 2. Leave empty for a plain value.")
+            if existing is not None and existing["expression"]:
+                expr_edit.setText(
+                    "=" + display_expression(existing["expression"], doc))
+            form.addRow("Expression:", expr_edit)
+            comment_edit = QtWidgets.QLineEdit(dialog)
+            comment_edit.setObjectName("FusionParameterDialogComment")
+            if existing is not None:
+                comment_edit.setText(str(existing["comment"] or ""))
+            form.addRow("Comment:", comment_edit)
+            error_label = QtWidgets.QLabel("", dialog)
+            error_label.setObjectName("FusionParameterDialogError")
+            error_label.setWordWrap(True)
+            form.addRow(error_label)
+            buttons = QtWidgets.QDialogButtonBox(
+                QtWidgets.QDialogButtonBox.Ok
+                | QtWidgets.QDialogButtonBox.Cancel, dialog)
+            form.addRow(buttons)
+            result = {}
+
+            def _accept():
+                result["name"] = name_edit.text().strip()
+                result["value"] = value_edit.text().strip()
+                result["unit"] = unit_box.currentText()
+                if result["unit"] == "unitless":
+                    result["unit"] = ""
+                result["expression"] = expr_edit.text().strip()
+                result["comment"] = comment_edit.text().strip()
+                try:
+                    self._apply_parameter_dialog(existing, result)
+                except Exception as exc:
+                    try:
+                        error_label.setText(str(exc))
+                    except Exception:
+                        pass
+                    return
+                dialog.accept()
+
+            try:
+                buttons.accepted.connect(_accept)
+                buttons.rejected.connect(dialog.reject)
+            except Exception:
+                pass
+            if dialog.exec_() != QtWidgets.QDialog.Accepted:
+                return None
+            return result
+
+        def _apply_parameter_dialog(self, existing, fields):
+            """Apply an Add/Edit dialog result via the headless
+            parameter functions, inside one transaction. Raises
+            ValueError (shown in the dialog) on any failure — the
+            document is left as it was."""
+            try:
+                sk = self.session_sketch()
+                if sk is None:
+                    raise ValueError("no sketch session is active")
+                doc = sk.Document
+            except ValueError:
+                raise
+            except Exception as exc:
+                raise ValueError("no document: %s" % exc)
+            name = fields.get("name") or ""
+            if not is_valid_parameter_name(name):
+                raise ValueError(
+                    "'%s' is not a valid parameter name — use "
+                    "letters, digits and _, not starting with a digit"
+                    % name)
+            unit = fields.get("unit") or "mm"
+            expr_text = (fields.get("expression") or "").strip()
+            comment = fields.get("comment") or ""
+            value_text = (fields.get("value") or "").strip()
+            if existing is None:
+                if expr_text:
+                    value = 0.0
+                else:
+                    value = parse_angle_value(value_text) \
+                        if unit == "deg" \
+                        else parse_dimension_value(value_text)
+                    if value is None:
+                        raise ValueError(
+                            "could not read %r as a %s value"
+                            % (value_text, "degrees" if unit == "deg"
+                               else "millimetres"))
+                doc.openTransaction("Fusion Add Parameter")
+                try:
+                    add_parameter(doc, name, value, unit,
+                                  expression=expr_text or None,
+                                  comment=comment)
+                    doc.commitTransaction()
+                except Exception:
+                    try:
+                        doc.abortTransaction()
+                    except Exception:
+                        pass
+                    raise
+                self._set_parameters_message(
+                    "Parameter '%s' added." % name)
+            else:
+                old_name = existing["name"]
+                old_expr = existing["expression"]
+                doc.openTransaction("Fusion Edit Parameter")
+                try:
+                    if name != old_name:
+                        rename_parameter(doc, old_name, name)
+                        old_name = name
+                    if expr_text:
+                        set_parameter_expression(doc, old_name, expr_text)
+                    else:
+                        if old_expr:
+                            set_parameter_expression(doc, old_name, "")
+                        value = parse_angle_value(value_text) \
+                            if unit == "deg" \
+                            else parse_dimension_value(value_text)
+                        if value is None:
+                            raise ValueError(
+                                "could not read %r as a %s value"
+                                % (value_text,
+                                   "degrees" if unit == "deg"
+                                   else "millimetres"))
+                        set_parameter_value(doc, old_name, value)
+                    try:
+                        vs = get_parameters_object(doc)
+                        if vs is not None:
+                            vs.setDocumentationOfProperty(old_name,
+                                                          comment)
+                    except Exception:
+                        pass
+                    doc.commitTransaction()
+                except Exception:
+                    try:
+                        doc.abortTransaction()
+                    except Exception:
+                        pass
+                    raise
+                self._set_parameters_message(
+                    "Parameter '%s' updated — the document was "
+                    "rebuilt." % name)
+            try:
+                doc.recompute()
+            except Exception:
+                pass
+            self._refresh_parameters_panel()
+
+        def _on_parameter_add(self):
+            try:
+                self._parameter_dialog(existing=None)
+            except Exception:
+                pass
+            self._refresh_parameters_panel()
+
+        def _on_parameter_edit(self):
+            try:
+                sk = self.session_sketch()
+                if sk is None:
+                    return
+                name = self._selected_parameter_name()
+                if name is None:
+                    self._set_parameters_message(
+                        "Select a parameter row first.")
+                    return
+                params = {p["name"]: p
+                          for p in list_parameters(sk.Document)}
+                if name not in params:
+                    return
+                self._parameter_dialog(existing=params[name])
+            except Exception:
+                pass
+            self._refresh_parameters_panel()
+
+        def _on_parameter_delete(self):
+            try:
+                sk = self.session_sketch()
+                if sk is None:
+                    return
+                doc = sk.Document
+                name = self._selected_parameter_name()
+                if name is None:
+                    self._set_parameters_message(
+                        "Select a parameter row first.")
+                    return
+                try:
+                    answer = QtWidgets.QMessageBox.question(
+                        None, "Delete parameter",
+                        "Delete parameter '%s'?" % name,
+                        QtWidgets.QMessageBox.Yes
+                        | QtWidgets.QMessageBox.No,
+                        QtWidgets.QMessageBox.No)
+                except Exception:
+                    answer = None
+                if answer != QtWidgets.QMessageBox.Yes:
+                    return
+                doc.openTransaction("Fusion Delete Parameter")
+                try:
+                    delete_parameter(doc, name)
+                    doc.commitTransaction()
+                except Exception:
+                    try:
+                        doc.abortTransaction()
+                    except Exception:
+                        pass
+                    raise
+                self._set_parameters_message(
+                    "Parameter '%s' deleted." % name)
+            except Exception as exc:
+                self._set_parameters_message(str(exc))
+            self._refresh_parameters_panel()
 
         def _snap_grid_size(self, sk):
             """The sketch's grid spacing in mm (ViewObject.GridSize),
@@ -11415,6 +12708,17 @@ if QtWidgets is not None:
                 value = values.get("value")
                 if value is None:
                     return
+                # S9b: typing a plain value over a bound dimension
+                # unbinds it first — stock setDatum on an
+                # expression-bound datum is a silent no-op in effect
+                # (the next recompute restores the expression value,
+                # probe 2026-12-07), so without the unbind the typed
+                # value would look live and then snap back.
+                try:
+                    if dimension_expression(sk, edit["index"]) is not None:
+                        unbind_dimension(sk, edit["index"])
+                except Exception:
+                    pass
                 edit_dimension(sk, edit["index"], float(value))
                 try:
                     Gui.updateGui()
@@ -11799,8 +13103,23 @@ if QtWidgets is not None:
                 return
             box = self._box_widget()
             value = None
+            expr_text = None
             try:
                 if box is not None:
+                    # S9b: read the raw text first — an expression
+                    # ("=width * 2", "width") parses as no number,
+                    # so read_typed() alone would silently fall back
+                    # to the measured value. Expression-shaped text
+                    # is resolved here, before any transaction, and
+                    # fails loud when the name does not exist.
+                    try:
+                        raw = box.read_typed_raw()
+                        if raw is not None and "value" in raw:
+                            text = raw["value"]
+                            if expression_is_shaped(text):
+                                expr_text = text
+                    except Exception:
+                        expr_text = None
                     typed = box.read_typed()
                     if typed is not None and "value" in typed:
                         value = typed["value"]
@@ -11810,6 +13129,25 @@ if QtWidgets is not None:
                         return
             except Exception:
                 pass
+            if expr_text is not None:
+                try:
+                    _kind, _normalized, eval_value = \
+                        resolve_dimension_text(
+                            expr_text, sk, spec.get("unit", "mm"))
+                    value = eval_value
+                except Exception as exc:
+                    self._set_dim_prompt(
+                        "Could not use %r: %s — pick something else."
+                        % (expr_text, exc))
+                    self._dim["spec_a"] = None
+                    self._dim["spec"] = None
+                    self._dim["box_open"] = False
+                    try:
+                        if box is not None:
+                            box.hide_box()
+                    except Exception:
+                        pass
+                    return
             if value is None:
                 value, _unit = spec_measured_value(sk, spec)
             if value is None:
@@ -11860,6 +13198,12 @@ if QtWidgets is not None:
                             sk, spec, float(value))
                     else:
                         idx = apply_dimension(sk, spec, float(value))
+                    # S9b: bind the expression inside the same
+                    # transaction, so one undo removes the dimension
+                    # and its binding together. A bind failure aborts
+                    # the whole placement — nothing is left half-bound.
+                    if expr_text is not None and not driven:
+                        bind_dimension_to_expression(sk, idx, expr_text)
                     sk.Document.commitTransaction()
                 except Exception:
                     try:
@@ -11890,14 +13234,30 @@ if QtWidgets is not None:
             self._dim["box_open"] = False
             if driven:
                 measured, munit = verdict.get("measured", (value, "mm"))
+                driven_note = ""
+                if expr_text is not None:
+                    # A driven (reference) dimension cannot be bound
+                    # to a parameter — stock refuses it. The dimension
+                    # was placed with the evaluated value; say so.
+                    driven_note = (" The %r binding was dropped: a "
+                                   "driven dimension cannot be bound "
+                                   "to a parameter." % expr_text)
                 self._set_dim_prompt(
                     "Driven (reference) dimension placed: %s — it "
-                    "shows the measured value. Select the next "
+                    "shows the measured value.%s Select the next "
                     "geometry, or Esc to finish."
                     % (format_dimension_value(measured, munit)
                        if measured is not None
                        else format_dimension_value(
-                           value, spec.get("unit", "mm"))))
+                           value, spec.get("unit", "mm")),
+                       driven_note))
+            elif expr_text is not None:
+                self._set_dim_prompt(
+                    "Dimension placed, bound to %s: %s — select the "
+                    "next geometry, or Esc to finish."
+                    % (expr_text,
+                       format_dimension_value(value,
+                                              spec.get("unit", "mm"))))
             else:
                 self._set_dim_prompt(
                     "Dimension placed: %s — select the next geometry, or "
@@ -11970,7 +13330,7 @@ if QtWidgets is not None:
                     pass
                 return False
             try:
-                self._close_datum_editor(restore=False)
+                self._close_datum_editor(restore=False, commit=False)
             except Exception:
                 pass
             try:
@@ -12099,19 +13459,53 @@ if QtWidgets is not None:
                     driving = dimension_is_driving(sk, best)
                 except Exception:
                     driving = True
+                # S9b: record the binding the editor opened on, so
+                # Esc restores it and Enter can change it.
+                try:
+                    original_expr = dimension_expression(sk, best)
+                except Exception:
+                    original_expr = None
                 self._edit_state = {"index": best, "original": value,
-                                    "unit": unit, "driven": not driving}
+                                    "unit": unit, "driven": not driving,
+                                    "original_expr": original_expr}
                 if driving:
+                    if original_expr:
+                        hint = (
+                            "Bound to %s — edit the expression, or "
+                            "type a plain value to unbind. Enter "
+                            "commits, Esc restores the binding."
+                            % display_expression(original_expr,
+                                                 sk.Document))
+                    else:
+                        hint = (
+                            "Type a value — it applies live. Enter "
+                            "commits, Esc restores %s. Type =name or "
+                            "=expression to bind a parameter."
+                            % format_dimension_value(value, unit))
                     box.show_for(
                         [("value", "Value", value, unit, True)],
                         "Edit dimension",
-                        "Type a value — it applies live. Enter "
-                        "commits, Esc restores %s."
-                        % format_dimension_value(value, unit),
+                        hint,
                         qt_pos, "edit",
                         actions=[("Make driven (reference)",
                                   lambda: self._toggle_datum_driving(
                                       best, qt_pos))])
+                    # S9b: show the expression as the field text, not
+                    # the evaluated value — the user edits the binding.
+                    # setText clears the select-all show_for() did, so
+                    # select it again: without this the user's first
+                    # keystroke appends to "=width" instead of
+                    # replacing it (gate run 1: "=width=nosuch * 2").
+                    if original_expr:
+                        try:
+                            _lab, edit = box._fields["value"]
+                            edit.setText(
+                                "=" + display_expression(
+                                    original_expr, sk.Document))
+                            edit.setFocus()
+                            edit.selectAll()
+                        except Exception:
+                            pass
                 else:
                     box.show_for(
                         [("value", "Value (reference)", value, unit,
@@ -12128,20 +13522,88 @@ if QtWidgets is not None:
             except Exception:
                 return False
 
-        def _close_datum_editor(self, restore):
+        def _close_datum_editor(self, restore, commit=True):
+            """Close the datum editor.
+
+            ``restore`` (Esc): put back the original value AND the
+            original binding. ``commit`` (Enter): apply the field's
+            expression binding, if it holds one. The driving toggle
+            closes with commit=False — it re-opens the editor itself
+            in the new state, and a bind there would fight the
+            toggle (a driven dimension cannot hold an expression).
+            """
             try:
                 edit = getattr(self, "_edit_state", None)
                 # S9: a driven dimension has no editable value to
                 # restore — the datum is the measured value.
-                if edit is not None and restore \
-                        and not edit.get("driven"):
+                if edit is not None:
                     sk = self.session_sketch()
                     if sk is not None:
-                        try:
-                            edit_dimension(sk, edit["index"],
-                                           float(edit["original"]))
-                        except Exception:
-                            pass
+                        if restore:
+                            # S9b: restore the original value AND the
+                            # original binding (Esc undoes a rebind
+                            # too, not just a value change).
+                            orig_expr = edit.get("original_expr")
+                            if orig_expr:
+                                try:
+                                    bind_dimension_to_expression(
+                                        sk, edit["index"], orig_expr)
+                                except Exception:
+                                    pass
+                            elif not edit.get("driven"):
+                                try:
+                                    edit_dimension(
+                                        sk, edit["index"],
+                                        float(edit["original"]))
+                                except Exception:
+                                    pass
+                        else:
+                            # S9b: commit — the field may hold an
+                            # expression. A plain value was already
+                            # applied live (unbinding first); an
+                            # expression binds now. A bind failure
+                            # restores the original state and says so
+                            # in the prompt — the dimension is left
+                            # exactly as the editor found it. Skipped
+                            # when commit=False (the driving toggle's
+                            # close-and-reopen).
+                            if not commit:
+                                pass
+                            else:
+                                try:
+                                    box = self._box
+                                    raw = box.read_typed_raw() \
+                                        if box is not None else {}
+                                    text = (raw or {}).get("value")
+                                except Exception:
+                                    text = None
+                                if text is not None \
+                                        and str(text).strip() != "" \
+                                        and expression_is_shaped(text):
+                                    try:
+                                        bind_dimension_to_expression(
+                                            sk, edit["index"], text)
+                                    except Exception as exc:
+                                        try:
+                                            orig_expr = edit.get(
+                                                "original_expr")
+                                            if orig_expr:
+                                                bind_dimension_to_expression(
+                                                    sk, edit["index"],
+                                                    orig_expr)
+                                            elif not edit.get("driven"):
+                                                edit_dimension(
+                                                    sk, edit["index"],
+                                                    float(edit["original"]))
+                                        except Exception:
+                                            pass
+                                        try:
+                                            self._set_dim_prompt(
+                                                "Could not bind %r: %s — "
+                                                "the dimension is unchanged."
+                                                % (text, exc))
+                                        except Exception:
+                                            pass
                 self._edit_state = None
             except Exception:
                 pass
