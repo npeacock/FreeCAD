@@ -5725,6 +5725,631 @@ def break_edge(sketch, geo_id, point):
 
 
 # ---------------------------------------------------------------------------
+# S11: Offset / Sketch Fillet / Sketch Chamfer (headless-safe)
+# ---------------------------------------------------------------------------
+# Stock App API facts measured 2026-12-07 (26.3 binary, FreeCADCmd):
+# - SketchObject has NO offset method and NO chamfer method. The
+#   stock offset is DrawSketchHandlerOffset (Gui C++): it groups the
+#   selection into connected wires and runs BRepOffsetAPI_MakeOffset
+#   (join Arc or Intersection), then converts the result edges back
+#   to sketch geometry (line/circle/arc/ellipse; B-spline TODO —
+#   dropped). The clone mirrors that in Gui Python via
+#   Shape.makeOffset2D(offset, join, openResult). Probed: closed
+#   rect +5 -> 8 edges (join 0, Arc) / 4 lines (join 1 or 2);
+#   open L-wire +5 openResult=True -> the single-sided offset
+#   (3 edges join 0, 2 lines join 1/2); openResult=False -> a
+#   7-edge ribbon (both sides). A single line does NOT offset via
+#   makeOffset2D (BRepLib_FindSurface finds no plane for one line
+#   — the same reason stock passes an explicit working plane) —
+#   the clone offsets a lone line analytically. A lone arc/circle
+#   DOES offset via makeOffset2D. makeOffset2D's sign is
+#   wire-orientation dependent, so the clone offsets BOTH ways and
+#   keeps the result nearer the cursor point. Join 2
+#   (Intersection) is the Modern behaviour (sharp corners); 0
+#   (Arc) is stock's default — the toggle is a follow-up, not v1.
+# - sketch.fillet(g1, g2, p1, p2, radius, trim, create_corner,
+#   chamfer) takes NO keyword arguments (positional only). It
+#   REQUIRES a directly coincident point between the two
+#   geometries (probed: two lines touching geometrically but with
+#   no Coincident constraint raise ValueError) — the clone adds
+#   the missing Coincident first (the fillet's own trim then
+#   deletes the endpoint constraint, so the added one is
+#   transient). chamfer=True keeps the fillet arc as CONSTRUCTION
+#   geometry and adds the chamfer line between the tangent points
+#   (probed: the arc and the line share endpoints; the arc is
+#   construction, not a duplicate). For a chamfer distance d at a
+#   corner of angle theta the fillet radius is d*tan(theta/2)
+#   (tangent distance = radius/tan(theta/2)). An oversized fillet
+#   radius does NOT fail in App — it EXTENDS the lines past the
+#   corner (probed: r=30 on a 40x20 rect extended a line to
+#   y=30) — so the clone validates the radius against the
+#   available edge length first and refuses with the max.
+# - Part.Wire reorients edges as needed (probed: a reversed
+#   second edge still builds the right wire); Part.Line takes TWO
+#   POINTS, not (point, direction) (the S10 lesson, again).
+
+S11_PICK_TOL_MM = 2.0
+S11_CHAIN_TOL_MM = 1e-3
+S11_CORNER_TOL_MM = 0.01
+S11_OFFSET_TYPES = ("Part::GeomLineSegment", "Part::GeomArcOfCircle",
+                    "Part::GeomCircle")
+S11_OFFSET_JOIN = 2
+S11_OFFSET_MIN_MM = 0.01
+
+
+def chain_walk(sketch, geo_id):
+    """Walk the connected chain containing geo_id. Returns
+    ({"geos": [ids in walk order], "closed": bool,
+      "legs": [(geo, entry, exit), ...]}, None) or (None, reason).
+    Legs are in walk order; entry/exit are App.Vectors in the walk
+    direction. Lines and arcs only; a lone circle is its own closed
+    chain. Endpoints meet within S11_CHAIN_TOL_MM. At a branching
+    junction the nearest endpoint wins."""
+    try:
+        seed = sketch.Geometry[geo_id]
+    except Exception:
+        return None, "no geometry %r" % (geo_id,)
+    if seed.TypeId not in S11_OFFSET_TYPES:
+        return None, "Offset works on lines, arcs and circles"
+    if seed.TypeId == "Part::GeomCircle":
+        return ({"geos": [geo_id], "closed": True, "legs": []}, None)
+    ends = _s10_geo_endpoints(sketch, geo_id)
+    if ends is None:
+        return None, "no endpoints on geometry %d" % geo_id
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None, "no geometry"
+
+    def _nearest_at(junction, visited):
+        """(geo, entry, exit) of the unvisited line/arc with an
+        endpoint nearest junction, or None."""
+        best = None
+        for gid, g in enumerate(geos):
+            if gid in visited:
+                continue
+            if g.TypeId not in ("Part::GeomLineSegment",
+                                "Part::GeomArcOfCircle"):
+                continue
+            e = _s10_geo_endpoints(sketch, gid)
+            if e is None:
+                continue
+            for k in (0, 1):
+                d = (App.Vector(e[k]).sub(junction)).Length
+                if d <= S11_CHAIN_TOL_MM \
+                        and (best is None or d < best[0]):
+                    other = App.Vector(e[1 - k])
+                    best = (d, gid, App.Vector(e[k]), other)
+        if best is None:
+            return None
+        return (best[1], best[2], best[3])
+
+    visited = {geo_id}
+    legs_f = [(geo_id, App.Vector(ends[0]), App.Vector(ends[1]))]
+    junction = App.Vector(ends[1])
+    while True:
+        nxt = _nearest_at(junction, visited)
+        if nxt is None:
+            break
+        visited.add(nxt[0])
+        legs_f.append(nxt)
+        junction = App.Vector(nxt[2])
+    back = []
+    junction = App.Vector(ends[0])
+    while True:
+        nxt = _nearest_at(junction, visited)
+        if nxt is None:
+            break
+        visited.add(nxt[0])
+        # Walk order runs from the far end toward the seed: the
+        # leg's entry is the far endpoint, its exit the junction.
+        back.append((nxt[0], App.Vector(nxt[2]), App.Vector(nxt[1])))
+        junction = App.Vector(nxt[2])
+    legs = back[::-1] + legs_f
+    closed = False
+    if len(legs) > 1:
+        if (App.Vector(legs[-1][2]).sub(
+                App.Vector(legs[0][1]))).Length <= S11_CHAIN_TOL_MM:
+            closed = True
+    return ({"geos": [leg[0] for leg in legs], "closed": closed,
+             "legs": legs}, None)
+
+
+def _s11_chain_wire(sketch, chain):
+    """Part.Wire for the chain, or (None, reason). The legs are
+    already in walk order; Part.Wire reorients edges as needed.
+    Joints must be exactly connected (constrained coincidences
+    are); hand-drawn joints ~1e-4 mm apart fail here with a
+    message naming the fix — the same failure stock's MakeWire
+    hits."""
+    legs = chain.get("legs") or []
+    geos = chain.get("geos") or []
+    if not legs:
+        if len(geos) != 1:
+            return None, "empty chain"
+        try:
+            g = sketch.Geometry[geos[0]]
+            sh = g.toShape()
+        except Exception as exc:  # noqa: BLE001 - report, stay live
+            return None, "no shape for the circle (%s)" % exc
+        if not sh.Edges:
+            return None, "no shape for the circle"
+        try:
+            return Part.Wire([sh.Edges[0]]), None
+        except Exception as exc:  # noqa: BLE001 - report, stay live
+            return None, "no wire for the circle (%s)" % exc
+    edges = []
+    for gid, _entry, _exit in legs:
+        try:
+            g = sketch.Geometry[gid]
+            sh = g.toShape()
+        except Exception as exc:  # noqa: BLE001 - report, stay live
+            return None, "no shape for geometry %d (%s)" % (gid, exc)
+        if not sh.Edges:
+            return None, "no shape for geometry %d" % gid
+        edges.append(sh.Edges[0])
+    try:
+        return Part.Wire(edges), None
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return None, ("the chain's joints are not exactly connected "
+                      "— add coincident constraints at the joints "
+                      "(%s)" % exc)
+
+
+def _s11_offset_edges_to_geometry(shape):
+    """[Part.Geometry] for the edges of an offset wire, or raise
+    ValueError for an unconvertible edge (ellipse / spline /
+    offset-curve — stock drops those too, its B-spline TODO)."""
+    try:
+        edges = shape.Edges
+    except Exception:
+        raise ValueError("the offset has no edges")
+    geos = []
+    for e in edges:
+        try:
+            curve = e.Curve
+        except Exception:
+            raise ValueError("an offset edge has no curve")
+        if isinstance(curve, Part.Line):
+            geos.append(Part.LineSegment(
+                App.Vector(e.Vertexes[0].Point),
+                App.Vector(e.Vertexes[-1].Point)))
+        elif isinstance(curve, Part.Circle):
+            try:
+                c = Part.Circle(App.Vector(curve.Center),
+                                App.Vector(curve.Axis),
+                                float(curve.Radius))
+                if (App.Vector(e.Vertexes[0].Point).sub(
+                        App.Vector(e.Vertexes[-1].Point))).Length \
+                        < 1e-7:
+                    geos.append(c)
+                else:
+                    geos.append(Part.ArcOfCircle(
+                        c, float(e.FirstParameter),
+                        float(e.LastParameter)))
+            except Exception as exc:  # noqa: BLE001 - report
+                raise ValueError(
+                    "a circular offset edge could not be converted "
+                    "(%s)" % exc)
+        else:
+            raise ValueError(
+                "offset of %s is not supported"
+                % type(curve).__name__)
+    return geos
+
+
+def _s11_add_offset_geos(sketch, new_geos):
+    """Add the offset geometry + joint constraints. Returns (True,
+    {"geos": [ids], "warnings": [...]}) or (False, reason). Joints:
+    coincident endpoints between new geos; Tangent where an arc is
+    involved (stock's jointOffsetCurves rule)."""
+    if not new_geos:
+        return False, "the offset produced no geometry"
+    try:
+        ids = []
+        for g in new_geos:
+            ids.append(sketch.addGeometry(g, False))
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "offset geometry could not be added (%s)" % exc
+    warnings = []
+    for i in range(len(ids)):
+        for j in range(i + 1, len(ids)):
+            try:
+                gi = sketch.Geometry[ids[i]]
+                gj = sketch.Geometry[ids[j]]
+            except Exception:
+                continue
+            ei = _s10_geo_endpoints(sketch, ids[i])
+            ej = _s10_geo_endpoints(sketch, ids[j])
+            if ei is None or ej is None:
+                continue
+            match = None
+            for pi, p in ((1, ei[0]), (2, ei[1])):
+                for pj, q in ((1, ej[0]), (2, ej[1])):
+                    if (App.Vector(p).sub(App.Vector(q))).Length \
+                            <= 1e-4:
+                        match = (pi, pj)
+                        break
+                if match is not None:
+                    break
+            if match is None:
+                continue
+            arc_involved = (gi.TypeId == "Part::GeomArcOfCircle"
+                            or gj.TypeId == "Part::GeomArcOfCircle")
+            ctype = "Tangent" if arc_involved else "Coincident"
+            try:
+                sketch.addConstraint(Sketcher.Constraint(
+                    ctype, ids[i], match[0], ids[j], match[1]))
+            except Exception as exc:  # noqa: BLE001 - report
+                warnings.append("joint %s-%s: %s"
+                                % (ids[i], ids[j], exc))
+    return True, {"geos": ids, "warnings": warnings}
+
+
+def _s11_offset_single_line(sketch, geo_id, distance, side_point):
+    """Analytic offset of one line: both normals, keep the side
+    nearer side_point. makeOffset2D finds no plane for one line,
+    so there is no OCC route here. Returns (True, {...}) /
+    (False, reason)."""
+    ends = _s10_geo_endpoints(sketch, geo_id)
+    if ends is None:
+        return False, "no endpoints on geometry %d" % geo_id
+    start, end = App.Vector(ends[0]), App.Vector(ends[1])
+    direction = end.sub(start)
+    length = direction.Length
+    if length < 1e-12:
+        return False, "zero-length edge"
+    direction = direction * (1.0 / length)
+    normal = App.Vector(-direction.y, direction.x, 0)
+    best = None
+    for sign in (1.0, -1.0):
+        off = normal * (sign * distance)
+        p0 = start + off
+        p1 = end + off
+        try:
+            dist = Part.Vertex(side_point).distToShape(
+                Part.LineSegment(p0, p1).toShape())[0]
+        except Exception:
+            continue
+        if best is None or dist < best[0]:
+            best = (dist, p0, p1)
+    if best is None:
+        return False, "offset failed"
+    return _s11_add_offset_geos(
+        sketch, [Part.LineSegment(best[1], best[2])])
+
+
+def offset_chain(sketch, chain, distance, side_point):
+    """Offset the chain by distance (> 0) to the side of
+    side_point. Returns (True, {"geos": [new ids], "warnings":
+    [...]}) or (False, reason). Caller owns the transaction. The
+    offset is computed BOTH ways and the result nearer the side
+    point is kept (makeOffset2D's sign is wire-orientation
+    dependent). The originals are kept (copy semantics,
+    Modern-like)."""
+    try:
+        d = float(distance)
+    except Exception:
+        return False, "bad offset distance %r" % (distance,)
+    if d <= S11_OFFSET_MIN_MM:
+        return False, "offset distance must be positive"
+    try:
+        side = App.Vector(side_point)
+    except Exception:
+        return False, "bad side point"
+    geos = chain.get("geos") or []
+    if not geos:
+        return False, "empty chain"
+    if len(geos) == 1:
+        try:
+            g = sketch.Geometry[geos[0]]
+        except Exception:
+            return False, "no geometry %r" % (geos[0],)
+        if g.TypeId == "Part::GeomLineSegment":
+            return _s11_offset_single_line(sketch, geos[0], d, side)
+    wire, reason = _s11_chain_wire(sketch, chain)
+    if wire is None:
+        return False, reason
+    best = None
+    errs = []
+    for sign in (1.0, -1.0):
+        try:
+            res = wire.makeOffset2D(
+                sign * d, join=S11_OFFSET_JOIN,
+                openResult=not chain.get("closed"))
+        except Exception as exc:  # noqa: BLE001 - report, stay live
+            errs.append(str(exc))
+            continue
+        try:
+            dist = Part.Vertex(side).distToShape(res)[0]
+        except Exception:
+            continue
+        if best is None or dist < best[0]:
+            best = (dist, res)
+    if best is None:
+        return False, "offset failed (%s)" % ("; ".join(errs)
+                                              or "unknown error")
+    try:
+        new_geos = _s11_offset_edges_to_geometry(best[1])
+    except ValueError as exc:
+        return False, str(exc)
+    return _s11_add_offset_geos(sketch, new_geos)
+
+
+def offset_distance_to_chain(sketch, chain, point):
+    """Shortest distance from point to the chain (mm), or None.
+    The live Distance the box shows while dragging (stock's
+    findOffsetLength: distance to the nearest wire point)."""
+    try:
+        t = App.Vector(point)
+    except Exception:
+        return None
+    best = None
+    for gid in chain.get("geos") or []:
+        try:
+            sh = sketch.Geometry[gid].toShape()
+        except Exception:
+            continue
+        try:
+            dist = Part.Vertex(t).distToShape(sh)[0]
+        except Exception:
+            continue
+        if best is None or dist < best:
+            best = dist
+    return best
+
+
+def find_corner(sketch, point, tolerance=S11_PICK_TOL_MM):
+    """The line corner nearest point: {"g1", "g2", "corner",
+    "pos1", "pos2"} or (None, reason). Lines only (v1); the two
+    lines must share an endpoint within S11_CORNER_TOL_MM. The
+    corner must be within tolerance of the click."""
+    try:
+        t = App.Vector(point)
+    except Exception:
+        return None, "bad point"
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None, "no geometry"
+    best = None
+    for i, gi in enumerate(geos):
+        if gi.TypeId != "Part::GeomLineSegment":
+            continue
+        ei = _s10_geo_endpoints(sketch, i)
+        if ei is None:
+            continue
+        for j in range(i + 1, len(geos)):
+            gj = geos[j]
+            if gj.TypeId != "Part::GeomLineSegment":
+                continue
+            ej = _s10_geo_endpoints(sketch, j)
+            if ej is None:
+                continue
+            for pi, p in ((1, ei[0]), (2, ei[1])):
+                for pj, q in ((1, ej[0]), (2, ej[1])):
+                    if (App.Vector(p).sub(App.Vector(q))).Length \
+                            <= S11_CORNER_TOL_MM:
+                        corner = (App.Vector(p)
+                                  + App.Vector(q)) * 0.5
+                        dist = (App.Vector(t).sub(corner)).Length
+                        if dist <= tolerance \
+                                and (best is None or dist < best[0]):
+                            best = (dist, {"g1": i, "g2": j,
+                                           "corner": corner,
+                                           "pos1": pi, "pos2": pj})
+    if best is None:
+        return None, "no line corner near the click"
+    return best[1], None
+
+
+def _s11_corner_geometry(sketch, corner):
+    """(angle, len1, len2) for a corner dict: angle between the two
+    lines' directions away from the corner (radians), and the
+    available length along each line from the corner to its far
+    end. None when degenerate (collinear)."""
+    try:
+        c = App.Vector(corner["corner"])
+        e1 = _s10_geo_endpoints(sketch, corner["g1"])
+        e2 = _s10_geo_endpoints(sketch, corner["g2"])
+        if e1 is None or e2 is None:
+            return None
+        # The corner must actually be the pos endpoint of both
+        # lines — find_corner guarantees it; a hand-built dict
+        # must not be trusted (a parallel pair with a fake corner
+        # would otherwise fillet garbage).
+        if (App.Vector(c).sub(App.Vector(
+                e1[0] if corner["pos1"] == 1 else e1[1]))).Length \
+                > S11_CORNER_TOL_MM:
+            return None
+        if (App.Vector(c).sub(App.Vector(
+                e2[0] if corner["pos2"] == 1 else e2[1]))).Length \
+                > S11_CORNER_TOL_MM:
+            return None
+        far1 = App.Vector(e1[1] if corner["pos1"] == 1 else e1[0])
+        far2 = App.Vector(e2[1] if corner["pos2"] == 1 else e2[0])
+        d1 = far1.sub(c)
+        d2 = far2.sub(c)
+        l1 = d1.Length
+        l2 = d2.Length
+        if l1 < 1e-9 or l2 < 1e-9:
+            return None
+        d1 = d1 * (1.0 / l1)
+        d2 = d2 * (1.0 / l2)
+        dot = max(-1.0, min(1.0, d1.dot(d2)))
+        angle = _math.acos(dot)
+        if angle < 1e-6 or _math.pi - angle < 1e-6:
+            return None
+        return angle, l1, l2
+    except Exception:
+        return None
+
+
+def _s11_ensure_coincident(sketch, g1, pos1, g2, pos2):
+    """True when a Coincident already joins (g1,pos1)-(g2,pos2),
+    or one was just added. False when the add failed (the caller
+    reports it; the fillet would raise anyway)."""
+    try:
+        for c in sketch.Constraints:
+            if c.Type != "Coincident":
+                continue
+            try:
+                a = (int(c.First), int(c.FirstPos))
+                b = (int(c.Second), int(c.SecondPos))
+            except Exception:
+                continue
+            if (a == (g1, pos1) and b == (g2, pos2)) or \
+                    (a == (g2, pos2) and b == (g1, pos1)):
+                return True
+    except Exception:
+        pass
+    try:
+        sketch.addConstraint(Sketcher.Constraint(
+            "Coincident", g1, pos1, g2, pos2))
+        return True
+    except Exception:
+        return False
+
+
+def _s11_corner_ref_points(sketch, corner):
+    """(ref1, ref2): points on each line 1 mm from the corner
+    toward the far end — the fillet's disambiguation points."""
+    try:
+        c = App.Vector(corner["corner"])
+        geom = _s11_corner_geometry(sketch, corner)
+        if geom is None:
+            return None
+        _angle, l1, l2 = geom
+        e1 = _s10_geo_endpoints(sketch, corner["g1"])
+        e2 = _s10_geo_endpoints(sketch, corner["g2"])
+        far1 = App.Vector(e1[1] if corner["pos1"] == 1 else e1[0])
+        far2 = App.Vector(e2[1] if corner["pos2"] == 1 else e2[0])
+        d1 = far1.sub(c)
+        d2 = far2.sub(c)
+        s1 = min(1.0, 0.25 * l1) / d1.Length
+        s2 = min(1.0, 0.25 * l2) / d2.Length
+        return (c + d1 * s1, c + d2 * s2)
+    except Exception:
+        return None
+
+
+def fillet_corner(sketch, corner, radius):
+    """Fillet the corner with radius. Returns (True, {"arc": id,
+    "tangent_points": (p1, p2)}) or (False, reason). Caller owns
+    the transaction."""
+    try:
+        r = float(radius)
+    except Exception:
+        return False, "bad radius %r" % (radius,)
+    if r <= 0:
+        return False, "radius must be positive"
+    geom = _s11_corner_geometry(sketch, corner)
+    if geom is None:
+        return False, "the lines do not form a filletable corner"
+    angle, l1, l2 = geom
+    t = r / _math.tan(angle / 2.0)
+    t_max = min(l1, l2) - 0.01
+    if t > t_max:
+        max_r = t_max * _math.tan(angle / 2.0)
+        return False, ("radius too large for this corner "
+                       "(max %.2f mm)" % max(0.0, max_r))
+    refs = _s11_corner_ref_points(sketch, corner)
+    if refs is None:
+        return False, "no reference points for the corner"
+    if not _s11_ensure_coincident(sketch, corner["g1"],
+                                  corner["pos1"], corner["g2"],
+                                  corner["pos2"]):
+        return False, ("the corner's lines need a coincident "
+                       "constraint")
+    before = len(sketch.Geometry)
+    try:
+        sketch.fillet(corner["g1"], corner["g2"], refs[0], refs[1],
+                      r, True, False, False)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "fillet failed (%s)" % exc
+    try:
+        new = sketch.Geometry[before:]
+    except Exception:
+        return False, "fillet left no geometry"
+    arc_id = None
+    for k, g in enumerate(new):
+        if g.TypeId == "Part::GeomArcOfCircle" \
+                and abs(float(g.Radius) - r) < 1e-6:
+            arc_id = before + k
+            break
+    if arc_id is None:
+        return False, "fillet produced no arc"
+    try:
+        if sketch.solve() != 0 or "Invalid" in str(sketch.State):
+            return False, "fillet left the sketch unsolved"
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "fillet solve failed (%s)" % exc
+    arc = sketch.Geometry[arc_id]
+    return True, {"arc": arc_id,
+                  "tangent_points": (App.Vector(arc.StartPoint),
+                                     App.Vector(arc.EndPoint))}
+
+
+def chamfer_corner(sketch, corner, distance):
+    """Chamfer the corner with edge distance. Returns (True,
+    {"line": id, "arc": id, "tangent_points": (p1, p2)}) or
+    (False, reason). Caller owns the transaction. The fillet arc
+    stays as construction geometry (stock behaviour); the chamfer
+    line is the real geometry."""
+    try:
+        d = float(distance)
+    except Exception:
+        return False, "bad distance %r" % (distance,)
+    if d <= 0:
+        return False, "distance must be positive"
+    geom = _s11_corner_geometry(sketch, corner)
+    if geom is None:
+        return False, "the lines do not form a chamferable corner"
+    angle, l1, l2 = geom
+    t_max = min(l1, l2) - 0.01
+    if d > t_max:
+        return False, ("distance too large for this corner "
+                       "(max %.2f mm)" % max(0.0, t_max))
+    r = d * _math.tan(angle / 2.0)
+    refs = _s11_corner_ref_points(sketch, corner)
+    if refs is None:
+        return False, "no reference points for the corner"
+    if not _s11_ensure_coincident(sketch, corner["g1"],
+                                  corner["pos1"], corner["g2"],
+                                  corner["pos2"]):
+        return False, ("the corner's lines need a coincident "
+                       "constraint")
+    before = len(sketch.Geometry)
+    try:
+        sketch.fillet(corner["g1"], corner["g2"], refs[0], refs[1],
+                      r, True, False, True)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "chamfer failed (%s)" % exc
+    try:
+        new = sketch.Geometry[before:]
+    except Exception:
+        return False, "chamfer left no geometry"
+    line_id = None
+    arc_id = None
+    for k, g in enumerate(new):
+        if g.TypeId == "Part::GeomLineSegment" and line_id is None:
+            line_id = before + k
+        elif g.TypeId == "Part::GeomArcOfCircle" and arc_id is None:
+            arc_id = before + k
+    if line_id is None or arc_id is None:
+        return False, "chamfer produced unexpected geometry"
+    try:
+        if sketch.solve() != 0 or "Invalid" in str(sketch.State):
+            return False, "chamfer left the sketch unsolved"
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "chamfer solve failed (%s)" % exc
+    line = sketch.Geometry[line_id]
+    return True, {"line": line_id, "arc": arc_id,
+                  "tangent_points": (App.Vector(line.StartPoint),
+                                     App.Vector(line.EndPoint))}
+
+
+# ---------------------------------------------------------------------------
 # S8: snap / inference engine (headless-safe)
 # ---------------------------------------------------------------------------
 # Neal's stickiness (S0): stock never snaps — every snap target costs a
@@ -8670,6 +9295,25 @@ if QtWidgets is not None:
                     # only cancels the input — that path is the box's
                     # own cancel dispatcher, not this filter.
                     if self._create is not None:
+                        # S11: Esc first disarms an armed Offset /
+                        # Fillet / Chamfer (the chain/corner is
+                        # dropped, the tool stays active); Esc again
+                        # ends the tool. A keypress delivers press +
+                        # release: the release must not end the tool
+                        # the press just disarmed, so the press
+                        # records it (_s11_esc_disarmed) and the
+                        # release consumes it. A release that arrives
+                        # alone (the S4 case — the press was consumed
+                        # upstream) disarms without setting the flag.
+                        if event.type() == QtCore.QEvent.KeyRelease \
+                                and getattr(self, "_s11_esc_disarmed",
+                                            False):
+                            self._s11_esc_disarmed = False
+                            return True
+                        if self._disarm_s11():
+                            if event.type() == QtCore.QEvent.KeyPress:
+                                self._s11_esc_disarmed = True
+                            return True
                         self._end_create_tool()
                         return True
                     # S3: Esc during a stock-tool drag also ends the
@@ -8879,6 +9523,13 @@ if QtWidgets is not None:
                             "spline_geo": None, "tangents": {},
                             "origin_snap": False, "finished": False,
                             "handle_txn": False,
+                            # S11 Offset / Fillet / Chamfer state:
+                            # whether click 1 has armed a chain /
+                            # corner, the armed chain dict / corner
+                            # dict, and the live value the box shows
+                            # (None until armed).
+                            "armed": False, "chain": None,
+                            "corner": None, "live": None,
                             # S8 snap / inference: pending snaps are
                             # {"point", "snap", "geo_count"} recorded
                             # at click time; the inference applies
@@ -9192,6 +9843,12 @@ if QtWidgets is not None:
                         key, self._constraint["picks"]))
 
         def _end_create_tool(self):
+            # S11: clear the Esc-disarm flag with the tool — a stale
+            # flag must never swallow a later tool's Esc release.
+            try:
+                self._s11_esc_disarmed = False
+            except Exception:
+                pass
             self.cancel_create_tool()
 
         def _set_create_prompt(self, text):
@@ -9362,6 +10019,24 @@ if QtWidgets is not None:
                         "the next geometry.")
             if tool == "Break":
                 return ("Click a point on an edge to split it there.")
+            if tool == "Offset":
+                if create.get("armed"):
+                    return ("Drag to set the distance — click to "
+                            "apply, or type a Distance and press "
+                            "Enter. Esc cancels the offset.")
+                return "Click an edge of the chain to offset."
+            if tool == "Fillet":
+                if create.get("armed"):
+                    return ("Drag to set the radius — click to "
+                            "apply, or type a Radius and press "
+                            "Enter. Esc cancels the fillet.")
+                return "Click a corner to fillet."
+            if tool == "Chamfer":
+                if create.get("armed"):
+                    return ("Drag to set the distance — click to "
+                            "apply, or type a Distance and press "
+                            "Enter. Esc cancels the chamfer.")
+                return "Click a corner to chamfer."
             return ""
 
         def _create_variant_widget(self, tool):
@@ -10697,9 +11372,11 @@ if QtWidgets is not None:
             # S10: modify tools act on existing geometry — the click
             # point is a pick location on an edge, not a new point,
             # so no S8 snap applies (snapping would move the pick
-            # off the edge, e.g. onto an endpoint).
+            # off the edge, e.g. onto an endpoint). S11: Offset /
+            # Fillet / Chamfer are modify tools too.
             snap = None
-            if tool not in ("Trim", "Extend", "Break"):
+            if tool not in ("Trim", "Extend", "Break", "Offset",
+                            "Fillet", "Chamfer"):
                 try:
                     pt, snap = self._snap_create_point(sk, pt)
                 except Exception:
@@ -10751,6 +11428,12 @@ if QtWidgets is not None:
                     self._create_extend_click(sk, pt)
                 elif tool == "Break":
                     self._create_break_click(sk, pt)
+                elif tool == "Offset":
+                    self._create_offset_click(sk, pt)
+                elif tool == "Fillet":
+                    self._create_fillet_click(sk, pt)
+                elif tool == "Chamfer":
+                    self._create_chamfer_click(sk, pt)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Modern %s: click failed (%s)\n" % (tool, exc))
@@ -11212,6 +11895,270 @@ if QtWidgets is not None:
                 except Exception:
                     pass
                 self._set_create_prompt("Break: %s" % info)
+
+        # -- S11: Offset / Sketch Fillet / Sketch Chamfer -----------------
+        # Click 1 arms (Offset: the chain under the click;
+        # Fillet/Chamfer: the corner under the click) and the box
+        # shows the live value — the drag manipulator is the box
+        # itself, fed by the tick from the live cursor. Click 2
+        # commits at the cursor's live value; Enter commits the
+        # typed value (or the live value at the current cursor);
+        # Esc disarms first (the eventFilter hooks _disarm_s11
+        # before _end_create_tool), Esc again exits the tool. The
+        # tool stays active after a commit for the next pick.
+        # No live geometry preview in v1 — the box's live distance
+        # is the drag manipulator (a follow-up in the results doc).
+        # The S2 Dimension tool's click-to-place pattern is the
+        # model; the S10 modify-tool click path (one transaction
+        # per click, prompt reporting) is the transaction model.
+
+        def _disarm_s11(self):
+            """Esc first press while an S11 tool is armed: drop the
+            armed chain/corner, hide the box, restore the pick
+            prompt. True when it disarmed (the event is consumed);
+            False otherwise (the caller ends the tool)."""
+            create = getattr(self, "_create", None)
+            if create is None \
+                    or create.get("tool") not in ("Offset", "Fillet",
+                                                  "Chamfer"):
+                return False
+            if not create.get("armed"):
+                return False
+            create["armed"] = False
+            create["chain"] = None
+            create["corner"] = None
+            create["live"] = None
+            try:
+                box = self._box_widget()
+                if box is not None:
+                    box.hide_box()
+            except Exception:
+                pass
+            self._set_create_prompt(self._create_prompt_text())
+            return True
+
+        def _corner_live_value(self, sk, corner, cursor_pt):
+            """Live radius (Fillet) or distance (Chamfer) for the
+            cursor, clamped to the corner's valid range. Fillet:
+            radius = dist(cursor, corner) * tan(angle/2);
+            Chamfer: distance = dist(cursor, corner). Within 1 mm
+            of the corner the stored default holds (no zero)."""
+            try:
+                tool = self._create["tool"]
+                c = App.Vector(corner["corner"])
+                dist = (App.Vector(cursor_pt).sub(c)).Length
+                if dist <= 1.0:
+                    return self._create.get("live")
+                if tool == "Chamfer":
+                    geom = _s11_corner_geometry(sk, corner)
+                    if geom is None:
+                        return None
+                    _angle, l1, l2 = geom
+                    return max(S11_OFFSET_MIN_MM,
+                               min(dist, min(l1, l2) - 0.01))
+                geom = _s11_corner_geometry(sk, corner)
+                if geom is None:
+                    return None
+                angle, l1, l2 = geom
+                t_max = min(l1, l2) - 0.01
+                if t_max <= 0:
+                    return None
+                return max(S11_OFFSET_MIN_MM,
+                           min(dist * _math.tan(angle / 2.0),
+                               t_max * _math.tan(angle / 2.0)))
+            except Exception:
+                return None
+
+        def _s11_moved_since_arm(self):
+            """True once the mouse has moved since the current S11
+            arm. The recorded Qt position is compared with the one
+            stored at arm time (both None counts as unmoved). Once
+            moved it stays moved until the next arm."""
+            create = getattr(self, "_create", None)
+            if create is None:
+                return False
+            if create.get("moved"):
+                return True
+            try:
+                arm = create.get("arm_qt")
+                cur = self._last_mouse_qt
+                if arm is None and cur is None:
+                    return False
+                if arm is None or cur is None:
+                    moved = True
+                else:
+                    moved = (int(arm.x()) != int(cur.x())
+                             or int(arm.y()) != int(cur.y()))
+            except Exception:
+                moved = False
+            if moved:
+                create["moved"] = True
+            return moved
+
+        def _create_offset_click(self, sk, pt):
+            create = self._create
+            if create.get("armed"):
+                self._commit_offset(sk, pt)
+                return
+            pick = nearest_geo_ref(sk, pt, tolerance=S10_PICK_TOL_MM)
+            if pick is None:
+                self._set_create_prompt(
+                    "Click an edge of the chain to offset.")
+                return
+            chain, reason = chain_walk(sk, pick[0])
+            if chain is None:
+                self._set_create_prompt("Offset: %s" % reason)
+                return
+            create["chain"] = chain
+            create["armed"] = True
+            # The arm click is ON the chain, so the distance from
+            # it is ~0 — the default is 5.0 until the cursor moves
+            # away (the same <= 1 mm rule _create_fields uses).
+            live = offset_distance_to_chain(sk, chain, pt)
+            create["live"] = live if live is not None and live > 1.0 \
+                else 5.0
+            # S11 live-value gating (probed 2026-12-07): the tick
+            # recomputes the live value from the cursor on every
+            # poll — but a click never records _last_mouse_qt, so
+            # right after arming the tick would read the stale live
+            # cursor (its Xvfb default position, ~114 mm from the
+            # chain here) and overwrite the default. Record the
+            # mouse position at arm time; _create_fields only
+            # follows the cursor once it has moved since arming.
+            create["arm_qt"] = self._last_mouse_qt
+            create["moved"] = False
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _create_fillet_click(self, sk, pt):
+            self._create_corner_click(sk, pt, "Fillet")
+
+        def _create_chamfer_click(self, sk, pt):
+            self._create_corner_click(sk, pt, "Chamfer")
+
+        def _create_corner_click(self, sk, pt, tool):
+            create = self._create
+            if create.get("armed"):
+                self._commit_corner(sk, pt)
+                return
+            corner, reason = find_corner(sk, pt)
+            if corner is None:
+                self._set_create_prompt("%s: %s" % (tool, reason))
+                return
+            geom = _s11_corner_geometry(sk, corner)
+            if geom is None:
+                self._set_create_prompt(
+                    "%s: the lines do not form a %sable corner."
+                    % (tool, tool.lower()))
+                return
+            create["corner"] = corner
+            create["armed"] = True
+            angle, l1, l2 = geom
+            # Default = min(5.0, 0.5 * max radius/distance) — or
+            # 0.5 * max when the corner is tiny.
+            if tool == "Fillet":
+                default = min(5.0, 0.5 * (min(l1, l2) - 0.01)
+                              * _math.tan(angle / 2.0))
+            else:
+                default = min(5.0, 0.5 * (min(l1, l2) - 0.01))
+            create["live"] = max(S11_OFFSET_MIN_MM, default)
+            # S11 live-value gating — see _create_offset_click:
+            # the live value only follows the cursor once the
+            # mouse has moved since arming.
+            create["arm_qt"] = self._last_mouse_qt
+            create["moved"] = False
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _commit_offset(self, sk, cursor_pt):
+            """Click 2 / Enter for Offset: commit at the typed value
+            when one was typed, else the live distance at the
+            cursor. The side point is the cursor — the offset goes
+            to the side the cursor is on."""
+            create = self._create
+            chain = create.get("chain")
+            if chain is None:
+                create["armed"] = False
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            live = create.get("live")
+            if live is None:
+                live = offset_distance_to_chain(sk, chain, cursor_pt)
+            if live is None or live <= S11_OFFSET_MIN_MM:
+                self._set_create_prompt(
+                    "Offset: move the mouse away from the chain, "
+                    "or type a distance.")
+                return
+            try:
+                sk.Document.openTransaction("Modern Offset")
+            except Exception:
+                pass
+            try:
+                ok, info = offset_chain(sk, chain, live, cursor_pt)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                ok, info = False, "offset failed (%s)" % exc
+            if ok:
+                try:
+                    sk.Document.commitTransaction()
+                except Exception:
+                    pass
+                create["armed"] = False
+                create["chain"] = None
+                create["live"] = None
+                self._set_create_prompt(self._create_prompt_text())
+            else:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Offset: %s" % info)
+
+        def _commit_corner(self, sk, cursor_pt):
+            """Click 2 / Enter for Fillet and Chamfer: commit at the
+            typed value when one was typed, else the live value at
+            the cursor."""
+            create = self._create
+            tool = create["tool"]
+            corner = create.get("corner")
+            if corner is None:
+                create["armed"] = False
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            live = create.get("live")
+            if live is None:
+                live = self._corner_live_value(sk, corner, cursor_pt)
+            if live is None or live <= 0:
+                self._set_create_prompt(
+                    "%s: move the mouse away from the corner, "
+                    "or type a value." % tool)
+                return
+            try:
+                sk.Document.openTransaction("Modern %s" % tool)
+            except Exception:
+                pass
+            try:
+                if tool == "Fillet":
+                    ok, info = fillet_corner(sk, corner, live)
+                else:
+                    ok, info = chamfer_corner(sk, corner, live)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                ok, info = False, "%s failed (%s)" % (tool.lower(),
+                                                      exc)
+            if ok:
+                try:
+                    sk.Document.commitTransaction()
+                except Exception:
+                    pass
+                create["armed"] = False
+                create["corner"] = None
+                create["live"] = None
+                self._set_create_prompt(self._create_prompt_text())
+            else:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("%s: %s" % (tool, info))
 
         def _on_trim_drag_move(self):
             """A MouseMove during a Trim drag: trim the edge under
@@ -12279,6 +13226,49 @@ if QtWidgets is not None:
                     except Exception:
                         return []
                     return [("length", "Length", length, "mm", False)]
+                if tool == "Offset":
+                    # The drag manipulator: the live distance from
+                    # the cursor to the chain (stock's
+                    # findOffsetLength rule). Within 1 mm of the
+                    # chain the stored default holds. The live value
+                    # only follows the cursor once the mouse has
+                    # moved since arming (see _s11_moved_since_arm)
+                    # — before that the tick's stale-cursor read
+                    # would overwrite the arm default.
+                    chain = create.get("chain")
+                    if not create.get("armed") or chain is None:
+                        return []
+                    if cursor_pt is None \
+                            or not self._s11_moved_since_arm():
+                        live = create.get("live")
+                    else:
+                        live = offset_distance_to_chain(sk, chain,
+                                                        cursor_pt)
+                        if live is None or live <= 1.0:
+                            live = create.get("live")
+                        else:
+                            create["live"] = live
+                    if live is None:
+                        return []
+                    return [("distance", "Distance", live, "mm", True)]
+                if tool in ("Fillet", "Chamfer"):
+                    corner = create.get("corner")
+                    if not create.get("armed") or corner is None:
+                        return []
+                    if cursor_pt is None \
+                            or not self._s11_moved_since_arm():
+                        live = create.get("live")
+                    else:
+                        live = self._corner_live_value(sk, corner,
+                                                       cursor_pt)
+                        if live is not None:
+                            create["live"] = live
+                    if live is None:
+                        return []
+                    key = "radius" if tool == "Fillet" else "distance"
+                    label = "Radius" if tool == "Fillet" \
+                        else "Distance"
+                    return [(key, label, live, "mm", True)]
                 return []
             except Exception:
                 return []
@@ -12422,6 +13412,21 @@ if QtWidgets is not None:
                 return "Extend — click an edge near the end"
             if tool == "Break":
                 return "Break — click a point on an edge"
+            if tool == "Offset":
+                if create.get("armed"):
+                    return ("Offset — drag to set the distance, "
+                            "click or Enter to apply")
+                return "Offset — click an edge of the chain"
+            if tool == "Fillet":
+                if create.get("armed"):
+                    return ("Fillet — drag to set the radius, "
+                            "click or Enter to apply")
+                return "Fillet — click a corner"
+            if tool == "Chamfer":
+                if create.get("armed"):
+                    return ("Chamfer — drag to set the distance, "
+                            "click or Enter to apply")
+                return "Chamfer — click a corner"
             return tool
 
         def _refresh_create_box(self, sk, cursor_pt, qt_pos=None):
@@ -12577,12 +13582,20 @@ if QtWidgets is not None:
                 pass
             # S8: snap the cursor for the live values (what the box
             # shows is what a click would place) and the hover
-            # suggestion in the prompt.
+            # suggestion in the prompt. S11: modify tools measure a
+            # drag distance from the RAW cursor — snapping the
+            # cursor onto the chain/corner would zero the
+            # measurement (probed 2026-12-07: the midpoint snap
+            # pulled an Offset drag onto the chain). The click path
+            # already skips snap for these tools; the hover path
+            # matches it.
             snap = None
             try:
-                snapped, snap = self._query_snap(sk, cursor_pt)
-                if snapped is not None:
-                    cursor_pt = snapped
+                if self._create.get("tool") not in ("Offset", "Fillet",
+                                                    "Chamfer"):
+                    snapped, snap = self._query_snap(sk, cursor_pt)
+                    if snapped is not None:
+                        cursor_pt = snapped
             except Exception:
                 snap = None
             self._update_snap_hint(sk, snap)
@@ -12720,6 +13733,39 @@ if QtWidgets is not None:
                     self._create_polygon_commit(sk, typed, cursor_pt)
                 elif tool == "Text":
                     self._create_text_commit(sk, typed, cursor_pt)
+                elif tool == "Offset":
+                    # Enter in the Offset box: the typed Distance
+                    # wins; otherwise the live distance at the
+                    # cursor. The cursor is also the side point.
+                    if create.get("armed") \
+                            and create.get("chain") is not None:
+                        typed_dist = None
+                        try:
+                            if "distance" in typed:
+                                typed_dist = float(typed["distance"])
+                        except Exception:
+                            typed_dist = None
+                        if typed_dist is not None \
+                                and typed_dist > S11_OFFSET_MIN_MM:
+                            create["live"] = typed_dist
+                        self._commit_offset(sk, cursor_pt)
+                elif tool in ("Fillet", "Chamfer"):
+                    # Enter in the Fillet/Chamfer box: the typed
+                    # Radius/Distance wins; otherwise the live
+                    # value at the cursor.
+                    if create.get("armed") \
+                            and create.get("corner") is not None:
+                        key = "radius" if tool == "Fillet" \
+                            else "distance"
+                        typed_val = None
+                        try:
+                            if key in typed:
+                                typed_val = float(typed[key])
+                        except Exception:
+                            typed_val = None
+                        if typed_val is not None and typed_val > 0:
+                            create["live"] = typed_val
+                        self._commit_corner(sk, cursor_pt)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Modern %s: typed value failed (%s)\n" % (tool, exc))
@@ -14526,6 +15572,49 @@ class ModernBreakCommand(_ModernCreateToolCommand):
     _menu_text = "Modern Break…"
     _tooltip = ("Break: click a point on an edge to split it there. "
                 "The tool stays active — Esc to exit.")
+
+
+class ModernOffsetCommand(_ModernCreateToolCommand):
+    _tool = "Offset"
+    _menu_text = "Modern Offset…"
+    _tooltip = ("Offset: click an edge of a connected chain — the "
+                "whole chain offsets in one gesture. Drag to set the "
+                "distance (the box at the cursor shows it live), "
+                "click or Enter to apply, or type a Distance. "
+                "Sharp corners by default (Intersection join). "
+                "The tool stays active — Esc cancels the offset, "
+                "Esc again exits.")
+
+
+class ModernFilletCommand(_ModernCreateToolCommand):
+    _tool = "Fillet"
+    # The command name is Modern_SketchFillet, not Modern_Fillet:
+    # the guided solid Fillet (P6c) already owns Modern_Fillet,
+    # and registering this one under the same name made
+    # Gui.runCommand("Modern_Fillet") run the guided panel — which
+    # fails with "Active task dialog found" during a sketch edit.
+    _menu_text = "Modern Sketch Fillet…"
+    _tooltip = ("Sketch fillet: click a corner between two lines — "
+                "drag to set the radius (the box at the cursor shows "
+                "it live), click or Enter to apply, or type a "
+                "Radius. Lines only in this version; an oversized "
+                "radius is refused with the maximum. The tool stays "
+                "active — Esc cancels the fillet, Esc again exits.")
+
+
+class ModernChamferCommand(_ModernCreateToolCommand):
+    _tool = "Chamfer"
+    # See ModernFilletCommand: the guided solid Chamfer (P6d)
+    # owns Modern_Chamfer, so this sketch tool registers as
+    # Modern_SketchChamfer.
+    _menu_text = "Modern Sketch Chamfer…"
+    _tooltip = ("Sketch chamfer: click a corner between two lines — "
+                "drag to set the distance (the box at the cursor "
+                "shows it live), click or Enter to apply, or type a "
+                "Distance. Lines only in this version; an oversized "
+                "distance is refused with the maximum. The tool "
+                "stays active — Esc cancels the chamfer, Esc again "
+                "exits.")
 
 
 # ---------------------------------------------------------------------------

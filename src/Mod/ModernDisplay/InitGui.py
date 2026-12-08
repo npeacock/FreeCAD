@@ -244,6 +244,23 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_Break",
             ModernDisplaySketch.ModernBreakCommand(),
         )
+        Gui.addCommand(
+            "Modern_Offset",
+            ModernDisplaySketch.ModernOffsetCommand(),
+        )
+        # S11: the sketch Fillet/Chamfer register as
+        # Modern_SketchFillet / Modern_SketchChamfer — the guided
+        # solid Fillet/Chamfer (P6c/P6d) already own Modern_Fillet
+        # / Modern_Chamfer, and a duplicate registration made
+        # Gui.runCommand run the guided panel instead.
+        Gui.addCommand(
+            "Modern_SketchFillet",
+            ModernDisplaySketch.ModernFilletCommand(),
+        )
+        Gui.addCommand(
+            "Modern_SketchChamfer",
+            ModernDisplaySketch.ModernChamferCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -341,6 +358,9 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_Trim",
                 "Modern_Extend",
                 "Modern_Break",
+                "Modern_Offset",
+                "Modern_SketchFillet",
+                "Modern_SketchChamfer",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",
