@@ -244,6 +244,23 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion_Break",
             FusionDisplaySketch.FusionBreakCommand(),
         )
+        Gui.addCommand(
+            "Fusion_Offset",
+            FusionDisplaySketch.FusionOffsetCommand(),
+        )
+        # S11: the sketch Fillet/Chamfer register as
+        # Fusion_SketchFillet / Fusion_SketchChamfer — the guided
+        # solid Fillet/Chamfer (P6c/P6d) already own Fusion_Fillet
+        # / Fusion_Chamfer, and a duplicate registration made
+        # Gui.runCommand run the guided panel instead.
+        Gui.addCommand(
+            "Fusion_SketchFillet",
+            FusionDisplaySketch.FusionFilletCommand(),
+        )
+        Gui.addCommand(
+            "Fusion_SketchChamfer",
+            FusionDisplaySketch.FusionChamferCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -341,6 +358,9 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "Fusion_Trim",
                 "Fusion_Extend",
                 "Fusion_Break",
+                "Fusion_Offset",
+                "Fusion_SketchFillet",
+                "Fusion_SketchChamfer",
                 "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",
