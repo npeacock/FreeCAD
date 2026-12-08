@@ -289,6 +289,10 @@ class FusionDisplayWorkbench(Gui.Workbench):
             "Fusion_SketchCopy",
             FusionDisplaySketch.FusionSketchCopyCommand(),
         )
+        Gui.addCommand(
+            "Fusion_SketchProject",
+            FusionDisplaySketch.FusionSketchProjectCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -395,6 +399,7 @@ class FusionDisplayWorkbench(Gui.Workbench):
                 "Fusion_SketchMove",
                 "Fusion_SketchScale",
                 "Fusion_SketchCopy",
+                "Fusion_SketchProject",
                 "Separator",
                 "FusionDisplay_ApplyPack",
                 "FusionDisplay_ApplyAlternativeNav",

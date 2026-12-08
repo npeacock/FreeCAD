@@ -8226,6 +8226,19 @@ if QtWidgets is not None:
             self.constraint_prompt.setWordWrap(True)
             self._constraints_layout.addWidget(self.constraint_prompt)
             layout.addWidget(self.constraints_group)
+            # S13 workflow guidance (B1): constraints before
+            # dimensions — guide text, never enforcement. The tick
+            # rewrites it when dimensions are placed while DoF
+            # remains (see _refresh); dimensioning first stays
+            # allowed.
+            self.workflow_guidance = QtWidgets.QLabel(
+                "Work in order: constrain the sketch first, then "
+                "add dimensions.",
+                self)
+            self.workflow_guidance.setObjectName(
+                "FusionSketchWorkflowGuidance")
+            self.workflow_guidance.setWordWrap(True)
+            layout.addWidget(self.workflow_guidance)
             # S8 snap legend (I2): the Fusion glyph vocabulary as
             # text. The canvas glyphs themselves (lock / triangle)
             # are C++ scenegraph rendering (C-SK4); the palette
@@ -8559,6 +8572,27 @@ if QtWidgets is not None:
             try:
                 self.origin_hint.setVisible(
                     (summary.get("geometry") or 0) == 0)
+            except Exception:
+                pass
+            # S13 workflow guidance (B1): when driving dimensions
+            # exist while DoF remains, name the counts — the advice
+            # matters exactly then. Otherwise the neutral text.
+            # Never enforcement: dimensioning first stays allowed.
+            try:
+                n_driving = len(dimensional_constraint_indices(sk))
+                _dof = summary.get("dof")
+                if n_driving > 0 and _dof:
+                    self.workflow_guidance.setText(
+                        "Tip: %d dimension%s placed with %d DoF "
+                        "still open — constrain first, then "
+                        "dimension." % (
+                            n_driving,
+                            "s" if n_driving != 1 else "",
+                            _dof))
+                else:
+                    self.workflow_guidance.setText(
+                        "Work in order: constrain the sketch "
+                        "first, then add dimensions.")
             except Exception:
                 pass
             # Grid + snap row reflects the live state (signals blocked
@@ -9060,6 +9094,10 @@ if QtWidgets is not None:
             self.setObjectName("FusionDimensionValueBox")
             self.setWindowFlags(QtCore.Qt.Widget)
             self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, False)
+            # S13 (ep-4 fix): mouse tracking on, so moves over the
+            # box reach mouseMoveEvent below (QWidget tracking
+            # defaults off — without this the forward never fires).
+            self.setMouseTracking(True)
             layout = QtWidgets.QVBoxLayout(self)
             layout.setContentsMargins(6, 4, 6, 4)
             self.title_label = QtWidgets.QLabel("", self)
@@ -9367,6 +9405,73 @@ if QtWidgets is not None:
             except Exception:
                 pass
             super().keyPressEvent(event)
+
+        def _forward_mouse_move(self, event, source=None):
+            """Forward a move to the manager's recorder, in
+            GL-local coordinates (the box's parent is the GL
+            widget). ``source`` is the widget the event was
+            delivered to — the box itself for mouseMoveEvent, a
+            child for eventFilter — so the point is mapped from
+            that widget's coordinates, not the box's."""
+            src = source if source is not None else self
+            try:
+                mgr = dimension_manager()
+                if mgr is not None:
+                    try:
+                        pt = src.mapTo(self, event.pos())
+                        mgr._last_mouse_qt = self.mapToParent(pt)
+                        mgr._last_mouse_vp = _viewport_size()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        def mouseMoveEvent(self, event):
+            """S13 (ep-4 fix): the box is a child of the GL widget,
+            so moves over it never reach the manager's GL event
+            filter — the recorded cursor went stale and the tick's
+            live values froze (probed S11/S12: a move to a
+            box-covered point left _last_mouse_qt unchanged).
+            Forward the move to the manager's recorder, in
+            GL-local coordinates (the box's parent is the GL
+            widget). Position only — the box keeps its own key
+            handling (Esc in a field still cancels just the
+            input), and drag-move handlers still fire only from
+            the GL filter (a drag over the box does not live-move
+            geometry — known limitation, recorded in the S13
+            results doc)."""
+            self._forward_mouse_move(event)
+            super().mouseMoveEvent(event)
+
+        def childEvent(self, event):
+            # S13 (ep-4 fix, part 2): a move over a CHILD of the
+            # box (a label, a field, a button) never reaches the
+            # box's own mouseMoveEvent — the child swallows it
+            # (probed 2026-12-07: the box-centre move left
+            # _last_mouse_qt unchanged even with the mouseMoveEvent
+            # forward, because the point was over a child widget).
+            # Install the box as an event filter on every child as
+            # it is added, so eventFilter below sees those moves
+            # first. Fields are rebuilt by show_for, so the
+            # install must follow additions, not just __init__.
+            try:
+                if event.type() == QtCore.QEvent.ChildAdded:
+                    child = event.child()
+                    if isinstance(child, QtWidgets.QWidget):
+                        child.installEventFilter(self)
+            except Exception:
+                pass
+            super().childEvent(event)
+
+        def eventFilter(self, obj, event):
+            # S13 (ep-4 fix, part 2): moves over a child reach
+            # here before the child's own handler. Forward them
+            # and return False — the child still handles the move
+            # itself (typing, selection, hover), so this never
+            # swallows anything.
+            if event.type() == QtCore.QEvent.MouseMove:
+                self._forward_mouse_move(event, source=obj)
+            return False
 
         def _commit(self):
             if self.on_commit is None:
@@ -9839,6 +9944,14 @@ if QtWidgets is not None:
                             return False
                     except Exception:
                         return False
+                    # S13: right-click with Project active quits the
+                    # stock handler (its documented exit) — end the
+                    # clone tool too, and pass the event through so
+                    # stock sees it.
+                    if self._create is not None \
+                            and self._create.get("tool") == "Project":
+                        self._end_create_tool()
+                        return False
                     if self._dim is not None or self._drag is not None \
                             or self._create is not None \
                             or self._constraint is not None:
@@ -9904,6 +10017,17 @@ if QtWidgets is not None:
                     # only cancels the input — that path is the box's
                     # own cancel dispatcher, not this filter.
                     if self._create is not None:
+                        # S13: Project — the stock external handler
+                        # owns the picks, and Esc must reach stock:
+                        # ViewProviderSketch delegates Esc to the
+                        # handler and quits it without leaving edit
+                        # mode. End the clone tool and pass the press
+                        # through; on release (press consumed
+                        # upstream, S4) just end the tool.
+                        if self._create.get("tool") == "Project":
+                            self._end_create_tool()
+                            return (event.type()
+                                    == QtCore.QEvent.KeyRelease)
                         # S11: Esc first disarms an armed Offset /
                         # Fillet / Chamfer (the chain/corner is
                         # dropped, the tool stays active); Esc again
@@ -10232,6 +10356,23 @@ if QtWidgets is not None:
                             "Mirror", widget=widget, owner="clone")
                 except Exception:
                     pass
+            elif tool == "Project":
+                # S13: Project / Include geometry — the stock
+                # external-geometry handler owns the picks (it
+                # installs the ExternalSelection gate and calls
+                # addExternal on each selection change). The clone
+                # arms the mode and shows the options; clicks go to
+                # stock, never to _on_create_click.
+                self._create["project_mode"] = "Projection"
+                widget = self._project_options_widget()
+                try:
+                    pal = sketch_palette()
+                    if pal is not None and widget is not None:
+                        pal.show_feature_options(
+                            "Project", widget=widget, owner="clone")
+                except Exception:
+                    pass
+                self._invoke_stock_project("Projection")
             else:
                 self._set_create_prompt(self._create_prompt_text())
             return True
@@ -10691,11 +10832,17 @@ if QtWidgets is not None:
                             "Enter. Esc cancels the offset.")
                 return "Click an edge of the chain to offset."
             if tool == "Fillet":
+                # S13 (B2): Lars's rule of thumb, as guidance in the
+                # prompt — sketch fillet only if the radius must
+                # never change, otherwise the feature fillet.
+                _guide = (" Sketch fillet only if the radius must "
+                          "never change — otherwise use the feature "
+                          "fillet.")
                 if create.get("armed"):
                     return ("Drag to set the radius — click to "
                             "apply, or type a Radius and press "
-                            "Enter. Esc cancels the fillet.")
-                return "Click a corner to fillet."
+                            "Enter. Esc cancels the fillet." + _guide)
+                return "Click a corner to fillet." + _guide
             if tool == "Chamfer":
                 if create.get("armed"):
                     return ("Drag to set the distance — click to "
@@ -10760,6 +10907,15 @@ if QtWidgets is not None:
                 return ("Drag to place the copy, or type dX/dY and "
                         "press Enter to copy the %d selected."
                         % n)
+            if tool == "Project":
+                # S13: the stock handler owns the picks; the prompt
+                # names the mode and the exit. (The snap hint is
+                # suppressed for Project — see _update_create_overlay
+                # — so this prompt stays stable.)
+                mode = create.get("project_mode", "Projection")
+                return ("Project — click an edge, face or vertex of "
+                        "the solid or another sketch (%s). Esc to "
+                        "finish." % mode)
             return ""
 
         def _create_variant_widget(self, tool):
@@ -12060,6 +12216,13 @@ if QtWidgets is not None:
             sk = self.session_sketch()
             if sk is None or self._create is None:
                 return
+            # S13: Project — the stock external handler owns the
+            # picks (selection gate + addExternal). The clone never
+            # touches these clicks: no double-click fallback, no
+            # snap, no dispatch. Esc / right-click end the tool
+            # (see the eventFilter).
+            if self._create.get("tool") == "Project":
+                return
             now = time.time()
             # Double-click fallback (the Qt DblClick event is the
             # primary path — see eventFilter — this covers it arriving
@@ -12980,6 +13143,101 @@ if QtWidgets is not None:
             try:
                 if self._create is not None:
                     self._create["symmetry"] = bool(checked)
+            except Exception:
+                pass
+
+        # -- S13 Project / Include geometry ------------------------------
+        # The clone arms the mode and shows the options; the stock
+        # DrawSketchHandlerExternal owns the picking (selection gate
+        # + addExternal per selection change). The clone never
+        # reimplements that pick loop: it has no Python access to
+        # the selection gate, and in sketch edit the viewer has
+        # selection disabled until a handler enables it
+        # (ViewProviderSketch::purgeHandler restores
+        # "sketch only selection mode").
+        def _invoke_stock_project(self, mode):
+            """Run the stock external-geometry command for ``mode``.
+
+            "Projection" -> Sketcher_Projection,
+            "Intersection" -> Sketcher_Intersection. Both activate
+            DrawSketchHandlerExternal (the second with
+            intersection=True). Re-running while a handler is
+            active replaces it (ActivateHandler deactivates the
+            old one first). Returns True when invoked.
+            """
+            cmd = ("Sketcher_Projection" if mode == "Projection"
+                   else "Sketcher_Intersection")
+            try:
+                if Gui is None:
+                    return False
+                Gui.runCommand(cmd)
+                return True
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Fusion Project: could not start %s (%s)\n"
+                    % (cmd, exc))
+                return False
+
+        def _project_options_widget(self):
+            """Feature Options for Project: mode radios + note."""
+            try:
+                if QtWidgets is None:
+                    return None
+                w = QtWidgets.QWidget()
+                layout = QtWidgets.QVBoxLayout(w)
+                layout.setContentsMargins(0, 0, 0, 0)
+                label = QtWidgets.QLabel(self._create_prompt_text(), w)
+                label.setWordWrap(True)
+                layout.addWidget(label)
+                self._create_prompt_label = label
+                mode = (self._create or {}).get("project_mode",
+                                               "Projection")
+                for _key, _text in (
+                        ("Projection", "External Projection"),
+                        ("Intersection", "External Intersection")):
+                    _rb = QtWidgets.QRadioButton(_text, w)
+                    _rb.setObjectName("FusionProjectMode_%s" % _key)
+                    _rb.setChecked(_key == mode)
+                    _rb.toggled.connect(self._on_project_mode_toggled)
+                    layout.addWidget(_rb)
+                note = QtWidgets.QLabel(
+                    "Projected geometry stays linked to its source "
+                    "and is shown magenta — defining (usable as "
+                    "profile geometry) by default.",
+                    w)
+                note.setWordWrap(True)
+                layout.addWidget(note)
+                return w
+            except Exception:
+                return None
+
+        def _on_project_mode_toggled(self, checked):
+            """A mode radio flipped: re-invoke the stock command
+            for the newly checked mode. The unchecked radio's
+            signal is ignored."""
+            if not checked:
+                return
+            try:
+                btn = self.sender()
+                mode = btn.objectName().replace(
+                    "FusionProjectMode_", "")
+            except Exception:
+                return
+            self._on_project_mode_changed(mode)
+
+        def _on_project_mode_changed(self, mode):
+            """Switch the stock handler to ``mode``. No-op when
+            Project is not the active tool or the mode is already
+            current."""
+            try:
+                if self._create is None \
+                        or self._create.get("tool") != "Project":
+                    return
+                if self._create.get("project_mode") == mode:
+                    return
+                self._create["project_mode"] = mode
+                self._invoke_stock_project(mode)
+                self._set_create_prompt(self._create_prompt_text())
             except Exception:
                 pass
 
@@ -15077,6 +15335,13 @@ if QtWidgets is not None:
                     return ("Chamfer — drag to set the distance, "
                             "click or Enter to apply")
                 return "Chamfer — click a corner"
+            if tool == "Project":
+                # S13: the stock handler owns the picks; the prompt
+                # names the mode and the exit.
+                mode = create.get("project_mode", "Projection")
+                return ("Project — click an edge, face or vertex of "
+                        "the solid or another sketch (%s). Esc to "
+                        "finish." % mode)
             # S12: Mirror, Patterns, Move, Scale, Copy.
             if tool == "Mirror":
                 if create.get("mirror_line") is None:
@@ -15267,7 +15532,12 @@ if QtWidgets is not None:
                 if self._create.get("tool") not in (
                         "Offset", "Fillet", "Chamfer", "Mirror",
                         "RectPattern", "CircPattern", "Move",
-                        "Scale", "Copy"):
+                        "Scale", "Copy", "Project"):
+                    # S13: Project is in the no-snap list — the
+                    # stock handler owns the picks, so the clone's
+                    # snap inference (and its hint in the prompt)
+                    # is meaningless there; the Project prompt
+                    # stays stable instead.
                     snapped, snap = self._query_snap(sk, cursor_pt)
                     if snapped is not None:
                         cursor_pt = snapped
@@ -17387,6 +17657,18 @@ class FusionSketchCopyCommand(_FusionCreateToolCommand):
                 "copy, or type dX/dY and press Enter. The selection "
                 "is kept, so repeated copies from the same "
                 "selection work. The tool stays active — Esc exits.")
+
+
+class FusionSketchProjectCommand(_FusionCreateToolCommand):
+    _tool = "Project"
+    _menu_text = "Fusion Sketch Project…"
+    _tooltip = ("Project: click an edge, face or vertex of the solid "
+                "or another sketch to project it in as reference "
+                "(magenta) geometry that stays linked to its source. "
+                "External Projection (default) or External "
+                "Intersection in Feature Options. The stock "
+                "external-geometry handler owns the picks; Esc or "
+                "right-click exits.")
 
 
 # ---------------------------------------------------------------------------
