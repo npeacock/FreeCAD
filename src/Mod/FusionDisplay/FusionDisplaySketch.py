@@ -5415,6 +5415,316 @@ def nearest_line_center(sketch, target, tolerance=2.0):
 
 
 # ---------------------------------------------------------------------------
+# S10: modify tools — Trim / Extend / Break (headless-safe)
+# ---------------------------------------------------------------------------
+# Plan §S10 (M1/M2/M6): Trim and Break match stock (verify + wire in);
+# Extend differs — stock is drag-only, the clone adds
+# click-to-extend-to-next-geometry. All three drive the stock App
+# methods (sketch.trim / .extend / .split) through the clone's own
+# pick + transaction pattern (S3 precedent: the clone never drives
+# stock handlers). No recompute here; the caller recomputes.
+# Stock facts (probed 2026-12-07 on the 26.3 binary):
+# - trim(geo, point) removes the segment containing the point, up to
+#   the nearest intersections; a lone edge is removed whole; trimming
+#   at an endpoint removes up to the first intersection; a middle trim
+#   splits the edge (original id keeps the first piece, the second
+#   piece is appended).
+# - extend(geo, increment, end_pos) extends BY a length from start
+#   (1) / end (2) — there is no extend-to-target in App, so the clone
+#   computes the increment from the next intersecting geometry.
+# - split(geo, point) splits at the point but RAISES at an endpoint
+#   (CADKernelError U1 == U2) — Break guards endpoints.
+# - extend works even with a coincident-constrained endpoint (probe:
+#   the end moved to the target, solve 0, sketch Up-to-date).
+
+S10_PICK_TOL_MM = 2.0
+S10_BREAK_ENDPOINT_TOL_MM = 1.0
+S10_EXTEND_TARGET_EPS_MM = 1e-4
+S10_EXTEND_TYPES = ("Part::GeomLineSegment", "Part::GeomArcOfCircle")
+
+
+def _s10_geo_endpoints(sketch, geo_id):
+    """(start, end) App.Vectors of a LineSegment / ArcOfCircle, or
+    None for closed or endpoint-less geometry."""
+    try:
+        g = sketch.Geometry[geo_id]
+    except Exception:
+        return None
+    try:
+        if g.TypeId not in ("Part::GeomLineSegment",
+                            "Part::GeomArcOfCircle"):
+            return None
+        return (App.Vector(g.StartPoint), App.Vector(g.EndPoint))
+    except Exception:
+        return None
+
+
+def _s10_nearest_end(sketch, geo_id, point):
+    """(end_pos, distance) of the nearer endpoint of geo_id to
+    point (end_pos 1 = start, 2 = end, Sketcher PointPos), or None
+    for endpoint-less geometry."""
+    ends = _s10_geo_endpoints(sketch, geo_id)
+    if ends is None:
+        return None
+    try:
+        t = App.Vector(point)
+        d0 = (t.sub(ends[0])).Length
+        d1 = (t.sub(ends[1])).Length
+    except Exception:
+        return None
+    return (1, d0) if d0 <= d1 else (2, d1)
+
+
+def trim_edge(sketch, geo_id, point):
+    """Trim geo_id at point (App trim semantics: the segment
+    containing the point is removed up to the nearest
+    intersections; a lone edge is removed whole). Returns (True,
+    projected_point) or (False, reason). Raises ValueError for a
+    bad geo id or a point off the geometry. Caller owns the
+    transaction."""
+    try:
+        g = sketch.Geometry[geo_id]
+    except Exception:
+        raise ValueError("no geometry %r" % (geo_id,))
+    try:
+        sh = g.toShape()
+    except Exception:
+        raise ValueError("geometry %d has no shape" % geo_id)
+    dist, closest = _s8_closest_point_on_shape(sh, point)
+    if dist is None or closest is None or dist > S10_PICK_TOL_MM:
+        raise ValueError("point is not on the edge")
+    try:
+        sketch.trim(geo_id, closest)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "trim failed (%s)" % exc
+    return True, closest
+
+
+def extend_target(sketch, geo_id, end_pos):
+    """The next geometry the picked end of geo_id extends to.
+    end_pos: 1 = start, 2 = end (Sketcher PointPos). Returns
+    ({"increment", "point", "target_geo", "end_pos"}, None) or
+    (None, reason). Lines and arcs only.
+    Lines: the ray is the edge's outward direction at the picked
+    end, and the increment is the length to the nearest real
+    intersection with another geometry's bounded shape (the
+    infinite-curve intersection is validated with distToShape, and
+    anything at the endpoint itself — e.g. the corner the end
+    already sits on — is skipped).
+    Arcs: App extend is ANGLE-based (setRange(start - inc, end) /
+    (start, end + inc) — probed 2026-12-07: extend(arc, 20, start)
+    moved the start by 20 rad, i.e. 65.9 deg), so the target is
+    where the arc's full CIRCLE meets another geometry, and the
+    increment is the angular delta from the picked end to that
+    point in the extension direction (CCW past the end, CW before
+    the start). A point on the tangent line but off the circle is
+    NOT a target — the arc grows along its own curvature."""
+    try:
+        g = sketch.Geometry[geo_id]
+    except Exception:
+        return None, "no geometry %r" % (geo_id,)
+    if g.TypeId not in S10_EXTEND_TYPES:
+        return None, "Extend works on lines and arcs"
+    if end_pos not in (1, 2):
+        return None, "bad end position %r" % (end_pos,)
+    if g.TypeId == "Part::GeomLineSegment":
+        return _s10_extend_target_line(sketch, geo_id, end_pos)
+    return _s10_extend_target_arc(sketch, geo_id, end_pos)
+
+
+def _s10_extend_target_line(sketch, geo_id, end_pos):
+    """Line half of extend_target: tangent-ray search."""
+    ends = _s10_geo_endpoints(sketch, geo_id)
+    if ends is None:
+        return None, "no endpoints on geometry %d" % geo_id
+    start, end = ends
+    if end_pos == 1:
+        origin = App.Vector(start)
+        direction = start.sub(end)
+    else:
+        origin = App.Vector(end)
+        direction = end.sub(start)
+    try:
+        length = direction.Length
+        if length < 1e-12:
+            return None, "zero-length edge"
+        direction = direction * (1.0 / length)
+    except Exception:
+        return None, "no extension direction"
+    try:
+        # Part.Line takes TWO POINTS, not (point, direction): the
+        # second argument is a point on the line. The old
+        # Part.Line(origin, direction) built the line through the
+        # origin and the unit-direction vector read as a point — a
+        # diagonal that coincides with the true ray only when the
+        # edge sits on the x-axis (which is why the headless core,
+        # whose extend fixtures are all on y=0, passed while the
+        # GUI fixture at y=140 picked the nearby circle instead
+        # of the vertical target). Probed 2026-12-07:
+        # Line((-70,140),(1,0,0)).Direction is (0.45,-0.89).
+        ray = Part.Line(origin, origin + direction)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return None, "no extension ray (%s)" % exc
+    best = None
+    for other_id, other in enumerate(sketch.Geometry):
+        if other_id == geo_id:
+            continue
+        try:
+            other_shape = other.toShape()
+            curve = other_shape.Curve
+        except Exception:
+            continue
+        try:
+            hits = curve.intersect(ray)
+        except Exception:
+            continue
+        for hit in hits or []:
+            try:
+                # Curve.intersect returns Part.Point objects (X/Y/Z,
+                # no .Point attribute and no Vector conversion) —
+                # read the coordinates, don't convert the object.
+                p = App.Vector(hit.X, hit.Y, hit.Z)
+            except Exception:
+                continue
+            along = (p.sub(origin)).dot(direction)
+            if along <= S10_EXTEND_TARGET_EPS_MM:
+                continue
+            # The hit must lie ON the ray, not merely ahead of the
+            # origin: Curve.intersect can return points on the
+            # target curve that are off the ray (probed 2026-12-07:
+            # a non-touching circle returned two of its own points
+            # for the line). The perpendicular distance is the
+            # check; along alone is not.
+            try:
+                if (p.sub(origin)).cross(direction).Length > 1e-4:
+                    continue
+            except Exception:
+                continue
+            try:
+                d = other_shape.distToShape(Part.Vertex(p))[0]
+            except Exception:
+                continue
+            if d > 1e-4:
+                continue
+            if best is None or along < best[0]:
+                best = (along, App.Vector(p), other_id)
+    if best is None:
+        return None, "No geometry to extend to"
+    return ({"increment": best[0], "point": best[1],
+             "target_geo": best[2], "end_pos": end_pos}, None)
+
+
+def _s10_extend_target_arc(sketch, geo_id, end_pos):
+    """Arc half of extend_target: full-circle search. The increment
+    is the angular delta (radians) from the picked end to the
+    target point, in the extension direction."""
+    try:
+        g = sketch.Geometry[geo_id]
+        center = App.Vector(g.Center)
+        radius = float(g.Radius)
+        axis = App.Vector(g.Axis)
+        start_angle = float(g.FirstParameter)
+        end_angle = float(g.LastParameter)
+    except Exception:
+        return None, "no circle on geometry %d" % geo_id
+    if radius < 1e-12:
+        return None, "zero-radius arc"
+    try:
+        circle = Part.Circle(center, axis, radius)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return None, "no extension circle (%s)" % exc
+    best = None
+    for other_id, other in enumerate(sketch.Geometry):
+        if other_id == geo_id:
+            continue
+        try:
+            other_shape = other.toShape()
+            curve = other_shape.Curve
+        except Exception:
+            continue
+        try:
+            hits = circle.intersect(curve)
+        except Exception:
+            continue
+        for hit in hits or []:
+            try:
+                p = App.Vector(hit.X, hit.Y, hit.Z)
+            except Exception:
+                continue
+            try:
+                d = other_shape.distToShape(Part.Vertex(p))[0]
+            except Exception:
+                continue
+            if d > 1e-4:
+                continue
+            ang = _math.atan2(p.y - center.y, p.x - center.x)
+            if end_pos == 2:
+                delta = (ang - end_angle) % (2.0 * _math.pi)
+            else:
+                delta = (start_angle - ang) % (2.0 * _math.pi)
+            if delta <= 1e-9:
+                continue
+            if best is None or delta < best[0]:
+                best = (delta, App.Vector(p), other_id)
+    if best is None:
+        return None, "No geometry to extend to"
+    return ({"increment": best[0], "point": best[1],
+             "target_geo": best[2], "end_pos": end_pos}, None)
+
+
+def extend_edge(sketch, geo_id, end_pos):
+    """Extend geo_id from end_pos to the next geometry. Returns
+    (True, target_point) or (False, reason). Caller owns the
+    transaction."""
+    target, reason = extend_target(sketch, geo_id, end_pos)
+    if target is None:
+        return False, reason
+    try:
+        sketch.extend(geo_id, target["increment"], end_pos)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "extend failed (%s)" % exc
+    # Verify the endpoint landed on the target (constraints can move
+    # things; a miss is reported, not silently kept).
+    ends = _s10_geo_endpoints(sketch, geo_id)
+    if ends is None:
+        return False, "endpoints lost after extend"
+    landed = ends[0] if end_pos == 1 else ends[1]
+    if (landed.sub(target["point"])).Length > 0.01:
+        return False, "the endpoint did not reach the target"
+    return True, target["point"]
+
+
+def break_edge(sketch, geo_id, point):
+    """Split geo_id at point. Returns (True, split_point) or
+    (False, reason). Raises ValueError for a bad geo id or a point
+    off the geometry. The endpoint guard is load-bearing: App
+    split RAISES at an endpoint. Caller owns the transaction."""
+    try:
+        g = sketch.Geometry[geo_id]
+    except Exception:
+        raise ValueError("no geometry %r" % (geo_id,))
+    try:
+        sh = g.toShape()
+    except Exception:
+        raise ValueError("geometry %d has no shape" % geo_id)
+    dist, closest = _s8_closest_point_on_shape(sh, point)
+    if dist is None or closest is None or dist > S10_PICK_TOL_MM:
+        raise ValueError("point is not on the edge")
+    ends = _s10_geo_endpoints(sketch, geo_id)
+    if ends is not None:
+        for end_pt in ends:
+            if (closest.sub(end_pt)).Length \
+                    < S10_BREAK_ENDPOINT_TOL_MM:
+                return False, ("pick a point along the edge, not "
+                               "near an endpoint")
+    try:
+        sketch.split(geo_id, closest)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "break failed (%s)" % exc
+    return True, closest
+
+
+# ---------------------------------------------------------------------------
 # S8: snap / inference engine (headless-safe)
 # ---------------------------------------------------------------------------
 # Neal's stickiness (S0): stock never snaps — every snap target costs a
@@ -8024,6 +8334,11 @@ if QtWidgets is not None:
             # overlay node showing the handles (P4 gap-marker
             # pattern — a scene-graph node, never document geometry).
             self._handle_drag = None
+            # S10 Trim hold-and-drag: the drag in progress
+            # ({"trimmed": set(geo_id), "txn": bool}) — armed on
+            # DOWN with the Trim tool, live-trims on MouseMove,
+            # commits on UP.
+            self._trim_drag = None
             self._spline_handle_node = None
             self._spline_handle_sketch = None
             # S7 constraint-apply mode: None, or {"key", "picks",
@@ -8267,6 +8582,13 @@ if QtWidgets is not None:
                     if getattr(self, "_handle_drag", None) is not None:
                         self._on_handle_drag_move()
                         return True
+                    # S10: a MouseMove during a Trim drag trims the
+                    # edge under the cursor live (swallowed, like a
+                    # handle drag, so stock never drags geometry
+                    # under the same moves).
+                    if getattr(self, "_trim_drag", None) is not None:
+                        self._on_trim_drag_move()
+                        return True
                     return False
                 if event.type() == QtCore.QEvent.MouseButtonPress:
                     # S9: right-click near a datum anchor opens the
@@ -8416,6 +8738,14 @@ if QtWidgets is not None:
                                             sk, ray[0], ray[1])
                         except Exception:
                             self._down_sketch_pt = None
+                    # S10: a DOWN with the Trim tool arms the
+                    # hold-and-drag trim (the MouseMove filter trims
+                    # edges as the cursor crosses them; UP commits
+                    # the drag's transaction).
+                    if self._create is not None \
+                            and self._create.get("tool") == "Trim":
+                        self._trim_drag = {"trimmed": set(),
+                                           "txn": False}
                     return
                 if state != "UP":
                     return
@@ -8425,6 +8755,15 @@ if QtWidgets is not None:
                 dy = int(pos[1]) - self._down_pos[1]
                 down_pos = self._down_pos
                 self._down_pos = None
+                # S10: a Trim drag that already trimmed live ends
+                # here — commit its transaction and do not also run
+                # the click path (this also covers a drag that
+                # returned home: the release is a drag, not a click).
+                if getattr(self, "_trim_drag", None) is not None \
+                        and self._trim_drag.get("txn"):
+                    self._end_trim_drag(commit=True)
+                    return
+                self._trim_drag = None
                 if dx * dx + dy * dy > self._CLICK_TOL_SQ:
                     # A drag, not a click. For the clone Line tool a
                     # drag from the chain end is the tangent-arc
@@ -8594,6 +8933,10 @@ if QtWidgets is not None:
             # transient handle overlay is removed with it.
             self._handle_drag = None
             self._hide_spline_handles()
+            # S10: a Trim drag never outlives the tool; its open
+            # transaction is aborted (Esc / tool switch discards
+            # the in-progress drag).
+            self._end_trim_drag(commit=False)
             # A Line chain holds one open transaction (one undo step
             # for the whole chain); commit it so the chain survives
             # the tool end — Esc ends the tool, it never discards
@@ -9011,6 +9354,14 @@ if QtWidgets is not None:
                 return ("Click the next control point — double-click "
                         "or Enter to finish; drag a handle to adjust "
                         "the tangent.")
+            if tool == "Trim":
+                return ("Click an edge to trim it, or hold and drag "
+                        "across edges.")
+            if tool == "Extend":
+                return ("Click an edge near the end to extend it to "
+                        "the next geometry.")
+            if tool == "Break":
+                return ("Click a point on an edge to split it there.")
             return ""
 
         def _create_variant_widget(self, tool):
@@ -10343,20 +10694,22 @@ if QtWidgets is not None:
             if pt is None:
                 return
             tool = self._create["tool"]
-            # S8: snap the click point onto the winning snap target
-            # (endpoint / midpoint / centre / intersection / tangent /
-            # perpendicular / on-curve / origin / grid) and record the
-            # pending snap: the inference (the constraint the snap
-            # implies) is applied after the handler places geometry,
-            # against the new geometry point that lands on the snap
-            # point. Typed commits do not snap (the typed value wins).
+            # S10: modify tools act on existing geometry — the click
+            # point is a pick location on an edge, not a new point,
+            # so no S8 snap applies (snapping would move the pick
+            # off the edge, e.g. onto an endpoint).
             snap = None
-            try:
-                pt, snap = self._snap_create_point(sk, pt)
-            except Exception:
-                snap = None
+            if tool not in ("Trim", "Extend", "Break"):
+                try:
+                    pt, snap = self._snap_create_point(sk, pt)
+                except Exception:
+                    snap = None
             if pt is None:
                 return
+            # S8: record the pending snap — the inference (the
+            # constraint the snap implies) is applied after the
+            # handler places geometry, against the new geometry
+            # point that lands on the snap point.
             try:
                 self._create["snap"] = snap
                 if snap is not None:
@@ -10392,6 +10745,12 @@ if QtWidgets is not None:
                     self._create_text_click(sk, pt)
                 elif tool == "Spline":
                     self._create_spline_click(sk, pt)
+                elif tool == "Trim":
+                    self._create_trim_click(sk, pt)
+                elif tool == "Extend":
+                    self._create_extend_click(sk, pt)
+                elif tool == "Break":
+                    self._create_break_click(sk, pt)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Fusion %s: click failed (%s)\n" % (tool, exc))
@@ -10750,6 +11109,183 @@ if QtWidgets is not None:
             except Exception:
                 pass
             self._set_create_prompt(self._create_prompt_text())
+
+        # -- S10 modify tools: Trim / Extend / Break -----------------
+        # One undo step per click (one per drag for Trim — see
+        # _on_trim_drag_move). The tools stay active until Esc or a
+        # tool switch, like the create tools.
+        def _trim_one(self, sk, geo_id, pt):
+            """Trim geo_id at pt inside the caller's transaction.
+            Returns (True, projected_point) or (False, reason)."""
+            try:
+                return trim_edge(sk, geo_id, pt)
+            except ValueError as exc:
+                return False, str(exc)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                return False, "trim failed (%s)" % exc
+
+        def _create_trim_click(self, sk, pt):
+            pick = nearest_geo_ref(sk, pt, tolerance=S10_PICK_TOL_MM)
+            if pick is None:
+                self._set_create_prompt(
+                    "Click an edge to trim it, or hold and drag "
+                    "across edges.")
+                return
+            try:
+                sk.Document.openTransaction("Fusion Trim")
+            except Exception:
+                pass
+            ok, info = self._trim_one(sk, pick[0], pt)
+            if ok:
+                try:
+                    sk.Document.commitTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt(self._create_prompt_text())
+            else:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Trim: %s" % info)
+
+        def _create_extend_click(self, sk, pt):
+            pick = nearest_geo_ref(sk, pt, tolerance=S10_PICK_TOL_MM)
+            if pick is None:
+                self._set_create_prompt(
+                    "Click an edge near the end to extend it to the "
+                    "next geometry.")
+                return
+            geo_id = pick[0]
+            end = _s10_nearest_end(sk, geo_id, pt)
+            if end is None:
+                self._set_create_prompt(
+                    "Extend works on lines and arcs.")
+                return
+            end_pos, _dist = end
+            try:
+                sk.Document.openTransaction("Fusion Extend")
+            except Exception:
+                pass
+            try:
+                ok, info = extend_edge(sk, geo_id, end_pos)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                ok, info = False, "extend failed (%s)" % exc
+            if ok:
+                try:
+                    sk.Document.commitTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt(self._create_prompt_text())
+            else:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Extend: %s" % info)
+
+        def _create_break_click(self, sk, pt):
+            pick = nearest_geo_ref(sk, pt, tolerance=S10_PICK_TOL_MM)
+            if pick is None:
+                self._set_create_prompt(
+                    "Click a point on an edge to split it there.")
+                return
+            try:
+                sk.Document.openTransaction("Fusion Break")
+            except Exception:
+                pass
+            try:
+                ok, info = break_edge(sk, pick[0], pt)
+            except ValueError as exc:
+                ok, info = False, str(exc)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                ok, info = False, "break failed (%s)" % exc
+            if ok:
+                try:
+                    sk.Document.commitTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt(self._create_prompt_text())
+            else:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Break: %s" % info)
+
+        def _on_trim_drag_move(self):
+            """A MouseMove during a Trim drag: trim the edge under
+            the cursor live (S6 handle-drag pattern). Only once the
+            pointer has moved past the click tolerance is this a drag
+            — a click with a 1 px wobble must not trim twice (the
+            click path trims once). One transaction for the whole
+            drag; already-trimmed edges are skipped."""
+            drag = getattr(self, "_trim_drag", None)
+            if drag is None or self._create is None:
+                return
+            down = getattr(self, "_down_pos", None)
+            cur = getattr(self, "_last_mouse_qt", None)
+            if down is None or cur is None:
+                return
+            try:
+                dx = cur.x() - down[0]
+                dy = cur.y() - down[1]
+            except Exception:
+                return
+            if dx * dx + dy * dy <= self._CLICK_TOL_SQ:
+                return
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            # Event-driven handler: the event's own recorded
+            # position IS the current mouse position. The live
+            # system cursor is frozen under QTest — and the
+            # module's own rule (see _sketch_point_from_qt) says
+            # the recorded pair is the accurate source for a drag
+            # move — so _cursor_sketch_point (live-cursor-first)
+            # reads a stale point and the drag trims nothing
+            # (probed 2026-12-07: every move recorded, geo1/geo2
+            # untouched). Use the recorded pair, as S6 does.
+            pt = _sketch_point_from_qt(
+                sk, self._last_mouse_qt, self._last_mouse_vp)
+            if pt is None:
+                return
+            pick = nearest_geo_ref(sk, pt, tolerance=S10_PICK_TOL_MM)
+            if pick is None:
+                return
+            geo_id = pick[0]
+            if geo_id in drag["trimmed"]:
+                return
+            if not drag["txn"]:
+                try:
+                    sk.Document.openTransaction("Fusion Trim")
+                except Exception:
+                    pass
+                drag["txn"] = True
+            ok, info = self._trim_one(sk, geo_id, pt)
+            if ok:
+                drag["trimmed"].add(geo_id)
+            else:
+                self._set_create_prompt("Trim: %s" % info)
+
+        def _end_trim_drag(self, commit=True):
+            """Close a Trim drag: commit (release) or abort (Esc /
+            tool switch) its transaction, and clear the state."""
+            drag = getattr(self, "_trim_drag", None)
+            self._trim_drag = None
+            if drag is None or not drag.get("txn"):
+                return
+            try:
+                sk = self.session_sketch()
+                doc = sk.Document if sk is not None \
+                    else App.ActiveDocument
+                if doc is not None:
+                    if commit:
+                        doc.commitTransaction()
+                    else:
+                        doc.abortTransaction()
+            except Exception:
+                pass
 
         def _place_circle(self, sk, variant, a, b, c=None, d=None,
                           diameter=None):
@@ -11880,6 +12416,12 @@ if QtWidgets is not None:
                     return "Control-Point Spline — click the first point"
                 return ("Control-Point Spline — click the next point, "
                         "double-click or Enter to finish")
+            if tool == "Trim":
+                return "Trim — click an edge, or drag across edges"
+            if tool == "Extend":
+                return "Extend — click an edge near the end"
+            if tool == "Break":
+                return "Break — click a point on an edge"
             return tool
 
         def _refresh_create_box(self, sk, cursor_pt, qt_pos=None):
@@ -13960,6 +14502,30 @@ class FusionSplineCommand(_FusionCreateToolCommand):
                 "control polygon. Both have draggable tangent handles "
                 "at the endpoints — the handles stay live on the "
                 "finished spline until the next spline starts.")
+
+
+class FusionTrimCommand(_FusionCreateToolCommand):
+    _tool = "Trim"
+    _menu_text = "Fusion Trim…"
+    _tooltip = ("Trim: click an edge to trim it to the nearest "
+                "intersections (a lone edge is removed whole), or "
+                "hold and drag across edges to trim each one the "
+                "drag crosses. The tool stays active — Esc to exit.")
+
+
+class FusionExtendCommand(_FusionCreateToolCommand):
+    _tool = "Extend"
+    _menu_text = "Fusion Extend…"
+    _tooltip = ("Extend: click a line or arc near the end to extend "
+                "it to the next geometry it meets. The tool stays "
+                "active — Esc to exit.")
+
+
+class FusionBreakCommand(_FusionCreateToolCommand):
+    _tool = "Break"
+    _menu_text = "Fusion Break…"
+    _tooltip = ("Break: click a point on an edge to split it there. "
+                "The tool stays active — Esc to exit.")
 
 
 # ---------------------------------------------------------------------------
