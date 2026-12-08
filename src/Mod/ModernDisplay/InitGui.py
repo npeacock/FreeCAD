@@ -261,6 +261,34 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_SketchChamfer",
             ModernDisplaySketch.ModernChamferCommand(),
         )
+        # S12: Mirror / Patterns / Move / Scale / Copy register
+        # under the Modern_Sketch* prefix — the guided solid
+        # Mirror (P10c) and Pattern (P10b) already own
+        # Modern_Mirror / Modern_Pattern (the S11 precedent).
+        Gui.addCommand(
+            "Modern_SketchMirror",
+            ModernDisplaySketch.ModernSketchMirrorCommand(),
+        )
+        Gui.addCommand(
+            "Modern_SketchRectPattern",
+            ModernDisplaySketch.ModernSketchRectPatternCommand(),
+        )
+        Gui.addCommand(
+            "Modern_SketchCircPattern",
+            ModernDisplaySketch.ModernSketchCircPatternCommand(),
+        )
+        Gui.addCommand(
+            "Modern_SketchMove",
+            ModernDisplaySketch.ModernSketchMoveCommand(),
+        )
+        Gui.addCommand(
+            "Modern_SketchScale",
+            ModernDisplaySketch.ModernSketchScaleCommand(),
+        )
+        Gui.addCommand(
+            "Modern_SketchCopy",
+            ModernDisplaySketch.ModernSketchCopyCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -361,6 +389,12 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_Offset",
                 "Modern_SketchFillet",
                 "Modern_SketchChamfer",
+                "Modern_SketchMirror",
+                "Modern_SketchRectPattern",
+                "Modern_SketchCircPattern",
+                "Modern_SketchMove",
+                "Modern_SketchScale",
+                "Modern_SketchCopy",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",

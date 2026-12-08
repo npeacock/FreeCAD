@@ -484,6 +484,31 @@ def parse_dimension_value(text):
     return value
 
 
+def _parse_signed_value(text):
+    """float from typed text, sign and zero allowed (S12 dx/dy: a
+    displacement is signed, unlike a dimension value — the stock
+    dimension parser rejects zero and negatives)."""
+    if text is None:
+        return None
+    try:
+        txt = str(text).strip()
+    except Exception:
+        return None
+    if not txt:
+        return None
+    try:
+        qty = App.Units.Quantity(txt)
+    except Exception:
+        return None
+    try:
+        value = float(qty.Value)
+    except Exception:
+        return None
+    if not _math.isfinite(value):
+        return None
+    return value
+
+
 def parse_angle_value(text):
     """float degrees from typed text, or None. Accepts "45", "45 deg"."""
     if text is None:
@@ -515,6 +540,10 @@ def format_dimension_value(value, unit="mm"):
             return str(value)
         if unit == "deg":
             return "%.2f deg" % float(value)
+        if unit in ("count", "factor"):
+            # S12: counts and scale factors are plain numbers,
+            # not millimetres.
+            return "%g" % float(value)
         return "%.4f mm" % float(value)
     except Exception:
         return str(value)
@@ -6350,6 +6379,549 @@ def chamfer_corner(sketch, corner, distance):
 
 
 # ---------------------------------------------------------------------------
+# S12: Mirror, Patterns, Move, Scale, Copy (headless-safe)
+# ---------------------------------------------------------------------------
+# Plan §S12: Mirror via stock addSymmetric (about a line — the App
+# method silently no-ops on a non-line ref, so the clone validates
+# first); Rectangular Pattern via stock addRectangularArray (a real
+# parametric array: the clone drives it in-canvas, rows to the
+# clockwise perpendicular of the column vector, negative
+# perpendicular_scale flips the side); Circular Pattern as Gui-Python
+# computed copies in v1 (no stock API — the parametric version is
+# C-SK2 in the deferred backlog, and the panel says so); Move via
+# stock addMove (commit) + moveGeometries (live drag); Copy via
+# stock addCopy (which always adds a parametric construction
+# displacement line in this build — the clone flag makes no
+# difference, probed 2026-12-07); Scale has no stock API — the clone
+# replaces geometry with scaled copies (delete + add) and reports
+# the constraints it drops (dimensional constraints would fight the
+# new size, so they go by design; coincident joints between the
+# scaled copies are re-added, the _s11 joint rule).
+
+S12_PICK_TOL_MM = 2.0
+S12_CIRCPAT_TYPES = ("Part::GeomLineSegment",
+                     "Part::GeomArcOfCircle", "Part::GeomCircle")
+S12_SCALE_TYPES = ("Part::GeomLineSegment",
+                   "Part::GeomArcOfCircle", "Part::GeomCircle")
+S12_MIRROR_REF = "Part::GeomLineSegment"
+
+
+def _s12_valid_ids(sketch, geo_ids):
+    """[int] for a usable selection, or (None, reason)."""
+    try:
+        ids = [int(g) for g in geo_ids]
+    except Exception:
+        return None, "bad geometry selection %r" % (geo_ids,)
+    if not ids:
+        return None, "nothing selected"
+    try:
+        n = len(sketch.Geometry)
+    except Exception:
+        return None, "no sketch geometry"
+    for gid in ids:
+        if gid < 0 or gid >= n:
+            return None, "geometry %d does not exist" % gid
+    return ids, None
+
+
+def mirror_geometries(sketch, geo_ids, ref_geo_id):
+    """Mirror geo_ids about ref_geo_id. Returns ([new ids], None)
+    or (None, reason). ref is a line geo id, or -1 (X axis) / -2
+    (Y axis). Caller owns the transaction. addSymmetric silently
+    no-ops on a non-line ref (probed 2026-12-07: an arc ref
+    returned the ref id and added nothing), so the ref is
+    validated here first."""
+    ids, err = _s12_valid_ids(sketch, geo_ids)
+    if err is not None:
+        return None, err
+    try:
+        ref = int(ref_geo_id)
+    except Exception:
+        return None, "bad mirror line %r" % (ref_geo_id,)
+    if ref not in (-1, -2):
+        try:
+            rgeo = sketch.Geometry[ref]
+        except Exception:
+            return None, "mirror line %d does not exist" % ref
+        if rgeo.TypeId != S12_MIRROR_REF:
+            return None, ("the mirror line must be a line "
+                          "(that is a %s)" % rgeo.TypeId)
+    if ref in ids:
+        return None, "cannot mirror the mirror line itself"
+    try:
+        new_ids = sketch.addSymmetric(ids, ref)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return None, "mirror failed (%s)" % exc
+    try:
+        new_ids = list(new_ids)
+    except Exception:
+        return None, "mirror returned an unexpected result"
+    if len(new_ids) != len(ids):
+        return None, ("mirror added %d geometries for %d selected"
+                      % (len(new_ids), len(ids)))
+    return new_ids, None
+
+
+def add_symmetric_constraints(sketch, orig_ids, new_ids, ref_geo_id):
+    """Symmetric constraints between each original and its mirror
+    about ref_geo_id. Lines/arcs constrain both endpoints
+    (pos 1/2); circles/ellipses constrain the centre (pos 3).
+    Returns (count, [warnings]). The constraints only anchor the
+    mirror when the ref line itself is fixed — a free ref line
+    drifts under the solver (probed 2026-12-07: moving the
+    original moved the ref line, not just the mirror) — so the
+    caller tells the user to constrain the mirror line."""
+    if len(orig_ids) != len(new_ids):
+        return 0, ["mismatched mirror pairs"]
+    added = 0
+    warnings = []
+    # The constraints only anchor the mirror when the ref line
+    # itself is fixed — a free ref line drifts under the solver
+    # (probed 2026-12-07: moving the original moved the ref line,
+    # not just the mirror) — so a ref line no constraint touches
+    # earns a warning here (the axes -1/-2 are fixed by
+    # definition).
+    if ref_geo_id not in (-1, -2):
+        try:
+            anchored = any(ref_geo_id in (c.First, c.Second,
+                                          c.Third)
+                           for c in sketch.Constraints)
+        except Exception:
+            anchored = False
+        if not anchored:
+            warnings.append(
+                "the mirror line is not constrained — constrain "
+                "it to anchor the mirror")
+    for o, n in zip(orig_ids, new_ids):
+        try:
+            go = sketch.Geometry[o]
+            gn = sketch.Geometry[n]
+        except Exception:
+            warnings.append("mirror pair %s/%s: geometry gone"
+                            % (o, n))
+            continue
+        if (go.TypeId in ("Part::GeomCircle", "Part::GeomEllipse")
+                or gn.TypeId in ("Part::GeomCircle",
+                                 "Part::GeomEllipse")):
+            positions = (3,)
+        elif (go.TypeId in ("Part::GeomLineSegment",
+                            "Part::GeomArcOfCircle")
+                and gn.TypeId in ("Part::GeomLineSegment",
+                                  "Part::GeomArcOfCircle")):
+            positions = (1, 2)
+        else:
+            warnings.append("mirror pair %s/%s: no symmetric "
+                            "constraint form for %s"
+                            % (o, n, go.TypeId))
+            continue
+        for pos in positions:
+            try:
+                sketch.addConstraint(Sketcher.Constraint(
+                    "Symmetric", o, pos, n, pos, ref_geo_id))
+                added += 1
+            except Exception as exc:  # noqa: BLE001 - report
+                warnings.append("symmetric %s/%s pos %d: %s"
+                                % (o, n, pos, exc))
+    return added, warnings
+
+
+def rectangular_pattern(sketch, geo_ids, vector, rows, cols,
+                        perpendicular_scale=1.0, clone=True,
+                        constrain_displacement=True):
+    """Rectangular pattern via stock addRectangularArray (the
+    parametric array: copies + a construction displacement line
+    with Distance/Angle constraints). vector is the column
+    direction and spacing; rows go to the clockwise perpendicular
+    of the vector, spaced |vector| * perpendicular_scale apart —
+    a negative scale flips the rows to the other side (probed
+    2026-12-07). NOTE the stock arg order: addRectangularArray
+    takes (rows, cols) but counts its "rows" ALONG the vector —
+    so the helper passes (cols, rows) to get cols along the
+    vector and rows perpendicular (probed 2026-12-07: rows=2,
+    cols=3 gave 2 instances along the vector, 3 across it).
+    Returns (True, info) or (False, reason). The clone /
+    constrain_displacement flags made no difference to the
+    geometry in the probe — they are passed through as given.
+    Caller owns the transaction."""
+    ids, err = _s12_valid_ids(sketch, geo_ids)
+    if err is not None:
+        return False, err
+    try:
+        rows = int(rows)
+        cols = int(cols)
+    except Exception:
+        return False, "bad row/column count"
+    if rows < 1 or cols < 1:
+        return False, "rows and columns must be at least 1"
+    try:
+        vec = App.Vector(vector)
+    except Exception:
+        return False, "bad direction %r" % (vector,)
+    if vec.Length < 1e-9:
+        return False, "spacing must be positive"
+    try:
+        ps = float(perpendicular_scale)
+    except Exception:
+        return False, "bad row spacing scale %r" \
+            % (perpendicular_scale,)
+    if ps == 0:
+        return False, "row spacing scale must not be zero"
+    before = len(sketch.Geometry)
+    try:
+        sketch.addRectangularArray(ids, vec, bool(clone), cols,
+                                   rows, bool(constrain_displacement),
+                                   ps)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "rectangular pattern failed (%s)" % exc
+    try:
+        if sketch.solve() != 0 or "Invalid" in str(sketch.State):
+            return False, ("rectangular pattern left the sketch "
+                           "unsolved")
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "rectangular pattern solve failed (%s)" % exc
+    return True, {"rows": rows, "cols": cols,
+                  "new_geos": len(sketch.Geometry) - before}
+
+
+def _s12_rotate_point(point, center, angle):
+    """point rotated angle (radians) about center (Z axis)."""
+    d = App.Vector(point).sub(App.Vector(center))
+    cos_a = _math.cos(angle)
+    sin_a = _math.sin(angle)
+    return App.Vector(center) + App.Vector(
+        d.x * cos_a - d.y * sin_a, d.x * sin_a + d.y * cos_a, d.z)
+
+
+def _s12_rotate_geometry(geo, center, angle_deg):
+    """[Part.Geometry] for geo rotated angle_deg about center
+    (Z axis). Lines, arcs and circles only; anything else raises
+    ValueError. Rotates the geometry parameters directly — the
+    shape route (_s11_offset_edges_to_geometry) drops the
+    rotation for arcs: an edge's First/LastParameter are in the
+    curve's local frame, so a rotated arc came back unrotated
+    (probed 2026-12-07: a 180-degree arc copy kept the original
+    endpoints while the circle copy rotated fine)."""
+    try:
+        angle = _math.radians(float(angle_deg))
+    except Exception:
+        raise ValueError("bad rotation angle %r" % (angle_deg,))
+    c = App.Vector(center)
+    try:
+        t = geo.TypeId
+    except Exception:
+        raise ValueError("geometry has no type")
+    try:
+        if t == "Part::GeomLineSegment":
+            return [Part.LineSegment(
+                _s12_rotate_point(geo.StartPoint, c, angle),
+                _s12_rotate_point(geo.EndPoint, c, angle))]
+        if t == "Part::GeomCircle":
+            return [Part.Circle(
+                _s12_rotate_point(geo.Center, c, angle),
+                App.Vector(geo.Axis), float(geo.Radius))]
+        if t == "Part::GeomArcOfCircle":
+            circ = Part.Circle(
+                _s12_rotate_point(geo.Center, c, angle),
+                App.Vector(geo.Axis), float(geo.Radius))
+            return [Part.ArcOfCircle(
+                circ, float(geo.FirstParameter) + angle,
+                float(geo.LastParameter) + angle)]
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - report
+        raise ValueError("rotation failed (%s)" % exc)
+    raise ValueError("geometry %s cannot be rotated in v1" % t)
+
+
+def circular_pattern(sketch, geo_ids, center, angle_deg, count):
+    """Circular pattern as computed copies in v1 (no stock API).
+    angle_deg is the TOTAL spread; the step is angle/count for a
+    full 360 degrees, angle/(count-1) otherwise. Returns
+    ([new ids], None) or (None, reason). The copies are plain
+    geometry — count is NOT a live parameter (C-SK2 in the
+    deferred backlog); the panel says so. Caller owns the
+    transaction."""
+    ids, err = _s12_valid_ids(sketch, geo_ids)
+    if err is not None:
+        return None, err
+    try:
+        count = int(count)
+    except Exception:
+        return None, "bad count %r" % (count,)
+    if count < 2:
+        return None, "count must be at least 2"
+    try:
+        angle = float(angle_deg)
+    except Exception:
+        return None, "bad angle %r" % (angle_deg,)
+    if angle == 0 or abs(angle) > 360:
+        return None, "angle must be between -360 and 360, not zero"
+    try:
+        c = App.Vector(center)
+    except Exception:
+        return None, "bad centre %r" % (center,)
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None, "no sketch geometry"
+    for gid in ids:
+        if geos[gid].TypeId not in S12_CIRCPAT_TYPES:
+            return None, ("geometry %d is a %s — circular pattern "
+                          "supports lines, arcs and circles in v1"
+                          % (gid, geos[gid].TypeId))
+    if abs(angle) == 360.0:
+        step = angle / count
+    else:
+        step = angle / (count - 1)
+    new_ids = []
+    for k in range(1, count):
+        for gid in ids:
+            try:
+                rotated = _s12_rotate_geometry(geos[gid], c,
+                                               step * k)
+            except ValueError as exc:
+                return None, str(exc)
+            for g in rotated:
+                try:
+                    new_ids.append(sketch.addGeometry(g, False))
+                except Exception as exc:  # noqa: BLE001 - report
+                    return None, ("pattern copy could not be added "
+                                  "(%s)" % exc)
+    return new_ids, None
+
+
+def move_geometries(sketch, geo_ids, vector):
+    """Move geo_ids by vector via stock addMove. Returns
+    (True, None) or (False, reason). Caller owns the
+    transaction."""
+    ids, err = _s12_valid_ids(sketch, geo_ids)
+    if err is not None:
+        return False, err
+    try:
+        vec = App.Vector(vector)
+    except Exception:
+        return False, "bad displacement %r" % (vector,)
+    try:
+        sketch.addMove(ids, vec)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "move failed (%s)" % exc
+    return True, None
+
+
+def copy_geometries(sketch, geo_ids, vector, clone=False):
+    """Copy geo_ids displaced by vector via stock addCopy.
+    Returns ([new ids], None) or (None, reason). addCopy always
+    adds a parametric construction displacement line in this
+    build (probed 2026-12-07) — the clone flag makes no
+    difference to the result. The tuple addCopy returns does
+    NOT reliably identify the copies (probed 2026-12-07: one
+    geo returned just the displacement line's id; two geos
+    returned one copy id plus the displacement line's id), so
+    the copies are found by a before/after snapshot, filtering
+    out the displacement line — the construction line that
+    starts on a source point and spans exactly the displacement
+    vector. Caller owns the transaction."""
+    ids, err = _s12_valid_ids(sketch, geo_ids)
+    if err is not None:
+        return None, err
+    try:
+        vec = App.Vector(vector)
+    except Exception:
+        return None, "bad displacement %r" % (vector,)
+    if vec.Length < 1e-9:
+        return None, "copy displacement must not be zero"
+    try:
+        before = len(sketch.Geometry)
+        source_pts = []
+        for gid in ids:
+            try:
+                for p in _s10_geo_endpoints(sketch, gid):
+                    source_pts.append(App.Vector(p))
+            except Exception:
+                continue
+    except Exception:
+        before = None
+        source_pts = []
+    try:
+        sketch.addCopy(ids, vec, bool(clone))
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return None, "copy failed (%s)" % exc
+    if before is None:
+        return None, "copy could not be verified"
+    try:
+        copies = []
+        for gid in range(before, len(sketch.Geometry)):
+            try:
+                g = sketch.Geometry[gid]
+            except Exception:
+                continue
+            if g.TypeId == "Part::GeomLineSegment" \
+                    and sketch.getConstruction(gid):
+                try:
+                    span = App.Vector(g.EndPoint).sub(
+                        App.Vector(g.StartPoint))
+                except Exception:
+                    span = None
+                if span is not None \
+                        and (span.sub(vec)).Length < 1e-6 \
+                        and any((App.Vector(g.StartPoint).sub(p))
+                               .Length < 1e-6 for p in source_pts):
+                    continue
+            copies.append(gid)
+    except Exception as exc:  # noqa: BLE001 - report
+        return None, "copy could not be verified (%s)" % exc
+    if len(copies) != len(ids):
+        return None, ("copy added %d geometries for %d selected"
+                      % (len(copies), len(ids)))
+    return copies, None
+
+
+def _s12_scale_point(point, center, factor):
+    """point scaled about center by factor."""
+    return center + (App.Vector(point) - center) * factor
+
+
+def _s12_scaled_geometry(geo, center, factor):
+    """The scaled copy of one geometry object, or ValueError.
+    Lines, circles and arcs in v1 — ellipses and splines are
+    refused (no exact scale primitive for them here)."""
+    t = geo.TypeId
+    c = App.Vector(center)
+    if t == "Part::GeomLineSegment":
+        return Part.LineSegment(
+            _s12_scale_point(geo.StartPoint, c, factor),
+            _s12_scale_point(geo.EndPoint, c, factor))
+    if t == "Part::GeomCircle":
+        return Part.Circle(
+            _s12_scale_point(geo.Center, c, factor),
+            App.Vector(geo.Axis), float(geo.Radius) * factor)
+    if t == "Part::GeomArcOfCircle":
+        circ = Part.Circle(
+            _s12_scale_point(geo.Center, c, factor),
+            App.Vector(geo.Axis), float(geo.Radius) * factor)
+        return Part.ArcOfCircle(circ, float(geo.FirstParameter),
+                                float(geo.LastParameter))
+    raise ValueError("geometry %s cannot be scaled in v1" % t)
+
+
+def _s12_joint_constraints(sketch, ids):
+    """Coincident/Tangent joints between the given geos (the
+    _s11_add_offset_geos joint rule, reused for scaled copies).
+    Returns (count, [warnings])."""
+    added = 0
+    warnings = []
+    for i in range(len(ids)):
+        for j in range(i + 1, len(ids)):
+            try:
+                gi = sketch.Geometry[ids[i]]
+                gj = sketch.Geometry[ids[j]]
+            except Exception:
+                continue
+            ei = _s10_geo_endpoints(sketch, ids[i])
+            ej = _s10_geo_endpoints(sketch, ids[j])
+            if ei is None or ej is None:
+                continue
+            match = None
+            for pi, p in ((1, ei[0]), (2, ei[1])):
+                for pj, q in ((1, ej[0]), (2, ej[1])):
+                    if (App.Vector(p).sub(App.Vector(q))).Length \
+                            <= 1e-4:
+                        match = (pi, pj)
+                        break
+                if match is not None:
+                    break
+            if match is None:
+                continue
+            arc_involved = (gi.TypeId == "Part::GeomArcOfCircle"
+                            or gj.TypeId == "Part::GeomArcOfCircle")
+            ctype = "Tangent" if arc_involved else "Coincident"
+            try:
+                sketch.addConstraint(Sketcher.Constraint(
+                    ctype, ids[i], match[0], ids[j], match[1]))
+                added += 1
+            except Exception as exc:  # noqa: BLE001 - report
+                warnings.append("joint %s-%s: %s"
+                                % (ids[i], ids[j], exc))
+    return added, warnings
+
+
+def scale_geometries(sketch, geo_ids, center, factor):
+    """Scale geo_ids about center by factor. No stock API exists,
+    so the clone replaces the geometry with scaled copies
+    (delete + add, preserving the construction flag). Constraints
+    on the scaled geometry are dropped by the delete — by design,
+    a dimensional constraint would fight the new size — and the
+    count is reported; coincident joints between the scaled
+    copies are re-added (the _s11 joint rule). Deletes run in
+    descending id order (ids shift on delete). Returns
+    ([new ids], {"dropped": n, "rejoined": m}) or (None, reason).
+    Caller owns the transaction."""
+    ids, err = _s12_valid_ids(sketch, geo_ids)
+    if err is not None:
+        return None, err
+    try:
+        factor = float(factor)
+    except Exception:
+        return None, "bad factor %r" % (factor,)
+    if factor <= 0:
+        return None, "factor must be positive"
+    try:
+        c = App.Vector(center)
+    except Exception:
+        return None, "bad base point %r" % (center,)
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None, "no sketch geometry"
+    scaled = []
+    for gid in ids:
+        if geos[gid].TypeId not in S12_SCALE_TYPES:
+            return None, ("geometry %d is a %s — scale supports "
+                          "lines, arcs and circles in v1"
+                          % (gid, geos[gid].TypeId))
+        try:
+            g = _s12_scaled_geometry(geos[gid], c, factor)
+        except ValueError as exc:
+            return None, str(exc)
+        try:
+            # Part geometry objects carry no Construction flag
+            # (probed 2026-12-07: geo.Construction raises
+            # AttributeError) — the flag lives on the sketch.
+            construction = bool(sketch.getConstruction(gid))
+        except Exception:
+            construction = False
+        scaled.append((gid, g, construction))
+    try:
+        cons = sketch.Constraints
+    except Exception:
+        cons = []
+    dropped = 0
+    for con in cons:
+        try:
+            if (con.First in ids or con.Second in ids
+                    or con.Third in ids):
+                dropped += 1
+        except Exception:
+            continue
+    try:
+        for gid, _g, _c in sorted(scaled, reverse=True):
+            sketch.delGeometry(gid)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return None, "scale delete failed (%s)" % exc
+    new_ids = []
+    try:
+        for _gid, g, construction in scaled:
+            new_ids.append(sketch.addGeometry(g, construction))
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return None, "scale add failed (%s)" % exc
+    try:
+        rejoined, _warn = _s12_joint_constraints(sketch, new_ids)
+    except Exception:
+        rejoined = 0
+    return new_ids, {"dropped": dropped, "rejoined": rejoined}
+
+
+# ---------------------------------------------------------------------------
 # S8: snap / inference engine (headless-safe)
 # ---------------------------------------------------------------------------
 # Neal's stickiness (S0): stock never snaps — every snap target costs a
@@ -8699,6 +9271,10 @@ if QtWidgets is not None:
                 try:
                     if key == "angle":
                         value = parse_angle_value(text)
+                    elif key in ("dx", "dy", "row_spacing"):
+                        # S12: displacements are signed (and may be
+                        # zero) — the dimension parser rejects both.
+                        value = _parse_signed_value(text)
                     elif key == "text":
                         value = text if text.strip() else None
                     else:
@@ -8753,6 +9329,10 @@ if QtWidgets is not None:
                     continue
                 if key == "angle":
                     value = parse_angle_value(text)
+                elif key in ("dx", "dy", "row_spacing"):
+                    # S12: displacements are signed (and may be
+                    # zero) — the dimension parser rejects both.
+                    value = _parse_signed_value(text)
                 elif key == "text":
                     value = text if text.strip() else None
                 else:
@@ -8964,6 +9544,13 @@ if QtWidgets is not None:
             # DOWN with the Trim tool, live-trims on MouseMove,
             # commits on UP.
             self._trim_drag = None
+            # S12 Move/Copy drag: the drag in progress ({"tool":
+            # "Move"|"Copy", "geos": [ids], "start": Vector,
+            # "last": Vector, "txn": bool, "moved": bool}) — armed
+            # on DOWN with the Move/Copy tool, live-moves (Move)
+            # or live-updates the box delta (Copy) on MouseMove,
+            # commits on UP.
+            self._move_drag = None
             self._spline_handle_node = None
             self._spline_handle_sketch = None
             # S7 constraint-apply mode: None, or {"key", "picks",
@@ -9214,8 +9801,30 @@ if QtWidgets is not None:
                     if getattr(self, "_trim_drag", None) is not None:
                         self._on_trim_drag_move()
                         return True
+                    # S12: a MouseMove during a Move/Copy drag
+                    # live-moves the geometry (Move) or updates the
+                    # box delta (Copy) — swallowed, like a handle
+                    # drag, so stock never drags geometry under the
+                    # same moves.
+                    if getattr(self, "_move_drag", None) is not None:
+                        self._on_move_drag_move()
+                        return True
                     return False
                 if event.type() == QtCore.QEvent.MouseButtonPress:
+                    # S12: a press IS a cursor position — record it
+                    # like a move. start_create_tool clears the
+                    # recorded pair, and clicks generate no
+                    # MouseMove, so without this the tick's live
+                    # values after a click follow the stale (or,
+                    # under QTest, frozen) cursor instead of the
+                    # click point: the CircPattern angle read 296
+                    # degrees after two clicks with no intervening
+                    # move (probed 2026-12-07).
+                    try:
+                        self._last_mouse_qt = event.pos()
+                        self._last_mouse_vp = _viewport_size()
+                    except Exception:
+                        pass
                     # S9: right-click near a datum anchor opens the
                     # dimension menu (Modern's right-click driving/
                     # driven toggle, adapted to the clone's anchor
@@ -9390,6 +9999,15 @@ if QtWidgets is not None:
                             and self._create.get("tool") == "Trim":
                         self._trim_drag = {"trimmed": set(),
                                            "txn": False}
+                    # S12: a DOWN with the Move/Copy tool arms the
+                    # drag (the MouseMove filter live-moves the
+                    # geometry for Move, or live-updates the box
+                    # delta for Copy; UP commits). A DOWN on empty
+                    # space arms nothing — the click path runs.
+                    if self._create is not None \
+                            and self._create.get("tool") in ("Move",
+                                                            "Copy"):
+                        self._arm_move_drag()
                     return
                 if state != "UP":
                     return
@@ -9408,6 +10026,18 @@ if QtWidgets is not None:
                     self._end_trim_drag(commit=True)
                     return
                 self._trim_drag = None
+                # S12: a Move/Copy drag that moved ends here —
+                # commit it (Move: the drag's transaction; Copy:
+                # create the copy at the total delta) and do not
+                # also run the click path. A press that did not
+                # move falls through to the click path, which
+                # selects (Move) or toggles the selection (Copy).
+                if getattr(self, "_move_drag", None) is not None:
+                    drag = self._move_drag
+                    if drag.get("moved"):
+                        self._commit_move_drag()
+                        return
+                    self._move_drag = None
                 if dx * dx + dy * dy > self._CLICK_TOL_SQ:
                     # A drag, not a click. For the clone Line tool a
                     # drag from the chain end is the tangent-arc
@@ -9530,6 +10160,23 @@ if QtWidgets is not None:
                             # (None until armed).
                             "armed": False, "chain": None,
                             "corner": None, "live": None,
+                            # S12 Mirror / Patterns / Move / Scale /
+                            # Copy state: "selection" is the picked
+                            # geometry (toggled by clicks);
+                            # "mirror_line" the picked mirror line;
+                            # "center" the circular-pattern centre;
+                            # "base" the scale base point; "anchor"
+                            # the first selection click (the drag
+                            # origin for live spacing / factor);
+                            # "symmetry" the Mirror Feature Options
+                            # checkbox (default on); "ref_dist" the
+                            # base-to-first-pick distance the live
+                            # scale factor divides by; "drag_delta"
+                            # the Move/Copy drag displacement so far.
+                            "selection": [], "mirror_line": None,
+                            "center": None, "base": None,
+                            "anchor": None, "symmetry": True,
+                            "ref_dist": None, "drag_delta": None,
                             # S8 snap / inference: pending snaps are
                             # {"point", "snap", "geo_count"} recorded
                             # at click time; the inference applies
@@ -9573,6 +10220,18 @@ if QtWidgets is not None:
                             tool, widget=widget, owner="clone")
                 except Exception:
                     pass
+            elif tool == "Mirror":
+                # S12: the symmetry-constraints offer — a checkbox
+                # in Feature Options, default on (the plan's
+                # "symmetry constraints offered").
+                widget = self._mirror_options_widget()
+                try:
+                    pal = sketch_palette()
+                    if pal is not None and widget is not None:
+                        pal.show_feature_options(
+                            "Mirror", widget=widget, owner="clone")
+                except Exception:
+                    pass
             else:
                 self._set_create_prompt(self._create_prompt_text())
             return True
@@ -9588,6 +10247,12 @@ if QtWidgets is not None:
             # transaction is aborted (Esc / tool switch discards
             # the in-progress drag).
             self._end_trim_drag(commit=False)
+            # S12: a Move drag never outlives the tool either — its
+            # open transaction is aborted (the geometry returns to
+            # where the drag started). A Copy drag holds no
+            # transaction (the copy is only created on UP), so
+            # ending it just clears the state.
+            self._end_move_drag(commit=False)
             # A Line chain holds one open transaction (one undo step
             # for the whole chain); commit it so the chain survives
             # the tool end — Esc ends the tool, it never discards
@@ -10037,6 +10702,64 @@ if QtWidgets is not None:
                             "apply, or type a Distance and press "
                             "Enter. Esc cancels the chamfer.")
                 return "Click a corner to chamfer."
+            # S12: Mirror, Patterns, Move, Scale, Copy.
+            if tool == "Mirror":
+                n = len(create.get("selection") or [])
+                if create.get("mirror_line") is None:
+                    return "Click a line to mirror about."
+                if n == 0:
+                    return ("Click geometry to mirror, or press "
+                            "Enter to mirror the selection.")
+                return ("Click more geometry to mirror, or press "
+                        "Enter to mirror the %d selected."
+                        % n)
+            if tool == "RectPattern":
+                n = len(create.get("selection") or [])
+                if n == 0:
+                    return ("Click geometry to pattern, or press "
+                            "Enter to pattern the selection.")
+                return ("Drag to set the spacing and direction, "
+                        "then press Enter to pattern the %d "
+                        "selected. Columns, Rows and Spacing are "
+                        "in the box." % n)
+            if tool == "CircPattern":
+                n = len(create.get("selection") or [])
+                if create.get("center") is None:
+                    return "Click the centre of the pattern."
+                if n == 0:
+                    return ("Click geometry to pattern, or press "
+                            "Enter to pattern the selection. Copies "
+                            "are computed, not parametric — count is "
+                            "not a live parameter.")
+                return ("Drag to sweep the total angle, then press "
+                        "Enter to pattern the %d selected. Copies "
+                        "are computed, not parametric — count is "
+                        "not a live parameter." % n)
+            if tool == "Move":
+                n = len(create.get("selection") or [])
+                if n == 0:
+                    return ("Drag geometry to move it, or click "
+                            "one, then type dX/dY and press Enter.")
+                return ("Drag the selection to move it, or type dX/"
+                        "dY and press Enter to move the %d "
+                        "selected." % n)
+            if tool == "Scale":
+                n = len(create.get("selection") or [])
+                if create.get("base") is None:
+                    return "Click the base point."
+                if n == 0:
+                    return ("Click geometry to scale, or press "
+                            "Enter to scale the selection.")
+                return ("Drag to set the factor, then press Enter "
+                        "to scale the %d selected." % n)
+            if tool == "Copy":
+                n = len(create.get("selection") or [])
+                if n == 0:
+                    return ("Click geometry to copy, or press "
+                            "Enter to copy the selection.")
+                return ("Drag to place the copy, or type dX/dY and "
+                        "press Enter to copy the %d selected."
+                        % n)
             return ""
 
         def _create_variant_widget(self, tool):
@@ -11373,10 +12096,19 @@ if QtWidgets is not None:
             # point is a pick location on an edge, not a new point,
             # so no S8 snap applies (snapping would move the pick
             # off the edge, e.g. onto an endpoint). S11: Offset /
-            # Fillet / Chamfer are modify tools too.
+            # Fillet / Chamfer are modify tools too. S12: Mirror /
+            # Patterns / Move / Scale / Copy are modify tools too —
+            # except the CircPattern centre and the Scale base point,
+            # which ARE new points: those two phases snap the point
+            # value inside their own click handlers (via
+            # _snap_create_point), without recording a pending
+            # inference — the centre/base is not geometry, so there
+            # is nothing to constrain.
             snap = None
             if tool not in ("Trim", "Extend", "Break", "Offset",
-                            "Fillet", "Chamfer"):
+                            "Fillet", "Chamfer", "Mirror",
+                            "RectPattern", "CircPattern", "Move",
+                            "Scale", "Copy"):
                 try:
                     pt, snap = self._snap_create_point(sk, pt)
                 except Exception:
@@ -11434,6 +12166,18 @@ if QtWidgets is not None:
                     self._create_fillet_click(sk, pt)
                 elif tool == "Chamfer":
                     self._create_chamfer_click(sk, pt)
+                elif tool == "Mirror":
+                    self._create_mirror_click(sk, pt)
+                elif tool == "RectPattern":
+                    self._create_rectpattern_click(sk, pt)
+                elif tool == "CircPattern":
+                    self._create_circpattern_click(sk, pt)
+                elif tool == "Move":
+                    self._create_move_click(sk, pt)
+                elif tool == "Scale":
+                    self._create_scale_click(sk, pt)
+                elif tool == "Copy":
+                    self._create_copy_click(sk, pt)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Modern %s: click failed (%s)\n" % (tool, exc))
@@ -12159,6 +12903,829 @@ if QtWidgets is not None:
                 except Exception:
                     pass
                 self._set_create_prompt("%s: %s" % (tool, info))
+
+        # -- S12: Mirror, Patterns, Move, Scale, Copy -----------------
+        # Selection model (shared by Mirror / RectPattern /
+        # CircPattern / Scale / Copy): clicks toggle geometry in
+        # create["selection"]; Enter commits; Esc ends the tool.
+        # Mirror picks its line first, CircPattern its centre,
+        # Scale its base point. Move is drag-first (DOWN arms the
+        # drag, UP commits) with click-to-select for typed moves;
+        # Copy toggles a selection and drags it to place the copy.
+        # The S10 modify-tool click path (one transaction per
+        # commit, prompt reporting) is the transaction model; the
+        # S11 arm + live-value pattern is the box model.
+
+        def _s12_toggle_selection(self, sk, pt):
+            """Toggle the geometry under pt in the selection.
+            Returns the geo id toggled, or None on an empty click.
+            The first selection click sets the drag anchor (the
+            RectPattern spacing origin) and the arm position for
+            the live-value gating; for Scale it also sets the
+            reference distance the live factor divides by (once a
+            base point exists, and only from a pick away from it).
+            """
+            create = self._create
+            pick = nearest_geo_ref(sk, pt, tolerance=S12_PICK_TOL_MM)
+            if pick is None:
+                return None
+            gid = pick[0]
+            sel = create.setdefault("selection", [])
+            if gid in sel:
+                sel.remove(gid)
+            else:
+                sel.append(gid)
+                if create.get("anchor") is None:
+                    create["anchor"] = App.Vector(pt)
+                    create["arm_qt"] = self._last_mouse_qt
+                    create["moved"] = False
+                base = create.get("base")
+                if base is not None:
+                    try:
+                        d = (App.Vector(pt).sub(
+                            App.Vector(base))).Length
+                    except Exception:
+                        d = None
+                    ref = create.get("ref_dist")
+                    if d is not None and d > 1e-9 \
+                            and (ref is None or ref < 1e-9):
+                        create["ref_dist"] = d
+            return gid
+
+        def _mirror_options_widget(self):
+            """Feature Options for Mirror: the symmetry-constraints
+            offer — a checkbox, default on (plan §S12)."""
+            try:
+                if QtWidgets is None:
+                    return None
+                w = QtWidgets.QWidget()
+                layout = QtWidgets.QVBoxLayout(w)
+                layout.setContentsMargins(0, 0, 0, 0)
+                label = QtWidgets.QLabel(self._create_prompt_text(), w)
+                label.setWordWrap(True)
+                layout.addWidget(label)
+                self._create_prompt_label = label
+                box = QtWidgets.QCheckBox(
+                    "Add Symmetric constraints", w)
+                box.setObjectName("ModernMirrorSymmetry")
+                box.setChecked(
+                    (self._create or {}).get("symmetry", True))
+                box.toggled.connect(self._on_mirror_symmetry_changed)
+                layout.addWidget(box)
+                return w
+            except Exception:
+                return None
+
+        def _on_mirror_symmetry_changed(self, checked):
+            try:
+                if self._create is not None:
+                    self._create["symmetry"] = bool(checked)
+            except Exception:
+                pass
+
+        def _create_mirror_click(self, sk, pt):
+            create = self._create
+            if create.get("mirror_line") is None:
+                pick = nearest_geo_ref(sk, pt,
+                                       tolerance=S12_PICK_TOL_MM)
+                if pick is None:
+                    self._set_create_prompt(
+                        "Click a line to mirror about.")
+                    return
+                g = sk.Geometry[pick[0]]
+                if g.TypeId != S12_MIRROR_REF:
+                    self._set_create_prompt(
+                        "Mirror needs a line — that is a %s."
+                        % g.TypeId.replace("Part::Geom", ""))
+                    return
+                create["mirror_line"] = pick[0]
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            pick = nearest_geo_ref(sk, pt, tolerance=S12_PICK_TOL_MM)
+            if pick is None:
+                self._set_create_prompt(
+                    "Click geometry to mirror, or press Enter to "
+                    "mirror the selection.")
+                return
+            if pick[0] == create["mirror_line"]:
+                self._set_create_prompt(
+                    "That is the mirror line — click geometry to "
+                    "mirror.")
+                return
+            self._s12_toggle_selection(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _commit_mirror(self, sk):
+            """Enter for Mirror: mirror the selection about the
+            picked line in one transaction, with Symmetric
+            constraints when the option is on."""
+            create = self._create
+            ref = create.get("mirror_line")
+            sel = list(create.get("selection") or [])
+            if ref is None:
+                self._set_create_prompt(
+                    "Click a line to mirror about first.")
+                return
+            if not sel:
+                self._set_create_prompt(
+                    "Click geometry to mirror first.")
+                return
+            try:
+                sk.Document.openTransaction("Modern Mirror")
+            except Exception:
+                pass
+            try:
+                new_ids, err = mirror_geometries(sk, sel, ref)
+            except Exception as exc:  # noqa: BLE001 - report
+                new_ids, err = None, "mirror failed (%s)" % exc
+            if new_ids is None:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Mirror: %s" % err)
+                return
+            added = 0
+            warnings = []
+            if create.get("symmetry", True):
+                try:
+                    added, warnings = add_symmetric_constraints(
+                        sk, sel, new_ids, ref)
+                except Exception as exc:  # noqa: BLE001 - report
+                    warnings = ["symmetric constraints failed (%s)"
+                                % exc]
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            create["selection"] = []
+            msg = ("Mirrored %d geometr%s"
+                   % (len(sel), "y" if len(sel) == 1 else "ies"))
+            if added:
+                msg += (" (+%d Symmetric constraints — constrain "
+                        "the mirror line to anchor the mirror)"
+                        % added)
+            if warnings:
+                msg += " (%s)" % "; ".join(warnings)
+            self._set_create_prompt(msg)
+
+        def _create_rectpattern_click(self, sk, pt):
+            gid = self._s12_toggle_selection(sk, pt)
+            if gid is None:
+                self._set_create_prompt(
+                    "Click geometry to pattern, or press Enter to "
+                    "pattern the selection.")
+                return
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _rectpattern_live(self, sk, cursor_pt):
+            """(spacing, unit_direction) for the cursor, or None.
+            The spacing is the cursor's distance from the anchor
+            (the first selection click); the direction is anchor
+            -> cursor. Within 1 mm of the anchor the stored
+            default holds (the S11 <= 1 mm rule)."""
+            create = self._create
+            anchor = create.get("anchor")
+            if anchor is None or cursor_pt is None:
+                return None
+            try:
+                vec = App.Vector(cursor_pt).sub(App.Vector(anchor))
+            except Exception:
+                return None
+            if vec.Length <= 1.0:
+                return None
+            spacing = vec.Length
+            direction = App.Vector(vec.x / spacing, vec.y / spacing,
+                                   0)
+            return spacing, direction
+
+        def _commit_rectpattern(self, sk, cursor_pt, typed=None):
+            """Enter for Rectangular Pattern: commit the selection
+            as a parametric stock array. The column direction and
+            spacing come from the drag (anchor -> cursor); typed
+            values win. The row spacing is signed — a negative
+            value flips the rows to the other side of the column
+            direction (the stock perpendicular_scale rule)."""
+            create = self._create
+            sel = list(create.get("selection") or [])
+            if not sel:
+                self._set_create_prompt(
+                    "Click geometry to pattern first.")
+                return
+            typed = dict(typed or {})
+            try:
+                columns = int(typed.get("columns")
+                              or create.get("columns") or 2)
+            except Exception:
+                columns = 2
+            try:
+                rows = int(typed.get("rows")
+                           or create.get("rows") or 1)
+            except Exception:
+                rows = 1
+            live = self._rectpattern_live(sk, cursor_pt)
+            spacing = None
+            direction = None
+            if live is not None:
+                spacing, direction = live
+                create["spacing"] = spacing
+            try:
+                if "spacing" in typed:
+                    spacing = float(typed["spacing"])
+            except Exception:
+                pass
+            if spacing is None:
+                spacing = create.get("spacing") or 10.0
+            row_spacing = None
+            try:
+                if "row_spacing" in typed:
+                    row_spacing = float(typed["row_spacing"])
+            except Exception:
+                pass
+            if row_spacing is None:
+                row_spacing = create.get("row_spacing") or spacing
+            if direction is None:
+                # No cursor direction (typed-only commit with the
+                # mouse off the canvas): +X, documented in the
+                # results doc.
+                direction = App.Vector(1, 0, 0)
+            if spacing <= 0 or columns < 1 or rows < 1:
+                self._set_create_prompt(
+                    "Pattern: columns and rows must be at least 1, "
+                    "spacing positive.")
+                return
+            try:
+                vec = App.Vector(direction).multiply(spacing)
+            except Exception:
+                vec = App.Vector(direction.x * spacing,
+                                 direction.y * spacing, 0)
+            try:
+                sk.Document.openTransaction("Modern RectPattern")
+            except Exception:
+                pass
+            try:
+                ok, info = rectangular_pattern(
+                    sk, sel, vec, rows, columns,
+                    perpendicular_scale=row_spacing / spacing,
+                    clone=True, constrain_displacement=True)
+            except Exception as exc:  # noqa: BLE001 - report
+                ok, info = False, "pattern failed (%s)" % exc
+            if not ok:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Pattern: %s" % info)
+                return
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            create["selection"] = []
+            create["anchor"] = None
+            self._set_create_prompt(
+                "Pattern: %d rows x %d columns (+%d geometries)"
+                % (rows, columns, info.get("new_geos", 0)))
+
+        def _create_circpattern_click(self, sk, pt):
+            create = self._create
+            if create.get("center") is None:
+                # A new point — snap it (value only, no inference:
+                # the centre is not geometry).
+                try:
+                    snapped, _snap = self._snap_create_point(sk, pt)
+                    if snapped is not None:
+                        pt = snapped
+                except Exception:
+                    pass
+                create["center"] = App.Vector(pt)
+                create["arm_qt"] = self._last_mouse_qt
+                create["moved"] = False
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            gid = self._s12_toggle_selection(sk, pt)
+            if gid is None:
+                self._set_create_prompt(
+                    "Click geometry to pattern, or press Enter to "
+                    "pattern the selection.")
+                return
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _circpattern_live_angle(self, sk, cursor_pt):
+            """Total spread in degrees for the cursor, or None. The
+            sweep runs from the anchor direction (first selection
+            click, from the centre) to the cursor direction; a
+            sweep under 1 degree holds the stored default."""
+            create = self._create
+            center = create.get("center")
+            anchor = create.get("anchor")
+            if center is None or anchor is None \
+                    or cursor_pt is None:
+                return None
+            try:
+                a0 = App.Vector(anchor).sub(App.Vector(center))
+                a1 = App.Vector(cursor_pt).sub(App.Vector(center))
+            except Exception:
+                return None
+            if a0.Length <= 1.0 or a1.Length <= 1.0:
+                return None
+            try:
+                t0 = _math.atan2(a0.y, a0.x)
+                t1 = _math.atan2(a1.y, a1.x)
+                sweep = _math.degrees(t1 - t0) % 360.0
+            except Exception:
+                return None
+            if sweep < 1.0:
+                return None
+            return sweep
+
+        def _commit_circpattern(self, sk, cursor_pt, typed=None):
+            """Enter for Circular Pattern: commit the selection as
+            computed copies. The count is NOT a live parameter
+            (C-SK2) — the prompt says so."""
+            create = self._create
+            center = create.get("center")
+            sel = list(create.get("selection") or [])
+            if center is None:
+                self._set_create_prompt(
+                    "Click the centre first.")
+                return
+            if not sel:
+                self._set_create_prompt(
+                    "Click geometry to pattern first.")
+                return
+            typed = dict(typed or {})
+            try:
+                count = int(typed.get("count")
+                            or create.get("count") or 4)
+            except Exception:
+                count = 4
+            angle = None
+            try:
+                if "spread" in typed:
+                    angle = float(typed["spread"])
+            except Exception:
+                pass
+            if angle is None:
+                angle = self._circpattern_live_angle(sk, cursor_pt)
+            if angle is None:
+                angle = create.get("angle") or 360.0
+            try:
+                sk.Document.openTransaction("Modern CircPattern")
+            except Exception:
+                pass
+            try:
+                new_ids, err = circular_pattern(sk, sel, center,
+                                                angle, count)
+            except Exception as exc:  # noqa: BLE001 - report
+                new_ids, err = None, "pattern failed (%s)" % exc
+            if new_ids is None:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Pattern: %s" % err)
+                return
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            create["selection"] = []
+            create["anchor"] = None
+            self._set_create_prompt(
+                "Circular pattern: %d copies (+%d geometries) — "
+                "computed, not parametric (count is not a live "
+                "parameter)" % (count, len(new_ids)))
+
+        def _create_move_click(self, sk, pt):
+            # Click-to-select for typed moves: one geometry.
+            pick = nearest_geo_ref(sk, pt, tolerance=S12_PICK_TOL_MM)
+            if pick is None:
+                self._set_create_prompt(
+                    "Click geometry to move — drag it, or type dX/"
+                    "dY and press Enter.")
+                return
+            self._create["selection"] = [pick[0]]
+            self._create["drag_delta"] = App.Vector(0, 0, 0)
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _commit_move(self, sk, typed=None):
+            """Enter for Move: move the selection by the typed
+            (or live-drag) displacement."""
+            create = self._create
+            sel = list(create.get("selection") or [])
+            if not sel:
+                self._set_create_prompt(
+                    "Click geometry to move first.")
+                return
+            typed = dict(typed or {})
+            delta = create.get("drag_delta")
+            dx = None
+            dy = None
+            try:
+                if "dx" in typed:
+                    dx = float(typed["dx"])
+                if "dy" in typed:
+                    dy = float(typed["dy"])
+            except Exception:
+                pass
+            if dx is None and delta is not None:
+                try:
+                    dx = float(delta.x)
+                except Exception:
+                    dx = None
+            if dy is None and delta is not None:
+                try:
+                    dy = float(delta.y)
+                except Exception:
+                    dy = None
+            if dx is None:
+                dx = 0.0
+            if dy is None:
+                dy = 0.0
+            if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+                self._set_create_prompt(
+                    "Move: type a displacement, or drag the "
+                    "geometry.")
+                return
+            try:
+                sk.Document.openTransaction("Modern Move")
+            except Exception:
+                pass
+            try:
+                ok, err = move_geometries(sk, sel,
+                                          App.Vector(dx, dy, 0))
+            except Exception as exc:  # noqa: BLE001 - report
+                ok, err = False, "move failed (%s)" % exc
+            if not ok:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Move: %s" % err)
+                return
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            create["drag_delta"] = App.Vector(0, 0, 0)
+            self._set_create_prompt(
+                "Moved %d geometr%s by (%.2f, %.2f) mm"
+                % (len(sel), "y" if len(sel) == 1 else "ies",
+                   dx, dy))
+
+        def _create_scale_click(self, sk, pt):
+            create = self._create
+            if create.get("base") is None:
+                # A new point — snap it (value only, no inference:
+                # the base point is not geometry).
+                try:
+                    snapped, _snap = self._snap_create_point(sk, pt)
+                    if snapped is not None:
+                        pt = snapped
+                except Exception:
+                    pass
+                create["base"] = App.Vector(pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return
+            gid = self._s12_toggle_selection(sk, pt)
+            if gid is None:
+                self._set_create_prompt(
+                    "Click geometry to scale, or press Enter to "
+                    "scale the selection.")
+                return
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _scale_live_factor(self, sk, cursor_pt):
+            """Live scale factor for the cursor, or None. The
+            factor is the cursor's distance from the base divided
+            by the reference distance (base to first selection
+            click). Within 1 mm of the base the stored default
+            holds (the S11 <= 1 mm rule)."""
+            create = self._create
+            base = create.get("base")
+            ref = create.get("ref_dist")
+            if base is None or ref is None or ref <= 1e-9 \
+                    or cursor_pt is None:
+                return None
+            try:
+                d = (App.Vector(cursor_pt).sub(
+                    App.Vector(base))).Length
+            except Exception:
+                return None
+            if d <= 1.0:
+                return None
+            return d / ref
+
+        def _commit_scale(self, sk, cursor_pt, typed=None):
+            """Enter for Scale: replace the selection with scaled
+            copies. Reports the constraints the delete dropped."""
+            create = self._create
+            base = create.get("base")
+            sel = list(create.get("selection") or [])
+            if base is None:
+                self._set_create_prompt(
+                    "Click the base point first.")
+                return
+            if not sel:
+                self._set_create_prompt(
+                    "Click geometry to scale first.")
+                return
+            typed = dict(typed or {})
+            factor = None
+            try:
+                if "factor" in typed:
+                    factor = float(typed["factor"])
+            except Exception:
+                pass
+            if factor is None:
+                factor = self._scale_live_factor(sk, cursor_pt)
+            if factor is None:
+                factor = create.get("live") or 2.0
+            if factor <= 0:
+                self._set_create_prompt(
+                    "Scale: factor must be positive.")
+                return
+            try:
+                sk.Document.openTransaction("Modern Scale")
+            except Exception:
+                pass
+            try:
+                new_ids, info = scale_geometries(sk, sel, base,
+                                                 factor)
+            except Exception as exc:  # noqa: BLE001 - report
+                new_ids, info = None, "scale failed (%s)" % exc
+            if new_ids is None:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Scale: %s" % info)
+                return
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            create["selection"] = []
+            create["anchor"] = None
+            create["ref_dist"] = None
+            self._set_create_prompt(
+                "Scaled %d geometr%s by %.3f (dropped %d "
+                "constraints, rejoined %d)"
+                % (len(sel), "y" if len(sel) == 1 else "ies",
+                   factor, info.get("dropped", 0),
+                   info.get("rejoined", 0)))
+
+        def _create_copy_click(self, sk, pt):
+            gid = self._s12_toggle_selection(sk, pt)
+            if gid is None:
+                self._set_create_prompt(
+                    "Click geometry to copy, or press Enter to "
+                    "copy the selection.")
+                return
+            self._set_create_prompt(self._create_prompt_text())
+
+        def _commit_copy(self, sk, typed=None, delta=None):
+            """Enter for Copy: copy the selection by the typed (or
+            live-drag) displacement. The selection is kept, so
+            repeated copies from the same selection work."""
+            create = self._create
+            sel = list(create.get("selection") or [])
+            if not sel:
+                self._set_create_prompt(
+                    "Click geometry to copy first.")
+                return
+            typed = dict(typed or {})
+            if delta is None:
+                dd = create.get("drag_delta")
+                dx = None
+                dy = None
+                try:
+                    if "dx" in typed:
+                        dx = float(typed["dx"])
+                    if "dy" in typed:
+                        dy = float(typed["dy"])
+                except Exception:
+                    pass
+                if dx is None and dd is not None:
+                    try:
+                        dx = float(dd.x)
+                    except Exception:
+                        dx = None
+                if dy is None and dd is not None:
+                    try:
+                        dy = float(dd.y)
+                    except Exception:
+                        dy = None
+                if dx is None:
+                    dx = 0.0
+                if dy is None:
+                    dy = 0.0
+                delta = App.Vector(dx, dy, 0)
+            try:
+                dlen = App.Vector(delta).Length
+            except Exception:
+                dlen = 0.0
+            if dlen < 1e-9:
+                self._set_create_prompt(
+                    "Copy: type a displacement, or drag to place "
+                    "the copy.")
+                return
+            try:
+                sk.Document.openTransaction("Modern Copy")
+            except Exception:
+                pass
+            try:
+                new_ids, err = copy_geometries(sk, sel, delta)
+            except Exception as exc:  # noqa: BLE001 - report
+                new_ids, err = None, "copy failed (%s)" % exc
+            if new_ids is None:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Copy: %s" % err)
+                return
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            create["drag_delta"] = App.Vector(0, 0, 0)
+            self._set_create_prompt(
+                "Copied %d geometr%s by (%.2f, %.2f) mm"
+                % (len(sel), "y" if len(sel) == 1 else "ies",
+                   delta.x, delta.y))
+
+        def _arm_move_drag(self):
+            """Arm a Move/Copy drag from the DOWN point: the
+            geometry under the press (or the current selection,
+            when the press lands on it) is what the drag moves.
+            Nothing arms on empty space — the click path runs."""
+            create = self._create
+            if create is None:
+                return
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            pt = getattr(self, "_down_sketch_pt", None)
+            if pt is None:
+                return
+            pick = nearest_geo_ref(sk, pt, tolerance=S12_PICK_TOL_MM)
+            if pick is None:
+                return
+            sel = list(create.get("selection") or [])
+            geos = sel if pick[0] in sel else [pick[0]]
+            self._move_drag = {"tool": create["tool"], "geos": geos,
+                               "start": App.Vector(pt),
+                               "last": App.Vector(pt),
+                               "txn": False, "moved": False}
+            create["drag_delta"] = App.Vector(0, 0, 0)
+
+        def _on_move_drag_move(self):
+            """A MouseMove during a Move/Copy drag (S6 handle-drag
+            / S10 trim-drag pattern). Only once the pointer has
+            moved past the click tolerance is this a drag. Move
+            applies relative moveGeometries steps live (one
+            transaction for the whole drag); Copy moves nothing —
+            the box shows the live delta and the copy is created
+            on UP."""
+            drag = getattr(self, "_move_drag", None)
+            if drag is None or self._create is None:
+                return
+            down = getattr(self, "_down_pos", None)
+            cur = getattr(self, "_last_mouse_qt", None)
+            if down is None or cur is None:
+                return
+            try:
+                dx = cur.x() - down[0]
+                dy = cur.y() - down[1]
+            except Exception:
+                return
+            if dx * dx + dy * dy <= self._CLICK_TOL_SQ:
+                return
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            # The recorded pair is the accurate source for a drag
+            # move (the live cursor is frozen under QTest — the
+            # S10 trim-drag finding).
+            pt = _sketch_point_from_qt(
+                sk, self._last_mouse_qt, self._last_mouse_vp)
+            if pt is None:
+                return
+            try:
+                step = App.Vector(pt).sub(App.Vector(drag["last"]))
+            except Exception:
+                return
+            if step.Length < 1e-9:
+                return
+            drag["moved"] = True
+            drag["last"] = App.Vector(pt)
+            try:
+                self._create["drag_delta"] = (
+                    App.Vector(pt).sub(App.Vector(drag["start"])))
+            except Exception:
+                pass
+            if drag["tool"] != "Move":
+                return
+            if not drag["txn"]:
+                try:
+                    sk.Document.openTransaction("Modern Move")
+                except Exception:
+                    pass
+                drag["txn"] = True
+            try:
+                sk.moveGeometries([(g, 0) for g in drag["geos"]],
+                                  step, True)
+            except Exception as exc:  # noqa: BLE001 - report
+                self._set_create_prompt("Move: drag failed (%s)"
+                                        % exc)
+
+        def _end_move_drag(self, commit=True):
+            """Close a Move/Copy drag: commit (release) or abort
+            (Esc / tool switch) its transaction, and clear the
+            state. A Copy drag holds no transaction (the copy is
+            only created on UP)."""
+            drag = getattr(self, "_move_drag", None)
+            self._move_drag = None
+            if drag is None or not drag.get("txn"):
+                return
+            try:
+                sk = self.session_sketch()
+                doc = sk.Document if sk is not None \
+                    else App.ActiveDocument
+                if doc is not None:
+                    if commit:
+                        doc.commitTransaction()
+                    else:
+                        doc.abortTransaction()
+            except Exception:
+                pass
+
+        def _commit_move_drag(self):
+            """UP after a moved Move/Copy drag: commit it and do
+            not run the click path (the caller returns). The
+            dragged geometry becomes the selection, so a typed
+            move/copy can follow it."""
+            drag = getattr(self, "_move_drag", None)
+            if drag is None:
+                return
+            if drag["tool"] == "Move":
+                self._end_move_drag(commit=True)
+                try:
+                    if self._create is not None:
+                        self._create["selection"] = \
+                            list(drag["geos"])
+                        self._create["drag_delta"] = \
+                            App.Vector(0, 0, 0)
+                    self._set_create_prompt(
+                        self._create_prompt_text())
+                except Exception:
+                    pass
+                return
+            # Copy: create the copy at the total delta.
+            self._move_drag = None
+            sk = self.session_sketch()
+            if sk is None:
+                return
+            try:
+                delta = App.Vector(drag["last"]).sub(
+                    App.Vector(drag["start"]))
+            except Exception:
+                return
+            if delta.Length < 1e-9:
+                return
+            try:
+                sk.Document.openTransaction("Modern Copy")
+            except Exception:
+                pass
+            try:
+                new_ids, err = copy_geometries(sk, drag["geos"],
+                                               delta)
+            except Exception as exc:  # noqa: BLE001 - report
+                new_ids, err = None, "copy failed (%s)" % exc
+            if new_ids is None:
+                try:
+                    sk.Document.abortTransaction()
+                except Exception:
+                    pass
+                self._set_create_prompt("Copy: %s" % err)
+                return
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            try:
+                if self._create is not None:
+                    self._create["selection"] = list(drag["geos"])
+                    self._create["drag_delta"] = App.Vector(0, 0, 0)
+            except Exception:
+                pass
+            self._set_create_prompt(
+                "Copied %d geometr%s by (%.2f, %.2f) mm"
+                % (len(drag["geos"]),
+                   "y" if len(drag["geos"]) == 1 else "ies",
+                   delta.x, delta.y))
 
         def _on_trim_drag_move(self):
             """A MouseMove during a Trim drag: trim the edge under
@@ -13269,6 +14836,89 @@ if QtWidgets is not None:
                     label = "Radius" if tool == "Fillet" \
                         else "Distance"
                     return [(key, label, live, "mm", True)]
+                # S12: Mirror, Patterns, Move, Scale, Copy.
+                if tool == "Mirror":
+                    n = len(create.get("selection") or [])
+                    if create.get("mirror_line") is None:
+                        return []
+                    return [("selected", "Selected", float(n),
+                             "count", False)]
+                if tool == "RectPattern":
+                    n = len(create.get("selection") or [])
+                    if n == 0:
+                        return []
+                    live = self._rectpattern_live(sk, cursor_pt)
+                    if live is not None:
+                        create["spacing"] = live[0]
+                    spacing = create.get("spacing") or 10.0
+                    row_spacing = create.get("row_spacing")
+                    if row_spacing is None:
+                        row_spacing = spacing
+                    return [
+                        ("columns", "Columns",
+                         float(create.get("columns") or 2),
+                         "count", True),
+                        ("rows", "Rows",
+                         float(create.get("rows") or 1),
+                         "count", True),
+                        ("spacing", "Spacing", spacing, "mm", True),
+                        ("row_spacing", "Row Spacing", row_spacing,
+                         "mm", True)]
+                if tool == "CircPattern":
+                    n = len(create.get("selection") or [])
+                    if create.get("center") is None or n == 0:
+                        return []
+                    angle = self._circpattern_live_angle(sk,
+                                                         cursor_pt)
+                    if angle is not None:
+                        create["angle"] = angle
+                    return [
+                        ("count", "Count",
+                         float(create.get("count") or 4),
+                         "count", True),
+                        ("spread", "Angle",
+                         float(create.get("angle") or 360.0),
+                         "deg", True)]
+                if tool == "Move":
+                    n = len(create.get("selection") or [])
+                    if n == 0:
+                        return []
+                    delta = create.get("drag_delta")
+                    dx = 0.0
+                    dy = 0.0
+                    if delta is not None:
+                        try:
+                            dx = float(delta.x)
+                            dy = float(delta.y)
+                        except Exception:
+                            pass
+                    return [("dx", "dX", dx, "mm", True),
+                            ("dy", "dY", dy, "mm", True)]
+                if tool == "Scale":
+                    n = len(create.get("selection") or [])
+                    if create.get("base") is None or n == 0:
+                        return []
+                    factor = self._scale_live_factor(sk, cursor_pt)
+                    if factor is not None:
+                        create["live"] = factor
+                    return [("factor", "Factor",
+                             float(create.get("live") or 2.0),
+                             "factor", True)]
+                if tool == "Copy":
+                    n = len(create.get("selection") or [])
+                    if n == 0:
+                        return []
+                    delta = create.get("drag_delta")
+                    dx = 0.0
+                    dy = 0.0
+                    if delta is not None:
+                        try:
+                            dx = float(delta.x)
+                            dy = float(delta.y)
+                        except Exception:
+                            pass
+                    return [("dx", "dX", dx, "mm", True),
+                            ("dy", "dY", dy, "mm", True)]
                 return []
             except Exception:
                 return []
@@ -13427,6 +15077,27 @@ if QtWidgets is not None:
                     return ("Chamfer — drag to set the distance, "
                             "click or Enter to apply")
                 return "Chamfer — click a corner"
+            # S12: Mirror, Patterns, Move, Scale, Copy.
+            if tool == "Mirror":
+                if create.get("mirror_line") is None:
+                    return "Mirror — click a line to mirror about"
+                return "Mirror — click geometry, Enter to mirror"
+            if tool == "RectPattern":
+                return ("Rectangular Pattern — click geometry, "
+                        "drag for spacing, Enter to pattern")
+            if tool == "CircPattern":
+                if create.get("center") is None:
+                    return "Circular Pattern — click the centre"
+                return ("Circular Pattern — click geometry, drag "
+                        "for the angle, Enter to pattern")
+            if tool == "Move":
+                return "Move — drag geometry, or type dX/dY"
+            if tool == "Scale":
+                if create.get("base") is None:
+                    return "Scale — click the base point"
+                return "Scale — click geometry, drag for the factor"
+            if tool == "Copy":
+                return "Copy — drag geometry, or type dX/dY"
             return tool
 
         def _refresh_create_box(self, sk, cursor_pt, qt_pos=None):
@@ -13588,11 +15259,15 @@ if QtWidgets is not None:
             # measurement (probed 2026-12-07: the midpoint snap
             # pulled an Offset drag onto the chain). The click path
             # already skips snap for these tools; the hover path
-            # matches it.
+            # matches it. S12: the modify tools measure a drag
+            # from the raw cursor too (pattern spacing, sweep
+            # angle, scale factor) — same rule.
             snap = None
             try:
-                if self._create.get("tool") not in ("Offset", "Fillet",
-                                                    "Chamfer"):
+                if self._create.get("tool") not in (
+                        "Offset", "Fillet", "Chamfer", "Mirror",
+                        "RectPattern", "CircPattern", "Move",
+                        "Scale", "Copy"):
                     snapped, snap = self._query_snap(sk, cursor_pt)
                     if snapped is not None:
                         cursor_pt = snapped
@@ -13660,7 +15335,22 @@ if QtWidgets is not None:
                 return
             create = self._create
             tool = create["tool"]
-            cursor_pt = _cursor_sketch_point(sk, self._last_mouse_qt)
+            # S12: prefer the recorded (position, viewport) pair —
+            # the tick's source — over the live cursor: under QTest
+            # the live cursor is frozen at the last move, and after
+            # a click with no intervening move the recorded pair IS
+            # the click point (recorded on press, above). The live
+            # cursor is the fallback when no move or press was ever
+            # recorded; _last_cursor_pt is the last resort.
+            cursor_pt = None
+            try:
+                cursor_pt = _recorded_cursor_sketch_point(
+                    sk, self._last_mouse_qt, self._last_mouse_vp)
+            except Exception:
+                cursor_pt = None
+            if cursor_pt is None:
+                cursor_pt = _cursor_sketch_point(
+                    sk, self._last_mouse_qt)
             if cursor_pt is None:
                 # The mouse is not over the canvas (over a dock, or
                 # the move never landed — e.g. an off-screen QTest
@@ -13766,6 +15456,21 @@ if QtWidgets is not None:
                         if typed_val is not None and typed_val > 0:
                             create["live"] = typed_val
                         self._commit_corner(sk, cursor_pt)
+                # S12: Mirror, Patterns, Move, Scale, Copy — Enter
+                # commits the selection from the typed values (or
+                # the live drag values at the cursor).
+                elif tool == "Mirror":
+                    self._commit_mirror(sk)
+                elif tool == "RectPattern":
+                    self._commit_rectpattern(sk, cursor_pt, typed)
+                elif tool == "CircPattern":
+                    self._commit_circpattern(sk, cursor_pt, typed)
+                elif tool == "Move":
+                    self._commit_move(sk, typed)
+                elif tool == "Scale":
+                    self._commit_scale(sk, cursor_pt, typed)
+                elif tool == "Copy":
+                    self._commit_copy(sk, typed)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Modern %s: typed value failed (%s)\n" % (tool, exc))
@@ -15615,6 +17320,73 @@ class ModernChamferCommand(_ModernCreateToolCommand):
                 "distance is refused with the maximum. The tool "
                 "stays active — Esc cancels the chamfer, Esc again "
                 "exits.")
+
+
+# ---------------------------------------------------------------------------
+# S12: Mirror, Patterns, Move, Scale, Copy — modify tools III
+# ---------------------------------------------------------------------------
+
+class ModernSketchMirrorCommand(_ModernCreateToolCommand):
+    _tool = "Mirror"
+    _menu_text = "Modern Sketch Mirror…"
+    _tooltip = ("Mirror: click a line to mirror about, click "
+                "geometry to mirror, Enter mirrors the selection. "
+                "Add Symmetric constraints is on by default — the "
+                "mirror then follows the original, so long as the "
+                "mirror line itself is constrained. The tool stays "
+                "active — Esc exits.")
+
+
+class ModernSketchRectPatternCommand(_ModernCreateToolCommand):
+    _tool = "RectPattern"
+    _menu_text = "Modern Sketch Rectangular Pattern…"
+    _tooltip = ("Rectangular pattern: click geometry to pattern, "
+                "drag to set the column spacing and direction, "
+                "Enter patterns the selection as a live parametric "
+                "array (Columns, Rows and Spacing in the box; a "
+                "negative Row Spacing flips the rows to the other "
+                "side). The tool stays active — Esc exits.")
+
+
+class ModernSketchCircPatternCommand(_ModernCreateToolCommand):
+    _tool = "CircPattern"
+    _menu_text = "Modern Sketch Circular Pattern…"
+    _tooltip = ("Circular pattern: click the centre, click "
+                "geometry to pattern, drag to sweep the total "
+                "angle, Enter patterns the selection. Copies are "
+                "computed, not parametric — the count is not a live "
+                "parameter (C-SK2). The tool stays active — Esc "
+                "exits.")
+
+
+class ModernSketchMoveCommand(_ModernCreateToolCommand):
+    _tool = "Move"
+    _menu_text = "Modern Sketch Move…"
+    _tooltip = ("Move: drag geometry to move it, or click one and "
+                "type dX/dY and press Enter. Constrained ends "
+                "resist the move (stock behaviour). The tool stays "
+                "active — Esc exits.")
+
+
+class ModernSketchScaleCommand(_ModernCreateToolCommand):
+    _tool = "Scale"
+    _menu_text = "Modern Sketch Scale…"
+    _tooltip = ("Scale: click the base point, click geometry to "
+                "scale, drag to set the factor, Enter scales the "
+                "selection. Scaling deletes and re-adds the "
+                "geometry, so constraints on it are dropped (the "
+                "box reports how many) and joints between scaled "
+                "copies are re-added. The tool stays active — Esc "
+                "exits.")
+
+
+class ModernSketchCopyCommand(_ModernCreateToolCommand):
+    _tool = "Copy"
+    _menu_text = "Modern Sketch Copy…"
+    _tooltip = ("Copy: click geometry to copy, drag to place the "
+                "copy, or type dX/dY and press Enter. The selection "
+                "is kept, so repeated copies from the same "
+                "selection work. The tool stays active — Esc exits.")
 
 
 # ---------------------------------------------------------------------------
