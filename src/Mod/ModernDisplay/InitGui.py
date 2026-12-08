@@ -289,6 +289,10 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_SketchCopy",
             ModernDisplaySketch.ModernSketchCopyCommand(),
         )
+        Gui.addCommand(
+            "Modern_SketchProject",
+            ModernDisplaySketch.ModernSketchProjectCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -395,6 +399,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_SketchMove",
                 "Modern_SketchScale",
                 "Modern_SketchCopy",
+                "Modern_SketchProject",
                 "Separator",
                 "ModernDisplay_ApplyPack",
                 "ModernDisplay_ApplyAlternativeNav",
