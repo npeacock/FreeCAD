@@ -1030,6 +1030,158 @@ def _active_workbench_name():
     return None
 
 
+# ---------------------------------------------------------------------------
+# S14b — text + icons for Modern mode buttons (Neal, 2026-12-07)
+# ---------------------------------------------------------------------------
+
+# Fallback icon for every Modern mode command: the stock pixmap name
+# the command's own GetResources Pixmap points at (every name
+# verified resolving via Gui.getIcon, probes 2026-12-08).  The
+# command owns its icon (GetResources "Pixmap"); this table is only
+# the fallback for a button built before the command registered, so
+# the strip never shows a bare label for a registered command.  The
+# two MUST agree — the S14b core gate checks the table against every
+# GetResources.  Split Body has no split icon in stock (it is a
+# Pocket-UpToFace under the hood, but Pocket already owns that
+# icon on the same strip), so it takes PartDesign_Boolean — the
+# cut visual, not the implementation.
+MODERN_COMMAND_ICONS = {
+    "Modern_Extrude": "PartDesign_Pad",
+    "Modern_Revolve": "PartDesign_Revolution",
+    "Modern_Pocket": "PartDesign_Pocket",
+    "Modern_Hole": "PartDesign_Hole",
+    "Modern_Fillet": "PartDesign_Fillet",
+    "Modern_Chamfer": "PartDesign_Chamfer",
+    "Modern_Shell": "PartDesign_Thickness",
+    "Modern_Pattern": "PartDesign_LinearPattern",
+    "Modern_Mirror": "PartDesign_Mirrored",
+    "Modern_Loft": "PartDesign_AdditiveLoft",
+    "Modern_Sweep": "PartDesign_AdditivePipe",
+    "Modern_OffsetPlane": "PartDesign_Plane",
+    "Modern_SplitBody": "PartDesign_Boolean",
+    "Modern_CreateSketch": "Sketcher_NewSketch",
+    "Modern_Dimension": "Constraint_Distance",
+    "Modern_ToggleDimensionDriving": "Sketcher_ToggleConstraint",
+    "Modern_Line": "Sketcher_CreateLine",
+    "Modern_Rectangle": "Sketcher_CreateRectangle",
+    "Modern_Point": "Sketcher_CreatePoint",
+    "Modern_MidpointLine": "Sketcher_CreateLine",
+    "Modern_Circle": "Sketcher_CreateCircle",
+    "Modern_Arc": "Sketcher_CreateArc",
+    "Modern_Ellipse": "Sketcher_CreateEllipseByCenter",
+    "Modern_Slot": "Sketcher_CreateSlot",
+    "Modern_Polygon": "Sketcher_CreateRegularPolygon",
+    "Modern_Text": "Sketcher_CreateText",
+    "Modern_Spline": "Sketcher_CreateBSpline",
+    "Modern_Trim": "Sketcher_Trimming",
+    "Modern_Extend": "Sketcher_Extend",
+    "Modern_Break": "Sketcher_Split",
+    "Modern_Offset": "Sketcher_Offset",
+    "Modern_SketchFillet": "Sketcher_CreateFillet",
+    "Modern_SketchChamfer": "Sketcher_CreateChamfer",
+    "Modern_SketchMirror": "Sketcher_MirrorSketch",
+    "Modern_SketchRectPattern": "Sketcher_RectangularArray",
+    "Modern_SketchCircPattern": "Sketcher_PolarArray",
+    "Modern_SketchMove": "Sketcher_Move",
+    "Modern_SketchScale": "Sketcher_Scale",
+    "Modern_SketchCopy": "Sketcher_Copy",
+    "Modern_SketchProject": "Sketcher_Projection",
+    "Modern_SketchCentreline": "Sketcher_CreateLine_Constr",
+    # Stock commands the strip also runs.
+    "Sketcher_NewSketch": "Sketcher_NewSketch",
+    "Std_ClarifySelection": "tree-pre-sel",
+}
+
+
+def _menu_text_without_ellipsis(menu_text):
+    """Menu text minus a trailing ellipsis (U+2026, or "...") — the
+    ellipsis is a menu convention meaning "opens a dialog", not part
+    of the command's name, and buttons do not carry it.  Pure;
+    headless-testable."""
+    text = (menu_text or "").strip()
+    if text.endswith("…"):
+        text = text[:-1].rstrip()
+    elif text.endswith("..."):
+        text = text[:-3].rstrip()
+    return text
+
+
+def modern_command_label(command):
+    """Button label for ``command``: its menu name (MenuText minus
+    the trailing ellipsis).  None when the command is not registered
+    or there is no Gui (headless) — the caller falls back to its
+    hardcoded label."""
+    try:
+        import FreeCADGui as Gui
+    except Exception:
+        return None
+    try:
+        cmd = Gui.Command.get(command)
+        if cmd is None:
+            return None
+        return _menu_text_without_ellipsis(cmd.getInfo().get("menuText"))
+    except Exception:
+        return None
+
+
+def modern_command_pixmap(command):
+    """Pixmap name for ``command``: the live registry's pixmap first,
+    else the fallback table.  "" when neither has one.  Headless-safe
+    ("" without Gui)."""
+    pixmap = ""
+    try:
+        import FreeCADGui as Gui
+
+        cmd = Gui.Command.get(command)
+        if cmd is not None:
+            pixmap = cmd.getInfo().get("pixmap") or ""
+    except Exception:
+        pixmap = ""
+    if not pixmap:
+        pixmap = MODERN_COMMAND_ICONS.get(command, "")
+    return pixmap
+
+
+def modern_command_icon(command):
+    """QIcon for ``command`` (registry pixmap, else the fallback
+    table), or None when there is no Gui or no pixmap resolves."""
+    pixmap = modern_command_pixmap(command)
+    if not pixmap:
+        return None
+    try:
+        import FreeCADGui as Gui
+
+        icon = Gui.getIcon(pixmap)
+        if icon is None or icon.isNull():
+            return None
+        return icon
+    except Exception:
+        return None
+
+
+def modern_workbench_icon(workbench_name):
+    """QIcon for a workbench (its Icon path), or None when there is
+    no Gui, the workbench is unknown, or the icon does not resolve.
+    The workbench's Icon is a string attribute, not a method
+    (calling it raises "'str' object is not callable", probe
+    2026-12-08)."""
+    try:
+        import FreeCADGui as Gui
+
+        wb = Gui.getWorkbench(workbench_name)
+        if wb is None:
+            return None
+        path = getattr(wb, "Icon", "") or ""
+        if not path:
+            return None
+        icon = Gui.getIcon(path)
+        if icon is None or icon.isNull():
+            return None
+        return icon
+    except Exception:
+        return None
+
+
 _SELECTION_OBSERVER = None
 
 

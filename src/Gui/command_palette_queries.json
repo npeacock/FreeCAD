@@ -152,9 +152,9 @@
   },
   {
     "query": "pattern",
-    "expected_first": "PartDesign_CircularPattern",
-    "rank": 5,
-    "note": "26.3 added PartDesign_CircularPattern ('Circular Pattern'): rank-5 tie with LinearPattern/PolarPattern, name tie-break wins; both palettes agree (P10)."
+    "expected_first": "Modern_Pattern",
+    "rank": 2,
+    "note": "R0: the guided Pattern command scores rank 2 (last name segment 'pattern'); both palettes agree. The frozen answer predates the guided Pattern command being in the test registry -- it scores rank 2 under either name, so the rename did not change the ranking, only the name. Stock CircularPattern remains the rank-5 winner among stock commands."
   },
   {
     "query": "ylinder",
