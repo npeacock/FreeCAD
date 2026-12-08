@@ -5361,6 +5361,47 @@ def fusion_constraint_catalog():
     ]
 
 
+# S14b: stock pixmap per constraint key for the palette buttons.
+# Curvature has none — no G2 icon exists in stock (C-SK1) and the
+# row is disabled with the reason, so it stays text-only; that is
+# the one documented exception to the S14b DoD.  Midpoint and
+# concentric take the icon of the stock type their emulation uses
+# (Symmetric / Coincident); colinear takes Parallel.
+_S14B_CONSTRAINT_ICONS = {
+    "horver": "Constraint_Horizontal",
+    "coincident": "Constraint_PointOnPoint",
+    "tangent": "Constraint_Tangent",
+    "equal": "Constraint_EqualLength",
+    "perpendicular": "Constraint_Perpendicular",
+    "parallel": "Constraint_Parallel",
+    "fixed": "Constraint_Block",
+    "midpoint": "Constraint_Symmetric",
+    "concentric": "Constraint_PointOnPoint",
+    "colinear": "Constraint_Parallel",
+    "symmetric": "Constraint_Symmetric",
+}
+
+
+def _s14b_icon(name):
+    """QIcon for a stock pixmap name, or None (no Gui, or the name
+    does not resolve).  Headless-safe."""
+    if not name or Gui is None:
+        return None
+    try:
+        icon = Gui.getIcon(name)
+        if icon is None or icon.isNull():
+            return None
+        return icon
+    except Exception:
+        return None
+
+
+def _s14b_constraint_icon(key):
+    """QIcon for a palette constraint button, or None (no Gui, or
+    no icon exists for the key — Curvature)."""
+    return _s14b_icon(_S14B_CONSTRAINT_ICONS.get(key))
+
+
 def _s7_catalog_entry(key):
     """Catalogue entry for ``key``; ValueError on an unknown key."""
     for entry in fusion_constraint_catalog():
@@ -8522,6 +8563,11 @@ if QtWidgets is not None:
                 _btn.setObjectName(
                     "FusionSketchConstraint_%s" % _key)
                 _btn.setCheckable(True)
+                # S14b: text + icon (Curvature has no icon — see
+                # _S14B_CONSTRAINT_ICONS — and stays text-only).
+                _cicon = _s14b_constraint_icon(_key)
+                if _cicon is not None:
+                    _btn.setIcon(_cicon)
                 _tip = _entry["hint"]
                 if _entry.get("stock"):
                     _tip += " (stock: %s)" % _entry["stock"]
@@ -8656,6 +8702,10 @@ if QtWidgets is not None:
             self.look_at_btn = QtWidgets.QPushButton("Look At",
                                                      self.view_group)
             self.look_at_btn.setObjectName("FusionSketchLookAtButton")
+            # S14b: text + icon (stock Sketcher_ViewSketch).
+            _look_icon = _s14b_icon("Sketcher_ViewSketch")
+            if _look_icon is not None:
+                self.look_at_btn.setIcon(_look_icon)
             self.look_at_btn.setToolTip(
                 "Look At: orient the camera normal to the sketch "
                 "plane (stock Sketcher_ViewSketch).")
@@ -8675,6 +8725,10 @@ if QtWidgets is not None:
             # Finish Sketch (returns to the flow via P5/P9).
             self.finish_btn = QtWidgets.QPushButton("Finish Sketch", self)
             self.finish_btn.setObjectName("FusionSketchFinishButton")
+            # S14b: text + icon (stock Sketcher_CloseSketch).
+            _fin_icon = _s14b_icon("Sketcher_CloseSketch")
+            if _fin_icon is not None:
+                self.finish_btn.setIcon(_fin_icon)
             self.finish_btn.setToolTip(
                 "Close the sketch and return to the feature flow.")
             self.finish_btn.clicked.connect(self._on_finish)
@@ -12298,10 +12352,16 @@ if QtWidgets is not None:
             layout.addWidget(table)
             self._parameters_table = table
             buttons = QtWidgets.QHBoxLayout()
-            for label, slot in (("Add…", self._on_parameter_add),
-                                ("Edit…", self._on_parameter_edit),
-                                ("Delete", self._on_parameter_delete)):
+            for label, slot, icon_name in (
+                    ("Add…", self._on_parameter_add, "list-add"),
+                    ("Edit…", self._on_parameter_edit, "edit-edit"),
+                    ("Delete", self._on_parameter_delete,
+                     "edit-delete")):
                 btn = QtWidgets.QPushButton(label, widget)
+                # S14b: text + icon (FreeCAD-shipped theme icons).
+                _picon = _s14b_icon(icon_name)
+                if _picon is not None:
+                    btn.setIcon(_picon)
                 btn.setObjectName(
                     "FusionSketchParameters%s"
                     % "".join(c for c in label if c.isalnum()))
@@ -18067,6 +18127,7 @@ class FusionDimensionCommand:
     def GetResources(self):
         return {
             "MenuText": "Fusion Dimension…",
+            "Pixmap": "Constraint_Distance",
             "ToolTip": "Dimension a sketch entity in-canvas: pick a "
                        "line, circle, arc or point (or two for a "
                        "distance / angle), type the value at the "
@@ -18123,6 +18184,7 @@ class FusionToggleDimensionDrivingCommand:
     def GetResources(self):
         return {
             "MenuText": "Fusion Toggle Dimension Driving…",
+            "Pixmap": "Sketcher_ToggleConstraint",
             "ToolTip": "Toggle the dimension under the cursor between "
                        "driving and driven (reference). A driven "
                        "dimension shows the measured value; making it "
@@ -18203,9 +18265,14 @@ class _FusionCreateToolCommand:
     _variant = None
     _menu_text = ""
     _tooltip = ""
+    # S14b: the stock pixmap name for this tool (the command owns its
+    # icon; the strip and palette read it via the registry).  "" keeps
+    # the old text-only menu entry for a tool that sets no icon.
+    _pixmap = ""
 
     def GetResources(self):
-        return {"MenuText": self._menu_text, "ToolTip": self._tooltip}
+        return {"MenuText": self._menu_text, "ToolTip": self._tooltip,
+                "Pixmap": self._pixmap}
 
     def IsActive(self):
         if Gui is None:
@@ -18238,6 +18305,7 @@ class _FusionCreateToolCommand:
 class FusionLineCommand(_FusionCreateToolCommand):
     _tool = "Line"
     _menu_text = "Fusion Line…"
+    _pixmap = "Sketcher_CreateLine"
     _tooltip = ("Line chain, click-click: each click adds a segment "
                 "and the chain continues. Double-click or Esc ends "
                 "the chain. Drag from the last point for a tangent "
@@ -18249,6 +18317,7 @@ class FusionRectangleCommand(_FusionCreateToolCommand):
     _tool = "Rectangle"
     _variant = "2-point"
     _menu_text = "Fusion Rectangle…"
+    _pixmap = "Sketcher_CreateRectangle"
     _tooltip = ("Rectangle with 2-Point, 3-Point and Center variants "
                 "(Feature Options): click-click, values typed "
                 "in-canvas. Auto H/V constraints; a first corner "
@@ -18258,6 +18327,7 @@ class FusionRectangleCommand(_FusionCreateToolCommand):
 class FusionPointCommand(_FusionCreateToolCommand):
     _tool = "Point"
     _menu_text = "Fusion Point…"
+    _pixmap = "Sketcher_CreatePoint"
     _tooltip = ("Place a sketch point with a click. A point near the "
                 "origin snaps to it. The tool stays active — Esc to "
                 "exit.")
@@ -18268,6 +18338,7 @@ class FusionCentrelineCommand(_FusionCreateToolCommand):
     # builds it as a construction line, click-click.
     _tool = "Centreline"
     _menu_text = "Fusion Sketch Centreline…"
+    _pixmap = "Sketcher_CreateLine_Constr"
     _tooltip = ("Centreline: click-click a construction line, usable "
                 "as a reference for constraints and dimensions. The "
                 "tool stays active — Esc to exit.")
@@ -18276,6 +18347,7 @@ class FusionCentrelineCommand(_FusionCreateToolCommand):
 class FusionMidpointLineCommand(_FusionCreateToolCommand):
     _tool = "MidpointLine"
     _menu_text = "Fusion Midpoint Line…"
+    _pixmap = "Sketcher_CreateLine"
     _tooltip = ("Line centred on its midpoint: click the midpoint, "
                 "then click an end point — the other end mirrors "
                 "about the midpoint (Symmetric). A midpoint near the "
@@ -18286,6 +18358,7 @@ class FusionCircleCommand(_FusionCreateToolCommand):
     _tool = "Circle"
     _variant = "center-diameter"
     _menu_text = "Fusion Circle…"
+    _pixmap = "Sketcher_CreateCircle"
     _tooltip = ("Circle with Center Diameter, 2-Point, 3-Point and "
                 "2-Tangent variants (Feature Options): click-click, "
                 "values typed in-canvas. The live value is the "
@@ -18297,6 +18370,7 @@ class FusionArcCommand(_FusionCreateToolCommand):
     _tool = "Arc"
     _variant = "3-point"
     _menu_text = "Fusion Arc…"
+    _pixmap = "Sketcher_CreateArc"
     _tooltip = ("Arc with 3-Point, Center Point and Tangent variants "
                 "(Feature Options): click-click, values typed "
                 "in-canvas. The 3-point apex snaps to an existing "
@@ -18307,6 +18381,7 @@ class FusionArcCommand(_FusionCreateToolCommand):
 class FusionEllipseCommand(_FusionCreateToolCommand):
     _tool = "Ellipse"
     _menu_text = "Fusion Ellipse…"
+    _pixmap = "Sketcher_CreateEllipseByCenter"
     _tooltip = ("Ellipse: click the centre, then the major-axis "
                 "point, then the minor-axis point — values typed "
                 "in-canvas. The ellipse carries its two construction "
@@ -18318,6 +18393,7 @@ class FusionSlotCommand(_FusionCreateToolCommand):
     _tool = "Slot"
     _variant = "center-to-center"
     _menu_text = "Fusion Slot…"
+    _pixmap = "Sketcher_CreateSlot"
     _tooltip = ("Slot with Center to Center, Overall Length and "
                 "Center to End variants (Feature Options): click the "
                 "two points, then set the width — values typed "
@@ -18329,6 +18405,7 @@ class FusionPolygonCommand(_FusionCreateToolCommand):
     _tool = "Polygon"
     _variant = "inscribed"
     _menu_text = "Fusion Polygon…"
+    _pixmap = "Sketcher_CreateRegularPolygon"
     _tooltip = ("Regular polygon with Inscribed and Circumscribed "
                 "variants and a Sides count (Feature Options): click "
                 "the centre, then a corner (Inscribed) or an edge "
@@ -18338,6 +18415,7 @@ class FusionPolygonCommand(_FusionCreateToolCommand):
 class FusionTextCommand(_FusionCreateToolCommand):
     _tool = "Text"
     _menu_text = "Fusion Text…"
+    _pixmap = "Sketcher_CreateText"
     _tooltip = ("Sketch text: click the anchor, type the text in "
                 "the box at the cursor, Enter to place. The text "
                 "height is typed in the same box. The tool stays "
@@ -18348,6 +18426,7 @@ class FusionSplineCommand(_FusionCreateToolCommand):
     _tool = "Spline"
     _variant = "fit-point"
     _menu_text = "Fusion Spline…"
+    _pixmap = "Sketcher_CreateBSpline"
     _tooltip = ("Spline with Fit-Point and Control-Point variants "
                 "(Feature Options): click-click points, double-click "
                 "or Enter to finish. Fit-point splines pass through "
@@ -18360,6 +18439,7 @@ class FusionSplineCommand(_FusionCreateToolCommand):
 class FusionTrimCommand(_FusionCreateToolCommand):
     _tool = "Trim"
     _menu_text = "Fusion Trim…"
+    _pixmap = "Sketcher_Trimming"
     _tooltip = ("Trim: click an edge to trim it to the nearest "
                 "intersections (a lone edge is removed whole), or "
                 "hold and drag across edges to trim each one the "
@@ -18369,6 +18449,7 @@ class FusionTrimCommand(_FusionCreateToolCommand):
 class FusionExtendCommand(_FusionCreateToolCommand):
     _tool = "Extend"
     _menu_text = "Fusion Extend…"
+    _pixmap = "Sketcher_Extend"
     _tooltip = ("Extend: click a line or arc near the end to extend "
                 "it to the next geometry it meets. The tool stays "
                 "active — Esc to exit.")
@@ -18377,6 +18458,7 @@ class FusionExtendCommand(_FusionCreateToolCommand):
 class FusionBreakCommand(_FusionCreateToolCommand):
     _tool = "Break"
     _menu_text = "Fusion Break…"
+    _pixmap = "Sketcher_Split"
     _tooltip = ("Break: click a point on an edge to split it there. "
                 "The tool stays active — Esc to exit.")
 
@@ -18384,6 +18466,7 @@ class FusionBreakCommand(_FusionCreateToolCommand):
 class FusionOffsetCommand(_FusionCreateToolCommand):
     _tool = "Offset"
     _menu_text = "Fusion Offset…"
+    _pixmap = "Sketcher_Offset"
     _tooltip = ("Offset: click an edge of a connected chain — the "
                 "whole chain offsets in one gesture. Drag to set the "
                 "distance (the box at the cursor shows it live), "
@@ -18401,6 +18484,7 @@ class FusionFilletCommand(_FusionCreateToolCommand):
     # Gui.runCommand("Fusion_Fillet") run the guided panel — which
     # fails with "Active task dialog found" during a sketch edit.
     _menu_text = "Fusion Sketch Fillet…"
+    _pixmap = "Sketcher_CreateFillet"
     _tooltip = ("Sketch fillet: click a corner between two lines — "
                 "drag to set the radius (the box at the cursor shows "
                 "it live), click or Enter to apply, or type a "
@@ -18415,6 +18499,7 @@ class FusionChamferCommand(_FusionCreateToolCommand):
     # owns Fusion_Chamfer, so this sketch tool registers as
     # Fusion_SketchChamfer.
     _menu_text = "Fusion Sketch Chamfer…"
+    _pixmap = "Sketcher_CreateChamfer"
     _tooltip = ("Sketch chamfer: click a corner between two lines — "
                 "drag to set the distance (the box at the cursor "
                 "shows it live), click or Enter to apply, or type a "
@@ -18431,6 +18516,7 @@ class FusionChamferCommand(_FusionCreateToolCommand):
 class FusionSketchMirrorCommand(_FusionCreateToolCommand):
     _tool = "Mirror"
     _menu_text = "Fusion Sketch Mirror…"
+    _pixmap = "Sketcher_MirrorSketch"
     _tooltip = ("Mirror: click a line to mirror about, click "
                 "geometry to mirror, Enter mirrors the selection. "
                 "Add Symmetric constraints is on by default — the "
@@ -18442,6 +18528,7 @@ class FusionSketchMirrorCommand(_FusionCreateToolCommand):
 class FusionSketchRectPatternCommand(_FusionCreateToolCommand):
     _tool = "RectPattern"
     _menu_text = "Fusion Sketch Rectangular Pattern…"
+    _pixmap = "Sketcher_RectangularArray"
     _tooltip = ("Rectangular pattern: click geometry to pattern, "
                 "drag to set the column spacing and direction, "
                 "Enter patterns the selection as a live parametric "
@@ -18453,6 +18540,7 @@ class FusionSketchRectPatternCommand(_FusionCreateToolCommand):
 class FusionSketchCircPatternCommand(_FusionCreateToolCommand):
     _tool = "CircPattern"
     _menu_text = "Fusion Sketch Circular Pattern…"
+    _pixmap = "Sketcher_PolarArray"
     _tooltip = ("Circular pattern: click the centre, click "
                 "geometry to pattern, drag to sweep the total "
                 "angle, Enter patterns the selection. Copies are "
@@ -18464,6 +18552,7 @@ class FusionSketchCircPatternCommand(_FusionCreateToolCommand):
 class FusionSketchMoveCommand(_FusionCreateToolCommand):
     _tool = "Move"
     _menu_text = "Fusion Sketch Move…"
+    _pixmap = "Sketcher_Move"
     _tooltip = ("Move: drag geometry to move it, or click one and "
                 "type dX/dY and press Enter. Constrained ends "
                 "resist the move (stock behaviour). The tool stays "
@@ -18473,6 +18562,7 @@ class FusionSketchMoveCommand(_FusionCreateToolCommand):
 class FusionSketchScaleCommand(_FusionCreateToolCommand):
     _tool = "Scale"
     _menu_text = "Fusion Sketch Scale…"
+    _pixmap = "Sketcher_Scale"
     _tooltip = ("Scale: click the base point, click geometry to "
                 "scale, drag to set the factor, Enter scales the "
                 "selection. Scaling deletes and re-adds the "
@@ -18485,6 +18575,7 @@ class FusionSketchScaleCommand(_FusionCreateToolCommand):
 class FusionSketchCopyCommand(_FusionCreateToolCommand):
     _tool = "Copy"
     _menu_text = "Fusion Sketch Copy…"
+    _pixmap = "Sketcher_Copy"
     _tooltip = ("Copy: click geometry to copy, drag to place the "
                 "copy, or type dX/dY and press Enter. The selection "
                 "is kept, so repeated copies from the same "
@@ -18494,6 +18585,7 @@ class FusionSketchCopyCommand(_FusionCreateToolCommand):
 class FusionSketchProjectCommand(_FusionCreateToolCommand):
     _tool = "Project"
     _menu_text = "Fusion Sketch Project…"
+    _pixmap = "Sketcher_Projection"
     _tooltip = ("Project: click an edge, face or vertex of the solid "
                 "or another sketch to project it in as reference "
                 "(magenta) geometry that stays linked to its source. "
@@ -18875,6 +18967,7 @@ class FusionCreateSketchCommand:
     def GetResources(self):
         return {
             "MenuText": "Fusion Create Sketch…",
+            "Pixmap": "Sketcher_NewSketch",
             "ToolTip": "Guided sketch creation: click an origin plane "
                        "or a flat face in the canvas (not the "
                        "attachment dialog); the view snaps face-on "

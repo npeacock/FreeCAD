@@ -7337,6 +7337,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Extrude…",
+                "Pixmap": "PartDesign_Pad",
                 "ToolTip": "Guided extrude: creates the Body and sketch "
                            "if needed, then extrudes a region you click "
                            "in the canvas, with a live preview. Drives "
@@ -8649,6 +8650,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Pocket…",
+                "Pixmap": "PartDesign_Pocket",
                 "ToolTip": "Guided pocket: cuts a region you click "
                            "in the canvas out of the solid, with the "
                            "cut direction shown and a warning when "
@@ -9677,6 +9679,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Hole…",
+                "Pixmap": "PartDesign_Hole",
                 "ToolTip": "Guided hole: pick a face in the canvas — "
                            "the hole goes at its centre (or pick a "
                            "sketch with points), with diameter and "
@@ -10670,6 +10673,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Fillet…",
+                "Pixmap": "PartDesign_Fillet",
                 "ToolTip": "Guided fillet: pick edges or faces in the "
                            "canvas — a face pick fillets all its "
                            "edges — with the radius live. Drives "
@@ -11656,6 +11660,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Chamfer…",
+                "Pixmap": "PartDesign_Chamfer",
                 "ToolTip": "Guided chamfer: pick edges or faces in the "
                            "canvas — a face pick chamfers all its "
                            "edges — with the size live. Drives "
@@ -12565,6 +12570,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Shell…",
+                "Pixmap": "PartDesign_Thickness",
                 "ToolTip": "Guided shell: pick faces in the canvas "
                            "to remove — the rest of the solid becomes "
                            "a wall of the given thickness — with the "
@@ -14272,6 +14278,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Pattern…",
+                "Pixmap": "PartDesign_LinearPattern",
                 "ToolTip": "Guided pattern: pick a feature in the "
                            "canvas, then a direction or axis, with "
                            "the count and spacing live. Drives "
@@ -17583,6 +17590,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Mirror…",
+                "Pixmap": "PartDesign_Mirrored",
                 "ToolTip": "Guided mirror: pick a feature in the "
                            "canvas, then a mirror plane (a flat "
                            "face, an origin plane, or a datum "
@@ -17639,6 +17647,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Loft\u2026",
+                "Pixmap": "PartDesign_AdditiveLoft",
                 "ToolTip": "Guided loft: pick two or more sketch "
                            "profiles in the canvas, with a live "
                            "preview. Drives PartDesign::AdditiveLoft.",
@@ -19716,6 +19725,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Sweep\u2026",
+                "Pixmap": "PartDesign_AdditivePipe",
                 "ToolTip": "Guided sweep: pick a profile sketch in "
                            "the canvas, then a path sketch (one open "
                            "line or curve that touches the profile), "
@@ -19775,6 +19785,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Offset Plane…",
+                "Pixmap": "PartDesign_Plane",
                 "ToolTip": "Guided offset plane: pick a flat face in "
                            "the canvas, type the distance into the "
                            "solid, with a live preview. Drives "
@@ -19953,6 +19964,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Split Body…",
+                "Pixmap": "PartDesign_Boolean",
                 "ToolTip": "Guided split body: pick the body to "
                            "split in the canvas, then a datum plane "
                            "or a planar face, with a blue-keep / "
@@ -20050,6 +20062,7 @@ if Gui is not None and QtWidgets is not None:
         def GetResources(self):
             return {
                 "MenuText": "Fusion Revolve…",
+                "Pixmap": "PartDesign_Revolution",
                 "ToolTip": "Guided revolve: creates the Body and sketch "
                            "if needed, then revolves a region you click "
                            "in the canvas about an axis you pick, with "

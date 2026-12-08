@@ -302,6 +302,8 @@ class TaskStrip:
     def __init__(self):
         from PySide import QtCore, QtWidgets
 
+        import FusionDisplayCmd
+
         self._buttons = {}
         self.widget = QtWidgets.QWidget()
         # Piece 8: the widget is now two rows — the task row, then
@@ -316,6 +318,10 @@ class TaskStrip:
         for task_label, _wb in TASKS:
             button = QtWidgets.QPushButton(task_label, self.widget)
             button.setCheckable(True)
+            # S14b: text + workbench icon.
+            _wicon = FusionDisplayCmd.fusion_workbench_icon(_wb)
+            if _wicon is not None:
+                button.setIcon(_wicon)
             button.setToolTip(
                 "Switch to the %s task (activates the %s workbench; "
                 "the ribbon tab follows).  This strip switches "
@@ -333,8 +339,16 @@ class TaskStrip:
         # GAP-5: persistent Clarify affordance.  Clicking it runs
         # Std_ClarifySelection at the last hover point over geometry
         # (see _on_clarify_clicked); no Tools menu needed.
-        clarify = QtWidgets.QPushButton("Clarify", self.widget)
+        # S14b: label + icon from the command it runs
+        # ("Clarify Selection").
+        _clarify_label = FusionDisplayCmd.fusion_command_label(
+            "Std_ClarifySelection") or "Clarify"
+        clarify = QtWidgets.QPushButton(_clarify_label, self.widget)
         clarify.setObjectName("FusionClarifyButton")
+        _clarify_icon = FusionDisplayCmd.fusion_command_icon(
+            "Std_ClarifySelection")
+        if _clarify_icon is not None:
+            clarify.setIcon(_clarify_icon)
         clarify.setToolTip(
             "Show the pick list for the geometry under the cursor "
             "(overlapping or obstructed elements).  Hover over the "
@@ -366,12 +380,20 @@ class TaskStrip:
         directly — no workbench menu is involved in the core loop."""
         from PySide import QtWidgets
 
+        import FusionDisplayCmd
+
         row = QtWidgets.QHBoxLayout()
         self._command_buttons = {}
         for section, commands in COMMAND_SECTIONS:
             row.addWidget(QtWidgets.QLabel(section + ":", self.widget))
             for label, command in commands:
-                button = QtWidgets.QPushButton(label, self.widget)
+                # S14b: label + icon from the command the button
+                # runs (menu name minus the trailing ellipsis); the
+                # hardcoded label is the fallback when the command
+                # is not registered yet.
+                _text = (FusionDisplayCmd.fusion_command_label(command)
+                         if command is not None else None) or label
+                button = QtWidgets.QPushButton(_text, self.widget)
                 if command is None:
                     button.setEnabled(False)
                     button.setObjectName(
@@ -383,6 +405,10 @@ class TaskStrip:
                         % piece[1:])
                 else:
                     button.setObjectName("FusionStrip_" + command)
+                    # S14b: icon from the command the button runs.
+                    _cicon = FusionDisplayCmd.fusion_command_icon(command)
+                    if _cicon is not None:
+                        button.setIcon(_cicon)
                     if command.startswith("Fusion_"):
                         button.setToolTip(
                             "Run %s — the guided panel (no workbench "

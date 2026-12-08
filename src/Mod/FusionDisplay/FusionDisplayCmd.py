@@ -1030,6 +1030,158 @@ def _active_workbench_name():
     return None
 
 
+# ---------------------------------------------------------------------------
+# S14b — text + icons for Fusion mode buttons (Neal, 2026-12-07)
+# ---------------------------------------------------------------------------
+
+# Fallback icon for every Fusion mode command: the stock pixmap name
+# the command's own GetResources Pixmap points at (every name
+# verified resolving via Gui.getIcon, probes 2026-12-08).  The
+# command owns its icon (GetResources "Pixmap"); this table is only
+# the fallback for a button built before the command registered, so
+# the strip never shows a bare label for a registered command.  The
+# two MUST agree — the S14b core gate checks the table against every
+# GetResources.  Split Body has no split icon in stock (it is a
+# Pocket-UpToFace under the hood, but Pocket already owns that
+# icon on the same strip), so it takes PartDesign_Boolean — the
+# cut visual, not the implementation.
+FUSION_COMMAND_ICONS = {
+    "Fusion_Extrude": "PartDesign_Pad",
+    "Fusion_Revolve": "PartDesign_Revolution",
+    "Fusion_Pocket": "PartDesign_Pocket",
+    "Fusion_Hole": "PartDesign_Hole",
+    "Fusion_Fillet": "PartDesign_Fillet",
+    "Fusion_Chamfer": "PartDesign_Chamfer",
+    "Fusion_Shell": "PartDesign_Thickness",
+    "Fusion_Pattern": "PartDesign_LinearPattern",
+    "Fusion_Mirror": "PartDesign_Mirrored",
+    "Fusion_Loft": "PartDesign_AdditiveLoft",
+    "Fusion_Sweep": "PartDesign_AdditivePipe",
+    "Fusion_OffsetPlane": "PartDesign_Plane",
+    "Fusion_SplitBody": "PartDesign_Boolean",
+    "Fusion_CreateSketch": "Sketcher_NewSketch",
+    "Fusion_Dimension": "Constraint_Distance",
+    "Fusion_ToggleDimensionDriving": "Sketcher_ToggleConstraint",
+    "Fusion_Line": "Sketcher_CreateLine",
+    "Fusion_Rectangle": "Sketcher_CreateRectangle",
+    "Fusion_Point": "Sketcher_CreatePoint",
+    "Fusion_MidpointLine": "Sketcher_CreateLine",
+    "Fusion_Circle": "Sketcher_CreateCircle",
+    "Fusion_Arc": "Sketcher_CreateArc",
+    "Fusion_Ellipse": "Sketcher_CreateEllipseByCenter",
+    "Fusion_Slot": "Sketcher_CreateSlot",
+    "Fusion_Polygon": "Sketcher_CreateRegularPolygon",
+    "Fusion_Text": "Sketcher_CreateText",
+    "Fusion_Spline": "Sketcher_CreateBSpline",
+    "Fusion_Trim": "Sketcher_Trimming",
+    "Fusion_Extend": "Sketcher_Extend",
+    "Fusion_Break": "Sketcher_Split",
+    "Fusion_Offset": "Sketcher_Offset",
+    "Fusion_SketchFillet": "Sketcher_CreateFillet",
+    "Fusion_SketchChamfer": "Sketcher_CreateChamfer",
+    "Fusion_SketchMirror": "Sketcher_MirrorSketch",
+    "Fusion_SketchRectPattern": "Sketcher_RectangularArray",
+    "Fusion_SketchCircPattern": "Sketcher_PolarArray",
+    "Fusion_SketchMove": "Sketcher_Move",
+    "Fusion_SketchScale": "Sketcher_Scale",
+    "Fusion_SketchCopy": "Sketcher_Copy",
+    "Fusion_SketchProject": "Sketcher_Projection",
+    "Fusion_SketchCentreline": "Sketcher_CreateLine_Constr",
+    # Stock commands the strip also runs.
+    "Sketcher_NewSketch": "Sketcher_NewSketch",
+    "Std_ClarifySelection": "tree-pre-sel",
+}
+
+
+def _menu_text_without_ellipsis(menu_text):
+    """Menu text minus a trailing ellipsis (U+2026, or "...") — the
+    ellipsis is a menu convention meaning "opens a dialog", not part
+    of the command's name, and buttons do not carry it.  Pure;
+    headless-testable."""
+    text = (menu_text or "").strip()
+    if text.endswith("…"):
+        text = text[:-1].rstrip()
+    elif text.endswith("..."):
+        text = text[:-3].rstrip()
+    return text
+
+
+def fusion_command_label(command):
+    """Button label for ``command``: its menu name (MenuText minus
+    the trailing ellipsis).  None when the command is not registered
+    or there is no Gui (headless) — the caller falls back to its
+    hardcoded label."""
+    try:
+        import FreeCADGui as Gui
+    except Exception:
+        return None
+    try:
+        cmd = Gui.Command.get(command)
+        if cmd is None:
+            return None
+        return _menu_text_without_ellipsis(cmd.getInfo().get("menuText"))
+    except Exception:
+        return None
+
+
+def fusion_command_pixmap(command):
+    """Pixmap name for ``command``: the live registry's pixmap first,
+    else the fallback table.  "" when neither has one.  Headless-safe
+    ("" without Gui)."""
+    pixmap = ""
+    try:
+        import FreeCADGui as Gui
+
+        cmd = Gui.Command.get(command)
+        if cmd is not None:
+            pixmap = cmd.getInfo().get("pixmap") or ""
+    except Exception:
+        pixmap = ""
+    if not pixmap:
+        pixmap = FUSION_COMMAND_ICONS.get(command, "")
+    return pixmap
+
+
+def fusion_command_icon(command):
+    """QIcon for ``command`` (registry pixmap, else the fallback
+    table), or None when there is no Gui or no pixmap resolves."""
+    pixmap = fusion_command_pixmap(command)
+    if not pixmap:
+        return None
+    try:
+        import FreeCADGui as Gui
+
+        icon = Gui.getIcon(pixmap)
+        if icon is None or icon.isNull():
+            return None
+        return icon
+    except Exception:
+        return None
+
+
+def fusion_workbench_icon(workbench_name):
+    """QIcon for a workbench (its Icon path), or None when there is
+    no Gui, the workbench is unknown, or the icon does not resolve.
+    The workbench's Icon is a string attribute, not a method
+    (calling it raises "'str' object is not callable", probe
+    2026-12-08)."""
+    try:
+        import FreeCADGui as Gui
+
+        wb = Gui.getWorkbench(workbench_name)
+        if wb is None:
+            return None
+        path = getattr(wb, "Icon", "") or ""
+        if not path:
+            return None
+        icon = Gui.getIcon(path)
+        if icon is None or icon.isNull():
+            return None
+        return icon
+    except Exception:
+        return None
+
+
 _SELECTION_OBSERVER = None
 
 
