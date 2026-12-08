@@ -447,6 +447,311 @@ def restore_sketch_defaults(prev, snap_touched):
 
 
 # ---------------------------------------------------------------------------
+# S14 per-category visibility (plan §S14, E2 remainder; headless-safe
+# except the layer move, which needs the SketcherGui extension type).
+#
+# Stock measurements (2026-12-08, 26.3 binary — probes s14_probe1/2/3):
+# - The sketch ViewObject has NO per-category visibility property:
+#   PropertiesList is [... ShowGrid, GridSize ...] — no
+#   ShowConstraints, no dimension / construction / projected toggle.
+# - Geometry hides through the stock visual-layer mechanism: each
+#   geometry carries a layer id (SketcherGui.ViewProviderSketchGeometryExtension
+#   .VisualLayerId, default 0); EditModeGeometryCoinManager::processGeometry
+#   enables the Points/Curves switchboard per layer from
+#   VisualLayerList[l].isVisible(); layer 2 ("Hidden") ships
+#   Visible=False. Moving geometry to layer 2 is exactly the stock
+#   Elements-panel Hide path (ElementView::changeLayer: clone the
+#   geometry, set the layer id, Geometry.setValues, solve) — the
+#   clone reuses it from Python (probe3 round-trip 0 -> 2 -> 1 -> 0,
+#   construction flag preserved; the GUI gate pixel-verifies the
+#   hide end to end).
+# - Constraints hide through the stock virtual-space mechanism:
+#   isInVirtualSpace=True constraints are not drawn while the view
+#   provider's isShownVirtualSpace is False (the default);
+#   TaskSketcherConstraints::changeFilteredVisibility moves selected
+#   constraints there (Python: sk.setVirtualSpace / getVirtualSpace,
+#   probed: set -> True, other constraints untouched, restore works).
+# - Projected (external) geometry has NO such mechanism: it is
+#   rebuilt from its link on every recompute
+#   (SketchObject::rebuildExternalGeometry), carries no layer
+#   assignment Python can reach, and the stock Elements panel
+#   refuses layer moves for it — so the Projected row is shown
+#   disabled with that reason, never silently dropped.
+# ---------------------------------------------------------------------------
+
+_VIS_HIDDEN_LAYER = 2
+_VIS_NORMAL_LAYER = 0
+_VIS_LAYER_EXTENSION = \
+    "SketcherGui::ViewProviderSketchGeometryExtension"
+_VIS_CATEGORIES = ("Profile", "Points", "Dimensions", "Constraints",
+                   "Projected", "Construction")
+
+
+def geometry_visual_layer(sketch, geo_id):
+    """The visual-layer id of internal geometry ``geo_id`` (0 when
+    it carries no layer extension — the stock default)."""
+    try:
+        geo = sketch.Geometry[int(geo_id)]
+    except Exception:
+        return 0
+    try:
+        if not geo.hasExtensionOfType(_VIS_LAYER_EXTENSION):
+            return 0
+        ext = geo.getExtensionOfType(_VIS_LAYER_EXTENSION)
+        return int(ext.VisualLayerId)
+    except Exception:
+        return 0
+
+
+def set_geometry_visual_layer(sketch, geo_id, layer):
+    """Move internal geometry ``geo_id`` to visual layer ``layer``
+    (the stock Elements-panel Hide path, from Python: clone the
+    geometry, set the layer extension, write the Geometry list back,
+    solve). Returns True when the layer round-trips. Gui-only: the
+    extension type lives in SketcherGui, which headless FreeCADCmd
+    cannot load — returns False there (the headless core asserts
+    exactly that; the GUI gate covers the real path)."""
+    try:
+        import SketcherGui as _SG
+    except Exception:
+        return False
+    try:
+        geos = list(sketch.Geometry)
+        geo = geos[int(geo_id)]
+        ext = _SG.ViewProviderSketchGeometryExtension()
+        ext.VisualLayerId = int(layer)
+        geo.setExtension(ext)
+        geos[int(geo_id)] = geo
+        sketch.Geometry = geos
+    except Exception:
+        return False
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    try:
+        return geometry_visual_layer(sketch, geo_id) == int(layer)
+    except Exception:
+        return False
+
+
+def geometry_stable_id(sketch, geo_id):
+    """The stable (element-map) id for positional geometry ``geo_id``,
+    or the positional id when the map is unavailable. The restore map
+    is keyed by this so a hide/show survives other geometry being
+    added or deleted in between."""
+    try:
+        return int(sketch.getGeometryId(int(geo_id)))
+    except Exception:
+        return int(geo_id)
+
+
+def category_geo_ids(sketch, category):
+    """Positional geometry ids of one visibility category.
+
+    Profile = regular non-construction curves; Points = regular
+    GeomPoints; Construction = anything construction-flagged (any
+    type — the flag wins over the type); Projected = [] (external
+    geometry is not in ``sketch.Geometry`` and has no hide path)."""
+    out = []
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return out
+    for gid, geo in enumerate(geos):
+        try:
+            construction = bool(sketch.getConstruction(gid))
+        except Exception:
+            construction = False
+        try:
+            type_id = geo.TypeId
+        except Exception:
+            type_id = ""
+        if category == "Construction":
+            if construction:
+                out.append(gid)
+        elif category == "Profile":
+            if not construction and type_id != "Part::GeomPoint":
+                out.append(gid)
+        elif category == "Points":
+            if not construction and type_id == "Part::GeomPoint":
+                out.append(gid)
+    return out
+
+
+def category_constraint_indices(sketch, category):
+    """Constraint indices of one visibility category: Dimensions =
+    dimensional constraints (driving or driven); Constraints = every
+    other constraint."""
+    try:
+        all_dim = set(all_dimensional_constraint_indices(sketch))
+    except Exception:
+        all_dim = set()
+    out = []
+    try:
+        n = len(sketch.Constraints)
+    except Exception:
+        return out
+    for i in range(n):
+        if category == "Dimensions":
+            if i in all_dim:
+                out.append(i)
+        elif category == "Constraints":
+            if i not in all_dim:
+                out.append(i)
+    return out
+
+
+def sketch_category_visible(sketch, category):
+    """True when the category is currently visible: no geometry of
+    the category sits on the Hidden layer, or no constraint of the
+    category sits in virtual space. Vacuously True for an empty
+    category; Projected is always True (no hide path exists)."""
+    if category in ("Profile", "Points", "Construction"):
+        for gid in category_geo_ids(sketch, category):
+            if geometry_visual_layer(sketch, gid) == _VIS_HIDDEN_LAYER:
+                return False
+        return True
+    if category in ("Dimensions", "Constraints"):
+        for i in category_constraint_indices(sketch, category):
+            try:
+                if sketch.getVirtualSpace(i):
+                    return False
+            except Exception:
+                continue
+        return True
+    return True
+
+
+def sketch_visibility_state(sketch):
+    """{category: visible} for every visibility category."""
+    return {cat: sketch_category_visible(sketch, cat)
+            for cat in _VIS_CATEGORIES}
+
+
+def set_sketch_category_visible(sketch, category, visible,
+                                restore=None):
+    """Hide or show one geometry category (Profile / Points /
+    Construction) by moving its geometry to / from the Hidden layer.
+
+    ``restore`` is the caller's dict {stable_geo_id: layer}, updated
+    on hide (the layer each geometry came from) and consulted on
+    show — a geometry the user deliberately put on the Discontinuous
+    layer (1) comes back to layer 1, not to layer 0. Without a
+    record the geometry returns to the Normal layer (0). Returns
+    True when every move round-tripped (False headless — the layer
+    move needs SketcherGui; see set_geometry_visual_layer)."""
+    if category not in ("Profile", "Points", "Construction"):
+        return False
+    if restore is None:
+        restore = {}
+    ok = True
+    for gid in category_geo_ids(sketch, category):
+        layer = geometry_visual_layer(sketch, gid)
+        if visible:
+            if layer != _VIS_HIDDEN_LAYER:
+                continue
+            target = _VIS_NORMAL_LAYER
+            try:
+                target = int(restore.get(
+                    geometry_stable_id(sketch, gid),
+                    _VIS_NORMAL_LAYER))
+            except Exception:
+                target = _VIS_NORMAL_LAYER
+        else:
+            if layer == _VIS_HIDDEN_LAYER:
+                continue
+            try:
+                restore[geometry_stable_id(sketch, gid)] = layer
+            except Exception:
+                pass
+            target = _VIS_HIDDEN_LAYER
+        if not set_geometry_visual_layer(sketch, gid, target):
+            ok = False
+    return ok
+
+
+def set_constraint_category_visible(sketch, category, visible):
+    """Hide or show one constraint category (Dimensions /
+    Constraints) through the stock virtual-space mechanism. Returns
+    True when every constraint's virtual-space flag reads back as
+    set. Headless-safe (App-level API)."""
+    if category not in ("Dimensions", "Constraints"):
+        return False
+    ok = True
+    for i in category_constraint_indices(sketch, category):
+        try:
+            sketch.setVirtualSpace(i, not visible)
+        except Exception:
+            ok = False
+            continue
+        try:
+            if bool(sketch.getVirtualSpace(i)) == bool(visible):
+                ok = False
+        except Exception:
+            pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    return ok
+
+
+# --- Slice / Look At (GUI only) -------------------------------------------
+
+def slice_active():
+    """True when a clipping plane is active in the active view."""
+    if Gui is None:
+        return False
+    try:
+        view = Gui.ActiveDocument.ActiveView
+        if view is None:
+            return False
+        return bool(view.hasClippingPlane())
+    except Exception:
+        return False
+
+
+def set_slice(sketch, on):
+    """Fusion Slice: cut away the solid above the sketch plane, the
+    sketch itself staying visible.
+
+    Stock path: ``View3DInventor.toggleClippingPlane`` (Python
+    API) — the plane is the sketch plane (placement normal (0,0,-1),
+    base at the sketch origin), so the kept half-space is z <= 0 in
+    sketch-local coordinates. ``beforeEditing=False`` inserts the
+    clip AFTER the editing root, so the sketch being edited is never
+    clipped — only the solid is. Any pre-existing plane is removed
+    first (toggle-on is a no-op when a plane already exists, so a
+    stale manipulator plane would otherwise win). Probed 2026-12-08
+    (probe3): pad-top pixels 8174 -> 0 with the slice on, the base
+    sketch's face showing through instead, 8174 -> back on off.
+    Returns True when the resulting state matches ``on``.
+    """
+    if Gui is None:
+        return False
+    try:
+        view = Gui.ActiveDocument.ActiveView
+        if view is None:
+            return False
+        if view.hasClippingPlane():
+            view.toggleClippingPlane(0, False, True, App.Placement())
+        if not on:
+            return not view.hasClippingPlane()
+        pla = App.Placement()
+        try:
+            if sketch is not None:
+                pla = sketch.Placement
+        except Exception:
+            pass
+        view.toggleClippingPlane(1, False, True, pla)
+        return bool(view.hasClippingPlane())
+    except Exception:
+        return False
+
+
+
+# ---------------------------------------------------------------------------
 # S2 dimension engine (headless-safe): kinds, specs, apply/edit, anchors,
 # drag values. The GUI (overlay, Dimension tool, double-click editor)
 # calls these; nothing here touches Qt or the view.
@@ -2038,6 +2343,15 @@ def delete_parameter(doc, name):
 # --- drag values (headless-safe geometry) ----------------------------------
 
 DRAG_TOOLS = ("Rectangle", "Line", "Arc")
+
+# S14 (N1): the create tools the X construction toggle applies to.
+# Modify tools (Trim / Offset / Mirror / Patterns / Move / Scale /
+# Copy) and the Dimension / constraint modes are NOT here — X while
+# one of those is active does nothing, and the toggle resets when a
+# create tool ends, so a tool switch never inherits it.
+_S14_CREATE_TOOLS = ("Line", "Rectangle", "Point", "MidpointLine",
+                     "Circle", "Arc", "Ellipse", "Slot", "Polygon",
+                     "Text", "Spline", "Centreline")
 
 
 def drag_live_values(tool, first_pt, cursor_pt):
@@ -8121,6 +8435,8 @@ if QtWidgets is not None:
             self._last_selection_sig = None
             self._options_owner = None  # None | "stock" | "clone"
             self._options_widget = None
+            self._vis_restore = {}  # S14: sketch name -> {stable geo id: layer}
+            self._slice_on = False  # S14: this palette turned Slice on
             self._build()
             self._timer = QtCore.QTimer(self)
             self._timer.timeout.connect(self._tick)
@@ -8276,6 +8592,85 @@ if QtWidgets is not None:
                 self.parameters_group)
             self.parameters_group.hide()
             layout.addWidget(self.parameters_group)
+            # S14 Visibility (E2 remainder): one checkbox per
+            # category. Profile / Points / Construction move geometry
+            # to / from the stock Hidden visual layer (layer 2);
+            # Dimensions / Constraints move constraints to / from
+            # virtual space. Projected has no stock hide path
+            # (external geometry is rebuilt from its link on every
+            # recompute) — the row stays, disabled, with the reason
+            # in its tooltip. The tick syncs the boxes from the
+            # sketch (see _refresh) and hides new geometry that
+            # lands in a hidden category, so the rows are live
+            # filters, not one-shot moves.
+            self.visibility_group = QtWidgets.QGroupBox("Visibility",
+                                                        self)
+            self.visibility_group.setObjectName(
+                "FusionSketchVisibility")
+            self._visibility_layout = QtWidgets.QVBoxLayout(
+                self.visibility_group)
+            self._visibility_checks = {}
+            for _cat in _VIS_CATEGORIES:
+                _box = QtWidgets.QCheckBox(_cat, self.visibility_group)
+                _box.setObjectName("FusionSketchVis%s" % _cat)
+                if _cat == "Projected":
+                    _box.setEnabled(False)
+                    _box.setChecked(True)
+                    _box.setToolTip(
+                        "Projected geometry cannot be hidden: stock "
+                        "has no hide path for it — external geometry "
+                        "is rebuilt from its link on every recompute "
+                        "and carries no visual-layer assignment "
+                        "Python can reach (the stock Elements panel "
+                        "refuses layer moves for it too).")
+                else:
+                    _box.setChecked(True)
+                    if _cat in ("Profile", "Points", "Construction"):
+                        _tip = ("Show / hide %s geometry (stock "
+                                "Hidden visual layer)." % _cat.lower())
+                    elif _cat == "Dimensions":
+                        _tip = ("Show / hide dimensions (stock "
+                                "virtual space).")
+                    else:
+                        _tip = ("Show / hide constraint icons (stock "
+                                "virtual space).")
+                    _box.setToolTip(_tip)
+                    _box.toggled.connect(
+                        lambda _checked, c=_cat:
+                        self._on_visibility_toggled(c, _checked))
+                self._visibility_layout.addWidget(_box)
+                self._visibility_checks[_cat] = _box
+            layout.addWidget(self.visibility_group)
+            # S14 View rows: Slice, Look At, 3D Sketch.
+            self.view_group = QtWidgets.QGroupBox("View", self)
+            self.view_group.setObjectName("FusionSketchView")
+            self._view_layout = QtWidgets.QVBoxLayout(self.view_group)
+            self.slice_check = QtWidgets.QCheckBox("Slice", self.view_group)
+            self.slice_check.setObjectName("FusionSketchSliceCheck")
+            self.slice_check.setToolTip(
+                "Slice: cut away the solid above the sketch plane "
+                "for visibility (stock view clipping plane on the "
+                "sketch plane). The sketch itself stays visible.")
+            self.slice_check.toggled.connect(self._on_slice_toggled)
+            self._view_layout.addWidget(self.slice_check)
+            self.look_at_btn = QtWidgets.QPushButton("Look At",
+                                                     self.view_group)
+            self.look_at_btn.setObjectName("FusionSketchLookAtButton")
+            self.look_at_btn.setToolTip(
+                "Look At: orient the camera normal to the sketch "
+                "plane (stock Sketcher_ViewSketch).")
+            self.look_at_btn.clicked.connect(self._on_look_at)
+            self._view_layout.addWidget(self.look_at_btn)
+            self.sketch3d_check = QtWidgets.QCheckBox(
+                "3D Sketch", self.view_group)
+            self.sketch3d_check.setObjectName("FusionSketch3DSketchCheck")
+            self.sketch3d_check.setEnabled(False)
+            self.sketch3d_check.setToolTip(
+                "3D sketch is deferred (S15 / C-SK7): sketches are "
+                "planar by design — a 3D sketch mode is a new sketch "
+                "kind needing App + Gui C++ work, not a UI layer.")
+            self._view_layout.addWidget(self.sketch3d_check)
+            layout.addWidget(self.view_group)
             layout.addStretch(1)
             # Finish Sketch (returns to the flow via P5/P9).
             self.finish_btn = QtWidgets.QPushButton("Finish Sketch", self)
@@ -8467,6 +8862,159 @@ if QtWidgets is not None:
             self._snap_touched = True
             set_snap(bool(checked))
 
+        # -- S14 Visibility / View --------------------------------------
+        def _on_visibility_toggled(self, category, checked):
+            """A Visibility checkbox: hide / show the category for
+            the sketch in edit, inside one undo step. Geometry
+            categories move to / from the Hidden layer (the restore
+            map remembers where each geometry came from, per
+            sketch); constraint categories move to / from virtual
+            space. Projected has no handler (the row is disabled)."""
+            sk = sketch_in_edit()
+            if sk is None:
+                return
+            try:
+                doc = sk.Document
+                if doc is not None:
+                    doc.openTransaction(
+                        "Fusion %s %s"
+                        % ("Show" if checked else "Hide", category))
+            except Exception:
+                pass
+            try:
+                if category in ("Profile", "Points", "Construction"):
+                    restore = self._vis_restore.setdefault(sk.Name, {})
+                    set_sketch_category_visible(
+                        sk, category, bool(checked), restore)
+                elif category in ("Dimensions", "Constraints"):
+                    set_constraint_category_visible(
+                        sk, category, bool(checked))
+            except Exception:
+                pass
+            try:
+                if sk.Document is not None:
+                    sk.Document.commitTransaction()
+            except Exception:
+                pass
+
+        def _on_slice_toggled(self, checked):
+            """The Slice checkbox: the clipping plane on / off."""
+            sk = sketch_in_edit()
+            if sk is None:
+                return
+            try:
+                if set_slice(sk, bool(checked)):
+                    self._slice_on = bool(checked)
+            except Exception:
+                pass
+
+        def _on_look_at(self):
+            """The Look At button: camera normal to the sketch
+            plane (stock Sketcher_ViewSketch — the same call S1's
+            snap_view_face_on makes on sketch entry). The stock
+            command animates the orientation, so the change lands
+            over the next event-loop passes, not synchronously."""
+            try:
+                snap_view_face_on()
+            except Exception:
+                pass
+
+        def _sync_visibility(self, sk):
+            """Sync the Visibility checkboxes + Slice checkbox from
+            the live sketch/view state (signals blocked, so the sync
+            never re-fires the toggles). Called from _refresh on
+            signature change / heartbeat."""
+            try:
+                state = sketch_visibility_state(sk)
+                for cat, box in self._visibility_checks.items():
+                    try:
+                        box.blockSignals(True)
+                        try:
+                            box.setChecked(bool(state.get(cat, True)))
+                        finally:
+                            box.blockSignals(False)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                active = slice_active()
+                self.slice_check.blockSignals(True)
+                try:
+                    self.slice_check.setChecked(bool(active))
+                finally:
+                    self.slice_check.blockSignals(False)
+            except Exception:
+                pass
+
+        def _apply_hidden_categories(self, sk):
+            """Hide new geometry / constraints that landed in a
+            hidden category (so the Visibility rows are live filters:
+            a line drawn while Profile is hidden stays hidden).
+            Pre-scans what needs moving, then applies it in one undo
+            step; a no-op tick touches nothing."""
+            try:
+                state = sketch_visibility_state(sk)
+            except Exception:
+                return
+            try:
+                to_hide_geo = []
+                restore = self._vis_restore.setdefault(sk.Name, {})
+                for cat in ("Profile", "Points", "Construction"):
+                    if state.get(cat, True):
+                        continue
+                    # Hidden: any category geometry not already on
+                    # the Hidden layer is new geometry drawn while
+                    # the category was hidden (it lands on layer 0).
+                    for gid in category_geo_ids(sk, cat):
+                        if geometry_visual_layer(
+                                sk, gid) != _VIS_HIDDEN_LAYER:
+                            to_hide_geo.append((cat, gid))
+                to_hide_con = []
+                for cat in ("Dimensions", "Constraints"):
+                    if state.get(cat, True):
+                        continue
+                    for i in category_constraint_indices(sk, cat):
+                        try:
+                            if not sk.getVirtualSpace(i):
+                                to_hide_con.append(i)
+                        except Exception:
+                            continue
+                if not to_hide_geo and not to_hide_con:
+                    return
+                try:
+                    if sk.Document is not None:
+                        sk.Document.openTransaction(
+                            "Fusion Hide in hidden category")
+                except Exception:
+                    pass
+                try:
+                    for cat, gid in to_hide_geo:
+                        try:
+                            restore[geometry_stable_id(sk, gid)] = \
+                                geometry_visual_layer(sk, gid)
+                        except Exception:
+                            pass
+                        set_geometry_visual_layer(
+                            sk, gid, _VIS_HIDDEN_LAYER)
+                    for i in to_hide_con:
+                        try:
+                            sk.setVirtualSpace(i, True)
+                        except Exception:
+                            pass
+                finally:
+                    try:
+                        if sk.Document is not None:
+                            sk.Document.commitTransaction()
+                    except Exception:
+                        pass
+                try:
+                    sk.solve()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
         def _on_finish(self):
             if not finish_sketch():
                 App.Console.PrintWarning(
@@ -8496,6 +9044,7 @@ if QtWidgets is not None:
             P9 flow return (unless P5 owns it), show the palette."""
             self._session_sketch = sk.Name
             self._snap_touched = False
+            self._slice_on = False
             self._last_signature = None
             self._last_solve = 0.0
             self._last_summary = None
@@ -8517,12 +9066,23 @@ if QtWidgets is not None:
         def _end_session(self):
             """The sketch left edit: restore the pre-session snap
             default (unless the user touched Snap), hide the section
-            the poll owned, hide the palette."""
+            the poll owned, hide the palette. The Slice plane is
+            view-global, so a palette-turned-on slice is removed
+            here — it must not keep clipping the model after the
+            sketch closes. Visibility hides are document state the
+            user chose (layer / virtual-space moves); they persist
+            like any stock Elements-panel hide."""
             restore_sketch_defaults(self._prev_defaults, self._snap_touched)
             self._prev_defaults = None
             self._session_sketch = None
             self._last_signature = None
             self._last_summary = None
+            if self._slice_on:
+                try:
+                    set_slice(None, False)
+                except Exception:
+                    pass
+                self._slice_on = False
             self.clear_feature_options(owner="stock")
             dock = sketch_palette_dock()
             if dock is not None:
@@ -8540,9 +9100,15 @@ if QtWidgets is not None:
             except Exception:
                 signature = (None, None)
             now = time.time()
-            if (signature != self._last_signature
+            # S14: capture the change flags BEFORE the solve block
+            # below updates them — _sync_visibility /
+            # _apply_hidden_categories use the same gating.
+            sig_changed = (signature != self._last_signature)
+            heartbeat_due = (now - self._last_solve
+                             >= self._SOLVE_HEARTBEAT_S)
+            if (sig_changed
                     or self._last_summary is None
-                    or now - self._last_solve >= self._SOLVE_HEARTBEAT_S):
+                    or heartbeat_due):
                 summary = sketch_summary(sk)
                 self._last_signature = signature
                 self._last_solve = now
@@ -8612,6 +9178,20 @@ if QtWidgets is not None:
                     self.snap_check.blockSignals(False)
             except Exception:
                 pass
+            # S14: Visibility + Slice rows follow the live state, and
+            # new geometry landing in a hidden category is hidden
+            # (the rows are live filters). Only on signature change
+            # or the heartbeat — the same gating as the solve above —
+            # so a steady-state tick touches nothing.
+            if sig_changed or heartbeat_due:
+                try:
+                    self._sync_visibility(sk)
+                except Exception:
+                    pass
+                try:
+                    self._apply_hidden_categories(sk)
+                except Exception:
+                    pass
             # S8 grey-out (I5): the constraint buttons follow the
             # current selection — a button is enabled exactly when
             # the selection can satisfy that constraint's pick plan
@@ -9694,6 +10274,15 @@ if QtWidgets is not None:
             self._parameters_palette = None
             self._parameters_table = None
             self._parameters_message = None
+            # S14 construction mode (N1): X toggles construction for
+            # the geometry the active create tool is placing. False
+            # by default; reset whenever the create tool ends (see
+            # cancel_create_tool). _s14_x_toggled is the S11
+            # press/release dedup flag (a press records it, the
+            # release consumes it; a release arriving alone — the
+            # press consumed upstream, S4 — toggles on its own).
+            self._construction_mode = False
+            self._s14_x_toggled = False
 
         def create_tool_active(self):
             return self._create is not None
@@ -9990,6 +10579,40 @@ if QtWidgets is not None:
                     if self._try_open_datum_editor(event.pos()):
                         return True
                     return False
+                # S14 (N1): X toggles construction mode while a
+                # create tool is active — the geometry the tool is
+                # placing becomes construction (or normal again).
+                # Same press/release shape as Esc (S4): a KeyPress
+                # can be consumed upstream before it reaches this
+                # filter, so a release arriving alone toggles on its
+                # own; a press records the dedup flag (_s14_x_toggled)
+                # and its release consumes it, so one keypress
+                # toggles exactly once. Bare X only (no modifiers);
+                # keys typed in the value box never reach this filter
+                # (it is installed on the GL widget only). X with no
+                # create tool active, or with a modify / Dimension /
+                # constraint mode active, falls through untouched.
+                if event.type() in (QtCore.QEvent.KeyPress,
+                                    QtCore.QEvent.KeyRelease):
+                    try:
+                        if event.key() == QtCore.Qt.Key_X \
+                                and event.modifiers() \
+                                == QtCore.Qt.NoModifier \
+                                and not event.isAutoRepeat() \
+                                and self._create is not None \
+                                and self._create.get("tool") \
+                                in _S14_CREATE_TOOLS:
+                            if event.type() == QtCore.QEvent.KeyRelease \
+                                    and getattr(self, "_s14_x_toggled",
+                                                False):
+                                self._s14_x_toggled = False
+                                return True
+                            self._toggle_construction_mode()
+                            if event.type() == QtCore.QEvent.KeyPress:
+                                self._s14_x_toggled = True
+                            return True
+                    except Exception:
+                        pass
                 # S4: Escape on KeyPress AND KeyRelease. A KeyPress
                 # delivered to the GL widget can be consumed upstream
                 # (FreeCAD's own Escape handling) before it reaches
@@ -10378,6 +11001,11 @@ if QtWidgets is not None:
             return True
 
         def cancel_create_tool(self):
+            # S14 (N1): the construction toggle resets with the tool
+            # — a tool switch never inherits it, and a fresh tool
+            # always starts in normal mode.
+            self._construction_mode = False
+            self._s14_x_toggled = False
             if self._create is None:
                 return
             # S6: a handle drag never outlives the tool, and the
@@ -10648,6 +11276,49 @@ if QtWidgets is not None:
                     constraint_phase_prompt(
                         key, self._constraint["picks"]))
 
+        def _toggle_construction_mode(self):
+            """S14 (N1): flip the X construction toggle for the
+            active create tool and refresh the prompt so the mode is
+            visible (the prompt carries the note — see
+            _create_prompt_text). Returns the new mode."""
+            self._construction_mode = not self._construction_mode
+            try:
+                self._set_create_prompt(self._create_prompt_text())
+            except Exception:
+                pass
+            return self._construction_mode
+
+        def construction_mode(self):
+            """True when the X construction toggle is on."""
+            return bool(getattr(self, "_construction_mode", False))
+
+        def _mark_new_construction(self, sk, before_count, force=False):
+            """S14 (N1): mark every geometry added since
+            ``before_count`` as construction (sk.setConstruction —
+            the stock ToggleConstruction primitive, post-hoc). Runs
+            when the X toggle is on (``force`` covers the click path,
+            where the tool may already have ended and reset the flag
+            by the time the marking runs), and only for create
+            tools: the helpers add their auto construction geometry
+            (slot centreline, ellipse axes, rectangle centre point)
+            with the flag already set, so this only touches the
+            user-visible profile geometry. Geometry the tool rebuilt
+            in place (spline rebuilds, drag-restored chain tails) is
+            marked at its own call site, not here — the count does
+            not move for a rebuild."""
+            if sk is None or not (force or self._construction_mode):
+                return
+            try:
+                count = len(sk.Geometry)
+            except Exception:
+                return
+            for gid in range(int(before_count), count):
+                try:
+                    if not sk.getConstruction(gid):
+                        sk.setConstruction(gid, True)
+                except Exception:
+                    continue
+
         def _end_create_tool(self):
             # S11: clear the Esc-disarm flag with the tool — a stale
             # flag must never swallow a later tool's Esc release.
@@ -10678,6 +11349,19 @@ if QtWidgets is not None:
                 pass
 
         def _create_prompt_text(self):
+            """The create prompt, plus the S14 construction-mode note
+            when the X toggle is on."""
+            text = self._create_prompt_text_base()
+            if getattr(self, "_construction_mode", False) \
+                    and self._create is not None:
+                if text:
+                    text = ("%s (Construction — X for normal "
+                            "geometry.)" % text)
+                else:
+                    text = "Construction — X for normal geometry."
+            return text
+
+        def _create_prompt_text_base(self):
             create = self._create
             if create is None:
                 return ""
@@ -10708,6 +11392,15 @@ if QtWidgets is not None:
             if tool == "Point":
                 return ("Click to place a point. The tool stays "
                         "active — Esc to exit.")
+            if tool == "Centreline":
+                # S14 (N2): a centreline is a construction line,
+                # click-click, always construction.
+                pts = create.get("pts") or []
+                if not pts:
+                    return ("Click the first point of the centreline.")
+                return ("Click the second point of the centreline — "
+                        "it is construction geometry, usable as a "
+                        "reference.")
             if tool == "MidpointLine":
                 pts = create.get("pts") or []
                 if not pts:
@@ -12294,6 +12987,16 @@ if QtWidgets is not None:
                          "geo_count": geo_count})
             except Exception:
                 pass
+            # S14 (N1): the construction marking counts geometry
+            # added by this click — capture the count and the toggle
+            # before the dispatch (the tool may end during it).
+            before_count = 0
+            was_construction = False
+            try:
+                before_count = len(sk.Geometry)
+                was_construction = bool(self._construction_mode)
+            except Exception:
+                pass
             try:
                 if tool == "Line":
                     self._create_line_click(sk, pt)
@@ -12317,6 +13020,8 @@ if QtWidgets is not None:
                     self._create_text_click(sk, pt)
                 elif tool == "Spline":
                     self._create_spline_click(sk, pt)
+                elif tool == "Centreline":
+                    self._create_centreline_click(sk, pt)
                 elif tool == "Trim":
                     self._create_trim_click(sk, pt)
                 elif tool == "Extend":
@@ -12348,6 +13053,15 @@ if QtWidgets is not None:
             # now matches a newly placed geometry point.
             try:
                 self._apply_pending_snap_inferences(sk)
+            except Exception:
+                pass
+            # S14 (N1): construction mode — mark what this click
+            # added (create tools only; the count does not move for
+            # a spline rebuild, which marks at its own call site).
+            try:
+                if tool in _S14_CREATE_TOOLS and was_construction:
+                    self._mark_new_construction(sk, before_count,
+                                                force=True)
             except Exception:
                 pass
             try:
@@ -12414,6 +13128,25 @@ if QtWidgets is not None:
                 else:
                     segments.append(arc)
                     self._create["current_pt"] = App.Vector(arc["end"])
+                # S14 (N1): the restore is a delete + re-add, so a
+                # construction tail comes back regular — re-mark it,
+                # and the new arc too. The count does not move for
+                # the restore, so the click path's marking cannot see
+                # it; the records are in hand here.
+                if self._construction_mode:
+                    try:
+                        if not sk.getConstruction(new_geo):
+                            sk.setConstruction(new_geo, True)
+                    except Exception:
+                        pass
+                    if arc is not None:
+                        try:
+                            arc_geo = arc.get("geo")
+                            if arc_geo is not None \
+                                    and not sk.getConstruction(arc_geo):
+                                sk.setConstruction(arc_geo, True)
+                        except Exception:
+                            pass
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Fusion Line: tangent arc failed (%s)\n" % exc)
@@ -12699,6 +13432,48 @@ if QtWidgets is not None:
             except Exception:
                 pass
             self._set_create_prompt(self._create_prompt_text())
+
+        def _create_centreline_click(self, sk, pt):
+            """S14 (N2): centreline — a construction line, click-click.
+            No stock centreline command exists (probed 2026-12-08:
+            no Sketcher_CreateCentreLine; only slot centrelines as
+            construction geometry), so the clone builds it from the
+            Line tool's patterns: snap applies (the generic dispatch
+            already snapped the point), the live box shows the length,
+            the line is always construction, and the tool stays active
+            for the next centreline — Esc to exit. Returns the new
+            geo id or None."""
+            create = self._create
+            pts = create.get("pts") or []
+            if not pts:
+                create["pts"] = [snap_to_origin(pt)]
+                create["first_pt"] = App.Vector(create["pts"][0])
+                self._refresh_create_box(sk, pt)
+                self._set_create_prompt(self._create_prompt_text())
+                return None
+            p1 = App.Vector(pts[0])
+            if (App.Vector(pt).sub(p1)).Length < 1e-9:
+                return None  # degenerate: stay in the tool
+            try:
+                sk.Document.openTransaction("Fusion Centreline")
+            except Exception:
+                pass
+            geo = None
+            try:
+                geo = sk.addGeometry(
+                    Part.LineSegment(App.Vector(p1), App.Vector(pt)),
+                    True)
+            except Exception as exc:  # noqa: BLE001 - report, stay live
+                App.Console.PrintWarning(
+                    "Fusion Centreline: placement failed (%s)\n" % exc)
+            try:
+                sk.Document.commitTransaction()
+            except Exception:
+                pass
+            create["pts"] = []
+            self._refresh_create_box(sk, pt)
+            self._set_create_prompt(self._create_prompt_text())
+            return geo
 
         # -- S10 modify tools: Trim / Extend / Break -----------------
         # One undo step per click (one per drag for Trim — see
@@ -14500,11 +15275,23 @@ if QtWidgets is not None:
                 pass
             out = None
             try:
+                before = len(sk.Geometry)
+            except Exception:
+                before = 0
+            try:
                 out = add_text(sk, anchor, text, height=height,
                                font=font)
             except Exception as exc:  # noqa: BLE001 - report, stay live
                 App.Console.PrintWarning(
                     "Fusion Text: placement failed (%s)\n" % exc)
+            # S14 (N1): the text commits from the box, not from a
+            # canvas click, so the click path's marking never sees
+            # it — mark what the commit added here.
+            try:
+                if out is not None and self._construction_mode:
+                    self._mark_new_construction(sk, before)
+            except Exception:
+                pass
             try:
                 sk.Document.commitTransaction()
             except Exception:
@@ -14572,6 +15359,18 @@ if QtWidgets is not None:
             if rec is None:
                 return False
             create["spline_geo"] = rec["geo"]
+            # S14 (N1): a rebuild is a delete + re-add, so a
+            # construction spline comes back regular — re-mark it.
+            # The count does not move for a rebuild, so the click
+            # path's marking cannot see it.
+            if self._construction_mode:
+                try:
+                    geo_id = rec["geo"]
+                    if geo_id is not None \
+                            and not sk.getConstruction(geo_id):
+                        sk.setConstruction(geo_id, True)
+                except Exception:
+                    pass
             return True
 
         def _create_spline_click(self, sk, pt):
@@ -14930,6 +15729,13 @@ if QtWidgets is not None:
                     if start is None:
                         return []
                     return drag_live_values("Line", start, cursor_pt)
+                if tool == "Centreline":
+                    # S14 (N2): the live box is the Line's length
+                    # box from the first point.
+                    pts = create.get("pts") or []
+                    if not pts:
+                        return []
+                    return drag_live_values("Line", pts[0], cursor_pt)
                 if tool == "Rectangle":
                     variant = create.get("variant", "2-point")
                     pts = create.get("pts") or []
@@ -15214,6 +16020,12 @@ if QtWidgets is not None:
                         "or type W x H")
             if tool == "Point":
                 return "Point — click to place a point"
+            if tool == "Centreline":
+                pts = create.get("pts") or []
+                if not pts:
+                    return "Centreline — click the first point"
+                return ("Centreline — click the second point, "
+                        "or type a length")
             if tool == "MidpointLine":
                 pts = create.get("pts") or []
                 if not pts:
@@ -15671,6 +16483,16 @@ if QtWidgets is not None:
                     if end is None:
                         return
                     self._create_line_click(sk, end)
+                elif tool == "Centreline":
+                    # S14 (N2): typed length commits like a Line.
+                    pts = create.get("pts") or []
+                    if not pts:
+                        return
+                    end = drag_commit_point("Line", pts[0], typed,
+                                            cursor_pt)
+                    if end is None:
+                        return
+                    self._create_centreline_click(sk, end)
                 elif tool == "Rectangle":
                     self._create_rect_commit(sk, typed, cursor_pt)
                 elif tool == "MidpointLine":
@@ -17439,6 +18261,16 @@ class FusionPointCommand(_FusionCreateToolCommand):
     _tooltip = ("Place a sketch point with a click. A point near the "
                 "origin snaps to it. The tool stays active — Esc to "
                 "exit.")
+
+
+class FusionCentrelineCommand(_FusionCreateToolCommand):
+    # S14 (N2): no stock centreline command exists, so the clone
+    # builds it as a construction line, click-click.
+    _tool = "Centreline"
+    _menu_text = "Fusion Sketch Centreline…"
+    _tooltip = ("Centreline: click-click a construction line, usable "
+                "as a reference for constraints and dimensions. The "
+                "tool stays active — Esc to exit.")
 
 
 class FusionMidpointLineCommand(_FusionCreateToolCommand):
