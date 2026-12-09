@@ -3906,11 +3906,16 @@ def resolve_axis(axis_ref):
     return None
 
 
-def axis_candidates(doc, body, sketch):
+def axis_candidates(doc, body, sketch, include_others=True):
     """(label, axis_ref) pairs the panel's axis list offers: the
     profile sketch's H/V axes (only once a profile sketch exists —
-    they are not clickable in the canvas) and the Body origin axes.
-    Sketch/model edges are picked in the canvas, not listed here.
+    they are not clickable in the canvas), the Body origin axes, and
+    (F5) every other sketch's axes and drawn straight edges,
+    labelled by sketch.  The normal axis (``N_Axis``) is never
+    listed: it is perpendicular to its own sketch's plane, so it
+    can never be a valid axis.  ``include_others`` is False for
+    callers whose list must stay exactly as it was (the Pattern
+    direction list).
     """
     cands = []
     if sketch is not None:
@@ -3928,7 +3933,125 @@ def axis_candidates(doc, body, sketch):
             for feat in feats:
                 if getattr(feat, "Role", "") == role:
                     cands.append((label, (feat, "")))
+    if include_others and doc is not None:
+        try:
+            others = [o for o in doc.Objects
+                      if o.isDerivedFrom("Sketcher::SketchObject")
+                      and o is not sketch]
+        except Exception:
+            others = []
+        for other in others:
+            label = other.Label
+            cands.append(("%s H axis" % label, (other, "H_Axis")))
+            cands.append(("%s V axis" % label, (other, "V_Axis")))
+            try:
+                shape = other.Shape
+                edges = shape.Edges if shape is not None else []
+            except Exception:
+                edges = []
+            for i, _edge in enumerate(edges):
+                sub = "Edge%d" % (i + 1)
+                if resolve_axis((other, sub)) is None:
+                    continue  # an arc or curve edge is not an axis
+                cands.append(("%s %s" % (label, sub), (other, sub)))
     return cands
+
+
+def profile_plane(profile):
+    """(base Vector, normal Vector) of a profile's plane, or None.
+
+    ``profile`` is a sketch object, or a (feature, "FaceN") face ref
+    (F2).  A non-planar face has no plane, and None has none — both
+    return None, and callers let the feature decide instead of
+    refusing on a guess.
+    """
+    if profile is None:
+        return None
+    try:
+        if isinstance(profile, tuple):
+            obj, sub = profile
+            face = obj.getSubObject(sub)
+            if face is None:
+                return None
+            surface = getattr(face, "Surface", None)
+            if getattr(surface, "TypeId", "") != "Part::GeomPlane":
+                return None
+            normal = App.Vector(surface.Axis)
+            normal.normalize()
+            return (face.CenterOfMass, normal)
+        if profile.isDerivedFrom("Sketcher::SketchObject"):
+            normal = profile.Placement.Rotation.multVec(
+                App.Vector(0, 0, 1))
+            normal.normalize()
+            return (profile.Placement.Base, normal)
+    except Exception:
+        return None
+    return None
+
+
+def axis_line(axis_ref):
+    """(base Vector, direction Vector) of an axis ref, or None.
+
+    ``resolve_axis`` plus the sketch normal axis (``N_Axis``): the
+    normal is a straight line through the sketch origin, so it
+    resolves here even though it can never be a valid revolve axis
+    — the refusal check below needs its direction to name the
+    reason.  ``resolve_axis`` itself is untouched (its None for
+    ``N_Axis`` is load-bearing in the tool-shape builders).
+    """
+    axis = resolve_axis(axis_ref)
+    if axis is not None:
+        return axis
+    try:
+        obj, sub = _norm_axis_ref(axis_ref)
+    except Exception:
+        return None
+    try:
+        if (obj is not None and sub == "N_Axis"
+                and obj.isDerivedFrom("Sketcher::SketchObject")):
+            direction = obj.Placement.Rotation.multVec(
+                App.Vector(0, 0, 1))
+            direction.normalize()
+            return (obj.Placement.Base, direction)
+    except Exception:
+        return None
+    return None
+
+
+def axis_refusal_reason(axis_ref, profile):
+    """Reason string when ``axis_ref`` cannot revolve ``profile``,
+    else None.
+
+    The stock feature fails exactly when the axis is perpendicular
+    to the profile plane ("Axis must not be perpendicular to the
+    sketch plane").  An axis parallel to the plane but offset from
+    it builds fine — measured: an XZ-sketch X-direction edge at
+    z=5 revolves an XY profile valid (25.1327 mm^3), and a top-face
+    profile revolves about the Body X axis at z=0 (F2 gate D) — so
+    only perpendicularity is refused, never mere offset.  When the
+    plane or the axis cannot be determined (no profile yet, a
+    non-planar face, an arc edge) this returns None and the
+    feature's own validity check is the backstop.
+    """
+    if axis_ref is None or profile is None:
+        return None
+    plane = profile_plane(profile)
+    if plane is None:
+        return None
+    line = axis_line(axis_ref)
+    if line is None:
+        return None
+    _base, normal = plane
+    _axis_base, direction = line
+    try:
+        if abs(direction.dot(normal)) > 1.0 - 1e-6:
+            return ("That axis is perpendicular to the profile's "
+                    "plane, so the feature cannot build — pick an "
+                    "axis that runs along the profile's plane (an "
+                    "edge or axis in the same plane as the profile).")
+    except Exception:
+        return None
+    return None
 
 
 def axis_label(axis_ref, doc=None, body=None, sketch=None):
@@ -8673,13 +8796,60 @@ if Gui is not None and QtWidgets is not None:
                 # Placeholder: arm canvas picking.
                 self._on_axis_button()
                 return
-            self.axis = self._axis_entries[index][1]
+            ref = self._axis_entries[index][1]
+            # F5: a perpendicular axis is refused inline, with the
+            # reason — the feature would only go Invalid later.
+            reason = axis_refusal_reason(ref, self._current_profile())
+            if reason is not None:
+                self.status_label.setText(reason)
+                self._update_axis_button()  # restores the previous pick
+                return
+            self.axis = ref
             self._set_pick_row("axis")
             self._sync_feature()
             self._update_axis_button()
             self._update_ok_button()
             self._refresh_status()
             self._focus_angle_if_valid()
+
+        def _current_profile(self):
+            """The profile the axis rule checks against: the sketch
+            object, or the (feature, sub) face ref (F2), or None."""
+            if self._face_profile is not None:
+                return self._face_profile
+            return self.sketch
+
+        def _recheck_axis_for_profile(self):
+            """After the profile changes, drop an axis that cannot
+            revolve it — the axis was picked when there was no
+            profile (or a different one) to check against.  Returns
+            the refusal reason when the axis was dropped, else None.
+            Only clears the panel's axis choice; the feature keeps
+            its stale axis until a new one is picked, exactly as
+            after Clear (OK stays greyed while no axis is set)."""
+            if self.axis is None or not self._has_profile():
+                return None
+            reason = axis_refusal_reason(self.axis,
+                                         self._current_profile())
+            if reason is None:
+                return None
+            self.axis = None
+            self._update_axis_button()
+            return reason
+
+        def _finish_restore(self):
+            # F5: a sketch round-trip can leave an axis that cannot
+            # revolve the profile that came back (a new sketch on a
+            # different plane) — drop it with the reason instead of
+            # leaving the feature Invalid behind a generic message.
+            super()._finish_restore()
+            reason = self._recheck_axis_for_profile()
+            if reason is not None:
+                self._sync_feature()
+                self._update_ok_button()
+                self.status_label.setText(
+                    reason + " The previous axis was dropped — pick "
+                    "an axis that runs along this profile's plane.")
 
         def _try_axis_pick(self, target, sub):
             """Apply an axis pick; True when the axis changed.
@@ -8699,6 +8869,12 @@ if Gui is not None and QtWidgets is not None:
                 self.status_label.setText(
                     "That edge cannot be a revolve axis — pick a "
                     "straight edge (a line, not an arc or curve).")
+                return False
+            # F5: a perpendicular axis is refused inline, with
+            # the reason — the same rule as the combo path.
+            reason = axis_refusal_reason(ref, self._current_profile())
+            if reason is not None:
+                self.status_label.setText(reason)
                 return False
             if (self.axis is not None and self.axis[0] == ref[0]
                     and self.axis[1] == ref[1]):
@@ -8744,6 +8920,9 @@ if Gui is not None and QtWidgets is not None:
                     sub.startswith("Face")
                     and target.isDerivedFrom("Part::Feature")):
                 if self._try_profile_pick(target, sub):
+                    # F5: the new profile may not admit the axis
+                    # picked earlier — drop it with the reason.
+                    axis_reason = self._recheck_axis_for_profile()
                     self._restore_hidden_for_pick()
                     self._sync_feature()
                     # P3: keep every picked region highlighted (see
@@ -8753,6 +8932,11 @@ if Gui is not None and QtWidgets is not None:
                     self._refresh_axis_combo()
                     self._update_ok_button()
                     self._refresh_status()
+                    if axis_reason is not None:
+                        self.status_label.setText(
+                            axis_reason + " The previous axis was "
+                            "dropped — pick an axis that runs along "
+                            "this profile's plane.")
                     self._focus_angle_if_valid()
                 return
             # Axis: a linear edge (sketch or model) or an origin
@@ -9067,8 +9251,16 @@ if Gui is not None and QtWidgets is not None:
                 elif (self.feature is not None
                         and self.recompute_check.isChecked()
                         and not self.feature.isValid()):
-                    if profile_crosses_axis(self.sketch, self._subs,
-                                            self.axis):
+                    # F5: a perpendicular axis fails the recompute —
+                    # name it (the pick-time refusal is the first
+                    # line of defence; this covers an axis set before
+                    # the profile changed).
+                    axis_reason = axis_refusal_reason(
+                        self.axis, self._current_profile())
+                    if axis_reason is not None:
+                        msgs = [axis_reason]
+                    elif profile_crosses_axis(self.sketch, self._subs,
+                                              self.axis):
                         msgs = ["The profile crosses the revolve axis, "
                                 "so the feature cannot build — pick a "
                                 "different axis (an edge on the far "
@@ -14437,8 +14629,11 @@ if Gui is not None and QtWidgets is not None:
             try:
                 sketch = self._original_sketch()
                 entries = [("Standard axis…", None)]
-                entries += axis_candidates(self.doc, self.body,
-                                           sketch)
+                # F5: the direction list stays exactly as it was —
+                # other sketches' axes are a Revolve-axis listing,
+                # not a pattern-direction one.
+                entries += axis_candidates(self.doc, self.body, sketch,
+                                           include_others=False)
                 if self._mode == "circ" and sketch is not None:
                     entries.append(("Sketch normal axis",
                                     (sketch, "N_Axis")))
