@@ -950,6 +950,18 @@ def flow_return_target(sketch):
     return sketch
 
 
+def _linksub_pair(link):
+    """[object name, subname] for a LinkSub value, or None when the
+    link is empty (F8: the UpToFace / StartReference snapshot)."""
+    try:
+        obj, subs = link
+        if obj is None or not subs:
+            return None
+        return [obj.Name, subs[0]]
+    except Exception:
+        return None
+
+
 def edit_snapshot_for_feature(feature):
     """Build the Piece 5 snapshot for EDITING ``feature`` in its
     guided panel (Piece 8), from the feature's live values — or
@@ -958,14 +970,16 @@ def edit_snapshot_for_feature(feature):
 
     Not guided-editable: a TypeId with no guided panel; a Pad /
     Revolution / Pocket / Hole whose type enum the guided panel
-    does not offer (e.g. Pocket UpToFace — the P12 split mechanism
-    — or Pad UpToFirst); a suppressed feature (its params do not
-    recompute, so the panel cannot show live values); a feature
-    with no parent Body.  The committed operation is recorded as a
-    MANUAL override (never "Automatic"): the feature IS a Join /
-    Cut / New Body already, and re-detecting on open could flip a
-    committed Join into a Cut (the corpus Revolve auto-detects
-    Cut) and replace the feature before the user touches anything.
+    does not offer (e.g. a Pocket UpToFace whose target is not a
+    face of this Body — the P12 split mechanism, which points
+    UpToFace at a datum plane); a suppressed feature (its params
+    do not recompute, so the panel cannot show live values); a
+    feature with no parent Body.  The committed operation is
+    recorded as a MANUAL override (never "Automatic"): the feature
+    IS a Join / Cut / New Body already, and re-detecting on open
+    could flip a committed Join into a Cut (the corpus Revolve
+    auto-detects Cut) and replace the feature before the user
+    touches anything.
     """
     if feature is None:
         return None
@@ -991,16 +1005,53 @@ def edit_snapshot_for_feature(feature):
         if kind == "extrude":
             type_map = {"Length": "Dimension",
                         "TwoLengths": "Two dimensions",
-                        "UpToLast": "Up to last"}
+                        "UpToLast": "Up to last",
+                        "UpToFirst": "Up to first",
+                        "UpToFace": "Up to face"}
             type_ = type_map.get(feature.Type)
             if type_ is None:
                 return None
+            # F8: an UpToFace / StartReference is guided-editable
+            # only when its target is a face of this Body — a link
+            # to a datum plane or another Body falls back to the
+            # stock panel (the P12 split Pocket's UpToFace points
+            # at a datum plane, so it still returns None here).
+            uptoface = None
+            if type_ == "Up to face":
+                uptoface = _linksub_pair(feature.UpToFace)
+                if uptoface is None \
+                        or not uptoface[1].startswith("Face"):
+                    return None
+                target = doc.getObject(uptoface[0])
+                if target is None or not body.hasObject(target):
+                    return None
+            startref = None
+            start = str(getattr(feature, "StartType",
+                                "Profile plane"))
+            if start == "Reference":
+                startref = _linksub_pair(feature.StartReference)
+                if startref is None \
+                        or not startref[1].startswith("Face"):
+                    return None
+                target = doc.getObject(startref[0])
+                if target is None or not body.hasObject(target):
+                    return None
+            elif start != "Offset":
+                start = "Profile plane"
             params = {
                 "type": type_,
                 "length": float(feature.Length),
                 "length2": float(feature.Length2),
                 "reversed": bool(feature.Reversed),
                 "midplane": bool(feature.Midplane),
+                # F8: taper / start / direction / extent targets.
+                "taper": float(feature.TaperAngle),
+                "taper2": float(feature.TaperAngle2),
+                "start": start,
+                "startoffset": float(feature.StartOffset),
+                "direction": str(feature.SideType),
+                "uptoface": uptoface,
+                "startref": startref,
             }
             if feature.BaseFeature is not None:
                 operation = "Join"
@@ -1008,15 +1059,49 @@ def edit_snapshot_for_feature(feature):
                 operation = "New Body"
         elif kind == "pocket":
             type_map = {"Length": "Dimension",
-                        "ThroughAll": "Through all"}
+                        "ThroughAll": "Through all",
+                        "UpToFirst": "Up to first",
+                        "UpToFace": "Up to face"}
             type_ = type_map.get(feature.Type)
             if type_ is None:
                 return None
+            # F8: the same Body-face guard as the extrude branch
+            # (a P12 split Pocket's UpToFace points at a datum
+            # plane — no face subname — so it returns None here,
+            # preserving current behaviour).
+            uptoface = None
+            if type_ == "Up to face":
+                uptoface = _linksub_pair(feature.UpToFace)
+                if uptoface is None \
+                        or not uptoface[1].startswith("Face"):
+                    return None
+                target = doc.getObject(uptoface[0])
+                if target is None or not body.hasObject(target):
+                    return None
+            startref = None
+            start = str(getattr(feature, "StartType",
+                                "Profile plane"))
+            if start == "Reference":
+                startref = _linksub_pair(feature.StartReference)
+                if startref is None \
+                        or not startref[1].startswith("Face"):
+                    return None
+                target = doc.getObject(startref[0])
+                if target is None or not body.hasObject(target):
+                    return None
+            elif start != "Offset":
+                start = "Profile plane"
             params = {
                 "type": type_,
                 "depth": float(feature.Length),
                 "reversed": bool(feature.Reversed),
                 "midplane": bool(feature.Midplane),
+                # F8: taper / start / extent targets.
+                "taper": float(feature.TaperAngle),
+                "start": start,
+                "startoffset": float(feature.StartOffset),
+                "uptoface": uptoface,
+                "startref": startref,
             }
             operation = "Cut"
         elif kind == "revolve":
@@ -1032,6 +1117,8 @@ def edit_snapshot_for_feature(feature):
                 "angle2": float(feature.Angle2),
                 "reversed": bool(feature.Reversed),
                 "midplane": bool(feature.Midplane),
+                # F8: Direction.
+                "direction": str(feature.SideType),
                 "axis": list(axis) if axis is not None else None,
             }
             if feature.TypeId == "PartDesign::Groove":
@@ -1964,6 +2051,171 @@ def two_lengths_refusal(type_):
     if type_ == "TwoLengths":
         return TWO_DIMENSIONS_UNAVAILABLE
     return None
+
+
+# ---------------------------------------------------------------------------
+# F8: UpToFace / UpToFirst extent helpers — headless
+# ---------------------------------------------------------------------------
+# The stock "up to face" extent stops at the target face's PLANE
+# (probe Q2: a face offset sideways still stops the extrude at its
+# plane — the prism never has to touch the face), and it goes to the
+# face wherever it is, ignoring the Reversed checkbox (probes P8/Q1:
+# a target below the profile builds downward with Reversed off AND
+# on). "Up to first" stops at the first face of the base solid the
+# advancing front meets, in the extrude direction (probe C1: on a
+# stepped base it stops at the first EXIT face, z=10 — the z=5
+# interface is not a face of the fused solid). Both are headless so
+# the SH-9 corpus case can assert them, and the panels use them for
+# the pick-time refusals and for the operation auto-detection (the
+# detector only knows bounded Length tools, so the panel translates
+# an up-to extent into an effective Length + Reversed pair).
+UPTOFACE_PARALLEL = (
+    "That face is parallel to the extrusion — pick a face the "
+    "extrusion runs into.")
+UPTOFACE_COPLANAR = (
+    "That face is in the profile plane — pick a face offset from "
+    "the profile.")
+
+
+def _planar_face_plane(face):
+    """(point, unit normal) of a planar face, or (None, None)."""
+    if face is None:
+        return None, None
+    try:
+        surf = face.Surface
+    except Exception:
+        return None, None
+    if getattr(surf, "TypeId", "") != "Part::GeomPlane":
+        return None, None
+    try:
+        n = surf.Axis
+        normal = App.Vector(n.x, n.y, n.z)
+        normal.normalize()
+        return face.CenterOfMass, normal
+    except Exception:
+        return None, None
+
+
+def uptoface_target_refusal(target_face, origin, direction):
+    """Reason the target face cannot be an UpToFace extent or a
+    Start reference, or None when it can. ``origin`` is a point on
+    the profile plane, ``direction`` the (unit) extrusion direction.
+    The stock refuses exactly these two cases, with its own errors
+    (probes Q6/Q7): a face parallel to the extrusion ("Must not be
+    parallel to extrusion direction!") and a face in the profile
+    plane ("Must not intersect sketch!")."""
+    point, _normal = _planar_face_plane(target_face)
+    if point is None:
+        return "That face is not flat — pick a flat face."
+    try:
+        _p, normal = _planar_face_plane(target_face)
+        if abs(normal.dot(direction)) < 1e-6:
+            return UPTOFACE_PARALLEL
+        dist = (point - origin).dot(direction)
+    except Exception:
+        return "Could not read that face."
+    if abs(dist) < 1e-6:
+        return UPTOFACE_COPLANAR
+    return None
+
+
+def uptoface_distance(origin, direction, target_face):
+    """Signed distance from the profile plane to the target face's
+    plane along ``direction``, or None when the target cannot be
+    used (see ``uptoface_target_refusal``)."""
+    if uptoface_target_refusal(target_face, origin, direction) \
+            is not None:
+        return None
+    try:
+        point, _normal = _planar_face_plane(target_face)
+        return (point - origin).dot(direction)
+    except Exception:
+        return None
+
+
+def uptoface_effective_length(origin, normal, target_face):
+    """(length, pad_reversed, pocket_reversed) for the UpToFace tool,
+    or None when the target cannot be used. The stock goes to the
+    face wherever it is, so the direction is toward the target, not
+    the Reversed checkbox: a target above the profile extrudes
+    +normal (Pad Reversed off, Pocket Reversed on), a target below
+    extrudes -normal (the mirror). The detector and the Pocket
+    removed-volume computation only know bounded Length tools, so
+    they run on this effective pair."""
+    dist = uptoface_distance(origin, normal, target_face)
+    if dist is None or abs(dist) < 1e-6:
+        return None
+    if dist > 0:
+        return (dist, False, True)
+    return (-dist, True, False)
+
+
+def first_face_distance(base_shape, profile_faces, origin, direction):
+    """Distance along ``direction`` to the nearest planar face of
+    ``base_shape`` hit by the extruded profile, or None when no
+    face is hit. Only faces whose plane is not parallel to the
+    direction count (a side face is run along, never hit frontally);
+    faces in the profile plane (distance ~0) do not count. The long
+    prism is the profile extruded past the base's whole extent, so
+    the nearest face it meets frontally is the stock "first face"
+    (probe C1)."""
+    if base_shape is None or base_shape.isNull() or not profile_faces:
+        return None
+    try:
+        diag = base_shape.BoundBox.DiagonalLength
+    except Exception:
+        return None
+    if diag is None or diag <= 0:
+        return None
+    prism = tool_shape_from_faces(
+        profile_faces, direction, float(diag) + 10.0, 0.0,
+        "Length", False, False)
+    if prism is None:
+        return None
+    best = None
+    for face in base_shape.Faces:
+        try:
+            _point, normal = _planar_face_plane(face)
+            if normal is None:
+                continue
+            if abs(normal.dot(direction)) < 1e-6:
+                continue
+            common = face.common(prism)
+            if common is None or common.isNull():
+                continue
+            try:
+                pts = [v.Point for v in common.Vertexes]
+            except Exception:
+                pts = []
+            if not pts:
+                try:
+                    pts = [common.CenterOfMass]
+                except Exception:
+                    continue
+            for p in pts:
+                dist = (p - origin).dot(direction)
+                if dist > 1e-6 and (best is None or dist < best):
+                    best = dist
+        except Exception:
+            continue
+    return best
+
+
+def uptofirst_effective_length(base_shape, profile_faces, origin,
+                               normal, reversed_):
+    """(length, pad_reversed, pocket_reversed) for the UpToFirst
+    tool, or None when no face is found in the extrude direction.
+    Unlike UpToFace, the extrude direction follows the Reversed
+    checkbox here (probes PK11/Q5: UpToFirst looks in the extrude
+    direction and fails loud when nothing is there)."""
+    direction = -normal if reversed_ else normal
+    dist = first_face_distance(base_shape, profile_faces, origin,
+                               direction)
+    if dist is None:
+        return None
+    if reversed_:
+        return (dist, True, False)
+    return (dist, False, True)
 
 
 # ---------------------------------------------------------------------------
@@ -6151,6 +6403,15 @@ if Gui is not None and QtWidgets is not None:
             # kept in _plane_pick_prev_row and restored on disarm.
             self._plane_pick_armed = False
             self._plane_pick_prev_row = None
+            # F8 (extent / start target): the armed target-face pick
+            # slot ("uptoface" / "startref") or None. While armed,
+            # canvas picks go to _try_target_pick instead of the
+            # profile handler; the previous pick row is kept in
+            # _target_pick_prev_row and restored on disarm. Only one
+            # of the plane pick and the target pick is armed at a
+            # time — arming one disarms the other.
+            self._target_pick_slot = None
+            self._target_pick_prev_row = None
             # Piece 7 (flow return): the workbench the panel opened
             # from — accept()/reject() re-assert it, so the close
             # never drops the user back to another workbench.
@@ -6874,6 +7135,26 @@ if Gui is not None and QtWidgets is not None:
                     App.Vector(0, 0, 1))
             except Exception:
                 return App.Vector(0, 0, 1)
+
+        def _profile_origin_normal(self):
+            """(origin, normal) of the profile plane, or (None, None)
+            when no profile is picked (F8: the UpToFace / Start
+            target measurements need a point on the profile plane).
+            A sketch profile uses its placement base; a face profile
+            uses the face's centre of mass and normal."""
+            if self._face_profile is not None:
+                faces = self._profile_faces()
+                if not faces:
+                    return None, None
+                return faces[0].CenterOfMass, face_normal(faces[0])
+            if self.sketch is None:
+                return None, None
+            try:
+                pl = self.sketch.Placement
+                return (pl.Base,
+                        pl.Rotation.multVec(App.Vector(0, 0, 1)))
+            except Exception:
+                return None, None
 
         def _update_profile_button(self):
             n = self._profile_count()
@@ -8218,6 +8499,7 @@ if Gui is not None and QtWidgets is not None:
                     "No solid face to pick yet — build a solid first, "
                     "then pick a face for the new sketch.")
                 return
+            self._disarm_target_pick()
             self._plane_pick_armed = True
             self._plane_pick_prev_row = self._current_pick_row
             self._register_pick_row("plane", hide_solid=False)
@@ -8237,6 +8519,101 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             self._plane_pick_prev_row = None
+
+        # -- F8: canvas face pick for an extent / start target ------
+        def _arm_target_pick(self, slot, prompt):
+            """Arm the canvas face pick for ``slot`` ("uptoface" /
+            "startref"). The solid must be visible and clickable
+            (same rule as the F3 plane pick); with no base solid yet
+            the pick is refused inline and nothing arms. Arming
+            disarms the plane pick — only one armed pick at a time.
+            """
+            base = _plane_base_feature(self.body, self.feature)
+            if (base is None or getattr(base, "Shape", None) is None
+                    or base.Shape.isNull()):
+                self.status_label.setText(
+                    "No solid face to pick yet — build a solid first, "
+                    "then pick a face.")
+                return
+            self._disarm_plane_pick()
+            self._target_pick_slot = slot
+            self._target_pick_prev_row = self._current_pick_row
+            self._register_pick_row("target", hide_solid=False)
+            self._set_pick_row("target")
+            self.status_label.setText(prompt)
+
+        def _disarm_target_pick(self, slot=None):
+            """Leave the canvas target-face-pick mode; the previous
+            pick row resumes. A no-op when nothing is armed, or when
+            ``slot`` names a different slot than the armed one (a
+            Clear button must not disarm another slot's pick)."""
+            armed = getattr(self, "_target_pick_slot", None)
+            if armed is None:
+                return
+            if slot is not None and slot != armed:
+                return
+            self._target_pick_slot = None
+            try:
+                prev = self._target_pick_prev_row
+                if prev in self._pick_rows:
+                    self._set_pick_row(prev)
+            except Exception:
+                pass
+            self._target_pick_prev_row = None
+
+        def _on_target_face_picked(self, slot, target, sub):
+            """Slot handler for a validated target face pick (F8).
+
+            The base implementation only disarms; panels override it
+            to store the pick (with their own direction checks) and
+            re-sync. Returns True when the pick was consumed."""
+            self._disarm_target_pick()
+            return True
+
+        def _try_target_pick(self, target, sub):
+            """Consume a canvas pick while a target face-pick is
+            armed (F8).
+
+            Returns True when the pick was handled: a planar face of
+            this Body is handed to ``_on_target_face_picked``; any
+            other pick is refused inline with the reason and the
+            pick stays armed. Returns False when no target pick is
+            armed."""
+            if getattr(self, "_target_pick_slot", None) is None:
+                return False
+            slot = self._target_pick_slot
+            sub = sub if isinstance(sub, str) else ""
+            if (target is None
+                    or not target.isDerivedFrom("Part::Feature")
+                    or not sub.startswith("Face")):
+                self.status_label.setText(
+                    "Click a solid face in the canvas for the target.")
+                return True
+            if not self.body.hasObject(target):
+                self.status_label.setText(
+                    "That face belongs to another Body — pick a face "
+                    "of this Body for the target.")
+                return True
+            # The panel's own preview solid is never a target — its
+            # faces move with the params, so a target on it would be
+            # circular. Refuse inline, stay armed.
+            if target is getattr(self, "feature", None):
+                self.status_label.setText(
+                    "That is this feature's own preview solid — pick "
+                    "a face of the existing solid.")
+                return True
+            try:
+                face = target.getSubObject(sub)
+            except Exception:
+                face = None
+            if face is None or getattr(
+                    getattr(face, "Surface", None),
+                    "TypeId", "") != "Part::GeomPlane":
+                self.status_label.setText(
+                    "That face is not flat — pick a flat face for "
+                    "the target.")
+                return True
+            return self._on_target_face_picked(slot, target, sub)
 
         def _try_plane_pick(self, target, sub):
             """Consume a canvas pick while the plane face-pick is
@@ -8609,6 +8986,66 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
+        # -- F8: Direction row / Midplane sync ------------------------
+        def _direction_side(self):
+            """The stock SideType for the Direction combo, or "One
+            side" when the panel has no Direction row (Pocket)."""
+            try:
+                return self.direction_combo.currentText()
+            except Exception:
+                return "One side"
+
+        def _on_direction_changed(self, _value=None):
+            """Direction combo changed: the Midplane checkbox follows
+            it (Symmetric ⟺ checked), then the params sync. The
+            checkbox signal is blocked while it is set, so the change
+            does not loop back through _on_midplane_changed."""
+            try:
+                self.midplane_check.blockSignals(True)
+                self.midplane_check.setChecked(
+                    self._direction_side() == "Symmetric")
+            except Exception:
+                pass
+            finally:
+                try:
+                    self.midplane_check.blockSignals(False)
+                except Exception:
+                    pass
+            self._on_params_changed()
+
+        def _on_midplane_changed(self, _value=None):
+            """Midplane checkbox changed by hand: the Direction combo
+            follows it (checked ⟺ Symmetric; unchecked drops a
+            Symmetric combo back to One side, and leaves Two sides
+            alone — its Midplane is already off). The combo signal
+            is blocked while it is set, so the change does not loop
+            back through _on_direction_changed."""
+            try:
+                combo = self.direction_combo
+            except Exception:
+                self._on_params_changed()
+                return
+            if self.midplane_check.isChecked():
+                want = "Symmetric"
+            elif combo.currentText() == "Symmetric":
+                want = "One side"
+            else:
+                self._on_params_changed()
+                return
+            try:
+                combo.blockSignals(True)
+                idx = combo.findText(want)
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            finally:
+                try:
+                    combo.blockSignals(False)
+                except Exception:
+                    pass
+            self._on_params_changed()
+
         # -- F6: in-canvas numeric input (shared overlay) ------------------
         def _incanvas_spec(self):
             """(spinbox, label, unit, key) for the panel's primary
@@ -8644,6 +9081,12 @@ if Gui is not None and QtWidgets is not None:
             if spec is None:
                 return False
             spinbox, label, unit, key = spec
+            # F8: a disabled primary field (e.g. Length under an
+            # unbounded extent) has nothing to type — the caller
+            # falls back to spinbox focus instead of showing an
+            # overlay that would write to a disabled field.
+            if not spinbox.isEnabled():
+                return False
             tools = _incanvas_tools()
             if tools is None:
                 return False
@@ -9600,6 +10043,10 @@ if Gui is not None and QtWidgets is not None:
             self.sketch = None
             self._subs = []  # ["InternalFaceN", ...] or [] = whole sketch
             self._edit_sketch = None  # sketch "Edit sketch…" opens
+            # F8: extent / start targets — (target object, subname)
+            # of a picked Body face, or None.
+            self._uptoface_target = None
+            self._start_reference = None
             # Pick rows (architect SF-3): the profile row hides the
             # solid while picking; later rows (P2 axis, P12 Body)
             # register with hide_solid=False.
@@ -9721,7 +10168,8 @@ if Gui is not None and QtWidgets is not None:
             grid.addWidget(QtWidgets.QLabel("Type:"), 0, 0)
             self.type_combo = QtWidgets.QComboBox()
             self.type_combo.addItems(
-                ["Dimension", "Two dimensions", "Up to last"])
+                ["Dimension", "Two dimensions", "Up to last",
+                 "Up to first", "Up to face"])
             # F4 (D6): "Two dimensions" is disabled-with-reason (see
             # two_lengths_refusal) — the stock two-sided extrude
             # builds an invalid solid, so the option must not be
@@ -9766,7 +10214,144 @@ if Gui is not None and QtWidgets is not None:
                 self._on_params_changed)
             grid.addWidget(self.length2_spin, 2, 1)
 
+            # F8: Taper angle — the stock draft angle. Positive
+            # widens the solid away from the profile, negative
+            # narrows it (measured on 26.3: 10x10x10 at +5 deg has a
+            # 138.06 mm^2 top face, at -5 deg 68.07 mm^2).
+            grid.addWidget(QtWidgets.QLabel("Taper angle:"), 3, 0)
+            self.taper_spin = QtWidgets.QDoubleSpinBox()
+            self.taper_spin.setRange(-90.0, 90.0)
+            self.taper_spin.setValue(0.0)
+            self.taper_spin.setSuffix(" deg")
+            self.taper_spin.setDecimals(2)
+            self.taper_spin.setToolTip(
+                "Draft angle: positive widens the solid away from "
+                "the profile, negative narrows it.")
+            self.taper_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.taper_spin, 3, 1)
+            # F8: Taper binds (deg), like Length binds (mm) — one
+            # registration line, the F7 machinery is generic.
+            grid.addWidget(self._register_binding_field(
+                self.taper_spin, "taper", "Taper angle",
+                "TaperAngle", "deg"),
+                3, 2)
+
+            # F8: second-side taper — live only for a two-sided
+            # extrude (Direction "Two sides").
+            grid.addWidget(QtWidgets.QLabel("Taper angle 2:"), 4, 0)
+            self.taper2_spin = QtWidgets.QDoubleSpinBox()
+            self.taper2_spin.setRange(-90.0, 90.0)
+            self.taper2_spin.setValue(0.0)
+            self.taper2_spin.setSuffix(" deg")
+            self.taper2_spin.setDecimals(2)
+            self.taper2_spin.setToolTip(
+                "Draft angle for the second side: positive widens "
+                "the solid away from the profile, negative narrows "
+                "it.")
+            self.taper2_spin.setEnabled(False)
+            self.taper2_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.taper2_spin, 4, 1)
+            grid.addWidget(self._register_binding_field(
+                self.taper2_spin, "taper2", "Taper angle 2",
+                "TaperAngle2", "deg"),
+                4, 2)
+
+            # F8: Start — where the extrude begins. Profile plane is
+            # the stock default; Offset starts StartOffset mm from
+            # the plane; Reference starts at a picked face's plane.
+            grid.addWidget(QtWidgets.QLabel("Start:"), 5, 0)
+            self.start_combo = QtWidgets.QComboBox()
+            self.start_combo.addItems(
+                ["Profile plane", "Offset", "Reference"])
+            self.start_combo.setToolTip(
+                "Where the extrude starts: the profile plane, an "
+                "offset from it, or a picked face's plane.")
+            self.start_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.start_combo, 5, 1)
+
+            grid.addWidget(QtWidgets.QLabel("Start offset:"), 6, 0)
+            self.start_offset_spin = QtWidgets.QDoubleSpinBox()
+            self.start_offset_spin.setRange(-100000.0, 100000.0)
+            self.start_offset_spin.setValue(0.0)
+            self.start_offset_spin.setSuffix(" mm")
+            self.start_offset_spin.setDecimals(3)
+            self.start_offset_spin.setEnabled(False)
+            self.start_offset_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.start_offset_spin, 6, 1)
+            # F8: Start offset binds (mm).
+            grid.addWidget(self._register_binding_field(
+                self.start_offset_spin, "startoffset", "Start offset",
+                "StartOffset", "mm"),
+                6, 2)
+
             layout.addLayout(grid)
+
+            # F8: Direction row — the stock SideType. One side is the
+            # default; Symmetric splits the length either side (the
+            # Midplane checkbox follows it); Two sides extrudes
+            # Length one way and Length 2 the other — the working
+            # two-sided mode (the "Two dimensions" Type above stays
+            # disabled-with-reason, F4: its stock mechanism builds
+            # an invalid solid).
+            dir_row = QtWidgets.QHBoxLayout()
+            dir_row.addWidget(QtWidgets.QLabel("Direction:"))
+            self.direction_combo = QtWidgets.QComboBox()
+            self.direction_combo.addItems(
+                ["One side", "Symmetric", "Two sides"])
+            self.direction_combo.setToolTip(
+                "Which sides of the profile plane the extrude goes: "
+                "one side, symmetric about the plane, or two sides "
+                "with a different length each way.")
+            self.direction_combo.currentIndexChanged.connect(
+                self._on_direction_changed)
+            dir_row.addWidget(self.direction_combo, 1)
+            layout.addLayout(dir_row)
+
+            # F8: Start reference pick — armed only for Start
+            # "Reference". The picked face's plane is where the
+            # extrude starts.
+            startref_row = QtWidgets.QHBoxLayout()
+            startref_row.addWidget(
+                QtWidgets.QLabel("Start reference:"))
+            self.start_ref_btn = QtWidgets.QPushButton("Select")
+            self.start_ref_btn.setToolTip(
+                "Click a flat solid face in the canvas — the "
+                "extrude starts at that face's plane.")
+            self.start_ref_btn.clicked.connect(
+                self._on_start_ref_button)
+            startref_row.addWidget(self.start_ref_btn, 1)
+            self.start_ref_clear_btn = QtWidgets.QPushButton("Clear")
+            self.start_ref_clear_btn.setToolTip(
+                "Clear the start reference.")
+            self.start_ref_clear_btn.clicked.connect(
+                self._on_clear_start_ref)
+            startref_row.addWidget(self.start_ref_clear_btn)
+            layout.addLayout(startref_row)
+
+            # F8: Up-to-face target pick — armed only for Type "Up
+            # to face". The extrude stops at the picked face's
+            # plane, wherever it is (the stock goes to the face
+            # even when it is behind the profile, probes P8/Q1).
+            uptoface_row = QtWidgets.QHBoxLayout()
+            uptoface_row.addWidget(QtWidgets.QLabel("Up to face:"))
+            self.uptoface_btn = QtWidgets.QPushButton("Select")
+            self.uptoface_btn.setToolTip(
+                "Click a flat solid face in the canvas — the "
+                "extrude stops at that face's plane.")
+            self.uptoface_btn.clicked.connect(
+                self._on_uptoface_button)
+            uptoface_row.addWidget(self.uptoface_btn, 1)
+            self.uptoface_clear_btn = QtWidgets.QPushButton("Clear")
+            self.uptoface_clear_btn.setToolTip(
+                "Clear the up-to-face target.")
+            self.uptoface_clear_btn.clicked.connect(
+                self._on_clear_uptoface)
+            uptoface_row.addWidget(self.uptoface_clear_btn)
+            layout.addLayout(uptoface_row)
 
             self.reversed_check = QtWidgets.QCheckBox("Reversed")
             self.reversed_check.stateChanged.connect(
@@ -9774,8 +10359,9 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(self.reversed_check)
             self.midplane_check = QtWidgets.QCheckBox("Midplane")
             self.midplane_check.stateChanged.connect(
-                self._on_params_changed)
+                self._on_midplane_changed)
             layout.addWidget(self.midplane_check)
+
 
             self.recompute_check = QtWidgets.QCheckBox(
                 "Recompute on change (live preview)")
@@ -9797,6 +10383,11 @@ if Gui is not None and QtWidgets is not None:
         # -- profile (shared behaviour lives in GuidedPanelBase) -------
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
+                return
+            # F8: while a target face-pick is armed (Up to
+            # face / Start reference), canvas picks are target
+            # picks, not profile picks.
+            if self._try_target_pick(target, sub):
                 return
             # F3: while the plane face-pick is armed, canvas picks
             # are plane picks, not profile picks.
@@ -9870,12 +10461,184 @@ if Gui is not None and QtWidgets is not None:
             if not self._is_valid():
                 self._hide_incanvas_input()
 
+        # -- F8: target face picks (Up to face / Start reference) ---------
+        def _on_uptoface_button(self):
+            """Arm the Up-to-face target pick. A second click while
+            armed disarms it."""
+            if self._pad_type() != "UpToFace":
+                return
+            if getattr(self, "_target_pick_slot", None) == "uptoface":
+                self._disarm_target_pick("uptoface")
+                self._on_params_changed()
+                return
+            self._arm_target_pick(
+                "uptoface",
+                "Click the face the extrude stops at — the extrude "
+                "stops at that face's plane.")
+
+        def _on_clear_uptoface(self):
+            self._uptoface_target = None
+            self._disarm_target_pick("uptoface")
+            self._on_params_changed()
+
+        def _on_start_ref_button(self):
+            """Arm the Start reference pick. A second click while
+            armed disarms it."""
+            if self.start_combo.currentText() != "Reference":
+                return
+            if getattr(self, "_target_pick_slot", None) == "startref":
+                self._disarm_target_pick("startref")
+                self._on_params_changed()
+                return
+            self._arm_target_pick(
+                "startref",
+                "Click the face the extrude starts at — the extrude "
+                "starts at that face's plane.")
+
+        def _on_clear_start_ref(self):
+            self._start_reference = None
+            self._disarm_target_pick("startref")
+            self._on_params_changed()
+
+        def _on_target_face_picked(self, slot, target, sub):
+            """Store a validated target face pick (F8). UpToFace
+            targets are checked against the profile plane (a
+            parallel or coplanar face cannot stop an extrusion —
+            the pick stays armed so another face can be picked);
+            Start references are stored as-is — the stock reads the
+            face's plane. A pick with no profile yet is refused:
+            the target is meaningless without a profile plane to
+            measure from."""
+            if self._profile_origin_normal()[0] is None:
+                self._disarm_target_pick()
+                self.status_label.setText(
+                    "Pick a profile first — the target is measured "
+                    "from the profile plane.")
+                return True
+            if slot == "uptoface":
+                origin, normal = self._profile_origin_normal()
+                try:
+                    face = target.getSubObject(sub)
+                except Exception:
+                    face = None
+                reason = uptoface_target_refusal(face, origin, normal) \
+                    if face is not None else "That face cannot be read."
+                if reason is not None:
+                    self.status_label.setText(reason)
+                    return True  # stays armed
+                self._uptoface_target = (target, sub)
+            elif slot == "startref":
+                self._start_reference = (target, sub)
+            else:
+                return False
+            self._disarm_target_pick()
+            self._on_params_changed()
+            return True
+
         # -- operation + feature sync --------------------------------------
         def _pad_type(self):
             type_map = {"Dimension": "Length",
                         "Two dimensions": "TwoLengths",
-                        "Up to last": "UpToLast"}
+                        "Up to last": "UpToLast",
+                        "Up to first": "UpToFirst",
+                        "Up to face": "UpToFace"}
             return type_map.get(self.type_combo.currentText(), "Length")
+
+        def _uptoface_target_face(self):
+            """The picked UpToFace target face, or None (F8)."""
+            if getattr(self, "_uptoface_target", None) is None:
+                return None
+            try:
+                obj, sub = self._uptoface_target
+                return obj.getSubObject(sub)
+            except Exception:
+                return None
+
+        def _start_reference_face(self):
+            """The picked Start reference face, or None (F8)."""
+            if getattr(self, "_start_reference", None) is None:
+                return None
+            try:
+                obj, sub = self._start_reference
+                return obj.getSubObject(sub)
+            except Exception:
+                return None
+
+        def _extent_tool_params(self):
+            """Effective (length, length2, det_type, reversed_,
+            midplane) for the auto-detection when the extent is
+            UpToFace / UpToFirst, or None for a bounded Length
+            extent (the spins drive the detector then) and when no
+            target / face is found yet. The detectors only know
+            bounded Length tools, so an up-to extent is translated
+            to the effective Length pair (see the F8 headless
+            helpers): the one-sided distance to the target, in the
+            direction the stock goes. Direction Symmetric mirrors
+            that distance to both sides (measured on 26.3: a 10 mm
+            up-to with Symmetric builds z -10..+10), so the
+            detector length doubles with Midplane on; Two sides
+            adds the Length 2 second side. The detector's
+            "TwoLengths" here is the interval shape only (side 1 +
+            side 2 lengths) — it is never written to the feature
+            (F4: the stock Type stays broken)."""
+            type_ = self._pad_type()
+            if type_ not in ("UpToFace", "UpToFirst"):
+                return None
+            origin, normal = self._profile_origin_normal()
+            if origin is None:
+                return None
+            if type_ == "UpToFace":
+                target = self._uptoface_target_face()
+                if target is None:
+                    return None
+                eff = uptoface_effective_length(origin, normal, target)
+                if eff is None:
+                    return None
+                dist, pad_rev, _pocket_rev = eff
+            else:
+                base = _base_shape(self.body, self.feature)
+                eff = uptofirst_effective_length(
+                    base, self._profile_faces(), origin, normal,
+                    self.reversed_check.isChecked())
+                if eff is None:
+                    return None
+                dist, pad_rev, _pocket_rev = eff
+            side = self._direction_side()
+            if side == "Symmetric":
+                return (2.0 * abs(dist), 0.0, "Length", pad_rev, True)
+            if side == "Two sides":
+                return (abs(dist), self.length2_spin.value(),
+                        "TwoLengths", pad_rev, False)
+            return (abs(dist), 0.0, "Length", pad_rev, False)
+
+        def _upto_pocket_reversed(self, type_):
+            """Pocket Reversed that cuts toward the up-to face, or
+            None when no face is found yet. The checkbox is the PAD
+            sense, so for UpToFirst the helper is called with it
+            straight through (the Pocket panel's checkbox is the
+            Pocket sense and passes it negated — the two panels
+            differ here). UpToFace ignores Reversed in the stock,
+            but the effective value is written anyway so the
+            feature stays honest."""
+            origin, normal = self._profile_origin_normal()
+            if origin is None:
+                return None
+            if type_ == "UpToFace":
+                target = self._uptoface_target_face()
+                if target is None:
+                    return None
+                eff = uptoface_effective_length(origin, normal, target)
+            else:
+                base = _base_shape(self.body, self.feature)
+                # The checkbox is the PAD sense here (unlike the
+                # Pocket panel, whose checkbox is the Pocket sense
+                # and passes it negated) — pass it straight through.
+                eff = uptofirst_effective_length(
+                    base, self._profile_faces(), origin, normal,
+                    self.reversed_check.isChecked())
+            if eff is None:
+                return None
+            return eff[2]
 
         def _resolved_operation(self):
             """("Join" | "Cut" | "NewBody", auto: bool)."""
@@ -9883,24 +10646,32 @@ if Gui is not None and QtWidgets is not None:
             if choice != "Automatic":
                 return ({"Join": "Join", "Cut": "Cut",
                          "New Body": "NewBody"}[choice], False)
+            # F8: an up-to extent translates to the effective Length
+            # pair for the detector (the detectors only know bounded
+            # Length tools); a bounded extent uses the spins.
+            eff = self._extent_tool_params()
+            if eff is not None:
+                length, length2, det_type, reversed_, midplane = eff
+            else:
+                length = self.length_spin.value()
+                length2 = self.length2_spin.value()
+                det_type = self._pad_type()
+                reversed_ = self.reversed_check.isChecked()
+                midplane = self.midplane_check.isChecked()
             if self._face_profile is not None:
                 # F2: the tool is extruded from the picked face along
                 # its normal — the same three-way rule as a sketch.
                 op = detect_operation_faces(
                     self.body, self._profile_faces(),
                     self._profile_normal(),
-                    self.length_spin.value(), self.length2_spin.value(),
-                    self._pad_type(), self.reversed_check.isChecked(),
-                    self.midplane_check.isChecked(),
+                    length, length2, det_type, reversed_, midplane,
                     feature=self.feature)
                 return (op, True)
             if self.sketch is None:
                 return ("NewBody", True)
             op = detect_operation(
                 self.body, self.sketch, self._subs,
-                self.length_spin.value(), self.length2_spin.value(),
-                self._pad_type(), self.reversed_check.isChecked(),
-                self.midplane_check.isChecked(),
+                length, length2, det_type, reversed_, midplane,
                 feature=self.feature)
             return (op, True)
 
@@ -9986,7 +10757,11 @@ if Gui is not None and QtWidgets is not None:
             # must not stay refused by a stale failure.
             self._clear_apply_error()
             type_ = self._pad_type()
-            self.length2_spin.setEnabled(type_ == "TwoLengths")
+            side = self._direction_side()
+            # F8: Length 2 is live only for a two-sided extrude
+            # ("Two dimensions" is disabled-with-reason, F4, so it
+            # never enables the field from the UI).
+            self.length2_spin.setEnabled(side == "Two sides")
             # F4: "Two dimensions" never reaches a feature — the
             # option is disabled-with-reason, and this refusal is
             # the backstop for a programmatic selection (e.g.
@@ -9997,6 +10772,16 @@ if Gui is not None and QtWidgets is not None:
             if _refusal is not None:
                 self._report_apply_error(_refusal)
                 return
+            # F8: an up-to extent with no target, or a Reference
+            # start with no reference, waits — the panel stays open
+            # with OK greyed (C-5: never an error dialog for an
+            # unfinished pick). _is_valid refuses the same way, so
+            # OK cannot commit a half-picked extent.
+            if type_ == "UpToFace" and self._uptoface_target is None:
+                return
+            if (self.start_combo.currentText() == "Reference"
+                    and self._start_reference is None):
+                return
             # Piece 7: the profile link goes through the shared
             # helper — the ShapeBinder when one carries a
             # cross-Body sketch, else (sketch, subs) / the sketch.
@@ -10005,15 +10790,36 @@ if Gui is not None and QtWidgets is not None:
                 return
             try:
                 if self._feature_kind == "Pocket":
-                    lo, hi = tool_interval(
-                        self.length_spin.value(),
-                        self.length2_spin.value(), type_,
-                        self.reversed_check.isChecked(),
-                        self.midplane_check.isChecked())
-                    if type_ == "UpToLast":
+                    if type_ in ("UpToFace", "UpToFirst"):
+                        # F8: a Cut up-to extent is written straight
+                        # to the Pocket — the stock Pocket takes
+                        # UpToFace / UpToFirst directly (probes). The
+                        # taper and start carry over (see the shared
+                        # tail below); Midplane is off for an up-to
+                        # extent (it is one-sided).
+                        self.feature.Type = type_
+                        if type_ == "UpToFace":
+                            self.feature.UpToFace = self._uptoface_target
+                        # F8: the Pocket's Reversed must cut TOWARD
+                        # the face — the checkbox is the PAD sense,
+                        # so writing it straight left an UpToFirst
+                        # Pocket Invalid (it searched away from the
+                        # solid; probe 9 / gate run 3). The effective
+                        # pocket Reversed comes from the helper.
+                        _prev = self._upto_pocket_reversed(type_)
+                        self.feature.Reversed = bool(_prev) \
+                            if _prev is not None else bool(
+                                self.reversed_check.isChecked())
+                        self.feature.Midplane = False
+                    elif type_ == "UpToLast":
                         self.feature.Type = "ThroughAll"
                         self.feature.Length = 10.0
                     else:
+                        lo, hi = tool_interval(
+                            self.length_spin.value(),
+                            self.length2_spin.value(), type_,
+                            self.reversed_check.isChecked(),
+                            self.midplane_check.isChecked())
                         ptype, plen, plen2, prev, pmid = \
                             pocket_params_for_interval(lo, hi)
                         # F4: a two-sided Pocket interval maps to
@@ -10029,14 +10835,67 @@ if Gui is not None and QtWidgets is not None:
                         self.feature.Length2 = float(plen2)
                         self.feature.Reversed = bool(prev)
                         self.feature.Midplane = bool(pmid)
+                    # F8: the Start row and the first-side taper
+                    # carry to a Cut too — the stock Pocket takes the
+                    # same StartType / TaperAngle. (Taper angle 2
+                    # does not: a two-sided Cut is refused above, so
+                    # a Cut never has a second side in v1.)
+                    if self.start_combo.currentText() == "Offset":
+                        self.feature.StartType = "Offset"
+                        self.feature.StartOffset = float(
+                            self.start_offset_spin.value())
+                    elif self.start_combo.currentText() == "Reference":
+                        self.feature.StartType = "Reference"
+                        # F8: the stock ADDS StartOffset to the
+                        # reference plane, so a stale offset (typed
+                        # for "Offset" earlier) would shift the start
+                        # off the face — zero it when it does not
+                        # apply (same for the profile plane below).
+                        self.feature.StartOffset = 0.0
+                        self.feature.StartReference = \
+                            self._start_reference
+                    else:
+                        self.feature.StartType = "Profile plane"
+                        self.feature.StartOffset = 0.0
+                    self.feature.TaperAngle = float(
+                        self.taper_spin.value())
                 else:
+                    # F8: Start / Taper / Direction / UpToFace
+                    # writes. Midplane is written FIRST and SideType
+                    # LAST — the stock resets SideType to "One side"
+                    # when Midplane is written after it (F8 probe
+                    # Q3).
                     self.feature.Type = type_
+                    if type_ == "UpToFace":
+                        self.feature.UpToFace = self._uptoface_target
+                    if self.start_combo.currentText() == "Offset":
+                        self.feature.StartType = "Offset"
+                        self.feature.StartOffset = float(
+                            self.start_offset_spin.value())
+                    elif self.start_combo.currentText() == "Reference":
+                        self.feature.StartType = "Reference"
+                        # F8: the stock ADDS StartOffset to the
+                        # reference plane, so a stale offset (typed
+                        # for "Offset" earlier) would shift the start
+                        # off the face — zero it when it does not
+                        # apply (same for the profile plane below).
+                        self.feature.StartOffset = 0.0
+                        self.feature.StartReference = \
+                            self._start_reference
+                    else:
+                        self.feature.StartType = "Profile plane"
+                        self.feature.StartOffset = 0.0
+                    self.feature.TaperAngle = float(
+                        self.taper_spin.value())
+                    self.feature.TaperAngle2 = float(
+                        self.taper2_spin.value())
                     self.feature.Length = float(self.length_spin.value())
                     self.feature.Length2 = float(self.length2_spin.value())
                     self.feature.Reversed = bool(
                         self.reversed_check.isChecked())
                     self.feature.Midplane = bool(
                         self.midplane_check.isChecked())
+                    self.feature.SideType = side
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not apply Extrude settings (Type=%r, "
@@ -10061,9 +10920,60 @@ if Gui is not None and QtWidgets is not None:
                 feat.Length2 = float(self.length2_spin.value())
                 feat.Reversed = bool(self.reversed_check.isChecked())
                 feat.Midplane = bool(self.midplane_check.isChecked())
+                # F8: carry the new rows. The UpToFace target and
+                # Start reference are faces of the original Body —
+                # the link is copied as-is (a cross-Body LinkSub,
+                # like the Piece 7 binder); the new Body's feature
+                # reads the same face plane. Midplane is written
+                # before SideType (F8 probe Q3).
+                if self._pad_type() == "UpToFace":
+                    feat.UpToFace = self._uptoface_target
+                if self.start_combo.currentText() == "Offset":
+                    feat.StartType = "Offset"
+                    feat.StartOffset = float(
+                        self.start_offset_spin.value())
+                elif self.start_combo.currentText() == "Reference":
+                    feat.StartType = "Reference"
+                    # F8: zero the offset — the stock adds it to the
+                    # reference plane (see _apply_params).
+                    feat.StartOffset = 0.0
+                    feat.StartReference = self._start_reference
+                feat.TaperAngle = float(self.taper_spin.value())
+                feat.TaperAngle2 = float(self.taper2_spin.value())
+                feat.SideType = self._direction_side()
                 return feat
             except Exception:
                 return None
+
+        def _extent_is_reachable(self):
+            """True when the current extent / start combo can build
+            (F8). UpToFace needs a picked target whose plane the
+            extrusion reaches; UpToFirst needs a base face in the
+            direction; Start Reference needs a picked reference.
+            Bounded and UpToLast extents always pass here (their own
+            checks live in _is_valid)."""
+            if self.start_combo.currentText() == "Reference" \
+                    and self._start_reference is None:
+                return False
+            type_ = self._pad_type()
+            if type_ == "UpToFace":
+                if self._uptoface_target is None:
+                    return False
+                origin, normal = self._profile_origin_normal()
+                target = self._uptoface_target_face()
+                if origin is None or target is None:
+                    return False
+                return uptoface_effective_length(
+                    origin, normal, target) is not None
+            if type_ == "UpToFirst":
+                origin, normal = self._profile_origin_normal()
+                if origin is None:
+                    return False
+                base = _base_shape(self.body, self.feature)
+                return uptofirst_effective_length(
+                    base, self._profile_faces(), origin, normal,
+                    self.reversed_check.isChecked()) is not None
+            return True
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
@@ -10072,6 +10982,10 @@ if Gui is not None and QtWidgets is not None:
             # restored params) is refused here as well as in
             # _apply_params.
             if two_lengths_refusal(self._pad_type()) is not None:
+                return False
+            # F8: an up-to extent needs its target and a reachable
+            # face; a Reference start needs its reference.
+            if not self._extent_is_reachable():
                 return False
             if self._face_profile is not None:
                 # F2: a face is closed by construction — only the
@@ -10083,6 +10997,11 @@ if Gui is not None and QtWidgets is not None:
                     if (type_ == "TwoLengths"
                             and self.length2_spin.value() <= 0.0):
                         return False
+                # F8: a two-sided extrude needs a positive second
+                # length too.
+                if (self._direction_side() == "Two sides"
+                        and self.length2_spin.value() <= 0.0):
+                    return False
                 return True
             if self.sketch is None:
                 return False
@@ -10102,6 +11021,11 @@ if Gui is not None and QtWidgets is not None:
                 if (type_ == "TwoLengths"
                         and self.length2_spin.value() <= 0.0):
                     return False
+            # F8: a two-sided extrude needs a positive second length
+            # too.
+            if (self._direction_side() == "Two sides"
+                    and self.length2_spin.value() <= 0.0):
+                return False
             return True
 
         def _refresh_status(self):
@@ -10167,6 +11091,38 @@ if Gui is not None and QtWidgets is not None:
                     self.operation_label.setText(
                         "Operation: %s (manual override)"
                         % op_names[op])
+            # F8: enablement for the new rows. Length is live only
+            # for a bounded extent; Length 2 and Taper angle 2 only
+            # for a two-sided extrude; Start offset only for an
+            # Offset start; the pick rows only for their mode (a
+            # target picked for another mode stays stored — switching
+            # back re-arms it). The picked targets are named in the
+            # status, so a stored pick is visible.
+            _f8_type = self._pad_type()
+            _f8_side = self._direction_side()
+            _f8_bounded = _f8_type in ("Length", "TwoLengths")
+            _f8_two = _f8_side == "Two sides"
+            self.length_spin.setEnabled(_f8_bounded)
+            self.length2_spin.setEnabled(_f8_two)
+            self.taper2_spin.setEnabled(_f8_two)
+            self.start_offset_spin.setEnabled(
+                self.start_combo.currentText() == "Offset")
+            _f8_ref = self.start_combo.currentText() == "Reference"
+            self.start_ref_btn.setEnabled(_f8_ref)
+            self.start_ref_clear_btn.setEnabled(
+                _f8_ref and self._start_reference is not None)
+            _f8_upto = _f8_type == "UpToFace"
+            self.uptoface_btn.setEnabled(_f8_upto)
+            self.uptoface_clear_btn.setEnabled(
+                _f8_upto and self._uptoface_target is not None)
+            if self._uptoface_target is not None:
+                msgs.append("Up to face: %s %s."
+                            % (self._uptoface_target[0].Label,
+                               self._uptoface_target[1]))
+            if self._start_reference is not None:
+                msgs.append("Start reference: %s %s."
+                            % (self._start_reference[0].Label,
+                               self._start_reference[1]))
             self.status_label.setText(" ".join(msgs))
             vol = pad_volume(self.feature) if self.feature is not None else None
             if vol is not None:
@@ -10188,6 +11144,23 @@ if Gui is not None and QtWidgets is not None:
                 "length2": self.length2_spin.value(),
                 "reversed": bool(self.reversed_check.isChecked()),
                 "midplane": bool(self.midplane_check.isChecked()),
+                # F8: taper / start / direction / extent targets.
+                # Targets are (object name, subname) pairs — the
+                # objects live in this document, so restore resolves
+                # them by name.
+                "taper": self.taper_spin.value(),
+                "taper2": self.taper2_spin.value(),
+                "start": self.start_combo.currentText(),
+                "startoffset": self.start_offset_spin.value(),
+                "direction": self.direction_combo.currentText(),
+                "uptoface": ([self._uptoface_target[0].Name,
+                              self._uptoface_target[1]]
+                             if self._uptoface_target is not None
+                             else None),
+                "startref": ([self._start_reference[0].Name,
+                              self._start_reference[1]]
+                             if self._start_reference is not None
+                             else None),
             }
 
         def _restore_params(self, params):
@@ -10207,11 +11180,63 @@ if Gui is not None and QtWidgets is not None:
                     float(params.get("length2", 10.0)))
             except Exception:
                 pass
+            # F8: taper / start / direction restores. The Direction
+            # restore fires its sync handler (Midplane follows the
+            # combo); the explicit Midplane restore below has the
+            # final say, so a snapshot always restores exactly.
+            try:
+                self.taper_spin.setValue(float(params.get("taper", 0.0)))
+            except Exception:
+                pass
+            try:
+                self.taper2_spin.setValue(
+                    float(params.get("taper2", 0.0)))
+            except Exception:
+                pass
+            try:
+                idx = self.start_combo.findText(
+                    params.get("start") or "Profile plane")
+                if idx >= 0:
+                    self.start_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            try:
+                self.start_offset_spin.setValue(
+                    float(params.get("startoffset", 0.0)))
+            except Exception:
+                pass
+            try:
+                idx = self.direction_combo.findText(
+                    params.get("direction") or "One side")
+                if idx >= 0:
+                    self.direction_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
             try:
                 self.reversed_check.setChecked(
                     bool(params.get("reversed", False)))
                 self.midplane_check.setChecked(
                     bool(params.get("midplane", False)))
+            except Exception:
+                pass
+            # F8: targets are (object name, subname) pairs; a missing
+            # object (deleted mid-round-trip) restores as no target.
+            try:
+                pair = params.get("uptoface")
+                self._uptoface_target = None
+                if pair:
+                    obj = self.doc.getObject(pair[0])
+                    if obj is not None:
+                        self._uptoface_target = (obj, pair[1])
+            except Exception:
+                pass
+            try:
+                pair = params.get("startref")
+                self._start_reference = None
+                if pair:
+                    obj = self.doc.getObject(pair[0])
+                    if obj is not None:
+                        self._start_reference = (obj, pair[1])
             except Exception:
                 pass
 
@@ -11004,8 +12029,30 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(self.reversed_check)
             self.midplane_check = QtWidgets.QCheckBox("Midplane")
             self.midplane_check.stateChanged.connect(
-                self._on_params_changed)
+                self._on_midplane_changed)
             layout.addWidget(self.midplane_check)
+
+            # F8: Direction row — the stock SideType. One side is the
+            # default; Symmetric splits the angle either side (the
+            # Midplane checkbox follows it); Two sides revolves the
+            # Angle one way and Angle 2 the other — the same sweep
+            # as the "Two angles" Type, driven from the Direction
+            # row instead (measured on 26.3: Angle 90 + Angle2 45
+            # with SideType "Two sides" sweeps 135 deg, identical to
+            # Type "?TwoAngles").
+            dir_row = QtWidgets.QHBoxLayout()
+            dir_row.addWidget(QtWidgets.QLabel("Direction:"))
+            self.direction_combo = QtWidgets.QComboBox()
+            self.direction_combo.addItems(
+                ["One side", "Symmetric", "Two sides"])
+            self.direction_combo.setToolTip(
+                "Which sides of the profile plane the revolve goes: "
+                "one side, symmetric about the plane, or two sides "
+                "with a different angle each way.")
+            self.direction_combo.currentIndexChanged.connect(
+                self._on_direction_changed)
+            dir_row.addWidget(self.direction_combo, 1)
+            layout.addLayout(dir_row)
 
             self.recompute_check = QtWidgets.QCheckBox(
                 "Recompute on change (live preview)")
@@ -11312,6 +12359,20 @@ if Gui is not None and QtWidgets is not None:
                         "Two angles": "?TwoAngles"}
             return type_map.get(self.type_combo.currentText(), "Angle")
 
+        def _detector_revolve_type(self):
+            """The Type the detectors see (F8): a two-sided revolve
+            sweeps Angle one way and Angle 2 the other — the same
+            mechanism as Type "?TwoAngles" (measured on 26.3: Angle
+            90 + Angle2 45 with SideType "Two sides" sweeps 135 deg,
+            identical to "?TwoAngles"), so the detector gets
+            "?TwoAngles" when Direction is Two sides and the Type is
+            Angle. The feature itself keeps its own Type + SideType
+            — this translation is detector-only."""
+            if (self._direction_side() == "Two sides"
+                    and self._revolve_type() == "Angle"):
+                return "?TwoAngles"
+            return self._revolve_type()
+
         def _resolved_operation(self):
             """("Join" | "Cut" | "NewBody", auto: bool)."""
             choice = self.operation_combo.currentText()
@@ -11326,7 +12387,8 @@ if Gui is not None and QtWidgets is not None:
                 op = detect_operation_revolve_faces(
                     self.body, self._profile_faces(), self.axis,
                     self.angle_spin.value(), self.angle2_spin.value(),
-                    self._revolve_type(), self.reversed_check.isChecked(),
+                    self._detector_revolve_type(),
+                    self.reversed_check.isChecked(),
                     self.midplane_check.isChecked(),
                     feature=self.feature)
                 return (op, True)
@@ -11335,7 +12397,8 @@ if Gui is not None and QtWidgets is not None:
             op = detect_operation_revolve(
                 self.body, self.sketch, self._subs, self.axis,
                 self.angle_spin.value(), self.angle2_spin.value(),
-                self._revolve_type(), self.reversed_check.isChecked(),
+                self._detector_revolve_type(),
+                self.reversed_check.isChecked(),
                 self.midplane_check.isChecked(),
                 feature=self.feature)
             return (op, True)
@@ -11433,8 +12496,12 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.Angle2 = float(self.angle2_spin.value())
                 self.feature.Reversed = bool(
                     self.reversed_check.isChecked())
+                # F8: Midplane is written FIRST and SideType LAST —
+                # the stock resets SideType to "One side" when
+                # Midplane is written after it (F8 probe Q3).
                 self.feature.Midplane = bool(
                     self.midplane_check.isChecked())
+                self.feature.SideType = self._direction_side()
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not apply Revolve settings (Type=%r, "
@@ -11467,6 +12534,8 @@ if Gui is not None and QtWidgets is not None:
                 feat.Angle2 = float(self.angle2_spin.value())
                 feat.Reversed = bool(self.reversed_check.isChecked())
                 feat.Midplane = bool(self.midplane_check.isChecked())
+                # F8: SideType after Midplane (probe Q3).
+                feat.SideType = self._direction_side()
                 return feat
             except Exception:
                 return None
@@ -11482,13 +12551,17 @@ if Gui is not None and QtWidgets is not None:
             elif not sketch_fully_closed(self.sketch):
                 return False
             type_ = self._revolve_type()
-            if type_ == "Angle":
-                if self.angle_spin.value() <= 0.0:
-                    return False
-            else:
+            # F8: a two-sided revolve (by Type "Two angles" or by
+            # Direction "Two sides") needs a positive angle on at
+            # least one side; a one-sided revolve needs its own
+            # angle positive.
+            if (type_ == "?TwoAngles"
+                    or self._direction_side() == "Two sides"):
                 if (self.angle_spin.value() <= 0.0
                         and self.angle2_spin.value() <= 0.0):
                     return False
+            elif self.angle_spin.value() <= 0.0:
+                return False
             # S11: a profile crossing the axis (or any other bad
             # setting) fails the recompute — OK greys with the inline
             # reason instead of failing at accept().  Only consulted
@@ -11511,9 +12584,12 @@ if Gui is not None and QtWidgets is not None:
                 return
             op, auto = self._resolved_operation()
             op_names = {"Join": "Join", "Cut": "Cut", "NewBody": "New Body"}
-            # Angle 2 is live only for the two-angle type.
+            # F8: Angle 2 is live for the two-angle type AND for a
+            # two-sided revolve (Direction "Two sides" sweeps Angle
+            # 2 the other way).
             self.angle2_spin.setEnabled(
-                self._revolve_type() == "?TwoAngles")
+                self._revolve_type() == "?TwoAngles"
+                or self._direction_side() == "Two sides")
             if not self._has_profile():
                 if find_sketches(self.doc, self.body):
                     msgs = ["Click a sketch region or a solid face in "
@@ -11640,6 +12716,8 @@ if Gui is not None and QtWidgets is not None:
                 "angle2": self.angle2_spin.value(),
                 "reversed": bool(self.reversed_check.isChecked()),
                 "midplane": bool(self.midplane_check.isChecked()),
+                # F8: Direction.
+                "direction": self.direction_combo.currentText(),
                 "axis": ((self.axis[0].Name, self.axis[1])
                          if self.axis is not None else None),
             }
@@ -11658,6 +12736,17 @@ if Gui is not None and QtWidgets is not None:
                 pass
             try:
                 self.angle2_spin.setValue(float(params.get("angle2", 0.0)))
+            except Exception:
+                pass
+            # F8: Direction restore. It fires its sync handler
+            # (Midplane follows the combo); the explicit Midplane
+            # restore below has the final say, so a snapshot always
+            # restores exactly.
+            try:
+                idx = self.direction_combo.findText(
+                    params.get("direction") or "One side")
+                if idx >= 0:
+                    self.direction_combo.setCurrentIndex(idx)
             except Exception:
                 pass
             try:
@@ -11747,6 +12836,10 @@ if Gui is not None and QtWidgets is not None:
             self.sketch = None
             self._subs = []  # ["InternalFaceN", ...] or [] = whole sketch
             self._edit_sketch = None  # sketch "Edit sketch…" opens
+            # F8: extent / start targets — (target object, subname)
+            # of a picked Body face, or None.
+            self._uptoface_target = None
+            self._start_reference = None
             # Pick rows (architect SF-3): the profile row hides the
             # solid while picking.
             self._register_pick_row("profile", hide_solid=True)
@@ -11863,7 +12956,9 @@ if Gui is not None and QtWidgets is not None:
 
             grid.addWidget(QtWidgets.QLabel("Type:"), 0, 0)
             self.type_combo = QtWidgets.QComboBox()
-            self.type_combo.addItems(["Dimension", "Through all"])
+            self.type_combo.addItems(
+                ["Dimension", "Through all", "Up to first",
+                 "Up to face"])
             self.type_combo.currentIndexChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.type_combo, 0, 1)
@@ -11882,7 +12977,101 @@ if Gui is not None and QtWidgets is not None:
                 self.depth_spin, "depth", "Depth", "Length", "mm"),
                 1, 2)
 
+            # F8: Taper angle — the stock draft angle. Positive
+            # widens the cut away from the profile (the same
+            # convention as the Extrude panel: +5 deg on the corpus
+            # pocket removes 545.02 mm^3). No Taper angle 2: the
+            # Pocket has no Direction row, so a cut never has a
+            # second side in v1.
+            grid.addWidget(QtWidgets.QLabel("Taper angle:"), 2, 0)
+            self.taper_spin = QtWidgets.QDoubleSpinBox()
+            self.taper_spin.setRange(-90.0, 90.0)
+            self.taper_spin.setValue(0.0)
+            self.taper_spin.setSuffix(" deg")
+            self.taper_spin.setDecimals(2)
+            self.taper_spin.setToolTip(
+                "Draft angle: positive widens the cut away from "
+                "the profile, negative narrows it.")
+            self.taper_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.taper_spin, 2, 1)
+            # F8: Taper binds (deg), like Depth binds (mm).
+            grid.addWidget(self._register_binding_field(
+                self.taper_spin, "taper", "Taper angle",
+                "TaperAngle", "deg"),
+                2, 2)
+
+            # F8: Start — where the cut begins. Profile plane is
+            # the stock default; Offset starts StartOffset mm from
+            # the plane; Reference starts at a picked face's plane.
+            grid.addWidget(QtWidgets.QLabel("Start:"), 3, 0)
+            self.start_combo = QtWidgets.QComboBox()
+            self.start_combo.addItems(
+                ["Profile plane", "Offset", "Reference"])
+            self.start_combo.setToolTip(
+                "Where the cut starts: the profile plane, an "
+                "offset from it, or a picked face's plane.")
+            self.start_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.start_combo, 3, 1)
+
+            grid.addWidget(QtWidgets.QLabel("Start offset:"), 4, 0)
+            self.start_offset_spin = QtWidgets.QDoubleSpinBox()
+            self.start_offset_spin.setRange(-100000.0, 100000.0)
+            self.start_offset_spin.setValue(0.0)
+            self.start_offset_spin.setSuffix(" mm")
+            self.start_offset_spin.setDecimals(3)
+            self.start_offset_spin.setEnabled(False)
+            self.start_offset_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.start_offset_spin, 4, 1)
+            # F8: Start offset binds (mm).
+            grid.addWidget(self._register_binding_field(
+                self.start_offset_spin, "startoffset", "Start offset",
+                "StartOffset", "mm"),
+                4, 2)
+
             layout.addLayout(grid)
+
+            # F8: Start reference pick — armed only for Start
+            # "Reference". The picked face's plane is where the cut
+            # starts.
+            startref_row = QtWidgets.QHBoxLayout()
+            startref_row.addWidget(
+                QtWidgets.QLabel("Start reference:"))
+            self.start_ref_btn = QtWidgets.QPushButton("Select")
+            self.start_ref_btn.setToolTip(
+                "Click a flat solid face in the canvas — the cut "
+                "starts at that face's plane.")
+            self.start_ref_btn.clicked.connect(
+                self._on_start_ref_button)
+            startref_row.addWidget(self.start_ref_btn, 1)
+            self.start_ref_clear_btn = QtWidgets.QPushButton("Clear")
+            self.start_ref_clear_btn.setToolTip(
+                "Clear the start reference.")
+            self.start_ref_clear_btn.clicked.connect(
+                self._on_clear_start_ref)
+            startref_row.addWidget(self.start_ref_clear_btn)
+            layout.addLayout(startref_row)
+
+            # F8: Up-to-face target pick — armed only for Type "Up
+            # to face". The cut stops at the picked face's plane.
+            uptoface_row = QtWidgets.QHBoxLayout()
+            uptoface_row.addWidget(QtWidgets.QLabel("Up to face:"))
+            self.uptoface_btn = QtWidgets.QPushButton("Select")
+            self.uptoface_btn.setToolTip(
+                "Click a flat solid face in the canvas — the cut "
+                "stops at that face's plane.")
+            self.uptoface_btn.clicked.connect(
+                self._on_uptoface_button)
+            uptoface_row.addWidget(self.uptoface_btn, 1)
+            self.uptoface_clear_btn = QtWidgets.QPushButton("Clear")
+            self.uptoface_clear_btn.setToolTip(
+                "Clear the up-to-face target.")
+            self.uptoface_clear_btn.clicked.connect(
+                self._on_clear_uptoface)
+            uptoface_row.addWidget(self.uptoface_clear_btn)
+            layout.addLayout(uptoface_row)
 
             self.reversed_check = QtWidgets.QCheckBox("Reversed")
             self.reversed_check.setChecked(True)
@@ -11921,6 +13110,11 @@ if Gui is not None and QtWidgets is not None:
         # -- profile (shared behaviour lives in GuidedPanelBase) -------
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
+                return
+            # F8: while a target face-pick is armed (Up to
+            # face / Start reference), canvas picks are target
+            # picks, not profile picks.
+            if self._try_target_pick(target, sub):
                 return
             # F3: while the plane face-pick is armed, canvas picks
             # are plane picks, not profile picks.
@@ -11994,20 +13188,167 @@ if Gui is not None and QtWidgets is not None:
             if not self._is_valid():
                 self._hide_incanvas_input()
 
+        # -- F8: target face picks (Up to face / Start reference) ---------
+        def _on_uptoface_button(self):
+            """Arm the Up-to-face target pick. A second click while
+            armed disarms it."""
+            if self._pocket_type() != "UpToFace":
+                return
+            if getattr(self, "_target_pick_slot", None) == "uptoface":
+                self._disarm_target_pick("uptoface")
+                self._on_params_changed()
+                return
+            self._arm_target_pick(
+                "uptoface",
+                "Click the face the cut stops at — the cut stops at "
+                "that face's plane.")
+
+        def _on_clear_uptoface(self):
+            self._uptoface_target = None
+            self._disarm_target_pick("uptoface")
+            self._on_params_changed()
+
+        def _on_start_ref_button(self):
+            """Arm the Start reference pick. A second click while
+            armed disarms it."""
+            if self.start_combo.currentText() != "Reference":
+                return
+            if getattr(self, "_target_pick_slot", None) == "startref":
+                self._disarm_target_pick("startref")
+                self._on_params_changed()
+                return
+            self._arm_target_pick(
+                "startref",
+                "Click the face the cut starts at — the cut starts "
+                "at that face's plane.")
+
+        def _on_clear_start_ref(self):
+            self._start_reference = None
+            self._disarm_target_pick("startref")
+            self._on_params_changed()
+
+        def _on_target_face_picked(self, slot, target, sub):
+            """Store a validated target face pick (F8). UpToFace
+            targets are checked against the profile plane (a
+            parallel or coplanar face cannot stop a cut — the pick
+            stays armed so another face can be picked); Start
+            references are stored as-is — the stock reads the face's
+            plane. A pick with no profile yet is refused: the target
+            is meaningless without a profile plane to measure from."""
+            if self._profile_origin_normal()[0] is None:
+                self._disarm_target_pick()
+                self.status_label.setText(
+                    "Pick a profile first — the target is measured "
+                    "from the profile plane.")
+                return True
+            if slot == "uptoface":
+                origin, normal = self._profile_origin_normal()
+                try:
+                    face = target.getSubObject(sub)
+                except Exception:
+                    face = None
+                reason = uptoface_target_refusal(face, origin, normal) \
+                    if face is not None else "That face cannot be read."
+                if reason is not None:
+                    self.status_label.setText(reason)
+                    return True  # stays armed
+                self._uptoface_target = (target, sub)
+            elif slot == "startref":
+                self._start_reference = (target, sub)
+            else:
+                return False
+            self._disarm_target_pick()
+            self._on_params_changed()
+            return True
+
         # -- operation + feature sync --------------------------------------
         def _pocket_type(self):
             type_map = {"Dimension": "Length",
-                        "Through all": "ThroughAll"}
+                        "Through all": "ThroughAll",
+                        "Up to first": "UpToFirst",
+                        "Up to face": "UpToFace"}
             return type_map.get(self.type_combo.currentText(), "Length")
 
         def _resolved_operation(self):
             """("Cut", False) — a Pocket is always a Cut."""
             return ("Cut", False)
 
+        def _uptoface_target_face(self):
+            """The picked UpToFace target face, or None (F8)."""
+            if getattr(self, "_uptoface_target", None) is None:
+                return None
+            try:
+                obj, sub = self._uptoface_target
+                return obj.getSubObject(sub)
+            except Exception:
+                return None
+
+        def _start_reference_face(self):
+            """The picked Start reference face, or None (F8)."""
+            if getattr(self, "_start_reference", None) is None:
+                return None
+            try:
+                obj, sub = self._start_reference
+                return obj.getSubObject(sub)
+            except Exception:
+                return None
+
+        def _upto_tool_params(self):
+            """(depth, pocket_reversed) for the removed-volume
+            computation when the extent is UpToFace / UpToFirst, or
+            None for a bounded / ThroughAll extent (the spins drive
+            the computation then) and when no target / face is found
+            yet. The removed-volume helpers only know bounded Length
+            tools, so an up-to extent is translated to the effective
+            Length pair (see the F8 headless helpers). Note the
+            inversion: the helpers' ``reversed_`` is the PAD sense
+            (toward +normal), so the call passes the Pocket
+            Reversed negated for UpToFirst; the returned pocket_rev
+            is the Pocket Reversed that cuts toward the face."""
+            type_ = self._pocket_type()
+            if type_ not in ("UpToFace", "UpToFirst"):
+                return None
+            origin, normal = self._profile_origin_normal()
+            if origin is None:
+                return None
+            if type_ == "UpToFace":
+                target = self._uptoface_target_face()
+                if target is None:
+                    return None
+                eff = uptoface_effective_length(origin, normal, target)
+                if eff is None:
+                    return None
+                return (abs(eff[0]), eff[2])
+            base = _base_shape(self.body, self.feature)
+            eff = uptofirst_effective_length(
+                base, self._profile_faces(), origin, normal,
+                not self.reversed_check.isChecked())
+            if eff is None:
+                return None
+            return (abs(eff[0]), eff[2])
+
         def _removed_volume(self):
             """Volume the current params would remove (see
             pocket_removed_volume): float, 0.0 when the tool misses
             the solid, None when there is no solid or no tool."""
+            # F8: an up-to extent translates to the effective Length
+            # pair for the removed-volume helpers (they only know
+            # bounded Length tools); an up-to extent with no target
+            # / no face found yet has no tool — None, not a zero
+            # removal (the headline check treats None as "not valid
+            # yet").
+            eff = self._upto_tool_params()
+            if eff is not None:
+                depth, pocket_rev = eff
+                type_ = "Length"
+                midplane = False
+            else:
+                if self._pocket_type() in ("UpToFace", "UpToFirst"):
+                    return None
+                depth = self.depth_spin.value()
+                pocket_rev = self.reversed_check.isChecked()
+                type_ = self._pocket_type()
+                midplane = self.midplane_check.isChecked()
             if self._face_profile is not None:
                 # F2: the tool is built from the picked face along
                 # its normal; the origin is the face's centre of
@@ -12018,17 +13359,14 @@ if Gui is not None and QtWidgets is not None:
                 return pocket_removed_volume_faces(
                     self.body, faces, self._profile_normal(),
                     faces[0].CenterOfMass,
-                    self.depth_spin.value(), 0.0, self._pocket_type(),
-                    self.reversed_check.isChecked(),
-                    self.midplane_check.isChecked(),
+                    depth, 0.0, type_,
+                    pocket_rev, midplane,
                     feature=self.feature)
             if self.sketch is None:
                 return None
             return pocket_removed_volume(
                 self.body, self.sketch, self._subs,
-                self.depth_spin.value(), 0.0, self._pocket_type(),
-                self.reversed_check.isChecked(),
-                self.midplane_check.isChecked(),
+                depth, 0.0, type_, pocket_rev, midplane,
                 feature=self.feature)
 
         def _direction_text(self):
@@ -12044,6 +13382,26 @@ if Gui is not None and QtWidgets is not None:
             # sketch plane — the direction line says which.
             plane = ("face plane" if self._face_profile is not None
                      else "sketch plane")
+            # F8: an up-to extent states its target, not a depth.
+            if type_ == "UpToFace":
+                if self._uptoface_target is None:
+                    text = ("Direction: up to face — pick a target "
+                            "face")
+                else:
+                    text = ("Direction: up to face %s %s"
+                            % (self._uptoface_target[0].Label,
+                               self._uptoface_target[1]))
+                return text, self._removed_volume()
+            if type_ == "UpToFirst":
+                # UpToFirst follows Reversed (probes): Reversed
+                # cuts above (+normal), unchecked below (−normal).
+                if reversed_:
+                    text = ("Direction: up to first, above the %s "
+                            "(+normal)" % plane)
+                else:
+                    text = ("Direction: up to first, below the %s "
+                            "(−normal)" % plane)
+                return text, self._removed_volume()
             if type_ == "ThroughAll":
                 if reversed_:
                     text = ("Direction: through all, above the %s "
@@ -12087,6 +13445,15 @@ if Gui is not None and QtWidgets is not None:
             if self.feature is None:
                 return
             self._clear_apply_error()
+            type_ = self._pocket_type()
+            # F8: an up-to extent with no target, or a Reference
+            # start with no reference, waits — the panel stays open
+            # with OK greyed (C-5). _is_valid refuses the same way.
+            if type_ == "UpToFace" and self._uptoface_target is None:
+                return
+            if (self.start_combo.currentText() == "Reference"
+                    and self._start_reference is None):
+                return
             # Piece 7: the profile link goes through the shared
             # helper — the ShapeBinder when one carries a
             # cross-Body sketch, else (sketch, subs) / the sketch.
@@ -12094,19 +13461,41 @@ if Gui is not None and QtWidgets is not None:
             if self._apply_error is not None:
                 return
             try:
-                self.feature.Type = self._pocket_type()
+                self.feature.Type = type_
+                if type_ == "UpToFace":
+                    self.feature.UpToFace = self._uptoface_target
+                # F8: Start / Taper writes. (TaperAngle2 is never
+                # written: the Pocket has no second side in v1.)
+                if self.start_combo.currentText() == "Offset":
+                    self.feature.StartType = "Offset"
+                    self.feature.StartOffset = float(
+                        self.start_offset_spin.value())
+                elif self.start_combo.currentText() == "Reference":
+                    self.feature.StartType = "Reference"
+                    # F8: zero the offset — the stock adds it to the
+                    # reference plane (see the Extrude panel).
+                    self.feature.StartOffset = 0.0
+                    self.feature.StartReference = self._start_reference
+                else:
+                    self.feature.StartType = "Profile plane"
+                    self.feature.StartOffset = 0.0
+                self.feature.TaperAngle = float(
+                    self.taper_spin.value())
                 self.feature.Length = float(self.depth_spin.value())
                 self.feature.Length2 = 0.0
                 self.feature.Reversed = bool(
                     self.reversed_check.isChecked())
+                # F8: Midplane is off for an up-to extent (it is
+                # one-sided); the checkbox is disabled for those
+                # types, so a stale True must not leak through.
                 self.feature.Midplane = bool(
-                    self.midplane_check.isChecked())
+                    self.midplane_check.isChecked()) \
+                    and type_ not in ("UpToFace", "UpToFirst")
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not apply Pocket settings (Type=%r, "
                     "Depth=%.3f): %s"
-                    % (self._pocket_type(), self.depth_spin.value(),
-                       exc))
+                    % (type_, self.depth_spin.value(), exc))
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
@@ -12121,6 +13510,14 @@ if Gui is not None and QtWidgets is not None:
             if (self._pocket_type() == "Length"
                     and self.depth_spin.value() <= 0.0):
                 return False
+            # F8: an up-to extent needs its target; a Reference
+            # start needs its reference.
+            if (self._pocket_type() == "UpToFace"
+                    and self._uptoface_target is None):
+                return False
+            if (self.start_combo.currentText() == "Reference"
+                    and self._start_reference is None):
+                return False
             # The headline check: the cut must remove something, and
             # there must be a solid to cut.  Computed geometrically
             # (tool ∩ base), so it holds with live preview off too —
@@ -12131,6 +13528,16 @@ if Gui is not None and QtWidgets is not None:
                 return False
             if removed <= 1e-6:
                 return False
+            # F8 (S11): a setting the recompute rejects (e.g. an
+            # UpToFirst into air) greys OK with the inline reason
+            # instead of failing at accept().  Only consulted while
+            # live preview is on: with recompute off the feature is
+            # never computed, so its validity is stale and OK must
+            # stay usable (accept() recomputes and refuses if
+            # invalid).
+            if self.recompute_check.isChecked():
+                if self.feature is not None and not self.feature.isValid():
+                    return False
             return True
 
         def _refresh_status(self):
@@ -12146,6 +13553,21 @@ if Gui is not None and QtWidgets is not None:
             bounded = self._pocket_type() == "Length"
             self.depth_spin.setEnabled(bounded)
             self.midplane_check.setEnabled(bounded)
+            # F8: Taper angle 2 is never offered (no second side
+            # without a Direction row); Start offset only for an
+            # Offset start; the pick rows only for their mode (a
+            # target picked for another mode stays stored — switching
+            # back re-arms it).
+            self.start_offset_spin.setEnabled(
+                self.start_combo.currentText() == "Offset")
+            _f8_ref = self.start_combo.currentText() == "Reference"
+            self.start_ref_btn.setEnabled(_f8_ref)
+            self.start_ref_clear_btn.setEnabled(
+                _f8_ref and self._start_reference is not None)
+            _f8_upto = self._pocket_type() == "UpToFace"
+            self.uptoface_btn.setEnabled(_f8_upto)
+            self.uptoface_clear_btn.setEnabled(
+                _f8_upto and self._uptoface_target is not None)
             self.operation_label.setText(
                 "Operation: Cut (pocket — removes material)")
             if not self._has_profile():
@@ -12170,11 +13592,20 @@ if Gui is not None and QtWidgets is not None:
                             % area]
                     direction, removed = self._direction_text()
                     if removed is None:
-                        self.direction_label.setText(
-                            direction + " — no solid to cut yet")
-                        msgs.append("No solid to cut yet — extrude a "
-                                    "solid first; the Pocket has nothing "
-                                    "to remove.")
+                        # F8: an UpToFace with no target yet is not
+                        # "no solid" — the solid exists, the target
+                        # is just not picked.
+                        if (self._pocket_type() == "UpToFace"
+                                and self._uptoface_target is None):
+                            self.direction_label.setText(direction)
+                            msgs.append("Pick a target face — the cut "
+                                        "stops at that face's plane.")
+                        else:
+                            self.direction_label.setText(
+                                direction + " — no solid to cut yet")
+                            msgs.append("No solid to cut yet — extrude "
+                                        "a solid first; the Pocket has "
+                                        "nothing to remove.")
                     elif removed <= 1e-6:
                         self.direction_label.setText(
                             "%s — removes nothing" % direction)
@@ -12199,11 +13630,20 @@ if Gui is not None and QtWidgets is not None:
                             % (n, "s" if n != 1 else "", area)]
                     direction, removed = self._direction_text()
                     if removed is None:
-                        self.direction_label.setText(
-                            direction + " — no solid to cut yet")
-                        msgs.append("No solid to cut yet — extrude a "
-                                    "solid first; the Pocket has nothing "
-                                    "to remove.")
+                        # F8: an UpToFace with no target yet is not
+                        # "no solid" — the solid exists, the target
+                        # is just not picked.
+                        if (self._pocket_type() == "UpToFace"
+                                and self._uptoface_target is None):
+                            self.direction_label.setText(direction)
+                            msgs.append("Pick a target face — the cut "
+                                        "stops at that face's plane.")
+                        else:
+                            self.direction_label.setText(
+                                direction + " — no solid to cut yet")
+                            msgs.append("No solid to cut yet — extrude "
+                                        "a solid first; the Pocket has "
+                                        "nothing to remove.")
                     elif removed <= 1e-6:
                         self.direction_label.setText(
                             direction + " — removes nothing")
@@ -12213,6 +13653,16 @@ if Gui is not None and QtWidgets is not None:
                         self.direction_label.setText(
                             "%s — removes %.1f mm³"
                             % (direction, removed))
+            # F8: name the picked targets in the status, so a stored
+            # pick is visible.
+            if self._uptoface_target is not None:
+                msgs.append("Up to face: %s %s."
+                            % (self._uptoface_target[0].Label,
+                               self._uptoface_target[1]))
+            if self._start_reference is not None:
+                msgs.append("Start reference: %s %s."
+                            % (self._start_reference[0].Label,
+                               self._start_reference[1]))
             self.status_label.setText(" ".join(msgs))
             vol = pad_volume(self.feature) if self.feature is not None else None
             if self._has_profile() and _base_shape(
@@ -12239,6 +13689,20 @@ if Gui is not None and QtWidgets is not None:
                 "depth": self.depth_spin.value(),
                 "reversed": bool(self.reversed_check.isChecked()),
                 "midplane": bool(self.midplane_check.isChecked()),
+                # F8: taper / start / extent targets. Targets are
+                # (object name, subname) pairs — restore resolves
+                # them by name.
+                "taper": self.taper_spin.value(),
+                "start": self.start_combo.currentText(),
+                "startoffset": self.start_offset_spin.value(),
+                "uptoface": ([self._uptoface_target[0].Name,
+                              self._uptoface_target[1]]
+                             if self._uptoface_target is not None
+                             else None),
+                "startref": ([self._start_reference[0].Name,
+                              self._start_reference[1]]
+                             if self._start_reference is not None
+                             else None),
             }
 
         def _restore_params(self, params):
@@ -12253,11 +13717,48 @@ if Gui is not None and QtWidgets is not None:
                 self.depth_spin.setValue(float(params.get("depth", 5.0)))
             except Exception:
                 pass
+            # F8: taper / start restores.
+            try:
+                self.taper_spin.setValue(float(params.get("taper", 0.0)))
+            except Exception:
+                pass
+            try:
+                idx = self.start_combo.findText(
+                    params.get("start") or "Profile plane")
+                if idx >= 0:
+                    self.start_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            try:
+                self.start_offset_spin.setValue(
+                    float(params.get("startoffset", 0.0)))
+            except Exception:
+                pass
             try:
                 self.reversed_check.setChecked(
                     bool(params.get("reversed", True)))
                 self.midplane_check.setChecked(
                     bool(params.get("midplane", False)))
+            except Exception:
+                pass
+            # F8: targets are (object name, subname) pairs; a missing
+            # object (deleted mid-round-trip) restores as no target.
+            try:
+                pair = params.get("uptoface")
+                self._uptoface_target = None
+                if pair:
+                    obj = self.doc.getObject(pair[0])
+                    if obj is not None:
+                        self._uptoface_target = (obj, pair[1])
+            except Exception:
+                pass
+            try:
+                pair = params.get("startref")
+                self._start_reference = None
+                if pair:
+                    obj = self.doc.getObject(pair[0])
+                    if obj is not None:
+                        self._start_reference = (obj, pair[1])
             except Exception:
                 pass
 
