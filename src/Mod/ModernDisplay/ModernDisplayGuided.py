@@ -693,6 +693,8 @@ _GUIDED_EDIT_KIND = {
     "PartDesign::Hole": "hole",
     "PartDesign::Fillet": "fillet",
     "PartDesign::Chamfer": "chamfer",
+    # F9: a Thickness re-opens in the guided Shell panel.
+    "PartDesign::Thickness": "shell",
 }
 _GUIDED_EDIT_COMMAND = {
     "extrude": "Modern Extrude",
@@ -701,6 +703,7 @@ _GUIDED_EDIT_COMMAND = {
     "hole": "Modern Hole",
     "fillet": "Modern Fillet",
     "chamfer": "Modern Chamfer",
+    "shell": "Modern Shell",
 }
 
 
@@ -1142,6 +1145,24 @@ def edit_snapshot_for_feature(feature):
                 "face": list(face) if face is not None else None,
                 "face_sketch": (sketch.Name if face is not None
                                 and sketch is not None else None),
+                # F9: cut / thread / drill point (read live — the
+                # panel restores them; placement state is panel
+                # session state, not feature state).
+                "cuttype": str(feature.HoleCutType),
+                "cutdiameter": float(feature.HoleCutDiameter),
+                "cutdepth": float(feature.HoleCutDepth),
+                "cutangle": float(feature.HoleCutCountersinkAngle),
+                "threaded": bool(feature.Threaded),
+                "threadtype": str(feature.ThreadType),
+                "threadsize": str(feature.ThreadSize),
+                "threadclass": str(feature.ThreadClass),
+                "threadfit": str(feature.ThreadFit),
+                "modeled": bool(feature.ModelThread),
+                "threaddepthtype": str(feature.ThreadDepthType),
+                "threaddepth": float(feature.ThreadDepth),
+                "threaddirection": str(feature.ThreadDirection),
+                "drillpoint": str(feature.DrillPoint),
+                "drillpointangle": float(feature.DrillPointAngle),
             }
             operation = "Cut"
         elif kind in ("fillet", "chamfer"):
@@ -1162,13 +1183,57 @@ def edit_snapshot_for_feature(feature):
                     elif isinstance(sub, str) and sub.startswith("Edge"):
                         edge_subs.append(sub)
             if kind == "fillet":
+                # F9: a single set (the edited feature drives one
+                # set; any chained extras stay as their own
+                # features in the document).
                 params = {"radius": float(feature.Radius),
-                          "edges": edge_subs, "faces": face_subs}
+                          "edges": edge_subs, "faces": face_subs,
+                          "sets": [{
+                              "edges": edge_subs,
+                              "faces": face_subs,
+                              "radius": float(feature.Radius),
+                              "radiustype": "Constant",
+                              "fullround_face": None,
+                          }],
+                          "current_set": 0}
                 operation = "Fillet"
             else:
+                # F9: chamfer type / Size 2 / Angle / Flip.
                 params = {"size": float(feature.Size),
-                          "edges": edge_subs, "faces": face_subs}
+                          "edges": edge_subs, "faces": face_subs,
+                          "chamfertype": str(feature.ChamferType),
+                          "size2": float(feature.Size2),
+                          "angle": float(feature.Angle),
+                          "flip": bool(feature.FlipDirection)}
                 operation = "Chamfer"
+        elif kind == "shell":
+            try:
+                base = feature.Base
+            except Exception:
+                base = None
+            face_subs = []
+            if base is not None:
+                try:
+                    raw = list(base[1]) if isinstance(base, tuple) \
+                        else []
+                except Exception:
+                    raw = []
+                for sub in raw:
+                    if isinstance(sub, str) and sub.startswith("Face"):
+                        face_subs.append(sub)
+            # F9: direction from the live Mode / Reversed — the
+            # panel restores it, so an edited shell keeps its
+            # direction instead of silently reverting to Inside.
+            if str(feature.Mode) == "RectoVerso":
+                direction = "Both"
+            elif bool(feature.Reversed):
+                direction = "Inside"
+            else:
+                direction = "Outside"
+            params = {"thickness": float(feature.Value),
+                      "faces": face_subs,
+                      "direction": direction}
+            operation = "Shell"
     except Exception:
         return None
     try:
@@ -2818,8 +2883,102 @@ def _hole_cylinder(sketch, x, y, diameter, length, cut, normal):
     return face.extrude(cut * length)
 
 
+def _hole_cut_tool(sketch, x, y, diameter, length, cut, normal,
+                   cuttype="None", cutdiameter=0.0, cutdepth=0.0,
+                   cutangle=90.0):
+    """The head-cut solid for one hole centre, or None.
+
+    Stock ``PartDesign::Hole`` builds the cut as part of the
+    revolved hole profile (FeatureHole.cpp): a Counterbore is a
+    cylinder of the cut diameter down to the cut depth with a flat
+    annular bottom; a Countersink is a frustum from the cut
+    diameter at the sketch plane to the hole diameter, at half the
+    cut angle from the axis (the cut depth is forced to 0 — the
+    frustum depth is derived from the angle); a Counterdrill is
+    the counterbore cylinder plus the same frustum below it, from
+    the cut diameter at the cut depth to the hole diameter.  The
+    frustum depth is (cutradius - radius) / tan(angle/2).  Returns
+    None when the cut type is "None", the cut diameter does not
+    exceed the hole diameter, or the angle is not in (0, 180).
+    """
+    if cuttype not in ("Counterbore", "Countersink", "Counterdrill"):
+        return None
+    radius = float(diameter) / 2.0
+    cut_radius = float(cutdiameter) / 2.0
+    if cut_radius <= radius:
+        return None
+    try:
+        import math as _math
+        half = _math.radians(float(cutangle) / 2.0)
+        if half <= 0.0 or half >= _math.pi / 2.0:
+            return None
+        centre = sketch.Placement.multVec(App.Vector(x, y, 0))
+        solids = []
+        if cuttype in ("Counterbore", "Counterdrill"):
+            depth = float(cutdepth)
+            if depth <= 0.0:
+                return None
+            circle = Part.makeCircle(cut_radius, centre, normal)
+            face = Part.Face(Part.Wire(circle))
+            solids.append(face.extrude(cut * depth))
+            start = centre + cut * depth
+            frustum_depth = (cut_radius - radius) / _math.tan(half)
+            if cuttype == "Counterdrill":
+                cone = Part.makeCone(cut_radius, radius, frustum_depth,
+                                     start, cut)
+                solids.append(cone)
+        else:  # Countersink — the frustum starts at the plane.
+            frustum_depth = (cut_radius - radius) / _math.tan(half)
+            cone = Part.makeCone(cut_radius, radius, frustum_depth,
+                                 centre, cut)
+            solids.append(cone)
+        tool = solids[0]
+        for extra in solids[1:]:
+            try:
+                tool = tool.fuse(extra)
+            except Exception:
+                pass
+        return tool
+    except Exception:
+        return None
+
+
+def _hole_drill_cone(sketch, x, y, diameter, length, cut, normal,
+                     drillpoint="Flat", drillangle=118.0):
+    """The Angled drill-point cone past the hole depth, or None.
+
+    Stock adds the cone past the depth (DrillForDepth False, the
+    stock default): from the hole radius at the depth to a point
+    radius * tan((180 - angle) / 2) further along the cut
+    direction.  Flat adds nothing.  The cone only removes material
+    when the depth is shorter than the solid in the cut direction
+    (a 10 mm hole in a 10 mm block puts the cone in air — probe
+    f9_beh6: the counterdrill tool bbox reaches z = -0.9 exactly
+    by this cone).
+    """
+    if drillpoint != "Angled":
+        return None
+    try:
+        import math as _math
+        half = _math.radians((180.0 - float(drillangle)) / 2.0)
+        if half <= 0.0 or half >= _math.pi / 2.0:
+            return None
+        radius = float(diameter) / 2.0
+        tip = radius * _math.tan(half)
+        if tip <= 0.0:
+            return None
+        centre = sketch.Placement.multVec(App.Vector(x, y, 0))
+        start = centre + cut * float(length)
+        return Part.makeCone(radius, 0.0, tip, start, cut)
+    except Exception:
+        return None
+
+
 def hole_tool_shape(sketch, diameter, depth, type_="Dimension",
-                    reversed_=False, base_shape=None):
+                    reversed_=False, base_shape=None,
+                    cuttype="None", cutdiameter=0.0, cutdepth=0.0,
+                    cutangle=90.0, drillpoint="Flat",
+                    drillangle=118.0):
     """The fused tool solid a Hole with these params would remove.
 
     One cylinder per centre (see _hole_cylinder), fused — so the
@@ -2841,6 +3000,22 @@ def hole_tool_shape(sketch, diameter, depth, type_="Dimension",
                                          length, cut, normal))
         except Exception:
             continue
+        try:
+            cut_tool = _hole_cut_tool(
+                sketch, x, y, diameter, length, cut, normal,
+                cuttype, cutdiameter, cutdepth, cutangle)
+            if cut_tool is not None:
+                solids.append(cut_tool)
+        except Exception:
+            pass
+        try:
+            cone = _hole_drill_cone(
+                sketch, x, y, diameter, length, cut, normal,
+                drillpoint, drillangle)
+            if cone is not None:
+                solids.append(cone)
+        except Exception:
+            pass
     if not solids:
         return None
     tool = solids[0]
@@ -2853,7 +3028,12 @@ def hole_tool_shape(sketch, diameter, depth, type_="Dimension",
 
 
 def hole_centre_volumes(body, sketch, diameter, depth, type_="Dimension",
-                        reversed_=False, feature=None):
+                        reversed_=False, feature=None,
+                        cuttype="None", cutdiameter=0.0, cutdepth=0.0,
+                        cutangle=90.0, drillpoint="Flat",
+                        drillangle=118.0, threaded=False,
+                        threadtype="None", threadsize="",
+                        threadclass="", modeled=False):
     """[(x, y, removed)] per centre: the volume that centre's hole
     would remove from the Body's existing solid, 0.0 when that
     centre misses the solid entirely (off the solid, or the cut
@@ -2861,7 +3041,9 @@ def hole_centre_volumes(body, sketch, diameter, depth, type_="Dimension",
     to cut or no tool at all.  This is the panel's per-centre
     warning list — stock Hole silently ignores an off-solid centre
     (probe H5: two centres, one off-solid, valid at the one-hole
-    volume), so the panel must name it instead.
+    volume), so the panel must name it instead.  F9: a threaded
+    hole cuts at the tap-drill diameter (see
+    hole_thread_cut_diameter), not the nominal ``diameter``.
     """
     base_shape = _base_shape(body, feature)
     if base_shape is None:
@@ -2869,6 +3051,11 @@ def hole_centre_volumes(body, sketch, diameter, depth, type_="Dimension",
     points = hole_points(sketch)
     if not points or float(diameter) <= 0.0:
         return None
+    if threaded and threadtype != "None":
+        eff = hole_thread_cut_diameter(
+            threadtype, threadsize, threadclass, modeled)
+        if eff is not None:
+            diameter = eff
     span = _hole_span(sketch, depth, type_, reversed_, base_shape)
     if span is None:
         return None
@@ -2876,9 +3063,25 @@ def hole_centre_volumes(body, sketch, diameter, depth, type_="Dimension",
     out = []
     for (x, y) in points:
         try:
-            cyl = _hole_cylinder(sketch, x, y, diameter, length,
-                                 cut, normal)
-            common = cyl.common(base_shape)
+            solids = [_hole_cylinder(sketch, x, y, diameter, length,
+                                     cut, normal)]
+            cut_tool = _hole_cut_tool(
+                sketch, x, y, diameter, length, cut, normal,
+                cuttype, cutdiameter, cutdepth, cutangle)
+            if cut_tool is not None:
+                solids.append(cut_tool)
+            cone = _hole_drill_cone(
+                sketch, x, y, diameter, length, cut, normal,
+                drillpoint, drillangle)
+            if cone is not None:
+                solids.append(cone)
+            tool = solids[0]
+            for extra in solids[1:]:
+                try:
+                    tool = tool.fuse(extra)
+                except Exception:
+                    pass
+            common = tool.common(base_shape)
             if common is None or common.isNull():
                 vol = 0.0
             else:
@@ -2890,7 +3093,12 @@ def hole_centre_volumes(body, sketch, diameter, depth, type_="Dimension",
 
 
 def hole_removed_volume(body, sketch, diameter, depth, type_="Dimension",
-                        reversed_=False, feature=None):
+                        reversed_=False, feature=None,
+                        cuttype="None", cutdiameter=0.0, cutdepth=0.0,
+                        cutangle=90.0, drillpoint="Flat",
+                        drillangle=118.0, threaded=False,
+                        threadtype="None", threadsize="",
+                        threadclass="", modeled=False):
     """Total volume in mm^3 the Hole params would remove from the
     Body's existing solid, 0.0 when the tool misses it entirely,
     None when there is no solid to cut or no tool to cut with.
@@ -2903,13 +3111,21 @@ def hole_removed_volume(body, sketch, diameter, depth, type_="Dimension",
     (fused tool ∩ base), so it does not depend on the feature's
     recompute state or the live-preview flag, and it stays exact
     when holes overlap or break out (a per-centre sum would
-    double-count both).
+    double-count both).  F9: a threaded hole cuts at the
+    tap-drill diameter (see hole_thread_cut_diameter), not the
+    nominal ``diameter``.
     """
     base_shape = _base_shape(body, feature)
     if base_shape is None:
         return None
+    if threaded and threadtype != "None":
+        eff = hole_thread_cut_diameter(
+            threadtype, threadsize, threadclass, modeled)
+        if eff is not None:
+            diameter = eff
     tool = hole_tool_shape(sketch, diameter, depth, type_, reversed_,
-                           base_shape)
+                           base_shape, cuttype, cutdiameter, cutdepth,
+                           cutangle, drillpoint, drillangle)
     if tool is None:
         return None
     try:
@@ -2922,7 +3138,13 @@ def hole_removed_volume(body, sketch, diameter, depth, type_="Dimension",
 
 
 def create_guided_hole(doc, body, sketch, diameter=5.0, depth=5.0,
-                       reversed_=False):
+                       reversed_=False, cuttype="None", cutdiameter=0.0,
+                       cutdepth=0.0, cutangle=90.0, threaded=False,
+                       threadtype="None", threadsize="", threadclass="",
+                       threadfit="Medium", modeled=False,
+                       threaddepthtype="Hole Depth", threaddepth=0.0,
+                       threaddirection="Right", drillpoint="Flat",
+                       drillangle=118.0):
     """Create a Hole on ``sketch`` in ``body`` and recompute.
 
     The headless mirror of what the guided Hole panel commits:
@@ -2937,6 +3159,14 @@ def create_guided_hole(doc, body, sketch, diameter=5.0, depth=5.0,
     Angled drill point is a later refinement, not a silent
     default).  No transaction is opened here — the GUI panel owns
     the transaction; the headless corpus calls this directly.
+
+    F9: cut / thread / drill-point kwargs mirror the panel's
+    write order (cut type first — stock auto-fills the cut
+    diameter/depth when they are 0 or too small — then the
+    panel's values; ThreadType before ThreadSize, whose enum
+    only populates after the type is set; ThreadDepth only for
+    Dimension).  A threaded hole cuts at the tap-drill diameter
+    (see hole_thread_cut_diameter), not ``diameter``.
     """
     hole = doc.addObject("PartDesign::Hole", "Hole")
     body.addObject(hole)
@@ -2945,10 +3175,636 @@ def create_guided_hole(doc, body, sketch, diameter=5.0, depth=5.0,
     hole.DepthType = "Dimension"
     hole.Diameter = float(diameter)
     hole.Depth = float(depth)
-    hole.DrillPoint = "Flat"
+    hole.HoleCutType = cuttype
+    if cuttype != "None":
+        hole.HoleCutDiameter = float(cutdiameter)
+        hole.HoleCutDepth = float(cutdepth)
+        hole.HoleCutCountersinkAngle = float(cutangle)
+    if threaded and threadtype != "None":
+        hole.Threaded = True
+        hole.ThreadType = threadtype
+        try:
+            hole.ThreadSize = threadsize
+        except Exception:
+            pass
+        try:
+            hole.ThreadClass = threadclass
+        except Exception:
+            pass
+        # F9: the fit enum depends on the thread type (Medium for
+        # ISO metric, Normal for UNC/UNF/UNEF/NPT) — a fit that is
+        # not in the live enum raises ValueError, so resolve it
+        # the way the panel does (requested fit if valid, else
+        # the first valid entry).
+        try:
+            fits = hole.getEnumerationsOfProperty("ThreadFit") or []
+        except Exception:
+            fits = []
+        if fits and threadfit not in fits:
+            threadfit = fits[0]
+        hole.ThreadFit = threadfit
+        hole.ModelThread = bool(modeled)
+        hole.ThreadDepthType = threaddepthtype
+        if threaddepthtype == "Dimension":
+            hole.ThreadDepth = float(threaddepth)
+        hole.ThreadDirection = threaddirection
+    else:
+        hole.Threaded = False
+        hole.ThreadType = "None"
+    hole.DrillPoint = drillpoint
+    hole.DrillPointAngle = float(drillangle)
     hole.Reversed = bool(reversed_)
     doc.recompute()
     return hole
+
+
+# ---------------------------------------------------------------------------
+# Piece F9: hole presets + shell hollow volume + full-round geometry
+# (GUI-optional helpers)
+# ---------------------------------------------------------------------------
+
+_HOLE_PRESET_PARAM_PATH = "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+_HOLE_PRESET_PARAM_KEY = "HolePresetsJson"
+
+
+def _hole_preset_param_group():
+    """The user-parameter group that stores hole presets, or None."""
+    try:
+        return App.ParamGet(_HOLE_PRESET_PARAM_PATH)
+    except Exception:
+        return None
+
+
+def hole_presets_load():
+    """Saved hole presets as a dict name -> field dict.
+
+    Stored as JSON in a user parameter (the same mechanism as the
+    in-canvas numeric-input toggle and the assumption-log
+    suppression settings): a preset keeps size/type only — never
+    placement.  Built-ins are layered in below the saved ones, so
+    a saved preset with a built-in name wins.  Returns {} when
+    nothing is stored or the JSON is unreadable (a corrupt entry
+    never blocks the panel).
+    """
+    presets = {}
+    group = _hole_preset_param_group()
+    if group is not None:
+        try:
+            raw = group.GetString(_HOLE_PRESET_PARAM_KEY, "")
+        except Exception:
+            raw = ""
+        if raw:
+            try:
+                import json as _json
+                data = _json.loads(raw)
+                if isinstance(data, dict):
+                    for name, fields in data.items():
+                        if isinstance(name, str) and isinstance(fields, dict):
+                            presets[name] = dict(fields)
+            except Exception:
+                pass
+    for name, fields in _HOLE_PRESET_BUILTINS.items():
+        presets.setdefault(name, dict(fields))
+    return presets
+
+
+def hole_presets_save_all(presets):
+    """Persist the saved hole presets (built-ins are not stored).
+
+    ``presets`` is a name -> field dict; entries matching a
+    built-in name are dropped before saving so a deleted built-in
+    cannot resurrect as a stored copy.  Returns True when the
+    parameter was written.
+    """
+    try:
+        import json as _json
+        group = _hole_preset_param_group()
+        if group is None:
+            return False
+        stored = {}
+        for name, fields in presets.items():
+            if name in _HOLE_PRESET_BUILTINS:
+                continue
+            if isinstance(fields, dict):
+                stored[name] = dict(fields)
+        group.SetString(_HOLE_PRESET_PARAM_KEY, _json.dumps(stored))
+        try:
+            App.saveParameter()
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def hole_preset_get(name):
+    """One hole preset's field dict by name, or None."""
+    if not isinstance(name, str):
+        return None
+    return hole_presets_load().get(name)
+
+
+_HOLE_PRESET_SHOW_KEY = "ShowHolePresets"
+
+
+def hole_presets_shown():
+    """Whether the Hole panel shows its presets row (D8 home).
+
+    Default ON; off restores the pre-F9 panel exactly (the row is
+    hidden and no preset is applied).
+    """
+    try:
+        group = _hole_preset_param_group()
+        if group is None:
+            return True
+        return bool(group.GetBool(_HOLE_PRESET_SHOW_KEY, True))
+    except Exception:
+        return True
+
+
+def set_hole_presets_shown(on):
+    """Set the presets-row visibility and persist it."""
+    try:
+        group = _hole_preset_param_group()
+        if group is None:
+            return bool(on)
+        group.SetBool(_HOLE_PRESET_SHOW_KEY, bool(on))
+        try:
+            App.saveParameter()
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return bool(on)
+
+
+_HOLE_PRESET_BUILTINS = {
+    # Size/type only — never placement.  The cut and thread values
+    # are the stock defaults for the thread designation (read from
+    # the live enum at panel build time); the values here are the
+    # fallback when a designation is missing.
+    "M6 clearance / counterbore": {
+        "diameter": 6.6, "depth": 10.0, "type": "Dimension",
+        "cuttype": "Counterbore", "cutdiameter": 11.0,
+        "cutdepth": 6.0, "cutangle": 90.0,
+        "threaded": False, "threadtype": "None",
+        "drillpoint": "Flat", "drillpointangle": 118.0,
+    },
+    "1/4-20 tapped": {
+        "diameter": 5.1, "depth": 10.0, "type": "Dimension",
+        "cuttype": "None", "cutdiameter": 0.0,
+        "cutdepth": 0.0, "cutangle": 90.0,
+        "threaded": True, "threadtype": "UNC",
+        # F9: the stock UNC designation is "1/4" (the "-20" is
+        # the series pitch, not part of the size name) — "1/4-20"
+        # matches nothing in the live enum, so the preset would
+        # silently keep the previous size.
+        "threadsize": "1/4", "threadclass": "2B",
+        # F9: UNC's fit enum is Normal/Close/Loose — "Medium" is
+        # the ISO metric fit and is not in UNC's enum (the apply
+        # would raise ValueError).
+        "threadfit": "Normal", "modeled": False,
+        "threaddepthtype": "Hole Depth", "threaddepth": 10.0,
+        "threaddirection": "Right",
+        "drillpoint": "Flat", "drillpointangle": 118.0,
+    },
+}
+
+
+# F9: stock tap-drill table for PartDesign::Hole, extracted
+# mechanically from FeatureHole.cpp (26.3) threadDescription
+# (ISO 2306 / ASME / ISO 228 / BS 84).  Do NOT hand-edit:
+# regenerate from the pinned source instead.  Per thread
+# type, per designation: (thread diameter, pitch, tap-drill
+# diameter) — tap-drill 0.0 means stock falls back to a
+# family formula (see hole_thread_cut_diameter).
+_HOLE_THREAD_TABLE = {
+    "ISOMetricProfile": {
+        "M1x0.25": (1.000, 0.250, 0.750), "M1.1x0.25": (1.100, 0.250, 0.850), "M1.2x0.25": (1.200, 0.250, 0.950),
+        "M1.4x0.3": (1.400, 0.300, 1.100), "M1.6x0.35": (1.600, 0.350, 1.250), "M1.8x0.35": (1.800, 0.350, 1.450),
+        "M2x0.4": (2.000, 0.400, 1.600), "M2.2x0.45": (2.200, 0.450, 1.750), "M2.5x0.45": (2.500, 0.450, 2.050),
+        "M3x0.5": (3.000, 0.500, 2.500), "M3.5x0.6": (3.500, 0.600, 2.900), "M4x0.7": (4.000, 0.700, 3.300),
+        "M4.5x0.75": (4.500, 0.750, 3.700), "M5x0.8": (5.000, 0.800, 4.200), "M6x1.0": (6.000, 1.000, 5.000),
+        "M7x1.0": (7.000, 1.000, 6.000), "M8x1.25": (8.000, 1.250, 6.800), "M9x1.25": (9.000, 1.250, 7.800),
+        "M10x1.5": (10.000, 1.500, 8.500), "M11x1.5": (11.000, 1.500, 9.500), "M12x1.75": (12.000, 1.750, 10.200),
+        "M14x2.0": (14.000, 2.000, 12.000), "M16x2.0": (16.000, 2.000, 14.000), "M18x2.5": (18.000, 2.500, 15.500),
+        "M20x2.5": (20.000, 2.500, 17.500), "M22x2.5": (22.000, 2.500, 19.500), "M24x3.0": (24.000, 3.000, 21.000),
+        "M27x3.0": (27.000, 3.000, 24.000), "M30x3.5": (30.000, 3.500, 26.500), "M33x3.5": (33.000, 3.500, 29.500),
+        "M36x4.0": (36.000, 4.000, 32.000), "M39x4.0": (39.000, 4.000, 35.000), "M42x4.5": (42.000, 4.500, 37.500),
+        "M45x4.5": (45.000, 4.500, 40.500), "M48x5.0": (48.000, 5.000, 43.000), "M52x5.0": (52.000, 5.000, 47.000),
+        "M56x5.5": (56.000, 5.500, 50.500), "M60x5.5": (60.000, 5.500, 54.500), "M64x6.0": (64.000, 6.000, 58.000),
+        "M68x6.0": (68.000, 6.000, 62.000),
+    },
+    "ISOMetricFineProfile": {
+        "M1x0.2": (1.000, 0.200, 0.800), "M1.1x0.2": (1.100, 0.200, 0.900), "M1.2x0.2": (1.200, 0.200, 1.000),
+        "M1.4x0.2": (1.400, 0.200, 1.200), "M1.6x0.2": (1.600, 0.200, 1.400), "M1.8x0.2": (1.800, 0.200, 1.600),
+        "M2x0.25": (2.000, 0.250, 1.750), "M2.2x0.25": (2.200, 0.250, 1.950), "M2.5x0.35": (2.500, 0.350, 2.150),
+        "M3x0.35": (3.000, 0.350, 2.650), "M3.5x0.35": (3.500, 0.350, 3.150), "M4x0.5": (4.000, 0.500, 3.500),
+        "M4.5x0.5": (4.500, 0.500, 4.000), "M5x0.5": (5.000, 0.500, 4.500), "M5.5x0.5": (5.500, 0.500, 5.000),
+        "M6x0.75": (6.000, 0.750, 5.250), "M7x0.75": (7.000, 0.750, 6.250), "M8x0.75": (8.000, 0.750, 7.250),
+        "M8x1.0": (8.000, 1.000, 7.000), "M9x0.75": (9.000, 0.750, 8.250), "M9x1.0": (9.000, 1.000, 8.000),
+        "M10x0.75": (10.000, 0.750, 9.250), "M10x1.0": (10.000, 1.000, 9.000), "M10x1.25": (10.000, 1.250, 8.750),
+        "M11x0.75": (11.000, 0.750, 10.250), "M11x1.0": (11.000, 1.000, 10.000), "M12x1.0": (12.000, 1.000, 11.000),
+        "M12x1.25": (12.000, 1.250, 10.750), "M12x1.5": (12.000, 1.500, 10.500), "M14x1.0": (14.000, 1.000, 13.000),
+        "M14x1.25": (14.000, 1.250, 12.750), "M14x1.5": (14.000, 1.500, 12.500), "M15x1.0": (15.000, 1.000, 14.000),
+        "M15x1.5": (15.000, 1.500, 13.500), "M16x1.0": (16.000, 1.000, 15.000), "M16x1.5": (16.000, 1.500, 14.500),
+        "M17x1.0": (17.000, 1.000, 16.000), "M17x1.5": (17.000, 1.500, 15.500), "M18x1.0": (18.000, 1.000, 17.000),
+        "M18x1.5": (18.000, 1.500, 16.500), "M18x2.0": (18.000, 2.000, 16.000), "M20x1.0": (20.000, 1.000, 19.000),
+        "M20x1.5": (20.000, 1.500, 18.500), "M20x2.0": (20.000, 2.000, 18.000), "M22x1.0": (22.000, 1.000, 21.000),
+        "M22x1.5": (22.000, 1.500, 20.500), "M22x2.0": (22.000, 2.000, 20.000), "M24x1.0": (24.000, 1.000, 23.000),
+        "M24x1.5": (24.000, 1.500, 22.500), "M24x2.0": (24.000, 2.000, 22.000), "M25x1.0": (25.000, 1.000, 24.000),
+        "M25x1.5": (25.000, 1.500, 23.500), "M25x2.0": (25.000, 2.000, 23.000), "M26x1.5": (27.000, 1.000, 24.500),
+        "M27x1.0": (27.000, 1.000, 26.000), "M27x1.5": (27.000, 1.500, 25.500), "M27x2.0": (27.000, 2.000, 25.000),
+        "M28x1.0": (28.000, 1.000, 27.000), "M28x1.5": (28.000, 1.500, 26.500), "M28x2.0": (28.000, 2.000, 26.000),
+        "M30x1.0": (30.000, 1.000, 29.000), "M30x1.5": (30.000, 1.500, 28.500), "M30x2.0": (30.000, 2.000, 28.000),
+        "M30x3.0": (30.000, 3.000, 27.000), "M32x1.5": (32.000, 1.500, 30.500), "M32x2.0": (32.000, 2.000, 30.000),
+        "M33x1.5": (33.000, 1.500, 31.500), "M33x2.0": (33.000, 2.000, 31.000), "M33x3.0": (33.000, 3.000, 30.000),
+        "M35x1.5": (35.000, 1.500, 33.500), "M36x1.5": (36.000, 1.500, 34.500), "M36x2.0": (36.000, 2.000, 34.000),
+        "M36x3.0": (36.000, 3.000, 33.000), "M38x1.5": (39.000, 1.500, 36.500), "M39x1.5": (39.000, 1.500, 37.500),
+        "M39x2.0": (39.000, 2.000, 37.000), "M39x3.0": (39.000, 3.000, 36.000), "M40x1.5": (40.000, 1.500, 38.500),
+        "M40x2.0": (40.000, 2.000, 38.000), "M40x3.0": (40.000, 3.000, 37.000), "M42x1.5": (42.000, 1.500, 40.500),
+        "M42x2.0": (42.000, 2.000, 40.000), "M42x3.0": (42.000, 3.000, 39.000), "M42x4.0": (42.000, 4.000, 38.000),
+        "M45x1.5": (45.000, 1.500, 43.500), "M45x2.0": (45.000, 2.000, 43.000), "M45x3.0": (45.000, 3.000, 42.000),
+        "M45x4.0": (45.000, 4.000, 41.000), "M48x1.5": (48.000, 1.500, 46.500), "M48x2.0": (48.000, 2.000, 46.000),
+        "M48x3.0": (48.000, 3.000, 45.000), "M48x4.0": (48.000, 4.000, 44.000), "M50x1.5": (50.000, 1.500, 48.500),
+        "M50x2.0": (50.000, 2.000, 48.000), "M50x3.0": (50.000, 3.000, 47.000), "M52x1.5": (52.000, 1.500, 50.500),
+        "M52x2.0": (52.000, 2.000, 50.000), "M52x3.0": (52.000, 3.000, 49.000), "M52x4.0": (52.000, 4.000, 48.000),
+        "M55x1.5": (55.000, 1.500, 53.500), "M55x2.0": (55.000, 2.000, 53.000), "M55x3.0": (55.000, 3.000, 52.000),
+        "M55x4.0": (55.000, 4.000, 51.000), "M56x1.5": (56.000, 1.500, 54.500), "M56x2.0": (56.000, 2.000, 54.000),
+        "M56x3.0": (56.000, 3.000, 53.000), "M56x4.0": (56.000, 4.000, 52.000), "M58x1.5": (58.000, 1.500, 56.500),
+        "M58x2.0": (58.000, 2.000, 56.000), "M58x3.0": (58.000, 3.000, 55.000), "M58x4.0": (58.000, 4.000, 54.000),
+        "M60x1.5": (60.000, 1.500, 58.500), "M60x2.0": (60.000, 2.000, 58.000), "M60x3.0": (60.000, 3.000, 57.000),
+        "M60x4.0": (60.000, 4.000, 56.000), "M62x1.5": (62.000, 1.500, 60.500), "M62x2.0": (62.000, 2.000, 60.000),
+        "M62x3.0": (62.000, 3.000, 59.000), "M62x4.0": (62.000, 4.000, 58.000), "M64x1.5": (64.000, 1.500, 62.500),
+        "M64x2.0": (64.000, 2.000, 62.000), "M64x3.0": (64.000, 3.000, 61.000), "M64x4.0": (64.000, 4.000, 60.000),
+        "M65x1.5": (65.000, 1.500, 63.500), "M65x2.0": (65.000, 2.000, 63.000), "M65x3.0": (65.000, 3.000, 62.000),
+        "M65x4.0": (65.000, 4.000, 61.000), "M68x1.5": (68.000, 1.500, 66.500), "M68x2.0": (68.000, 2.000, 66.000),
+        "M68x3.0": (68.000, 3.000, 65.000), "M68x4.0": (68.000, 4.000, 64.000), "M70x1.5": (70.000, 1.500, 68.500),
+        "M70x2.0": (70.000, 2.000, 68.000), "M70x3.0": (70.000, 3.000, 67.000), "M70x4.0": (70.000, 4.000, 66.000),
+        "M70x6.0": (70.000, 6.000, 64.000), "M72x1.5": (72.000, 1.500, 70.500), "M72x2.0": (72.000, 2.000, 70.000),
+        "M72x3.0": (72.000, 3.000, 69.000), "M72x4.0": (72.000, 4.000, 68.000), "M72x6.0": (72.000, 6.000, 66.000),
+        "M75x1.5": (75.000, 1.500, 73.500), "M75x2.0": (75.000, 2.000, 73.000), "M75x3.0": (75.000, 3.000, 72.000),
+        "M75x4.0": (75.000, 4.000, 71.000), "M75x6.0": (75.000, 6.000, 69.000), "M76x1.5": (76.000, 1.500, 74.500),
+        "M76x2.0": (76.000, 2.000, 74.000), "M76x3.0": (76.000, 3.000, 73.000), "M76x4.0": (76.000, 4.000, 72.000),
+        "M76x6.0": (76.000, 6.000, 70.000), "M80x1.5": (80.000, 1.500, 78.500), "M80x2.0": (80.000, 2.000, 78.000),
+        "M80x3.0": (80.000, 3.000, 77.000), "M80x4.0": (80.000, 4.000, 76.000), "M80x6.0": (80.000, 6.000, 74.000),
+        "M85x2.0": (85.000, 2.000, 83.000), "M85x3.0": (85.000, 3.000, 82.000), "M85x4.0": (85.000, 4.000, 81.000),
+        "M85x6.0": (85.000, 6.000, 79.000), "M90x2.0": (90.000, 2.000, 88.000), "M90x3.0": (90.000, 3.000, 87.000),
+        "M90x4.0": (90.000, 4.000, 86.000), "M90x6.0": (90.000, 6.000, 84.000), "M95x2.0": (95.000, 2.000, 93.000),
+        "M95x3.0": (95.000, 3.000, 92.000), "M95x4.0": (95.000, 4.000, 91.000), "M95x6.0": (95.000, 6.000, 89.000),
+        "M100x2.0": (100.000, 2.000, 98.000), "M100x3.0": (100.000, 3.000, 97.000), "M100x4.0": (100.000, 4.000, 96.000),
+        "M100x6.0": (100.000, 6.000, 94.000),
+    },
+    "UNC": {
+        "#1": (1.854, 0.397, 1.500), "#2": (2.184, 0.454, 1.850), "#3": (2.515, 0.529, 2.100),
+        "#4": (2.845, 0.635, 2.350), "#5": (3.175, 0.635, 2.650), "#6": (3.505, 0.794, 2.850),
+        "#8": (4.166, 0.794, 3.500), "#10": (4.826, 1.058, 3.900), "#12": (5.486, 1.058, 4.500),
+        "1/4": (6.350, 1.270, 5.100), "5/16": (7.938, 1.411, 6.600), "3/8": (9.525, 1.588, 8.000),
+        "7/16": (11.113, 1.814, 9.400), "1/2": (12.700, 1.954, 10.800), "9/16": (14.288, 2.117, 12.200),
+        "5/8": (15.875, 2.309, 13.500), "3/4": (19.050, 2.540, 16.500), "7/8": (22.225, 2.822, 19.500),
+        "1": (25.400, 3.175, 22.250), "1 1/8": (28.575, 3.628, 25.000), "1 1/4": (31.750, 3.628, 28.000),
+        "1 3/8": (34.925, 4.233, 30.750), "1 1/2": (38.100, 4.233, 34.000), "1 3/4": (44.450, 5.080, 39.500),
+        "2": (50.800, 5.644, 45.000), "2 1/4": (57.150, 5.644, 51.500), "2 1/2": (63.500, 6.350, 57.000),
+        "2 3/4": (69.850, 6.350, 63.500), "3": (76.200, 6.350, 70.000), "3 1/4": (82.550, 6.350, 76.500),
+        "3 1/2": (88.900, 6.350, 83.000), "3 3/4": (95.250, 6.350, 89.000), "4": (101.600, 6.350, 95.500),
+    },
+    "UNF": {
+        "#0": (1.524, 0.317, 1.200), "#1": (1.854, 0.353, 1.550), "#2": (2.184, 0.397, 1.850),
+        "#3": (2.515, 0.454, 2.100), "#4": (2.845, 0.529, 2.400), "#5": (3.175, 0.577, 2.700),
+        "#6": (3.505, 0.635, 2.950), "#8": (4.166, 0.706, 3.500), "#10": (4.826, 0.794, 4.100),
+        "#12": (5.486, 0.907, 4.700), "1/4": (6.350, 0.907, 5.500), "5/16": (7.938, 1.058, 6.900),
+        "3/8": (9.525, 1.058, 8.500), "7/16": (11.113, 1.270, 9.900), "1/2": (12.700, 1.270, 11.500),
+        "9/16": (14.288, 1.411, 12.900), "5/8": (15.875, 1.411, 14.500), "3/4": (19.050, 1.588, 17.500),
+        "7/8": (22.225, 1.814, 20.400), "1": (25.400, 2.117, 23.250), "1 1/8": (28.575, 2.117, 26.500),
+        "1 3/16": (30.163, 1.588, 28.580), "1 1/4": (31.750, 2.117, 29.500), "1 3/8": (34.925, 2.117, 32.750),
+        "1 1/2": (38.100, 2.117, 36.000),
+    },
+    "UNEF": {
+        "#12": (5.486, 0.794, 4.800), "1/4": (6.350, 0.794, 5.700), "5/16": (7.938, 0.794, 7.250),
+        "3/8": (9.525, 0.794, 8.850), "7/16": (11.113, 0.907, 10.350), "1/2": (12.700, 0.907, 11.800),
+        "9/16": (14.288, 1.058, 13.400), "5/8": (15.875, 1.058, 15.000), "11/16": (17.462, 1.058, 16.600),
+        "3/4": (19.050, 1.270, 18.000), "13/16": (20.638, 1.270, 19.600), "7/8": (22.225, 1.270, 21.150),
+        "15/16": (23.812, 1.270, 22.700), "1": (25.400, 1.270, 24.300), "1 1/16": (26.988, 1.411, 25.800),
+        "1 1/8": (28.575, 1.411, 27.350), "1 1/4": (31.750, 1.411, 30.550), "1 5/16": (33.338, 1.411, 32.100),
+        "1 3/8": (34.925, 1.411, 33.700), "1 7/16": (36.512, 1.411, 35.300), "1 1/2": (38.100, 1.411, 36.900),
+        "1 9/16": (39.688, 1.411, 38.550), "1 5/8": (41.275, 1.411, 40.100), "1 11/16": (42.862, 1.411, 41.600),
+    },
+    "NPT": {
+        "1/16": (7.938, 0.941, 0.000), "1/8": (10.287, 0.941, 0.000), "1/4": (13.716, 1.411, 0.000),
+        "3/8": (17.145, 1.411, 0.000), "1/2": (21.336, 1.814, 0.000), "3/4": (26.670, 1.814, 0.000),
+        "1": (33.401, 2.209, 0.000), "1 1/4": (42.164, 2.209, 0.000), "1 1/2": (48.260, 2.209, 0.000),
+        "2": (60.325, 2.209, 0.000), "2 1/2": (73.025, 3.175, 0.000), "3": (88.900, 3.175, 0.000),
+        "3 1/2": (101.600, 3.175, 0.000), "4": (114.300, 3.175, 0.000), "5": (141.300, 3.175, 0.000),
+        "6": (168.275, 3.175, 0.000), "8": (219.075, 3.175, 0.000), "10": (273.050, 3.175, 0.000),
+        "12": (323.850, 3.175, 0.000),
+    },
+    "BSP": {
+        "1/16": (7.723, 0.907, 6.600), "1/8": (9.728, 0.907, 8.800), "1/4": (13.157, 1.337, 11.800),
+        "3/8": (16.662, 1.337, 15.250), "1/2": (20.955, 1.814, 19.000), "5/8": (22.911, 1.814, 21.000),
+        "3/4": (26.441, 1.814, 24.500), "7/8": (30.201, 1.814, 28.250), "1": (33.249, 2.309, 30.750),
+        "1 1/8": (37.897, 2.309, 0.000), "1 1/4": (41.910, 2.309, 39.500), "1 1/2": (47.803, 2.309, 45.500),
+        "1 3/4": (53.743, 2.309, 51.000), "2": (59.614, 2.309, 57.000), "2 1/4": (65.710, 2.309, 0.000),
+        "2 1/2": (75.184, 2.309, 0.000), "2 3/4": (81.534, 2.309, 0.000), "3": (87.884, 2.309, 0.000),
+        "3 1/2": (100.330, 2.309, 0.000), "4": (113.030, 2.309, 0.000), "4 1/2": (125.730, 2.309, 0.000),
+        "5": (138.430, 2.309, 0.000), "5 1/2": (151.130, 2.309, 0.000), "6": (163.830, 2.309, 0.000),
+    },
+    "BSW": {
+        "1/8": (3.175, 0.635, 2.550), "3/16": (4.762, 1.058, 3.700), "1/4": (6.350, 1.270, 5.100),
+        "5/16": (7.938, 1.411, 6.500), "3/8": (9.525, 1.588, 7.900), "7/16": (11.113, 1.814, 9.300),
+        "1/2": (12.700, 2.117, 10.500), "9/16": (14.290, 2.117, 12.100), "5/8": (15.876, 2.309, 13.500),
+        "11/16": (17.463, 2.309, 15.000), "3/4": (19.051, 2.540, 16.250), "7/8": (22.226, 2.822, 19.250),
+        "1": (25.400, 3.175, 22.000), "1 1/8": (28.576, 3.629, 24.750), "1 1/4": (31.751, 3.629, 28.000),
+        "1 1/2": (38.100, 4.233, 33.500), "1 3/4": (44.452, 5.080, 39.000), "2": (50.802, 5.644, 44.500),
+        "2 1/4": (57.152, 6.350, 0.000), "2 1/2": (63.502, 6.350, 0.000), "2 3/4": (69.853, 7.257, 0.000),
+        "3": (76.203, 7.257, 0.000), "3 1/4": (82.553, 7.815, 0.000), "3 1/2": (88.903, 7.815, 0.000),
+        "3 3/4": (95.254, 8.467, 0.000), "4": (101.604, 8.467, 0.000), "4 1/2": (114.304, 8.835, 0.000),
+        "5": (127.005, 9.236, 0.000), "5 1/2": (139.705, 9.676, 0.000), "6": (152.406, 10.160, 0.000),
+    },
+    "BSF": {
+        "3/16": (4.763, 0.794, 4.000), "7/32": (5.558, 0.907, 4.600), "1/4": (6.350, 0.977, 5.300),
+        "9/32": (7.142, 0.977, 6.100), "5/16": (7.938, 1.154, 6.800), "3/8": (9.525, 1.270, 8.300),
+        "7/16": (11.113, 1.411, 9.700), "1/2": (12.700, 1.588, 11.100), "9/16": (14.288, 1.588, 12.700),
+        "5/8": (15.875, 1.814, 14.000), "11/16": (17.463, 1.814, 15.500), "3/4": (19.050, 2.116, 16.750),
+        "7/8": (22.225, 2.309, 19.750), "1": (25.400, 2.540, 22.750), "1 1/8": (28.575, 2.822, 25.500),
+        "1 1/4": (31.750, 2.822, 28.500), "1 3/8": (34.925, 3.175, 31.500), "1 1/2": (38.100, 3.175, 34.500),
+        "1 5/8": (41.275, 3.175, 0.000), "1 3/4": (44.450, 3.629, 0.000), "2": (50.800, 3.629, 0.000),
+        "2 1/4": (57.150, 4.233, 0.000), "2 1/2": (63.500, 4.233, 0.000), "2 3/4": (69.850, 4.233, 0.000),
+        "3": (76.200, 5.080, 0.000), "3 1/4": (82.550, 5.080, 0.000), "3 1/2": (88.900, 5.644, 0.000),
+        "3 3/4": (95.250, 5.644, 0.000), "4": (101.600, 5.644, 0.000), "4 1/4": (107.950, 6.350, 0.000),
+    },
+    "ISOTyre": {
+        "5v1": (5.334, 0.705, 0.000), "5v2": (5.370, 1.058, 0.000), "6v1": (6.160, 0.800, 0.000),
+        "8v1": (7.798, 0.794, 0.000), "9v1": (9.525, 0.794, 0.000), "10v2": (10.414, 0.907, 0.000),
+        "12v1": (12.319, 0.977, 0.000), "13v1": (12.700, 1.270, 0.000), "8v2": (7.938, 1.058, 0.000),
+        "10v1": (9.800, 1.000, 0.000), "11v1": (11.113, 1.270, 0.000), "13v2": (12.700, 0.794, 0.000),
+        "15v1": (15.137, 1.000, 0.000), "16v1": (15.875, 0.941, 0.000), "17v1": (17.137, 1.000, 0.000),
+        "17v2": (17.463, 1.058, 0.000), "17v3": (17.463, 1.588, 0.000), "19v1": (19.050, 1.588, 0.000),
+        "20v1": (20.642, 1.000, 0.000),
+    },
+}
+
+# F9: thread class clearance (G classes only), stock
+# FeatureHole.cpp ThreadClass_ISOmetric_data — (pitch, clearance)
+# in mm.  Stock returns the first band whose pitch is >= the
+# thread pitch, else 0.0.
+_HOLE_THREAD_CLASS_G = [
+    (0.2, 0.017), (0.25, 0.018), (0.3, 0.018), (0.35, 0.019),
+    (0.4, 0.019), (0.45, 0.020), (0.5, 0.020), (0.6, 0.021),
+    (0.7, 0.022), (0.75, 0.022), (0.8, 0.024), (1.0, 0.026),
+    (1.25, 0.028), (1.5, 0.032), (1.75, 0.034), (2.0, 0.038),
+    (2.5, 0.042), (3.0, 0.048), (3.5, 0.053), (4.0, 0.060),
+    (4.5, 0.063), (5.0, 0.071), (5.5, 0.075), (6.0, 0.080),
+    (8.0, 0.100),
+]
+
+
+def _hole_thread_class_clearance(threadclass, pitch):
+    """Class clearance (mm) stock adds for a MODELED thread —
+    0.0 unless the class's second letter is 'G' (stock
+    getThreadClassClearance)."""
+    try:
+        if len(threadclass) < 2 or threadclass[1] != "G":
+            return 0.0
+    except Exception:
+        return 0.0
+    for p, g in _HOLE_THREAD_CLASS_G:
+        if pitch <= p:
+            return g
+    return 0.0
+
+
+def hole_thread_cut_diameter(threadtype, threadsize, threadclass="",
+                             modeled=False):
+    """Effective cut diameter (mm) of a threaded Hole, or None when
+    the designation is not in the stock table.
+
+    Mirrors stock FeatureHole.cpp (26.3): a threaded hole is cut
+    at the TAP-DRILL diameter, NOT the nominal Diameter — M6x1.0
+    cuts Ø5.0 (probe: a cosmetic M6 thread on the 10 mm block
+    leaves 803.65 mm³, a Ø5 through-hole, not the Ø6 hole's
+    717.26).  TapDrill > 0 wins; otherwise a family formula
+    (BSP/BSW/BSF: d − 2·0.640327·p·0.75; NPT: d − 2·0.8·p·0.75;
+    anything else: d − p — the ISO metric fine rule).  The class
+    clearance is added ONLY for a modeled thread; a cosmetic
+    thread cuts at the bare tap drill (stock keeps clearance 0.0
+    when ModelThread is off).  Unthreaded / type "None" / an
+    unknown designation returns None — the caller keeps the
+    nominal diameter (a size the panel offers always resolves:
+    the size combos are populated from the same stock table).
+    """
+    if not threadtype or threadtype == "None" or not threadsize:
+        return None
+    row = _HOLE_THREAD_TABLE.get(threadtype, {}).get(threadsize)
+    if row is None:
+        return None
+    diameter, pitch, tap = row
+    if tap > 0.0:
+        eff = tap
+    elif threadtype in ("BSP", "BSW", "BSF"):
+        eff = diameter - 2.0 * (0.640327 * pitch) * 0.75
+    elif threadtype == "NPT":
+        eff = diameter - 2.0 * (0.8 * pitch) * 0.75
+    else:
+        eff = diameter - pitch
+    if modeled:
+        eff += _hole_thread_class_clearance(threadclass, pitch)
+    return eff
+
+
+def enclosed_hollow_volume(base_shape, thickness):
+    """The wall volume of the enclosed hollow a no-face shell
+    would leave, or None.
+
+    Stock ``PartDesign::Thickness`` with no faces in Base does
+    nothing (FeatureThickness::execute returns a copy of the base
+    when the sub list is empty) — the hollow it would make is
+    still computable geometrically: offset the solid inward by the
+    thickness and subtract.  Returns None when the offset fails
+    or does not produce a smaller solid (a thin wall that the
+    offset cannot build is not a hollow the panel can quote).
+    """
+    if base_shape is None:
+        return None
+    try:
+        thickness = abs(float(thickness))
+    except Exception:
+        return None
+    if thickness <= 0.0:
+        return None
+    try:
+        base_vol = float(base_shape.Volume)
+    except Exception:
+        return None
+    try:
+        inner = base_shape.makeOffsetShape(-thickness, 1e-6)
+    except Exception:
+        return None
+    try:
+        if inner is None or inner.isNull():
+            return None
+        if inner.ShapeType == "Compound":
+            inner_vol = 0.0
+            for solid in inner.Solids:
+                try:
+                    inner_vol += float(solid.Volume)
+                except Exception:
+                    continue
+        else:
+            inner_vol = float(inner.Volume)
+    except Exception:
+        return None
+    if inner_vol <= 0.0 or inner_vol >= base_vol:
+        return None
+    return base_vol - inner_vol
+
+
+def full_round_for_face(face, base_shape):
+    """The nearest buildable full-round fillet for ``face``.
+
+    A true full round (radius = width/2, the picked face fully
+    consumed) cannot be built by OCC edge fillets: on a thin plate
+    the side faces are shorter than the radius, and on a thick
+    plate the top face vanishes (the true degeneracy — probe
+    f9_beh4).  The buildable stand-in is the face's two LONGEST
+    parallel edges, filleted at min(width/2, each adjacent side
+    face's extent perpendicular to its edge) − 0.1 mm, leaving a
+    0.2 mm flat on the picked face.  The side-face cap matters: a
+    fillet consumes R of EVERY face it touches, so on a 20×10×4
+    plate the 4 mm side faces cap R at 3.9 (measured: R4.9 fails
+    with "BRep_API: command not done", R3.9 builds).  Returns
+    (edge_subs, radius, width, side_face_subs) or None when the
+    face has no parallel edge pair (a triangular face, or a face
+    whose longest edges are not parallel).
+    """
+    if face is None or base_shape is None:
+        return None
+    try:
+        face_edges = face.Edges
+    except Exception:
+        return None
+    if len(face_edges) < 2:
+        return None
+    try:
+        base_edges = list(base_shape.Edges)
+    except Exception:
+        return None
+
+    def _edge_sub(edge):
+        for i, base_edge in enumerate(base_edges):
+            try:
+                if base_edge.isSame(edge):
+                    return "Edge%d" % (i + 1)
+            except Exception:
+                continue
+        return None
+
+    def _edge_key(edge):
+        try:
+            return float(edge.Length)
+        except Exception:
+            return 0.0
+
+    def _parallel(edge_a, edge_b, tol=1e-6):
+        try:
+            curve_a = edge_a.Curve
+            curve_b = edge_b.Curve
+            if curve_a is None or curve_b is None:
+                return False
+            if curve_a.TypeId != "Part::GeomLine" or \
+                    curve_b.TypeId != "Part::GeomLine":
+                return False
+            dir_a = curve_a.Direction
+            dir_b = curve_b.Direction
+            cross = dir_a.cross(dir_b)
+            return abs(float(cross.Length)) <= tol
+        except Exception:
+            return False
+
+    def _edge_distance(edge_a, edge_b):
+        try:
+            dist = edge_a.distToShape(edge_b)
+            if dist is None:
+                return None
+            return float(dist[0])
+        except Exception:
+            return None
+
+    def _face_perp_extent(base_face, direction):
+        """Extent of ``base_face`` perpendicular to ``direction``
+        (mm), or None when it cannot be measured.  The vertices
+        bound it; a curved face may bulge further, so this is a
+        lower bound — the safe direction for a radius cap."""
+        try:
+            u0, u1, v0, v1 = base_face.ParameterRange
+            normal = base_face.normalAt((u0 + u1) / 2.0,
+                                        (v0 + v1) / 2.0)
+        except Exception:
+            return None
+        try:
+            perp = normal.cross(direction)
+            if float(perp.Length) < 1e-9:
+                return None
+            perp = perp * (1.0 / float(perp.Length))
+        except Exception:
+            return None
+        try:
+            vals = [float(v.Point.dot(perp))
+                    for v in base_face.Vertexes]
+        except Exception:
+            return None
+        if len(vals) < 2:
+            return None
+        return max(vals) - min(vals)
+
+    ordered = sorted(face_edges, key=_edge_key, reverse=True)
+    for i, edge_a in enumerate(ordered):
+        for edge_b in ordered[i + 1:]:
+            if not _parallel(edge_a, edge_b):
+                continue
+            width = _edge_distance(edge_a, edge_b)
+            if width is None or width <= 0.0:
+                continue
+            sub_a = _edge_sub(edge_a)
+            sub_b = _edge_sub(edge_b)
+            if sub_a is None or sub_b is None:
+                continue
+            # F9: the radius is capped by the OTHER adjacent face
+            # of each edge, not just the picked face's width (see
+            # the docstring) — and the side faces are collected
+            # in the same pass.
+            side_faces = []
+            limit = width / 2.0
+            for sub in (sub_a, sub_b):
+                try:
+                    edge = base_shape.getElement(sub)
+                except Exception:
+                    continue
+                if edge is None:
+                    continue
+                try:
+                    direction = edge.Curve.Direction
+                except Exception:
+                    continue
+                for j, base_face in enumerate(base_shape.Faces):
+                    try:
+                        if base_face.isSame(face):
+                            continue
+                        if not any(fe.isSame(edge)
+                                   for fe in base_face.Edges):
+                            continue
+                        name = "Face%d" % (j + 1)
+                        if name not in side_faces:
+                            side_faces.append(name)
+                        ext = _face_perp_extent(base_face, direction)
+                        if ext is not None:
+                            limit = min(limit, ext)
+                    except Exception:
+                        continue
+            radius = limit - 0.1
+            if radius <= 0.0:
+                continue
+            return ([sub_a, sub_b], radius, width, side_faces)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -3180,7 +4036,9 @@ def create_guided_fillet(doc, body, base, subs, radius=1.0):
     return fil
 
 
-def chamfer_removed_volume(body, base, subs, size, feature=None):
+def chamfer_removed_volume(body, base, subs, size, feature=None,
+                           chamfertype="Equal distance", size2=0.0,
+                           angle=45.0, flip=False):
     """Signed volume change (base - chamfered) in mm^3 for a Chamfer
     with ``subs`` (edge and/or face subnames) at ``size`` on
     ``base`` (the feature whose edges/faces the subs name), or None
@@ -3196,7 +4054,9 @@ def chamfer_removed_volume(body, base, subs, size, feature=None):
     820.0), so a delta read off the stale shape
     would lie.  Without a feature a scratch Chamfer is built,
     measured, and removed again (the Tip is restored by the
-    recompute after removal).
+    recompute after removal).  F9: ``chamfertype`` / ``size2`` /
+    ``angle`` / ``flip`` ride along (the scratch build sets them;
+    the live feature already carries them from the panel).
     """
     if base is None or not subs:
         return None
@@ -3220,7 +4080,11 @@ def chamfer_removed_volume(body, base, subs, size, feature=None):
     try:
         if scratch:
             cham.Base = (base, list(subs))
+            cham.ChamferType = chamfertype
             cham.Size = float(size)
+            cham.Size2 = float(size2)
+            cham.Angle = float(angle)
+            cham.FlipDirection = bool(flip)
             base.Document.recompute()
         if not cham.isValid():
             return None
@@ -3241,13 +4105,18 @@ def chamfer_removed_volume(body, base, subs, size, feature=None):
 
 
 
-def create_guided_chamfer(doc, body, base, subs, size=1.0):
+def create_guided_chamfer(doc, body, base, subs, size=1.0,
+                          chamfertype="Equal distance", size2=0.0,
+                          angle=45.0, flip=False):
     """Create a Chamfer on ``base`` with ``subs`` (edge and/or face
     subnames) at ``size`` and recompute.
 
     The headless mirror of what the guided Chamfer panel commits:
     stock ``PartDesign::Chamfer``, ``Base = (base, subs)``, ``Size
-    = size``.  ``body.addObject`` sets the Chamfer's BaseFeature
+    = size``.  F9: ``chamfertype`` ("Equal distance" / "Two
+    distances" / "Distance and Angle") with ``size2`` / ``angle``
+    / ``flip`` (FlipDirection) for the other two types.
+    ``body.addObject`` sets the Chamfer's BaseFeature
     to the Body's current Tip (verified in the core gate: it is
     ``base`` when ``base`` is the Tip).  No transaction is opened
     here — the GUI panel owns the transaction; the headless corpus
@@ -3262,7 +4131,11 @@ def create_guided_chamfer(doc, body, base, subs, size=1.0):
     body.addObject(cham)
     if base is not None and subs:
         cham.Base = (base, list(subs))
+    cham.ChamferType = chamfertype
     cham.Size = float(size)
+    cham.Size2 = float(size2)
+    cham.Angle = float(angle)
+    cham.FlipDirection = bool(flip)
     doc.recompute()
     return cham
 
@@ -3302,25 +4175,34 @@ def shell_face_to_base(picked_face, base_shape, tol=1e-4):
     return fillet_face_to_base(picked_face, base_shape, tol)
 
 
-def shell_removed_volume(body, base, subs, thickness, feature=None):
-    """Cavity volume (base - shelled) in mm^3 for a Shell with
-    ``subs`` (face subnames to remove) at ``thickness`` on ``base``
-    (the feature whose faces the subs name), or None when there is
-    no base solid, no subs, or the shell does not build.
+def shell_removed_volume(body, base, subs, thickness, feature=None,
+                         direction="Inside"):
+    """Net material removed (base - shelled) in mm^3 for a Shell
+    with ``subs`` (face subnames to remove) at ``thickness`` on
+    ``base`` (the feature whose faces the subs name), or None when
+    there is no base solid, no subs, or the shell does not build.
 
     THE BUILD TEST IS GEOMETRIC, not ``isValid()``: stock
     ``PartDesign::Thickness`` reports valid=True with the BASE
     solid still attached when the thickness is too large (probes
     p10a_probe / p10a_probe4, Dec 6: t=6 on the 10 mm block stays
     valid, State Up-to-date, vol 1000, 6 faces), so validity alone
-    would let a failed shell pass as built. A shell that builds
-    removes the cavity, so its volume is strictly below the base
-    volume; a failed shell keeps the base volume exactly (the shape
-    is the base solid). ``isValid()`` is still read first — an
-    invalid feature with a stale good shape would lie the other
-    way. When ``feature`` is given it is the live Thickness
-    (already synced by the panel). Without a feature a scratch
-    Thickness is built, measured, and removed again (the Tip is
+    would let a failed shell pass as built.  A shell that builds
+    CHANGES the volume; a failed shell keeps the base volume
+    exactly (the shape is the base solid) — in EVERY direction:
+    an outward shell (Skin, Reversed False) or a Both shell
+    (RectoVerso) can build with a volume ABOVE the base
+    (F9 probe: outward t=6 on the 10 mm block builds at
+    5714.34), so the test is ``abs(vol - base) > eps``, not
+    ``vol < base``.  The returned number stays base - shelled
+    (net material removed; negative when the wall adds more than
+    the cavity takes away — a large outward shell).  ``isValid()``
+    is still read first — an invalid feature with a stale good
+    shape would lie the other way.  When ``feature`` is given it
+    is the live Thickness (already synced by the panel — its own
+    Mode / Reversed are the truth, ``direction`` is ignored).
+    Without a feature a scratch Thickness is built in the given
+    ``direction``, measured, and removed again (the Tip is
     restored by the recompute after removal).
     """
     if base is None or not subs:
@@ -3346,9 +4228,18 @@ def shell_removed_volume(body, base, subs, thickness, feature=None):
         if scratch:
             th.Base = (base, list(subs))
             th.Value = float(thickness)
-            th.Mode = "Skin"
+            # F9: the scratch build follows the direction (the
+            # panel's live feature already carries it).
+            if direction == "Both":
+                th.Mode = "RectoVerso"
+                th.Reversed = False
+            elif direction == "Outside":
+                th.Mode = "Skin"
+                th.Reversed = False
+            else:
+                th.Mode = "Skin"
+                th.Reversed = True
             th.Join = "Arc"
-            th.Reversed = True
             base.Document.recompute()
         if not th.isValid():
             return None
@@ -3358,7 +4249,10 @@ def shell_removed_volume(body, base, subs, thickness, feature=None):
             vol = float(th.Shape.Volume)
         except Exception:
             return None
-        if vol >= base_vol - 1e-9 * max(1.0, base_vol):
+        # F9: the build test is "the volume CHANGED" — an outward
+        # or Both shell can build above the base volume (see the
+        # docstring), while a failed shell keeps it exactly.
+        if abs(vol - base_vol) <= 1e-9 * max(1.0, base_vol):
             return None
         return base_vol - vol
     finally:
@@ -3371,7 +4265,8 @@ def shell_removed_volume(body, base, subs, thickness, feature=None):
                 pass
 
 
-def create_guided_shell(doc, body, base, subs, thickness=1.0):
+def create_guided_shell(doc, body, base, subs, thickness=1.0,
+                        direction="Inside"):
     """Create a Thickness on ``base`` with ``subs`` (face subnames
     to remove) at ``thickness`` and recompute.
 
@@ -3380,12 +4275,14 @@ def create_guided_shell(doc, body, base, subs, thickness=1.0):
     ``Value = thickness``. ``body.addObject`` sets the Thickness's
     BaseFeature to the Body's current Tip (verified in the core
     gate: it is ``base`` when ``base`` is the Tip). ``Mode``,
-    ``Join`` and ``Reversed`` are pinned to the stock defaults
-    ('Skin' / 'Arc' / True — probes p10a_probe3/4: Reversed=False
-    flips to a different 23-face geometry, so the panel never
-    leaves them to chance). No transaction is opened here — the GUI
-    panel owns the transaction; the headless corpus calls this
-    directly. An empty ``subs`` leaves Base unset and the
+    ``Join`` and ``Reversed`` follow ``direction`` ('Inside' =
+    Skin / Arc / True — the v1 default, probes p10a_probe3/4:
+    Reversed=False flips to a different 23-face geometry, so the
+    panel never leaves them to chance; 'Outside' = Skin / Arc /
+    False; 'Both' = RectoVerso / Arc / False — the single Value is
+    split half each side by stock). No transaction is opened here —
+    the GUI panel owns the transaction; the headless corpus calls
+    this directly. An empty ``subs`` leaves Base unset and the
     Thickness uncomputed (no spurious error — a no-Base Thickness
     is "valid" with the base shape (probe p10a_probe — the Fillet
     pattern), so the panel never recomputes one).
@@ -3395,9 +4292,16 @@ def create_guided_shell(doc, body, base, subs, thickness=1.0):
     if base is not None and subs:
         th.Base = (base, list(subs))
     th.Value = float(thickness)
-    th.Mode = "Skin"
+    if direction == "Both":
+        th.Mode = "RectoVerso"
+        th.Reversed = False
+    elif direction == "Outside":
+        th.Mode = "Skin"
+        th.Reversed = False
+    else:
+        th.Mode = "Skin"
+        th.Reversed = True
     th.Join = "Arc"
-    th.Reversed = True
     doc.recompute()
     return th
 
@@ -5102,6 +6006,24 @@ if Gui is not None and QtWidgets is not None:
     # None when the import fails — the panels then fall back to
     # spinbox focus, exactly as before F6.
     _INC_CANVAS_TOOLS = None
+
+    # F9: the event-position → sketch-plane projection from the
+    # sketch module (for the hole-centre drag) — same lazy pattern
+    # as _incanvas_tools; None when the import fails, and the drag
+    # then never starts.
+    _SKETCH_POINT_FN = None
+
+    def _sketch_point_from_qt_fn():
+        """_sketch_point_from_qt from the sketch module, or None."""
+        global _SKETCH_POINT_FN
+        if _SKETCH_POINT_FN is not None:
+            return _SKETCH_POINT_FN
+        try:
+            import ModernDisplaySketch as _Sk
+            _SKETCH_POINT_FN = _Sk._sketch_point_from_qt
+        except Exception:
+            _SKETCH_POINT_FN = None
+        return _SKETCH_POINT_FN
 
     def _incanvas_tools():
         """(DimensionValueBox, _to_gl_local, _gl_widget,
@@ -13825,6 +14747,79 @@ if Gui is not None and QtWidgets is not None:
         def IsActive(self):
             return True
 
+    class _HoleCentreDragFilter(QtCore.QObject):
+        """GL event filter for dragging a hole centre (F9).
+
+        Panel-owned: installed by the Hole panel while it is open,
+        removed on teardown.  A Left press within ~12 px of the
+        centre point's projected Qt position starts a drag (the
+        press is consumed, so it never becomes a pick); moves
+        reposition the point in the sketch plane (the event's own
+        position is the source — QCursor.pos() stays frozen during
+        a drag, S10/S12); release commits, Escape restores the
+        drag-start point.  Every other event passes through
+        untouched, so the canvas behaves exactly as before when
+        the press is not on the marker.
+        """
+
+        def __init__(self, panel):
+            super().__init__()
+            self._panel = panel
+
+        def eventFilter(self, obj, event):
+            try:
+                return self._filter(obj, event)
+            except Exception:
+                return False
+
+        def _filter(self, obj, event):
+            panel = self._panel
+            if panel is None or getattr(panel, "_closed", True):
+                return False
+            etype = event.type()
+            if etype == QtCore.QEvent.MouseButtonPress:
+                if event.button() == QtCore.Qt.LeftButton:
+                    try:
+                        if panel._press_near_centre(event.pos()):
+                            panel._begin_centre_drag()
+                            return True
+                    except Exception:
+                        pass
+                return False
+            if etype == QtCore.QEvent.MouseMove:
+                if getattr(panel, "_dragging_centre", False):
+                    if event.buttons() & QtCore.Qt.LeftButton:
+                        try:
+                            panel._drag_centre_to(event.pos())
+                        except Exception:
+                            pass
+                        return True
+                    try:
+                        panel._end_centre_drag(False)
+                    except Exception:
+                        pass
+                    return False
+                return False
+            if etype == QtCore.QEvent.MouseButtonRelease:
+                if event.button() == QtCore.Qt.LeftButton:
+                    if getattr(panel, "_dragging_centre", False):
+                        try:
+                            panel._end_centre_drag(True)
+                        except Exception:
+                            pass
+                        return True
+                return False
+            if etype == QtCore.QEvent.KeyPress:
+                if (event.key() == QtCore.Qt.Key_Escape
+                        and getattr(panel, "_dragging_centre", False)):
+                    try:
+                        panel._end_centre_drag(False)
+                    except Exception:
+                        pass
+                    return True
+                return False
+            return False
+
     class GuidedHolePanel(GuidedPanelBase):
         """Python TaskDialog driving PartDesign::Hole (Piece 6b).
 
@@ -13890,6 +14885,27 @@ if Gui is not None and QtWidgets is not None:
           shared refresh helpers guard on the missing widgets, so
           omitting the sections is safe (verified by the gate:
           no AttributeError on any profile change).
+        * F9: head cut (Counterbore / Countersink / Counterdrill —
+          the cut diameter must exceed the hole diameter and the
+          cut depth must stay below the hole depth, both refused
+          inline); thread (type/size/class/fit, modeled vs
+          cosmetic, depth type/depth, direction — the thread
+          offset has no stock property, so it is shown disabled
+          with the reason, C-SH11); drill point Flat/Angled (the
+          Angled cone past the depth is in the removed-volume
+          tool, so the headline check stays exact); "Reversed" is
+          relabelled "Flip direction" and a wrong flip is named
+          by the removed-volume check, never an empty preview.
+          Hole presets (built-ins "M6 clearance / counterbore"
+          and "1/4-20 tapped", plus saved ones) fill the size
+          fields in one click; "Show presets" hides the row and
+          restores the pre-F9 panel (D8).  Placement modes:
+          Single point (the face pick places the point where
+          clicked, and the point drags in the canvas, snapping to
+          the face centre within 2 mm), Reference lines (two
+          straight edges + distances, offset toward the face
+          centre), From sketch (points of another sketch, checked
+          in a list or clicked in the canvas).
         """
 
         def __init__(self, doc, body, feature):
@@ -13913,6 +14929,20 @@ if Gui is not None and QtWidgets is not None:
             # Timer that re-asserts the solid's visibility while
             # the face row is current (see _apply_pick_visibility).
             self._face_row_timer = None
+            # F9: placement mode + reference lines + from-sketch
+            # state, and the centre-drag state (Single point).
+            self._placement_mode = "Single point"
+            self._ref_lines = [None, None]  # (obj, sub) per line
+            self._ref_dists = [0.0, 0.0]
+            self._ref_arm = None  # 0/1 while arming a line pick
+            self._from_sketch = None
+            self._from_selected = set()  # indices into source points
+            self._from_arm = False
+            self._dragging_centre = False
+            self._drag_orig = None  # (x, y) at drag start
+            self._drag_last = None  # (x, y) after the last move
+            self._drag_filter = None
+            self._thread_type_seen = None
             # Pick rows (architect SF-3): the face row keeps the
             # solid VISIBLE (the face is ON the solid); the profile
             # row hides it.  The face row is registered first, so
@@ -13935,6 +14965,11 @@ if Gui is not None and QtWidgets is not None:
             # force the BaseFeature visible so its faces are
             # clickable — the P2 axis-row pattern.
             self._apply_pick_visibility()
+            # F9: the placement widgets start in Single-point mode
+            # (reference lines / from-sketch hidden), and the
+            # centre-drag filter is installed on the GL widget.
+            self._update_placement_widgets()
+            self._install_drag_filter()
 
         # -- face-row sketch visibility ---------------------------------
         def _apply_pick_visibility(self):
@@ -14048,6 +15083,7 @@ if Gui is not None and QtWidgets is not None:
             # Never leave the body's sketches hidden after the
             # panel closes (the face row hides them while picking).
             self._stop_face_row_timer()
+            self._remove_drag_filter()
             self._restore_hidden_sketches_for_face()
             super()._teardown(restore_hidden=restore_hidden)
 
@@ -14072,6 +15108,52 @@ if Gui is not None and QtWidgets is not None:
             self.status_label = QtWidgets.QLabel()
             self.status_label.setWordWrap(True)
             layout.addWidget(self.status_label)
+
+            # F9: Hole presets — saved size/type presets (one click
+            # fills the hole's size fields).  The row hides when
+            # "Show presets" is off (D8): the panel then behaves
+            # exactly as before.
+            self.preset_row = QtWidgets.QWidget()
+            preset_layout = QtWidgets.QHBoxLayout(self.preset_row)
+            preset_layout.setContentsMargins(0, 0, 0, 0)
+            preset_layout.addWidget(QtWidgets.QLabel("Preset:"))
+            self.preset_combo = QtWidgets.QComboBox()
+            self.preset_combo.setToolTip(
+                "Saved hole presets — size and type only, never "
+                "placement. Pick one to fill the hole's size fields "
+                "in one click.")
+            self.preset_combo.currentIndexChanged.connect(
+                self._on_preset_chosen)
+            preset_layout.addWidget(self.preset_combo, 1)
+            self.preset_name = QtWidgets.QLineEdit()
+            self.preset_name.setPlaceholderText("Preset name…")
+            self.preset_name.setToolTip(
+                "Name for the current hole settings, to save as a "
+                "preset.")
+            preset_layout.addWidget(self.preset_name, 1)
+            self.preset_save_btn = QtWidgets.QPushButton("Save")
+            self.preset_save_btn.setToolTip(
+                "Save the current hole size/type as a preset under "
+                "this name.")
+            self.preset_save_btn.clicked.connect(self._on_preset_save)
+            preset_layout.addWidget(self.preset_save_btn)
+            self.preset_delete_btn = QtWidgets.QPushButton("Delete")
+            self.preset_delete_btn.setToolTip(
+                "Delete the selected preset (built-ins cannot be "
+                "deleted).")
+            self.preset_delete_btn.clicked.connect(
+                self._on_preset_delete)
+            preset_layout.addWidget(self.preset_delete_btn)
+            layout.addWidget(self.preset_row)
+            self.show_presets_check = QtWidgets.QCheckBox("Show presets")
+            self.show_presets_check.setChecked(hole_presets_shown())
+            self.show_presets_check.setToolTip(
+                "Show the presets row. Off hides it and the panel "
+                "behaves as before.")
+            self.show_presets_check.stateChanged.connect(
+                self._on_show_presets_changed)
+            layout.addWidget(self.show_presets_check)
+            self._refresh_presets()
 
             # Face row — Modern: "Face: Select" until picked.  The
             # face is the fast path: the panel creates the centre
@@ -14098,6 +15180,74 @@ if Gui is not None and QtWidgets is not None:
             self.centre_label = QtWidgets.QLabel()
             self.centre_label.setWordWrap(True)
             layout.addWidget(self.centre_label)
+
+            # F9: placement mode — Single point (the face pick, and
+            # the centre point drags in the canvas), Reference
+            # lines (two edges + distances), or From sketch
+            # (points of another sketch).
+            layout.addWidget(QtWidgets.QLabel("Placement:"))
+            self.placement_combo = QtWidgets.QComboBox()
+            self.placement_combo.addItems(
+                ["Single point", "Reference lines", "From sketch"])
+            self.placement_combo.setToolTip(
+                "How the hole centre is placed: one point (pick a "
+                "face, then drag the point), two reference lines, "
+                "or points taken from another sketch.")
+            self.placement_combo.currentIndexChanged.connect(
+                self._on_placement_mode_changed)
+            layout.addWidget(self.placement_combo)
+            # Reference lines (shown in Reference lines mode).
+            self.ref_widget = QtWidgets.QWidget()
+            ref_layout = QtWidgets.QVBoxLayout(self.ref_widget)
+            ref_layout.setContentsMargins(0, 0, 0, 0)
+            self._ref_rows = []
+            for i in (0, 1):
+                row = QtWidgets.QHBoxLayout()
+                row.addWidget(QtWidgets.QLabel("Line %d:" % (i + 1)))
+                btn = QtWidgets.QPushButton("Select")
+                btn.setToolTip(
+                    "Pick a straight edge in the canvas — the "
+                    "centre sits this far from the edge, measured "
+                    "toward the face centre.")
+                btn.clicked.connect(
+                    lambda _c=False, _i=i: self._on_ref_line_button(_i))
+                row.addWidget(btn, 1)
+                spin = QtWidgets.QDoubleSpinBox()
+                spin.setRange(0.0, 100000.0)
+                spin.setValue(0.0)
+                spin.setSuffix(" mm")
+                spin.setDecimals(3)
+                spin.setToolTip(
+                    "Distance from the reference line, measured "
+                    "toward the face centre.")
+                spin.valueChanged.connect(self._on_ref_dist_changed)
+                row.addWidget(spin)
+                ref_layout.addLayout(row)
+                self._ref_rows.append((btn, spin))
+            layout.addWidget(self.ref_widget)
+            # From sketch (shown in From sketch mode).
+            self.from_widget = QtWidgets.QWidget()
+            from_layout = QtWidgets.QVBoxLayout(self.from_widget)
+            from_layout.setContentsMargins(0, 0, 0, 0)
+            from_row = QtWidgets.QHBoxLayout()
+            from_row.addWidget(QtWidgets.QLabel("Source sketch:"))
+            self.from_btn = QtWidgets.QPushButton("Select")
+            self.from_btn.setToolTip(
+                "Pick the sketch to take hole centres from (tree "
+                "click, or click one of its points in the canvas).")
+            self.from_btn.clicked.connect(self._on_from_sketch_button)
+            from_row.addWidget(self.from_btn, 1)
+            self.from_label = QtWidgets.QLabel("—")
+            from_row.addWidget(self.from_label, 1)
+            from_layout.addLayout(from_row)
+            self.from_list = QtWidgets.QListWidget()
+            self.from_list.setToolTip(
+                "Check the source points to hole — each checked "
+                "point is added to the hole's own sketch.")
+            self.from_list.itemChanged.connect(
+                self._on_from_list_changed)
+            from_layout.addWidget(self.from_list)
+            layout.addWidget(self.from_widget)
 
             # Profiles row — the manual path: an existing sketch
             # with points (tree click, or a canvas click on one of
@@ -14204,15 +15354,210 @@ if Gui is not None and QtWidgets is not None:
                 self.depth_spin, "depth", "Depth", "Depth", "mm"),
                 2, 2)
 
+            # F9: head cut — Counterbore / Countersink /
+            # Counterdrill (all stock HoleCut* properties).  The
+            # cut diameter must exceed the hole diameter and the
+            # cut depth must stay below the hole depth — stock
+            # fails both, so the panel refuses them inline (D6).
+            grid.addWidget(QtWidgets.QLabel("Cut type:"), 3, 0)
+            self.cuttype_combo = QtWidgets.QComboBox()
+            self.cuttype_combo.addItems(
+                ["None", "Counterbore", "Countersink", "Counterdrill"])
+            self.cuttype_combo.setToolTip(
+                "Head cut: a wider counterbore, a conical "
+                "countersink, or a counterdrill (cylinder plus "
+                "cone). None is a plain hole.")
+            self.cuttype_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.cuttype_combo, 3, 1)
+
+            grid.addWidget(QtWidgets.QLabel("Cut Ø:"), 4, 0)
+            self.cutdiameter_spin = QtWidgets.QDoubleSpinBox()
+            self.cutdiameter_spin.setRange(0.0, 100000.0)
+            self.cutdiameter_spin.setValue(0.0)
+            self.cutdiameter_spin.setSuffix(" mm")
+            self.cutdiameter_spin.setDecimals(3)
+            self.cutdiameter_spin.setToolTip(
+                "Cut diameter — must be larger than the hole "
+                "diameter.")
+            self.cutdiameter_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.cutdiameter_spin, 4, 1)
+            grid.addWidget(self._register_binding_field(
+                self.cutdiameter_spin, "cutdiameter", "Cut diameter",
+                "HoleCutDiameter", "mm"), 4, 2)
+
+            grid.addWidget(QtWidgets.QLabel("Cut depth:"), 5, 0)
+            self.cutdepth_spin = QtWidgets.QDoubleSpinBox()
+            self.cutdepth_spin.setRange(0.0, 100000.0)
+            self.cutdepth_spin.setValue(0.0)
+            self.cutdepth_spin.setSuffix(" mm")
+            self.cutdepth_spin.setDecimals(3)
+            self.cutdepth_spin.setToolTip(
+                "Cut depth — must stay below the hole depth. "
+                "Ignored for Countersink (the cone depth comes "
+                "from the angle).")
+            self.cutdepth_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.cutdepth_spin, 5, 1)
+            grid.addWidget(self._register_binding_field(
+                self.cutdepth_spin, "cutdepth", "Cut depth",
+                "HoleCutDepth", "mm"), 5, 2)
+
+            grid.addWidget(QtWidgets.QLabel("Cut angle:"), 6, 0)
+            self.cutangle_spin = QtWidgets.QDoubleSpinBox()
+            self.cutangle_spin.setRange(0.0, 180.0)
+            self.cutangle_spin.setValue(90.0)
+            self.cutangle_spin.setSuffix("°")
+            self.cutangle_spin.setDecimals(1)
+            self.cutangle_spin.setToolTip(
+                "Countersink / counterdrill cone angle (the "
+                "frustum depth is (cut Ø − hole Ø) / 2 / "
+                "tan(angle / 2)).")
+            self.cutangle_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.cutangle_spin, 6, 1)
+            grid.addWidget(self._register_binding_field(
+                self.cutangle_spin, "cutangle", "Cut angle",
+                "HoleCutCountersinkAngle", "deg"), 6, 2)
+
             layout.addLayout(grid)
 
-            self.reversed_check = QtWidgets.QCheckBox("Reversed")
+            # F9: thread — stock Thread* properties.  Modeled is
+            # off by default (cosmetic); the thread offset has no
+            # stock property, so it is shown disabled with the
+            # reason (C-SH11).
+            layout.addWidget(QtWidgets.QLabel("Thread:"))
+            self.threaded_check = QtWidgets.QCheckBox("Threaded")
+            self.threaded_check.setChecked(False)
+            self.threaded_check.setToolTip(
+                "Cut a thread in the hole (stock Threaded). The "
+                "size list follows the thread type.")
+            self.threaded_check.stateChanged.connect(
+                self._on_threaded_changed)
+            layout.addWidget(self.threaded_check)
+            tgrid = QtWidgets.QGridLayout()
+            tgrid.addWidget(QtWidgets.QLabel("Type:"), 0, 0)
+            self.threadtype_combo = QtWidgets.QComboBox()
+            self.threadtype_combo.addItems(
+                ["None", "ISOMetricProfile", "ISOMetricFineProfile",
+                 "UNC", "UNF", "UNEF", "NPT", "BSP", "BSW", "BSF",
+                 "ISOTyre"])
+            self.threadtype_combo.currentIndexChanged.connect(
+                self._on_thread_type_changed)
+            tgrid.addWidget(self.threadtype_combo, 0, 1)
+            tgrid.addWidget(QtWidgets.QLabel("Size:"), 1, 0)
+            self.threadsize_combo = QtWidgets.QComboBox()
+            self.threadsize_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            tgrid.addWidget(self.threadsize_combo, 1, 1)
+            tgrid.addWidget(QtWidgets.QLabel("Class:"), 2, 0)
+            self.threadclass_combo = QtWidgets.QComboBox()
+            self.threadclass_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            tgrid.addWidget(self.threadclass_combo, 2, 1)
+            tgrid.addWidget(QtWidgets.QLabel("Fit:"), 3, 0)
+            self.threadfit_combo = QtWidgets.QComboBox()
+            self.threadfit_combo.addItems(["Medium", "Fine", "Coarse"])
+            self.threadfit_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            tgrid.addWidget(self.threadfit_combo, 3, 1)
+            tgrid.addWidget(QtWidgets.QLabel("Depth type:"), 4, 0)
+            self.threaddepthtype_combo = QtWidgets.QComboBox()
+            self.threaddepthtype_combo.addItems(
+                ["Hole Depth", "Dimension", "Tapped (DIN76)"])
+            self.threaddepthtype_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            tgrid.addWidget(self.threaddepthtype_combo, 4, 1)
+            tgrid.addWidget(QtWidgets.QLabel("Thread depth:"), 5, 0)
+            self.threaddepth_spin = QtWidgets.QDoubleSpinBox()
+            self.threaddepth_spin.setRange(0.0, 100000.0)
+            self.threaddepth_spin.setValue(10.0)
+            self.threaddepth_spin.setSuffix(" mm")
+            self.threaddepth_spin.setDecimals(3)
+            self.threaddepth_spin.setToolTip(
+                "Thread length, when the depth type is Dimension "
+                "(Hole Depth follows the hole depth).")
+            self.threaddepth_spin.valueChanged.connect(
+                self._on_params_changed)
+            tgrid.addWidget(self.threaddepth_spin, 5, 1)
+            tgrid.addWidget(self._register_binding_field(
+                self.threaddepth_spin, "threaddepth", "Thread depth",
+                "ThreadDepth", "mm"), 5, 2)
+            tgrid.addWidget(QtWidgets.QLabel("Direction:"), 6, 0)
+            self.threaddirection_combo = QtWidgets.QComboBox()
+            self.threaddirection_combo.addItems(["Right", "Left"])
+            self.threaddirection_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            tgrid.addWidget(self.threaddirection_combo, 6, 1)
+            tgrid.addWidget(QtWidgets.QLabel("Thread offset:"), 7, 0)
+            self.threadoffset_spin = QtWidgets.QDoubleSpinBox()
+            self.threadoffset_spin.setRange(0.0, 100000.0)
+            self.threadoffset_spin.setValue(0.0)
+            self.threadoffset_spin.setSuffix(" mm")
+            self.threadoffset_spin.setDecimals(3)
+            self.threadoffset_spin.setEnabled(False)
+            self.threadoffset_spin.setToolTip(
+                "No stock property offsets the thread start — App "
+                "work needed (C-SH11).")
+            tgrid.addWidget(self.threadoffset_spin, 7, 1)
+            tgrid.addWidget(QtWidgets.QLabel(
+                "no stock property"), 7, 2)
+            layout.addLayout(tgrid)
+            self.modeled_check = QtWidgets.QCheckBox(
+                "Modeled thread (off = cosmetic)")
+            self.modeled_check.setChecked(False)
+            self.modeled_check.setToolTip(
+                "Model the thread helix as real geometry (off "
+                "draws a cosmetic thread instead). The removed "
+                "volume shown is the plain hole — the helix is not "
+                "in the tool.")
+            self.modeled_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.modeled_check)
+
+            # F9: drill point — Flat was pinned in v1; Angled is
+            # now offered (the cone past the depth is in the
+            # removed-volume tool, so the headline check stays
+            # exact).
+            drow = QtWidgets.QHBoxLayout()
+            drow.addWidget(QtWidgets.QLabel("Drill point:"))
+            self.drillpoint_combo = QtWidgets.QComboBox()
+            self.drillpoint_combo.addItems(["Flat", "Angled"])
+            self.drillpoint_combo.setToolTip(
+                "Flat ends the hole at the depth; Angled adds a "
+                "cone past it.")
+            self.drillpoint_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            drow.addWidget(self.drillpoint_combo, 1)
+            drow.addWidget(QtWidgets.QLabel("Angle:"))
+            self.drillpointangle_spin = QtWidgets.QDoubleSpinBox()
+            self.drillpointangle_spin.setRange(0.0, 180.0)
+            self.drillpointangle_spin.setValue(118.0)
+            self.drillpointangle_spin.setSuffix("°")
+            self.drillpointangle_spin.setDecimals(1)
+            self.drillpointangle_spin.setToolTip(
+                "Drill-point cone angle (Angled only).")
+            self.drillpointangle_spin.valueChanged.connect(
+                self._on_params_changed)
+            drow.addWidget(self.drillpointangle_spin)
+            drow.addWidget(self._register_binding_field(
+                self.drillpointangle_spin, "drillpointangle",
+                "Drill point angle", "DrillPointAngle", "deg"))
+            layout.addLayout(drow)
+
+            # F9: relabelled "Flip direction" — the name the silent
+            # failure wears: a wrong flip cuts nothing and the panel
+            # says so (the removed-volume check below), instead of
+            # showing an empty preview with no error.
+            self.reversed_check = QtWidgets.QCheckBox("Flip direction")
             self.reversed_check.setChecked(False)
             self.reversed_check.setToolTip(
                 "Which side of the sketch plane the hole goes. "
                 "Unchecked cuts below the sketch plane (−normal, "
                 "the stock default — into the solid on a top face); "
-                "checked cuts above it (+normal).")
+                "checked cuts above it (+normal). A wrong flip cuts "
+                "nothing — the panel says so and OK stays greyed.")
             self.reversed_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.reversed_check)
@@ -14292,11 +15637,36 @@ if Gui is not None and QtWidgets is not None:
                 self.doc.openTransaction("Modern Hole Sketch")
                 sk = create_sketch(self.doc, self.body, (target, sub))
                 try:
-                    com = face.CenterOfMass
-                    local = sk.Placement.inverse().multVec(com)
-                    sk.addGeometry(
-                        Part.Point(App.Vector(local.x, local.y, 0)),
-                        False)
+                    # F9: the point goes where the face was CLICKED
+                    # (the pick observer records the hit point in
+                    # _last_pick_pnt before _on_canvas_pick runs) —
+                    # the face centre is the fallback when the hit
+                    # point is missing or off the face.
+                    placed = False
+                    try:
+                        pnt = getattr(self, "_last_pick_pnt", None)
+                        if pnt is not None:
+                            local = sk.Placement.inverse().multVec(
+                                App.Vector(pnt))
+                            inside = True
+                            try:
+                                inside = face.isInside(
+                                    App.Vector(pnt), 1e-6, True)
+                            except Exception:
+                                inside = True
+                            if inside:
+                                sk.addGeometry(
+                                    Part.Point(App.Vector(
+                                        local.x, local.y, 0)), False)
+                                placed = True
+                    except Exception:
+                        placed = False
+                    if not placed:
+                        com = face.CenterOfMass
+                        local = sk.Placement.inverse().multVec(com)
+                        sk.addGeometry(
+                            Part.Point(App.Vector(local.x, local.y, 0)),
+                            False)
                 except Exception as exc:  # noqa: BLE001 - warn, keep sketch
                     App.Console.PrintWarning(
                         "Modern Hole: could not place the centre point "
@@ -14362,6 +15732,940 @@ if Gui is not None and QtWidgets is not None:
             self._set_pick_row("profile")
             return True
 
+        # -- F9: presets -------------------------------------------------
+        def _refresh_presets(self):
+            """Rebuild the preset combo from the stored presets."""
+            try:
+                names = sorted(hole_presets_load().keys())
+            except Exception:
+                names = []
+            try:
+                self.preset_combo.blockSignals(True)
+                self.preset_combo.clear()
+                self.preset_combo.addItem("—")
+                self.preset_combo.addItems(names)
+            finally:
+                try:
+                    self.preset_combo.blockSignals(False)
+                except Exception:
+                    pass
+
+        def _preset_fields_from_panel(self):
+            """The current hole size/type as a preset field dict."""
+            return {
+                "diameter": float(self.diameter_spin.value()),
+                "depth": float(self.depth_spin.value()),
+                "type": self._hole_type(),
+                "cuttype": self.cuttype_combo.currentText(),
+                "cutdiameter": float(self.cutdiameter_spin.value()),
+                "cutdepth": float(self.cutdepth_spin.value()),
+                "cutangle": float(self.cutangle_spin.value()),
+                "threaded": bool(self.threaded_check.isChecked()),
+                "threadtype": self.threadtype_combo.currentText(),
+                "threadsize": self.threadsize_combo.currentText(),
+                "threadclass": self.threadclass_combo.currentText(),
+                "threadfit": self.threadfit_combo.currentText(),
+                "modeled": bool(self.modeled_check.isChecked()),
+                "threaddepthtype":
+                    self.threaddepthtype_combo.currentText(),
+                "threaddepth": float(self.threaddepth_spin.value()),
+                "threaddirection":
+                    self.threaddirection_combo.currentText(),
+                "drillpoint": self.drillpoint_combo.currentText(),
+                "drillpointangle":
+                    float(self.drillpointangle_spin.value()),
+            }
+
+        def _apply_preset_fields(self, fields):
+            """Fill the panel's size fields from a preset dict."""
+            if not isinstance(fields, dict):
+                return
+            try:
+                type_ = fields.get("type") or "Dimension"
+                idx = self.type_combo.findText(
+                    "Through all" if type_ == "ThroughAll" else "Dimension")
+                if idx >= 0:
+                    self.type_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            for key, spin in (
+                    ("diameter", self.diameter_spin),
+                    ("depth", self.depth_spin),
+                    ("cutdiameter", self.cutdiameter_spin),
+                    ("cutdepth", self.cutdepth_spin),
+                    ("cutangle", self.cutangle_spin),
+                    ("threaddepth", self.threaddepth_spin),
+                    ("drillpointangle", self.drillpointangle_spin)):
+                try:
+                    spin.setValue(float(fields.get(key, spin.value())))
+                except Exception:
+                    pass
+            for key, combo in (
+                    ("cuttype", self.cuttype_combo),
+                    ("threaddepthtype", self.threaddepthtype_combo),
+                    ("threaddirection", self.threaddirection_combo),
+                    ("drillpoint", self.drillpoint_combo)):
+                try:
+                    idx = combo.findText(str(fields.get(key, "")))
+                    if idx >= 0:
+                        combo.setCurrentIndex(idx)
+                except Exception:
+                    pass
+            try:
+                self.threaded_check.setChecked(
+                    bool(fields.get("threaded", False)))
+            except Exception:
+                pass
+            try:
+                self.modeled_check.setChecked(
+                    bool(fields.get("modeled", False)))
+            except Exception:
+                pass
+            # Thread type last: its handler repopulates the size /
+            # class / fit combos from the live enums, then the saved
+            # size / class / fit are picked (when still offered).
+            # The fit MUST be picked here, not above: its enum
+            # depends on the type (Normal for UNC, Medium for ISO
+            # metric), so setting it before the type would silently
+            # keep the previous fit.
+            try:
+                idx = self.threadtype_combo.findText(
+                    str(fields.get("threadtype", "None")))
+                if idx >= 0:
+                    self.threadtype_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            for key, combo in (
+                    ("threadsize", self.threadsize_combo),
+                    ("threadclass", self.threadclass_combo),
+                    ("threadfit", self.threadfit_combo)):
+                try:
+                    idx = combo.findText(str(fields.get(key, "")))
+                    if idx >= 0:
+                        combo.setCurrentIndex(idx)
+                except Exception:
+                    pass
+
+        def _on_preset_chosen(self, index):
+            if index is None or index <= 0:
+                return
+            try:
+                name = self.preset_combo.itemText(index)
+            except Exception:
+                return
+            fields = hole_preset_get(name)
+            if fields is None:
+                return
+            self._apply_preset_fields(fields)
+            # Reset to "—" so the same preset can be picked again.
+            try:
+                self.preset_combo.blockSignals(True)
+                self.preset_combo.setCurrentIndex(0)
+            finally:
+                try:
+                    self.preset_combo.blockSignals(False)
+                except Exception:
+                    pass
+            self._on_params_changed()
+            self.status_label.setText(
+                "Preset “%s” applied — size and type filled in one "
+                "click; placement is untouched." % name)
+
+        def _on_preset_save(self):
+            name = ""
+            try:
+                name = self.preset_name.text().strip()
+            except Exception:
+                pass
+            if not name:
+                self.status_label.setText(
+                    "Type a preset name first, then Save.")
+                return
+            try:
+                stored = {}
+                group = _hole_preset_param_group()
+                if group is not None:
+                    try:
+                        import json as _json
+                        raw = group.GetString(
+                            _HOLE_PRESET_PARAM_KEY, "")
+                        if raw:
+                            data = _json.loads(raw)
+                            if isinstance(data, dict):
+                                stored = dict(data)
+                    except Exception:
+                        stored = {}
+                stored[name] = self._preset_fields_from_panel()
+                if hole_presets_save_all(stored):
+                    self._refresh_presets()
+                    self.status_label.setText(
+                        "Preset “%s” saved." % name)
+                else:
+                    self.status_label.setText(
+                        "Could not save preset “%s”." % name)
+            except Exception as exc:  # noqa: BLE001 - report inline
+                self.status_label.setText(
+                    "Could not save preset “%s”: %s" % (name, exc))
+
+        def _on_preset_delete(self):
+            try:
+                index = self.preset_combo.currentIndex()
+            except Exception:
+                index = 0
+            name = ""
+            if index is not None and index > 0:
+                try:
+                    name = self.preset_combo.itemText(index)
+                except Exception:
+                    name = ""
+            if not name:
+                # The combo resets to "—" after a preset is
+                # picked, so the name field is the delete path
+                # for a preset just applied: type its name,
+                # then Delete.
+                try:
+                    name = self.preset_name.text().strip()
+                except Exception:
+                    name = ""
+            if not name:
+                self.status_label.setText(
+                    "Pick a preset to delete first.")
+                return
+            if name in _HOLE_PRESET_BUILTINS:
+                self.status_label.setText(
+                    "Built-in preset “%s” cannot be deleted." % name)
+                return
+            try:
+                import json as _json
+                group = _hole_preset_param_group()
+                stored = {}
+                if group is not None:
+                    try:
+                        raw = group.GetString(
+                            _HOLE_PRESET_PARAM_KEY, "")
+                        if raw:
+                            data = _json.loads(raw)
+                            if isinstance(data, dict):
+                                stored = dict(data)
+                    except Exception:
+                        stored = {}
+                if name in stored:
+                    del stored[name]
+                    hole_presets_save_all(stored)
+                    self._refresh_presets()
+                    self.status_label.setText(
+                        "Preset “%s” deleted." % name)
+                else:
+                    self.status_label.setText(
+                        "Preset “%s” is not a saved preset." % name)
+            except Exception as exc:  # noqa: BLE001 - report inline
+                self.status_label.setText(
+                    "Could not delete preset “%s”: %s" % (name, exc))
+
+        def _on_show_presets_changed(self, _state=None):
+            try:
+                on = bool(self.show_presets_check.isChecked())
+            except Exception:
+                on = True
+            set_hole_presets_shown(on)
+            try:
+                self.preset_row.setVisible(on)
+            except Exception:
+                pass
+            self._refresh_status()
+
+        # -- F9: thread --------------------------------------------------
+        def _on_threaded_changed(self, _state=None):
+            # Checking Threaded with no type picks the metric
+            # default, so the size list is never empty behind a
+            # checked box.
+            try:
+                if (self.threaded_check.isChecked()
+                        and self.threadtype_combo.currentText()
+                        == "None"):
+                    idx = self.threadtype_combo.findText(
+                        "ISOMetricProfile")
+                    if idx >= 0:
+                        self.threadtype_combo.setCurrentIndex(idx)
+                        return
+            except Exception:
+                pass
+            self._on_params_changed()
+
+        def _on_thread_type_changed(self, _index=None):
+            """Refresh the Size/Class/Fit combos from the feature's
+            live enums after the type changes (stock repopulates
+            them in onChanged when ThreadType is set).  The Fit
+            enum depends on the type — Medium/Fine/Coarse for
+            ISO metric and BSP, Normal/Close/Loose for UNC/UNF/
+            UNEF/NPT, Normal/Close/Wide for BSW/BSF/ISOTyre — so
+            a hardcoded Fit list would fail the apply for every
+            non-metric type ("Medium" is not in UNC's enum)."""
+            try:
+                type_ = self.threadtype_combo.currentText()
+                if type_ == "None":
+                    self.threadsize_combo.clear()
+                    self.threadclass_combo.clear()
+                else:
+                    self.feature.ThreadType = type_
+                    try:
+                        sizes = self.feature.getEnumerationsOfProperty(
+                            "ThreadSize") or []
+                    except Exception:
+                        sizes = []
+                    current = self.threadsize_combo.currentText()
+                    self.threadsize_combo.blockSignals(True)
+                    self.threadsize_combo.clear()
+                    self.threadsize_combo.addItems(list(sizes))
+                    if current and current in sizes:
+                        self.threadsize_combo.setCurrentText(current)
+                    self.threadsize_combo.blockSignals(False)
+                    try:
+                        classes = self.feature.getEnumerationsOfProperty(
+                            "ThreadClass") or []
+                    except Exception:
+                        classes = []
+                    current_c = self.threadclass_combo.currentText()
+                    self.threadclass_combo.blockSignals(True)
+                    self.threadclass_combo.clear()
+                    self.threadclass_combo.addItems(list(classes))
+                    if current_c and current_c in classes:
+                        self.threadclass_combo.setCurrentText(current_c)
+                    self.threadclass_combo.blockSignals(False)
+                    try:
+                        fits = self.feature.getEnumerationsOfProperty(
+                            "ThreadFit") or []
+                    except Exception:
+                        fits = []
+                    current_f = self.threadfit_combo.currentText()
+                    self.threadfit_combo.blockSignals(True)
+                    self.threadfit_combo.clear()
+                    self.threadfit_combo.addItems(list(fits))
+                    if current_f and current_f in fits:
+                        self.threadfit_combo.setCurrentText(current_f)
+                    self.threadfit_combo.blockSignals(False)
+                self._thread_type_seen = type_
+            except Exception:
+                pass
+            self._on_params_changed()
+
+        # -- F9: placement modes -----------------------------------------
+        def _on_placement_mode_changed(self, _index=None):
+            try:
+                mode = self.placement_combo.currentText()
+            except Exception:
+                mode = "Single point"
+            # Mode switching clears mode-specific inputs (P1); the
+            # face / source sketch survives.
+            if mode != self._placement_mode:
+                self._ref_lines = [None, None]
+                self._ref_dists = [0.0, 0.0]
+                self._ref_arm = None
+                self._from_arm = False
+                if mode != "From sketch":
+                    self._from_selected = set()
+            self._placement_mode = mode
+            self._update_placement_widgets()
+            self._refresh_status()
+
+        def _update_placement_widgets(self):
+            mode = getattr(self, "_placement_mode", "Single point")
+            try:
+                self.ref_widget.setVisible(mode == "Reference lines")
+            except Exception:
+                pass
+            try:
+                self.from_widget.setVisible(mode == "From sketch")
+            except Exception:
+                pass
+            has_sketch = self.sketch is not None
+            try:
+                for btn, _spin in self._ref_rows:
+                    btn.setEnabled(has_sketch)
+            except Exception:
+                pass
+            try:
+                self.from_btn.setEnabled(True)
+            except Exception:
+                pass
+            try:
+                for btn, spin in self._ref_rows:
+                    spin.setEnabled(has_sketch)
+            except Exception:
+                pass
+            self._update_ref_row_labels()
+            self._update_from_label()
+
+        def _update_ref_row_labels(self):
+            try:
+                for i, (btn, spin) in enumerate(self._ref_rows):
+                    line = self._ref_lines[i]
+                    if line is not None:
+                        btn.setText(line[1])
+                    else:
+                        btn.setText("Select")
+                    spin.setValue(float(self._ref_dists[i]))
+            except Exception:
+                pass
+
+        def _update_from_label(self):
+            try:
+                if self._from_sketch is None:
+                    self.from_label.setText("—")
+                else:
+                    self.from_label.setText(self._from_sketch.Label)
+            except Exception:
+                pass
+
+        def _on_ref_line_button(self, index):
+            if self.sketch is None:
+                self.status_label.setText(
+                    "Pick a face first — the reference lines are "
+                    "measured on its sketch.")
+                return
+            self._ref_arm = index
+            self._set_pick_row("profile")
+            self.status_label.setText(
+                "Click a straight edge in the canvas for line %d — "
+                "it must run along the sketch plane."
+                % (index + 1))
+
+        def _on_ref_dist_changed(self, _value=None):
+            try:
+                for i, (_btn, spin) in enumerate(self._ref_rows):
+                    self._ref_dists[i] = float(spin.value())
+            except Exception:
+                pass
+            self._recompute_ref_point()
+            self._on_params_changed()
+
+        def _ref_line_geometry(self, index):
+            """(point, direction) of reference line ``index`` in
+            sketch-local coords, or None."""
+            line = self._ref_lines[index]
+            if line is None or self.sketch is None:
+                return None
+            try:
+                edge = line[0].Shape.getElement(line[1])
+            except Exception:
+                return None
+            if edge is None:
+                return None
+            try:
+                if edge.Curve.TypeId != "Part::GeomLine":
+                    return None
+            except Exception:
+                return None
+            try:
+                inv = self.sketch.Placement.inverse()
+                p0 = inv.multVec(edge.Vertexes[0].Point)
+                p1 = inv.multVec(edge.Vertexes[-1].Point)
+            except Exception:
+                return None
+            direction = App.Vector(p1.x - p0.x, p1.y - p0.y, 0)
+            if direction.Length <= 1e-9:
+                return None
+            # The edge must run along the sketch plane — its
+            # endpoints must sit on it (z ≈ 0 in sketch coords).
+            if abs(float(p0.z)) > 1e-6 or abs(float(p1.z)) > 1e-6:
+                return None
+            return (App.Vector(p0.x, p0.y, 0), direction)
+
+        def _face_centre_local(self):
+            """The picked face's centre in sketch-local coords, or
+            the sketch origin when there is no face."""
+            if self._face is not None and self.sketch is not None:
+                try:
+                    face = self._face[0].Shape.getElement(self._face[1])
+                    com = face.CenterOfMass
+                    local = self.sketch.Placement.inverse().multVec(com)
+                    return (float(local.x), float(local.y))
+                except Exception:
+                    pass
+            return (0.0, 0.0)
+
+        def _try_ref_line_pick(self, target, sub):
+            """Apply an edge pick while a reference line is armed."""
+            index = self._ref_arm
+            self._ref_arm = None
+            if index is None:
+                return False
+            if not self.body.hasObject(target):
+                self.status_label.setText(
+                    "That edge belongs to another Body — reference "
+                    "lines stay in this Body.")
+                return False
+            try:
+                edge = target.Shape.getElement(sub)
+            except Exception:
+                return False
+            if edge is None:
+                return False
+            try:
+                is_line = edge.Curve.TypeId == "Part::GeomLine"
+            except Exception:
+                is_line = False
+            if not is_line:
+                self.status_label.setText(
+                    "That edge isn't straight — pick a straight "
+                    "edge for a reference line.")
+                return False
+            self._ref_lines[index] = (target, sub)
+            if self._ref_line_geometry(index) is None:
+                self._ref_lines[index] = None
+                self.status_label.setText(
+                    "That edge doesn't run along the sketch plane — "
+                    "pick an edge on the face.")
+                self._update_ref_row_labels()
+                return False
+            self._update_ref_row_labels()
+            self._recompute_ref_point()
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+            return True
+
+        def _recompute_ref_point(self):
+            """Place the hole's single point from the reference
+            lines (see the class docstring): two lines → their
+            offset intersection; one line → the closest point on
+            it to the face centre; parallel lines are refused
+            inline.  No sketch yet → nothing to place."""
+            if self.sketch is None:
+                return
+            if self._placement_mode != "Reference lines":
+                return
+            line0 = self._ref_line_geometry(0)
+            line1 = self._ref_line_geometry(1)
+            if line0 is None and line1 is None:
+                return
+            centre = self._face_centre_local()
+            ref = App.Vector(centre[0], centre[1], 0)
+
+            def _offset_line(line, dist):
+                point, direction = line
+                direction = direction.normalize()
+                normal = App.Vector(-direction.y, direction.x, 0)
+                # Offset toward the face centre.
+                if normal.dot(ref - point) < 0:
+                    normal = normal * -1.0
+                return (point + normal * float(dist), direction)
+
+            point = None
+            if line0 is not None and line1 is not None:
+                off0 = _offset_line(line0, self._ref_dists[0])
+                off1 = _offset_line(line1, self._ref_dists[1])
+                # 2D line-line intersection.
+                p0, d0 = off0
+                p1, d1 = off1
+                denom = d0.x * d1.y - d0.y * d1.x
+                if abs(denom) <= 1e-12:
+                    self.status_label.setText(
+                        "The two reference lines are parallel — "
+                        "pick lines that cross.")
+                    return
+                t = ((p1.x - p0.x) * d1.y - (p1.y - p0.y) * d1.x) \
+                    / denom
+                point = p0 + d0 * t
+            else:
+                line = line0 if line0 is not None else line1
+                dist = self._ref_dists[0] if line0 is not None \
+                    else self._ref_dists[1]
+                off = _offset_line(line, dist)
+                p0, d0 = off
+                d0 = d0.normalize()
+                t = (ref - p0).dot(d0)
+                point = p0 + d0 * t
+            if point is None:
+                return
+            self._set_single_centre(float(point.x), float(point.y))
+
+        def _set_single_centre(self, x, y):
+            """Replace the profile sketch's single point with (x, y).
+
+            The point moves by delete + re-add (Sketcher has no
+            movePoint in 26.3).  The sketch is expected to hold
+            exactly one point in Single-point / Reference-lines
+            mode; any extra points are left alone.
+            """
+            if self.sketch is None:
+                return
+            try:
+                points = hole_points(self.sketch)
+            except Exception:
+                points = []
+            if not points:
+                try:
+                    self.sketch.addGeometry(
+                        Part.Point(App.Vector(x, y, 0)), False)
+                except Exception:
+                    pass
+                return
+            # Delete the FIRST point geometry (the centre), then
+            # re-add it at the new position.
+            try:
+                for i, geo in enumerate(self.sketch.Geometry):
+                    try:
+                        if geo.TypeId == "Part::GeomPoint":
+                            self.sketch.delGeometry(i)
+                            break
+                    except Exception:
+                        continue
+                self.sketch.addGeometry(
+                    Part.Point(App.Vector(x, y, 0)), False)
+            except Exception:
+                pass
+
+        def _on_from_sketch_button(self):
+            self._from_arm = True
+            self._set_pick_row("profile")
+            self.status_label.setText(
+                "Pick the source sketch in the tree, or click one "
+                "of its points in the canvas.")
+
+        def _from_sketch_points(self):
+            """[(x, y)] of the source sketch's Point geometries."""
+            if self._from_sketch is None:
+                return []
+            out = []
+            try:
+                for geo in self._from_sketch.Geometry:
+                    try:
+                        if geo.TypeId == "Part::GeomPoint":
+                            out.append((float(geo.X), float(geo.Y)))
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            return out
+
+        def _refresh_from_list(self):
+            """Rebuild the source-points checklist."""
+            try:
+                self.from_list.blockSignals(True)
+                self.from_list.clear()
+                for i, (x, y) in enumerate(self._from_sketch_points()):
+                    item = QtWidgets.QListWidgetItem(
+                        "Point %d — (%.1f, %.1f)" % (i + 1, x, y))
+                    item.setFlags(item.flags()
+                                  | QtCore.Qt.ItemIsUserCheckable)
+                    item.setCheckState(
+                        QtCore.Qt.Checked
+                        if i in self._from_selected
+                        else QtCore.Qt.Unchecked)
+                    item.setData(QtCore.Qt.UserRole, i)
+                    self.from_list.addItem(item)
+            finally:
+                try:
+                    self.from_list.blockSignals(False)
+                except Exception:
+                    pass
+
+        def _on_from_list_changed(self, _item=None):
+            try:
+                selected = set()
+                for row in range(self.from_list.count()):
+                    item = self.from_list.item(row)
+                    if item is not None and item.checkState() == \
+                            QtCore.Qt.Checked:
+                        selected.add(int(item.data(QtCore.Qt.UserRole)))
+                self._from_selected = selected
+            except Exception:
+                return
+            self._sync_from_sketch_points()
+            self._on_params_changed()
+
+        def _ensure_from_sketch(self):
+            """The hole's own sketch for From-sketch mode: created
+            on the source sketch's plane (Placement copied) the
+            first time a point is taken.  The face association is
+            cleared — the face sketch survives in the document."""
+            if self.sketch is not None:
+                return self.sketch
+            if self._from_sketch is None:
+                return None
+            self._commit_feature_transaction()
+            try:
+                self.doc.openTransaction("Modern Hole Sketch")
+                sk = self.doc.addObject("Sketcher::SketchObject",
+                                        "HoleSketch")
+                self.body.addObject(sk)
+                try:
+                    sk.Placement = App.Placement(
+                        self._from_sketch.Placement)
+                except Exception:
+                    pass
+                self.doc.commitTransaction()
+            except Exception:
+                try:
+                    self.doc.abortTransaction()
+                except Exception:
+                    pass
+                return None
+            self._clear_face()
+            self.sketch = sk
+            self._subs = []
+            self._edit_sketch = sk
+            self._set_pick_row("profile")
+            return sk
+
+        def _sync_from_sketch_points(self):
+            """Make the hole's own sketch hold exactly the checked
+            source points (by coordinates)."""
+            if not self._from_selected:
+                if self.sketch is not None and self._placement_mode \
+                        == "From sketch" and self._from_sketch is not None:
+                    # Nothing checked: the hole sketch empties (the
+                    # panel waits, as with no profile at all).
+                    try:
+                        for i in reversed(range(
+                                len(self.sketch.Geometry))):
+                            geo = self.sketch.Geometry[i]
+                            if geo.TypeId == "Part::GeomPoint":
+                                self.sketch.delGeometry(i)
+                    except Exception:
+                        pass
+                return
+            sk = self._ensure_from_sketch()
+            if sk is None:
+                return
+            wanted = [self._from_sketch_points()[i]
+                      for i in sorted(self._from_selected)
+                      if i < len(self._from_sketch_points())]
+            try:
+                current = hole_points(sk)
+            except Exception:
+                current = []
+            if len(current) == len(wanted) and all(
+                    abs(a[0] - b[0]) <= 1e-9
+                    and abs(a[1] - b[1]) <= 1e-9
+                    for a, b in zip(current, wanted)):
+                return
+            try:
+                for i in reversed(range(len(sk.Geometry))):
+                    geo = sk.Geometry[i]
+                    if geo.TypeId == "Part::GeomPoint":
+                        sk.delGeometry(i)
+                for (x, y) in wanted:
+                    sk.addGeometry(
+                        Part.Point(App.Vector(x, y, 0)), False)
+            except Exception:
+                pass
+
+        def _add_from_vertex(self, target, sub):
+            """Add one source-sketch Vertex pick to the hole's own
+            sketch (From-sketch mode): match the vertex to a source
+            point by coordinates and check it in the list."""
+            try:
+                vertex = target.Shape.getElement(sub)
+                if vertex is None:
+                    return
+                point = vertex.Point
+            except Exception:
+                return
+            try:
+                inv = self._from_sketch.Placement.inverse()
+                local = inv.multVec(point)
+                x, y = float(local.x), float(local.y)
+            except Exception:
+                return
+            index = None
+            for i, (px, py) in enumerate(self._from_sketch_points()):
+                if abs(px - x) <= 1e-6 and abs(py - y) <= 1e-6:
+                    index = i
+                    break
+            if index is None:
+                self.status_label.setText(
+                    "That point isn't a source point — pick one of "
+                    "the listed points.")
+                return
+            if index in self._from_selected:
+                return
+            self._from_selected = set(self._from_selected)
+            self._from_selected.add(index)
+            self._refresh_from_list()
+            self._sync_from_sketch_points()
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        # -- F9: centre drag --------------------------------------------
+        def _install_drag_filter(self):
+            if self._drag_filter is not None:
+                return
+            try:
+                tools = _incanvas_tools()
+                if tools is None:
+                    return
+                gl = tools[2]()
+                if gl is None:
+                    return
+                self._drag_filter = _HoleCentreDragFilter(self)
+                gl.installEventFilter(self._drag_filter)
+            except Exception:
+                self._drag_filter = None
+
+        def _remove_drag_filter(self):
+            if self._drag_filter is None:
+                return
+            try:
+                tools = _incanvas_tools()
+                if tools is not None:
+                    gl = tools[2]()
+                    if gl is not None:
+                        gl.removeEventFilter(self._drag_filter)
+            except Exception:
+                pass
+            self._drag_filter = None
+            self._dragging_centre = False
+
+        def _drag_centre_qt(self):
+            """GL-local Qt point of the centre point, or None."""
+            if self.sketch is None:
+                return None
+            if self._placement_mode != "Single point":
+                return None
+            try:
+                points = hole_points(self.sketch)
+            except Exception:
+                return None
+            if not points:
+                return None
+            try:
+                tools = _incanvas_tools()
+                if tools is None:
+                    return None
+                global_pt = self.sketch.Placement.multVec(
+                    App.Vector(points[0][0], points[0][1], 0))
+                return tools[1](global_pt)
+            except Exception:
+                return None
+
+        def _press_near_centre(self, qt_pos):
+            """True when a press is within ~12 px of the centre
+            marker (Single point mode with a sketch point)."""
+            qpt = self._drag_centre_qt()
+            if qpt is None or qt_pos is None:
+                return False
+            try:
+                dx = qt_pos.x() - qpt.x()
+                dy = qt_pos.y() - qpt.y()
+                return (dx * dx + dy * dy) <= 12.0 * 12.0
+            except Exception:
+                return False
+
+        def _begin_centre_drag(self):
+            if self.sketch is None:
+                return
+            try:
+                points = hole_points(self.sketch)
+            except Exception:
+                points = []
+            if not points:
+                return
+            self._drag_orig = (float(points[0][0]),
+                               float(points[0][1]))
+            self._drag_last = self._drag_orig
+            self._dragging_centre = True
+            try:
+                self.doc.openTransaction("Move hole centre")
+            except Exception:
+                pass
+
+        def _drag_centre_to(self, qt_pos):
+            if not self._dragging_centre or self.sketch is None:
+                return
+            fn = _sketch_point_from_qt_fn()
+            if fn is None:
+                return
+            try:
+                pt = fn(self.sketch, qt_pos)
+            except Exception:
+                pt = None
+            if pt is None:
+                return
+            try:
+                x, y = float(pt.x), float(pt.y)
+            except Exception:
+                return
+            # Snap to the face centre within 2 mm.
+            try:
+                cx, cy = self._face_centre_local()
+                if (x - cx) * (x - cx) + (y - cy) * (y - cy) \
+                        <= 2.0 * 2.0:
+                    x, y = cx, cy
+            except Exception:
+                pass
+            if self._drag_last is not None and abs(
+                    x - self._drag_last[0]) <= 1e-9 and abs(
+                    y - self._drag_last[1]) <= 1e-9:
+                return
+            self._move_centre_point(x, y)
+            self._drag_last = (x, y)
+            if self.recompute_check.isChecked():
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _move_centre_point(self, x, y):
+            """Move the dragged point: delete the point nearest the
+            last-dragged position, re-add at (x, y).  Tracked by
+            coordinates, not geometry index — del+add changes the
+            index on every move."""
+            if self.sketch is None:
+                return
+            try:
+                last = self._drag_last
+                best = None
+                best_dist = None
+                for i, geo in enumerate(self.sketch.Geometry):
+                    try:
+                        if geo.TypeId != "Part::GeomPoint":
+                            continue
+                        d = (float(geo.X) - last[0]) ** 2 \
+                            + (float(geo.Y) - last[1]) ** 2 \
+                            if last is not None else 0.0
+                        if best_dist is None or d < best_dist:
+                            best_dist = d
+                            best = i
+                    except Exception:
+                        continue
+                if best is not None:
+                    self.sketch.delGeometry(best)
+                self.sketch.addGeometry(
+                    Part.Point(App.Vector(x, y, 0)), False)
+            except Exception:
+                pass
+
+        def _end_centre_drag(self, commit):
+            if not self._dragging_centre:
+                return
+            self._dragging_centre = False
+            if not commit and self._drag_orig is not None:
+                # Escape: restore the drag-start point.
+                try:
+                    self._move_centre_point(self._drag_orig[0],
+                                            self._drag_orig[1])
+                except Exception:
+                    pass
+                try:
+                    self.doc.abortTransaction()
+                except Exception:
+                    pass
+            else:
+                try:
+                    self.doc.commitTransaction()
+                except Exception:
+                    pass
+            self._drag_orig = None
+            self._drag_last = None
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
         # -- profile (shared behaviour lives in GuidedPanelBase) -------
         def _on_clear_profile(self):
             # Clearing the profile also detaches the face (it was
@@ -14405,6 +16709,35 @@ if Gui is not None and QtWidgets is not None:
             if self._try_plane_pick(target, sub):
                 return
             sub = sub if isinstance(sub, str) else ""
+            # F9: while a reference line is armed, every pick is a
+            # line pick (an edge) or a refusal that stays armed.
+            if self._ref_arm is not None:
+                if (target.isDerivedFrom("Part::Feature")
+                        and sub.startswith("Edge")):
+                    self._try_ref_line_pick(target, sub)
+                else:
+                    self.status_label.setText(
+                        "Pick a straight edge in the canvas for "
+                        "line %d." % (self._ref_arm + 1))
+                return
+            # F9: while the source sketch is armed, every pick is
+            # a source-sketch pick or a refusal that stays armed.
+            if self._from_arm:
+                if target.isDerivedFrom("Sketcher::SketchObject"):
+                    self._from_arm = False
+                    self._from_sketch = target
+                    self._from_selected = set()
+                    self._refresh_from_list()
+                    self._update_from_label()
+                    self.status_label.setText(
+                        "Source sketch “%s” — check the points to "
+                        "hole." % target.Label)
+                    self._refresh_status()
+                else:
+                    self.status_label.setText(
+                        "Pick a sketch in the tree for the source — "
+                        "or click one of its points in the canvas.")
+                return
             # Profile: a sketch picked whole (tree click), by region
             # (a sketch with closed regions), or by its point (a
             # canvas click on a hole centre selects the sketch that
@@ -14413,6 +16746,14 @@ if Gui is not None and QtWidgets is not None:
             # helper set are dropped right after.
             if target.isDerivedFrom("Sketcher::SketchObject"):
                 if sub.startswith("Vertex"):
+                    # F9: in From-sketch mode a Vertex pick adds
+                    # that point to the hole's own sketch — it does
+                    # not adopt the sketch as the profile.
+                    if (self._placement_mode == "From sketch"
+                            and self._from_sketch is not None
+                            and target is self._from_sketch):
+                        self._add_from_vertex(target, sub)
+                        return
                     if not self.body.hasObject(target):
                         # Piece 7: a Hole uses the whole sketch, so
                         # the offer is staged for the whole sketch.
@@ -14509,29 +16850,65 @@ if Gui is not None and QtWidgets is not None:
             """("Cut", False) — a Hole is always a Cut."""
             return ("Cut", False)
 
+        def _effective_diameter(self):
+            """The diameter the hole actually cuts: the tap-drill
+            diameter when threaded (see hole_thread_cut_diameter —
+            stock cuts M6x1.0 at Ø5.0, not the nominal Ø6.0), else
+            the Diameter spin.  The status line and the removed
+            volume both use this, so the two never disagree."""
+            if self.threaded_check.isChecked() \
+                    and self.threadtype_combo.currentText() != "None":
+                eff = hole_thread_cut_diameter(
+                    self.threadtype_combo.currentText(),
+                    self.threadsize_combo.currentText(),
+                    self.threadclass_combo.currentText(),
+                    bool(self.modeled_check.isChecked()))
+                if eff is not None:
+                    return eff
+            return self.diameter_spin.value()
+
         def _removed_volume(self):
             """Volume the current params would remove (see
             hole_removed_volume): float, 0.0 when the tool misses
-            the solid, None when there is no solid or no tool."""
+            the solid, None when there is no solid or no tool.
+            F9: the cut and drill point ride along, so the tool
+            stays exact for counterbores, countersinks,
+            counterdrills and angled drill points — and a threaded
+            hole cuts at the tap-drill diameter (see
+            _effective_diameter)."""
             if self.sketch is None:
                 return None
             return hole_removed_volume(
-                self.body, self.sketch, self.diameter_spin.value(),
+                self.body, self.sketch, self._effective_diameter(),
                 self.depth_spin.value(), self._hole_type(),
                 self.reversed_check.isChecked(),
-                feature=self.feature)
+                feature=self.feature,
+                cuttype=self.cuttype_combo.currentText(),
+                cutdiameter=self.cutdiameter_spin.value(),
+                cutdepth=self.cutdepth_spin.value(),
+                cutangle=self.cutangle_spin.value(),
+                drillpoint=self.drillpoint_combo.currentText(),
+                drillangle=self.drillpointangle_spin.value())
 
         def _centre_volumes(self):
             """[(x, y, removed)] per centre (see
             hole_centre_volumes), or None when there is no solid
-            or no tool."""
+            or no tool.  F9: the cut and drill point ride along,
+            as in _removed_volume — and a threaded hole cuts at
+            the tap-drill diameter."""
             if self.sketch is None:
                 return None
             return hole_centre_volumes(
-                self.body, self.sketch, self.diameter_spin.value(),
+                self.body, self.sketch, self._effective_diameter(),
                 self.depth_spin.value(), self._hole_type(),
                 self.reversed_check.isChecked(),
-                feature=self.feature)
+                feature=self.feature,
+                cuttype=self.cuttype_combo.currentText(),
+                cutdiameter=self.cutdiameter_spin.value(),
+                cutdepth=self.cutdepth_spin.value(),
+                cutangle=self.cutangle_spin.value(),
+                drillpoint=self.drillpoint_combo.currentText(),
+                drillangle=self.drillpointangle_spin.value())
 
         def _direction_text(self):
             """(direction line, removed volume or None) for the
@@ -14600,10 +16977,61 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.DepthType = self._hole_type()
                 self.feature.Diameter = float(self.diameter_spin.value())
                 self.feature.Depth = float(self.depth_spin.value())
-                # Flat in v1: the stock Angled default adds a cone
-                # past the depth (probe H1/H7), so Flat is what
-                # makes the panel's geometric removed volume exact.
-                self.feature.DrillPoint = "Flat"
+                # F9: head cut + thread + drill point (all stock
+                # properties).  Write order is load-bearing: the
+                # cut type first — stock auto-fills the cut
+                # diameter/depth when they are 0 or too small —
+                # then the panel's own values overwrite them.
+                cuttype = self.cuttype_combo.currentText()
+                self.feature.HoleCutType = cuttype
+                if cuttype != "None":
+                    self.feature.HoleCutDiameter = float(
+                        self.cutdiameter_spin.value())
+                    self.feature.HoleCutDepth = float(
+                        self.cutdepth_spin.value())
+                    self.feature.HoleCutCountersinkAngle = float(
+                        self.cutangle_spin.value())
+                threaded = bool(self.threaded_check.isChecked())
+                threadtype = self.threadtype_combo.currentText()
+                if threaded and threadtype != "None":
+                    self.feature.Threaded = True
+                    self.feature.ThreadType = threadtype
+                    try:
+                        self.feature.ThreadSize = \
+                            self.threadsize_combo.currentText()
+                    except Exception:
+                        pass
+                    try:
+                        self.feature.ThreadClass = \
+                            self.threadclass_combo.currentText()
+                    except Exception:
+                        pass
+                    self.feature.ThreadFit = \
+                        self.threadfit_combo.currentText()
+                    self.feature.ModelThread = bool(
+                        self.modeled_check.isChecked())
+                    self.feature.ThreadDepthType = \
+                        self.threaddepthtype_combo.currentText()
+                    if self.threaddepthtype_combo.currentText() \
+                            == "Dimension":
+                        self.feature.ThreadDepth = float(
+                            self.threaddepth_spin.value())
+                    self.feature.ThreadDirection = \
+                        self.threaddirection_combo.currentText()
+                else:
+                    # Unthreaded, or threaded with no type yet
+                    # (the panel refuses OK until a type is picked
+                    # — see _is_valid): the feature stays a plain
+                    # hole, never a half-threaded one.
+                    self.feature.Threaded = False
+                    self.feature.ThreadType = "None"
+                # F9: the drill point is no longer pinned Flat —
+                # the Angled cone is in the removed-volume tool, so
+                # the headline check stays exact.
+                self.feature.DrillPoint = \
+                    self.drillpoint_combo.currentText()
+                self.feature.DrillPointAngle = float(
+                    self.drillpointangle_spin.value())
                 self.feature.Reversed = bool(
                     self.reversed_check.isChecked())
             except Exception as exc:  # noqa: BLE001 - loud (F4)
@@ -14623,6 +17051,49 @@ if Gui is not None and QtWidgets is not None:
                 return False
             if (self._hole_type() == "Dimension"
                     and self.depth_spin.value() <= 0.0):
+                return False
+            # F9: Reference-lines mode needs at least one line —
+            # without one the hole would silently keep the stale
+            # centre from the previous mode (D6).
+            if (self._placement_mode == "Reference lines"
+                    and not any(line is not None
+                                for line in self._ref_lines)):
+                return False
+            # F9: a head cut whose diameter does not exceed the
+            # hole diameter is a stock error ("Hole cut diameter
+            # too small"); a cut depth at or past the hole depth
+            # is another ("Hole cut depth must be less than hole
+            # depth") — refuse both inline instead of letting the
+            # recompute fail.  The hole diameter is the EFFECTIVE
+            # one (tap-drill when threaded — a counterbore Ø5.5
+            # over an M6 tap-drill Ø5.0 is fine, though it is
+            # smaller than the nominal Ø6.0).
+            cuttype = self.cuttype_combo.currentText()
+            if cuttype != "None":
+                if self.cutdiameter_spin.value() <= \
+                        self._effective_diameter():
+                    return False
+                if cuttype in ("Counterbore", "Counterdrill"):
+                    if self.cutdepth_spin.value() <= 0.0:
+                        return False
+                    if (self._hole_type() == "Dimension"
+                            and self.cutdepth_spin.value()
+                            >= self.depth_spin.value()):
+                        return False
+                if self.cutangle_spin.value() <= 0.0 or \
+                        self.cutangle_spin.value() >= 180.0:
+                    return False
+            # F9: a thread needs a type and a size.
+            if self.threaded_check.isChecked():
+                if self.threadtype_combo.currentText() == "None":
+                    return False
+                if not self.threadsize_combo.currentText():
+                    return False
+            # F9: an angled drill point needs an angle in (0, 180).
+            if (self.drillpoint_combo.currentText() == "Angled"
+                    and (self.drillpointangle_spin.value() <= 0.0
+                         or self.drillpointangle_spin.value()
+                         >= 180.0)):
                 return False
             # The headline check: the hole must remove something,
             # and there must be a solid to cut.  Computed
@@ -14649,6 +17120,38 @@ if Gui is not None and QtWidgets is not None:
             # Depth is live only for the Dimension type.
             bounded = self._hole_type() == "Dimension"
             self.depth_spin.setEnabled(bounded)
+            # F9: cut fields live per cut type (a Countersink
+            # takes no cut depth — its cone depth comes from the
+            # angle); thread fields live only when Threaded; the
+            # thread depth spin only for the Dimension depth type;
+            # the drill-point angle only when Angled.
+            cuttype = self.cuttype_combo.currentText()
+            self.cutdiameter_spin.setEnabled(cuttype != "None")
+            self.cutdepth_spin.setEnabled(
+                cuttype in ("Counterbore", "Counterdrill"))
+            self.cutangle_spin.setEnabled(
+                cuttype in ("Countersink", "Counterdrill"))
+            threaded = bool(self.threaded_check.isChecked())
+            for widget in (self.threadtype_combo,
+                           self.threadsize_combo,
+                           self.threadclass_combo,
+                           self.threadfit_combo,
+                           self.threaddepthtype_combo,
+                           self.threaddirection_combo,
+                           self.modeled_check):
+                widget.setEnabled(threaded)
+            self.threaddepth_spin.setEnabled(
+                threaded
+                and self.threaddepthtype_combo.currentText()
+                == "Dimension")
+            self.drillpointangle_spin.setEnabled(
+                self.drillpoint_combo.currentText() == "Angled")
+            # F9: the presets row follows the "Show presets"
+            # switch (D8).
+            try:
+                self.preset_row.setVisible(hole_presets_shown())
+            except Exception:
+                pass
             self.operation_label.setText(
                 "Operation: Cut (hole — removes material)")
             self._update_face_button()
@@ -14702,7 +17205,10 @@ if Gui is not None and QtWidgets is not None:
                         misses = [p for p in (self._centre_volumes()
                                               or [])
                                   if p[2] <= 1e-6]
-                        dia = self.diameter_spin.value()
+                        # F9: the status Ø is the diameter the
+                        # hole actually cuts (tap-drill when
+                        # threaded — see _effective_diameter).
+                        dia = self._effective_diameter()
                         if misses:
                             msgs = ["%d hole%s · Ø%.1f mm — removes "
                                     "%.1f mm³. Centre %s removes "
@@ -14719,6 +17225,70 @@ if Gui is not None and QtWidgets is not None:
                                     "type."
                                     % (n, "s" if n != 1 else "", dia,
                                        removed)]
+            # F9: name the refusal reasons inline (the same checks
+            # _is_valid applies), the modeled-thread approximation,
+            # and the centre-drag hint.
+            cuttype = self.cuttype_combo.currentText()
+            if cuttype != "None":
+                if self.cutdiameter_spin.value() <= \
+                        self._effective_diameter():
+                    msgs.append("Cut Ø must be larger than the hole "
+                                "Ø — stock refuses it.")
+                elif cuttype in ("Counterbore", "Counterdrill"):
+                    if self.cutdepth_spin.value() <= 0.0:
+                        msgs.append("Cut depth must be above zero.")
+                    elif (self._hole_type() == "Dimension"
+                            and self.cutdepth_spin.value()
+                            >= self.depth_spin.value()):
+                        msgs.append("Cut depth must stay below the "
+                                    "hole depth — stock refuses it.")
+                if self.cutangle_spin.value() <= 0.0 or \
+                        self.cutangle_spin.value() >= 180.0:
+                    msgs.append("Cut angle must be between 0° and "
+                                "180°.")
+            if (self._placement_mode == "Reference lines"
+                    and not any(line is not None
+                                for line in self._ref_lines)):
+                msgs.append("Pick at least one reference line — the "
+                            "centre has nowhere to measure from.")
+            if self.threaded_check.isChecked():
+                if self.threadtype_combo.currentText() == "None":
+                    msgs.append("Pick a thread type.")
+                elif not self.threadsize_combo.currentText():
+                    msgs.append("Pick a thread size.")
+                else:
+                    # F9: the hole cuts at the tap-drill diameter,
+                    # not the nominal Diameter (M6x1.0 cuts Ø5.0)
+                    # — say so, or the Ø in the status line looks
+                    # like it disagrees with the Diameter field.
+                    eff = hole_thread_cut_diameter(
+                        self.threadtype_combo.currentText(),
+                        self.threadsize_combo.currentText(),
+                        self.threadclass_combo.currentText(),
+                        bool(self.modeled_check.isChecked()))
+                    if eff is not None:
+                        msgs.append(
+                            "Threaded %s %s — cuts at the tap-drill "
+                            "Ø%.2f mm."
+                            % (self.threadtype_combo.currentText(),
+                               self.threadsize_combo.currentText(),
+                               eff))
+                if self.modeled_check.isChecked():
+                    msgs.append("Modeled thread: the removed volume "
+                                "shown is the plain tap-drill hole — "
+                                "the helix is not in the tool.")
+            if (self.drillpoint_combo.currentText() == "Angled"
+                    and (self.drillpointangle_spin.value() <= 0.0
+                         or self.drillpointangle_spin.value()
+                         >= 180.0)):
+                msgs.append("Drill-point angle must be between 0° "
+                            "and 180°.")
+            if (self._placement_mode == "Single point"
+                    and self._face_sketch is not None
+                    and self.sketch is self._face_sketch):
+                msgs.append("Drag the centre point in the canvas to "
+                            "move the hole (snaps to the face centre "
+                            "within 2 mm).")
             self.status_label.setText(" ".join(msgs))
             vol = pad_volume(self.feature) if self.feature is not None else None
             if self.sketch is None:
@@ -14754,6 +17324,36 @@ if Gui is not None and QtWidgets is not None:
                 "face_sketch": (self._face_sketch.Name
                                 if self._face_sketch is not None
                                 else None),
+                # F9: cut / thread / drill point / placement.
+                "cuttype": self.cuttype_combo.currentText(),
+                "cutdiameter": self.cutdiameter_spin.value(),
+                "cutdepth": self.cutdepth_spin.value(),
+                "cutangle": self.cutangle_spin.value(),
+                "threaded": bool(self.threaded_check.isChecked()),
+                "threadtype": self.threadtype_combo.currentText(),
+                "threadsize": self.threadsize_combo.currentText(),
+                "threadclass": self.threadclass_combo.currentText(),
+                "threadfit": self.threadfit_combo.currentText(),
+                "modeled": bool(self.modeled_check.isChecked()),
+                "threaddepthtype":
+                    self.threaddepthtype_combo.currentText(),
+                "threaddepth": self.threaddepth_spin.value(),
+                "threaddirection":
+                    self.threaddirection_combo.currentText(),
+                "drillpoint": self.drillpoint_combo.currentText(),
+                "drillpointangle":
+                    self.drillpointangle_spin.value(),
+                "placementmode": self._placement_mode,
+                "reflines": ([[self._ref_lines[i][0].Name,
+                                self._ref_lines[i][1]]
+                               if self._ref_lines[i] is not None
+                               else None for i in (0, 1)]),
+                "refdists": [float(self._ref_dists[0]),
+                             float(self._ref_dists[1])],
+                "fromsketch": (self._from_sketch.Name
+                               if self._from_sketch is not None
+                               else None),
+                "fromselected": sorted(self._from_selected),
             }
 
         def _restore_params(self, params):
@@ -14776,6 +17376,98 @@ if Gui is not None and QtWidgets is not None:
             try:
                 self.reversed_check.setChecked(
                     bool(params.get("reversed", False)))
+            except Exception:
+                pass
+            # F9: cut / thread / drill point.  The thread type is
+            # restored before size/class — its handler repopulates
+            # both combos from the live enums.
+            try:
+                idx = self.cuttype_combo.findText(
+                    params.get("cuttype") or "None")
+                if idx >= 0:
+                    self.cuttype_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            for key, spin, default in (
+                    ("cutdiameter", self.cutdiameter_spin, 0.0),
+                    ("cutdepth", self.cutdepth_spin, 0.0),
+                    ("cutangle", self.cutangle_spin, 90.0),
+                    ("threaddepth", self.threaddepth_spin, 10.0),
+                    ("drillpointangle", self.drillpointangle_spin,
+                     118.0)):
+                try:
+                    spin.setValue(float(params.get(key, default)))
+                except Exception:
+                    pass
+            try:
+                self.threaded_check.setChecked(
+                    bool(params.get("threaded", False)))
+            except Exception:
+                pass
+            try:
+                self.modeled_check.setChecked(
+                    bool(params.get("modeled", False)))
+            except Exception:
+                pass
+            try:
+                idx = self.threadtype_combo.findText(
+                    params.get("threadtype") or "None")
+                if idx >= 0:
+                    self.threadtype_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            for key, combo in (
+                    ("threadsize", self.threadsize_combo),
+                    ("threadclass", self.threadclass_combo),
+                    ("threadfit", self.threadfit_combo),
+                    ("threaddepthtype", self.threaddepthtype_combo),
+                    ("threaddirection", self.threaddirection_combo),
+                    ("drillpoint", self.drillpoint_combo)):
+                try:
+                    idx = combo.findText(str(params.get(key, "")))
+                    if idx >= 0:
+                        combo.setCurrentIndex(idx)
+                except Exception:
+                    pass
+            # F9: placement mode + reference lines + from-sketch.
+            try:
+                mode = params.get("placementmode") or "Single point"
+                idx = self.placement_combo.findText(mode)
+                if idx >= 0:
+                    self.placement_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            try:
+                dists = params.get("refdists") or [0.0, 0.0]
+                for i in (0, 1):
+                    self._ref_dists[i] = float(dists[i])
+            except Exception:
+                pass
+            try:
+                pairs = params.get("reflines") or [None, None]
+                for i in (0, 1):
+                    pair = pairs[i] if i < len(pairs) else None
+                    self._ref_lines[i] = None
+                    if pair:
+                        obj = self.doc.getObject(pair[0])
+                        if obj is not None:
+                            self._ref_lines[i] = (obj, pair[1])
+            except Exception:
+                pass
+            try:
+                fs = params.get("fromsketch")
+                self._from_sketch = self.doc.getObject(fs) \
+                    if fs else None
+            except Exception:
+                self._from_sketch = None
+            try:
+                self._from_selected = set(
+                    int(i) for i in (params.get("fromselected") or []))
+            except Exception:
+                self._from_selected = set()
+            try:
+                self._update_placement_widgets()
+                self._refresh_from_list()
             except Exception:
                 pass
             face = params.get("face")
@@ -14940,6 +17632,25 @@ if Gui is not None and QtWidgets is not None:
           panel's ``_on_canvas_unpick`` ever fired.  The
           signature is corrected here; Ctrl-click unpick now
           works for every guided panel.
+        * F9: selection SETS — one radius per group of edges, each
+          set driving its own Fillet feature chained after the
+          previous one (set 1 drives this panel's feature).  Picks
+          name edges/faces of the current set's base (the original
+          base for set 1, the previous set's feature after);
+          picks on the Tip, the original base, or any earlier
+          feature in this Body are mapped geometrically onto the
+          current base.  Radius types: Constant (stock), Full
+          Round (a face pick rounds its two longest parallel
+          edges at width/2 − 0.1 mm — the nearest buildable round,
+          since a true full round cannot be built by OCC edge
+          fillets), Chord Length and Variable radius shown greyed
+          (App work, C-SH3 / C-SH2).  Tangency Weight, shape and
+          corner type are shown greyed (C-SH2); Tangent Chain is
+          checked but disabled — the expansion lands in F10.
+          Parameter binding is available on set 1 only in this
+          piece.  Editing an existing feature owns exactly one
+          set (no "+" — inserting a set mid-chain would need
+          re-basing the later sets).
         """
 
         def __init__(self, doc, body, feature):
@@ -14957,8 +17668,28 @@ if Gui is not None and QtWidgets is not None:
             # Edge/face state: subnames on the base feature
             # (feature.BaseFeature).  A face sub fillets all its
             # edges (stock accepts it directly — see face_edges).
+            # F9: selection SETS — each set is one radius on one
+            # group of edges/faces, driving its own Fillet feature
+            # (set 1 drives this panel's feature; later sets drive
+            # extra features chained after it).  self._edges /
+            # self._faces mirror the CURRENT set, so the existing
+            # readers keep working unchanged.
+            self._sets = [{
+                "edges": [], "faces": [], "radius": 1.0,
+                "radiustype": "Constant", "fullround_face": None,
+            }]
+            self._current_set = 0
             self._edges = []
             self._faces = []
+            self._extra_features = []  # Fillet objects, sets 2+
+            # Edit mode: the panel opened on a feature that already
+            # has a Base — it owns exactly one set (inserting a set
+            # mid-chain would need re-basing the later sets with
+            # geometric edge re-mapping), so no "+" is offered.
+            try:
+                self._edit_single_set = feature.Base is not None
+            except Exception:
+                self._edit_single_set = False
             # The base solid, cached at open (see _base): setting
             # Base=None also clears BaseFeature (stock: it is
             # derived from the Base link — probe2, Dec 5), so the
@@ -15069,6 +17800,21 @@ if Gui is not None and QtWidgets is not None:
                     vobj.Visibility = True
             except Exception:
                 pass
+            # F9: with sets, the pick target for the current set is
+            # the PREVIOUS set's feature (the intermediate solid) —
+            # force that visible too, or there is nothing to click
+            # for set 2+ (the Tip is the empty extra feature).
+            try:
+                cur_base = self._current_base_feature()
+            except Exception:
+                cur_base = None
+            if cur_base is not None and cur_base is not base:
+                try:
+                    vobj = cur_base.ViewObject
+                    if vobj is not None and not vobj.Visibility:
+                        vobj.Visibility = True
+                except Exception:
+                    pass
 
         def _hide_body_sketches_for_pick(self):
             for sk in find_sketches(self.doc, self.body):
@@ -15186,7 +17932,104 @@ if Gui is not None and QtWidgets is not None:
                 self.radius_spin, "radius", "Radius", "Radius", "mm"),
                 0, 2)
 
+            # F9: radius type — Constant is stock; Full Round is
+            # the nearest buildable round for a picked face (the
+            # true full round cannot be built by OCC edge fillets
+            # — see full_round_for_face); Chord Length and Variable
+            # radius need App work (C-SH3 / C-SH2) and are shown
+            # greyed with the reason, never omitted.
+            grid.addWidget(QtWidgets.QLabel("Radius type:"), 1, 0)
+            self.radiustype_combo = QtWidgets.QComboBox()
+            self.radiustype_combo.addItems(
+                ["Constant", "Full Round", "Chord Length", "Variable"])
+            self.radiustype_combo.setToolTip(
+                "Constant rounds at one radius; Full Round rounds "
+                "a picked face at width/2 − 0.1 mm (the nearest "
+                "buildable round); Chord Length and Variable need "
+                "App work (C-SH3 / C-SH2).")
+            try:
+                model = self.radiustype_combo.model()
+                for row in (2, 3):
+                    item = model.item(row)
+                    if item is not None:
+                        item.setEnabled(False)
+            except Exception:
+                pass
+            self.radiustype_combo.currentIndexChanged.connect(
+                self._on_radiustype_changed)
+            grid.addWidget(self.radiustype_combo, 1, 1)
+
+            # F9: tangency / shape / corner controls — all need App
+            # work (C-SH2) and are shown greyed with the reason.
+            grid.addWidget(QtWidgets.QLabel("Tangency weight:"), 2, 0)
+            self.tangency_spin = QtWidgets.QDoubleSpinBox()
+            self.tangency_spin.setRange(0.0, 100000.0)
+            self.tangency_spin.setValue(1.0)
+            self.tangency_spin.setDecimals(2)
+            self.tangency_spin.setEnabled(False)
+            self.tangency_spin.setToolTip(
+                "Tangency weight needs App work (C-SH2) — the stock "
+                "fillet has no such property.")
+            grid.addWidget(self.tangency_spin, 2, 1)
+            grid.addWidget(QtWidgets.QLabel("Shape:"), 3, 0)
+            self.filletshape_combo = QtWidgets.QComboBox()
+            self.filletshape_combo.addItems(["Tangent", "Curvature"])
+            self.filletshape_combo.setEnabled(False)
+            self.filletshape_combo.setToolTip(
+                "Fillet shape (tangent / curvature-continuous) "
+                "needs App work (C-SH2).")
+            grid.addWidget(self.filletshape_combo, 3, 1)
+            grid.addWidget(QtWidgets.QLabel("Corner type:"), 4, 0)
+            self.cornertype_combo = QtWidgets.QComboBox()
+            self.cornertype_combo.addItems(
+                ["Rolling Ball", "Setback"])
+            self.cornertype_combo.setEnabled(False)
+            self.cornertype_combo.setToolTip(
+                "Corner type needs App work (C-SH2) — the stock "
+                "fillet has no corner-type property.")
+            grid.addWidget(self.cornertype_combo, 4, 1)
+
             layout.addLayout(grid)
+
+            # F9: tangent chain — checked, but disabled with the
+            # reason: the chain expansion lands in the next piece
+            # (F10).
+            self.tangent_chain_check = QtWidgets.QCheckBox(
+                "Tangent chain")
+            self.tangent_chain_check.setChecked(True)
+            self.tangent_chain_check.setEnabled(False)
+            self.tangent_chain_check.setToolTip(
+                "Tangent-chain expansion lands in the next piece "
+                "(F10) — the chain is shown but not expanded yet.")
+            layout.addWidget(self.tangent_chain_check)
+
+            # F9: selection sets — one radius per group of edges.
+            # Set 1 drives this panel's Fillet; later sets each
+            # drive an extra Fillet chained after it.  Click a row
+            # to edit that set; "+" starts a new one.
+            layout.addWidget(QtWidgets.QLabel("Sets:"))
+            self.sets_list = QtWidgets.QListWidget()
+            self.sets_list.setToolTip(
+                "One radius per set — click a set to edit it. "
+                "Later sets chain after the earlier ones.")
+            self.sets_list.itemClicked.connect(
+                self._on_set_selected)
+            layout.addWidget(self.sets_list)
+            sets_row = QtWidgets.QHBoxLayout()
+            self.add_set_btn = QtWidgets.QPushButton("+ Add set")
+            self.add_set_btn.setToolTip(
+                "Start a new set with its own radius (chained "
+                "after the current sets).")
+            self.add_set_btn.clicked.connect(self._on_add_set)
+            sets_row.addWidget(self.add_set_btn)
+            self.remove_set_btn = QtWidgets.QPushButton("Remove set")
+            self.remove_set_btn.setToolTip(
+                "Remove the current set (set 1 cannot go while "
+                "later sets exist — they chain after it).")
+            self.remove_set_btn.clicked.connect(
+                self._on_remove_current_set)
+            sets_row.addWidget(self.remove_set_btn)
+            layout.addLayout(sets_row)
 
             self.recompute_check = QtWidgets.QCheckBox(
                 "Recompute on change (live preview)")
@@ -15299,7 +18142,10 @@ if Gui is not None and QtWidgets is not None:
                     Gui.Selection.clearSelection()
                 except Exception:
                     pass
-                base = self._base()
+                # F9: highlight the CURRENT set's subs on the
+                # feature they name (the original base for set 1,
+                # the previous set's feature after).
+                base = self._current_base_feature()
                 if base is not None:
                     for sub in list(self._edges) + list(self._faces):
                         try:
@@ -15317,10 +18163,13 @@ if Gui is not None and QtWidgets is not None:
                 "edges.")
 
         def _on_clear_selection(self):
-            if not self._edges and not self._faces:
+            cur = self._cur()
+            if not cur["edges"] and not cur["faces"]:
                 return
-            self._edges = []
-            self._faces = []
+            cur["edges"] = []
+            cur["faces"] = []
+            cur["fullround_face"] = None
+            self._sync_set_mirror()
             self._sync_feature()
             self._sync_region_selection()
             self._update_profile_button()
@@ -15330,55 +18179,430 @@ if Gui is not None and QtWidgets is not None:
         def _clear_input_for_body_change(self):
             """Piece 8: the picked edges/faces belonged to the old
             Body's solid — drop them with the profile (the feature
-            re-syncs to an empty Base in _retarget_body)."""
+            re-syncs to an empty Base in _retarget_body).  F9: all
+            sets go (their edges belonged to the old Body), and
+            the extra features go with them."""
             super()._clear_input_for_body_change()
-            self._edges = []
-            self._faces = []
+            self._sets = [{
+                "edges": [], "faces": [], "radius": 1.0,
+                "radiustype": "Constant", "fullround_face": None,
+            }]
+            self._current_set = 0
+            self._prune_extra_features()
+            self._sync_set_mirror()
             try:
                 self._update_ok_button()
             except Exception:
                 pass
 
+        # -- F9: selection sets -----------------------------------------
+        def _cur(self):
+            """The current set dict."""
+            try:
+                return self._sets[self._current_set]
+            except Exception:
+                return self._sets[0]
+
+        def _sync_set_mirror(self):
+            """Mirror the current set into self._edges / self._faces
+            (so the existing readers keep working) and into the
+            radius + radius-type widgets.  Signals are blocked —
+            the caller syncs the feature."""
+            cur = self._cur()
+            self._edges = list(cur["edges"])
+            self._faces = list(cur["faces"])
+            try:
+                self.radius_spin.blockSignals(True)
+                self.radius_spin.setValue(float(cur["radius"]))
+            finally:
+                try:
+                    self.radius_spin.blockSignals(False)
+                except Exception:
+                    pass
+            try:
+                self.radiustype_combo.blockSignals(True)
+                idx = self.radiustype_combo.findText(
+                    cur["radiustype"])
+                if idx >= 0:
+                    self.radiustype_combo.setCurrentIndex(idx)
+            finally:
+                try:
+                    self.radiustype_combo.blockSignals(False)
+                except Exception:
+                    pass
+            try:
+                self.radius_spin.setEnabled(
+                    cur["radiustype"] != "Full Round")
+            except Exception:
+                pass
+            self._refresh_sets_list()
+
+        def _set_feature(self, index):
+            """The Fillet object driving set ``index`` (0-based):
+            this panel's feature for set 1, the extras after."""
+            if index <= 0:
+                return self.feature
+            try:
+                return self._extra_features[index - 1]
+            except Exception:
+                return None
+
+        def _base_feature_for_set(self, index):
+            """The feature whose edges/faces set ``index`` names:
+            the original base for set 1, the previous set's
+            feature after."""
+            if index <= 0:
+                return self._base()
+            return self._set_feature(index - 1)
+
+        def _current_base_feature(self):
+            """The feature whose edges/faces the CURRENT set's subs
+            name."""
+            return self._base_feature_for_set(self._current_set)
+
+        def _current_base_shape(self):
+            base = self._current_base_feature()
+            if base is None:
+                return None
+            try:
+                shape = base.Shape
+            except Exception:
+                return None
+            if shape is None or shape.isNull():
+                return None
+            return shape
+
+        def _extra_feature(self, index):
+            """The Fillet object for set ``index`` (1-based: set 2
+            is index 1), created lazily.  ``body.addObject``
+            advances the Tip and sets BaseFeature to the previous
+            Tip automatically (verified in the F9 probe), so the
+            chain follows the set order."""
+            while len(self._extra_features) < index:
+                try:
+                    fil = self.doc.addObject("PartDesign::Fillet",
+                                             "Fillet")
+                    self.body.addObject(fil)
+                    fil.Radius = 1.0
+                    self._extra_features.append(fil)
+                except Exception:
+                    return None
+            return self._extra_features[index - 1]
+
+        def _prune_extra_features(self):
+            """Remove extra features beyond the set count (after a
+            set was removed).  Guarded by a live-object check, so
+            a second prune is a no-op."""
+            wanted = max(0, len(self._sets) - 1)
+            while len(self._extra_features) > wanted:
+                fil = self._extra_features.pop()
+                try:
+                    if fil is not None and self.doc.getObject(
+                            fil.Name) is not None:
+                        self.doc.removeObject(fil.Name)
+                except Exception:
+                    pass
+
+        def _remove_extra_features(self):
+            """Remove ALL extra features (the reject path, when the
+            session transaction was already committed).  Recomputes
+            only when something was actually removed."""
+            removed = False
+            while self._extra_features:
+                fil = self._extra_features.pop()
+                try:
+                    if fil is not None and self.doc.getObject(
+                            fil.Name) is not None:
+                        self.doc.removeObject(fil.Name)
+                        removed = True
+                except Exception:
+                    pass
+            if removed:
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+
+        def _set_text(self, index):
+            s = self._sets[index]
+            n = len(s["edges"]) + len(s["faces"])
+            # Faces count as all their edges in the readout.
+            shape = None
+            try:
+                base = self._base_feature_for_set(index)
+                shape = base.Shape if base is not None else None
+            except Exception:
+                shape = None
+            total = len(s["edges"])
+            if shape is not None:
+                for face_sub in s["faces"]:
+                    total += len(face_edges(shape, face_sub))
+            if s["radiustype"] == "Full Round":
+                return ("Set %d — Full Round %s · %d edge%s · R%.3g mm"
+                        % (index + 1,
+                           s["fullround_face"] or "—",
+                           total, "s" if total != 1 else "",
+                           s["radius"]))
+            return ("Set %d — %d edge%s · R%.3g mm (%s)"
+                    % (index + 1, total, "s" if total != 1 else "",
+                       s["radius"], s["radiustype"]))
+
+        def _refresh_sets_list(self):
+            try:
+                self.sets_list.blockSignals(True)
+                self.sets_list.clear()
+                for i in range(len(self._sets)):
+                    item = QtWidgets.QListWidgetItem(
+                        self._set_text(i))
+                    item.setData(QtCore.Qt.UserRole, i)
+                    self.sets_list.addItem(item)
+                    if i == self._current_set:
+                        item.setSelected(True)
+            finally:
+                try:
+                    self.sets_list.blockSignals(False)
+                except Exception:
+                    pass
+            try:
+                self.add_set_btn.setVisible(
+                    not self._edit_single_set)
+            except Exception:
+                pass
+            try:
+                can_remove = (len(self._sets) > 1
+                              and not (self._current_set == 0
+                                       and len(self._sets) > 1))
+                # Set 1 cannot go while later sets exist — they
+                # chain after it.
+                if self._current_set == 0 and len(self._sets) > 1:
+                    can_remove = False
+                self.remove_set_btn.setEnabled(can_remove)
+            except Exception:
+                pass
+
+        def _on_set_selected(self, item):
+            try:
+                index = int(item.data(QtCore.Qt.UserRole))
+            except Exception:
+                return
+            if index == self._current_set:
+                return
+            # The radius spin holds the OLD set's radius until the
+            # mirror overwrites it — write it back first, so a
+            # typed-but-unsynced radius is not lost.
+            try:
+                self._cur()["radius"] = float(
+                    self.radius_spin.value())
+            except Exception:
+                pass
+            self._current_set = index
+            self._sync_set_mirror()
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_add_set(self):
+            if self._edit_single_set:
+                return
+            self._sets.append({
+                "edges": [], "faces": [], "radius": 1.0,
+                "radiustype": "Constant", "fullround_face": None,
+            })
+            self._current_set = len(self._sets) - 1
+            self._sync_set_mirror()
+            self._sync_feature()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+            self.status_label.setText(
+                "Set %d — pick its edges or faces in the canvas."
+                % len(self._sets))
+
+        def _on_remove_current_set(self):
+            if len(self._sets) <= 1:
+                return
+            if self._current_set == 0:
+                # Set 1 cannot go while later sets exist.
+                return
+            del self._sets[self._current_set]
+            self._current_set = min(self._current_set,
+                                    len(self._sets) - 1)
+            self._sync_set_mirror()
+            self._prune_extra_features()
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_radiustype_changed(self, _index=None):
+            cur = self._cur()
+            try:
+                type_ = self.radiustype_combo.currentText()
+            except Exception:
+                type_ = "Constant"
+            if type_ in ("Chord Length", "Variable"):
+                # Disabled items cannot be picked in the GUI, but a
+                # programmatic set (restore of a pre-F9 snapshot
+                # cannot produce one) still falls back to Constant.
+                type_ = "Constant"
+                try:
+                    self.radiustype_combo.blockSignals(True)
+                    idx = self.radiustype_combo.findText("Constant")
+                    if idx >= 0:
+                        self.radiustype_combo.setCurrentIndex(idx)
+                finally:
+                    try:
+                        self.radiustype_combo.blockSignals(False)
+                    except Exception:
+                        pass
+            cur["radiustype"] = type_
+            if type_ == "Full Round":
+                # The radius follows the picked face (see _add_face);
+                # until a face is picked the spin shows the last
+                # constant radius, disabled.
+                self.status_label.setText(
+                    "Full Round — pick a face in the canvas: its "
+                    "two longest parallel edges round at width/2 − "
+                    "0.1 mm (the nearest buildable round).")
+            try:
+                self.radius_spin.setEnabled(type_ != "Full Round")
+            except Exception:
+                pass
+            self._sync_set_mirror()
+            self._on_params_changed()
+
+        def _on_params_changed(self, _value=None):
+            # F9: the radius spin edits the CURRENT set's radius —
+            # write it back into the set dict before the sync (the
+            # mirror only overwrites the spin on set switches, and
+            # _apply_params reads the dict, not the spin).  In Full
+            # Round mode the radius is derived from the face, so
+            # the spin never writes back.
+            try:
+                if self._cur()["radiustype"] != "Full Round":
+                    self._cur()["radius"] = float(
+                        self.radius_spin.value())
+            except Exception:
+                pass
+            super()._on_params_changed(_value)
+
+        def _refresh_binding_display(self, key, values=True):
+            # F9: the radius binding belongs to set 1's feature.
+            # On later sets the shared radius field is a plain
+            # number — skip the refresh, so set 1's bound value
+            # never overwrites the current set's radius display
+            # (and the spin stays editable there).
+            if key == "radius" and self._current_set != 0:
+                try:
+                    desc = self._binding_fields.get(key)
+                    if desc is not None:
+                        if desc.get("edit") is not None:
+                            desc["edit"].setEnabled(False)
+                            desc["edit"].setToolTip(
+                                "Parameter binding is available on "
+                                "set 1 in this piece — set 2+ radii "
+                                "are plain numbers.")
+                            desc["edit"].setText("")
+                        if desc.get("spinbox") is not None:
+                            desc["spinbox"].setReadOnly(False)
+                            desc["spinbox"].setButtonSymbols(
+                                QtWidgets.QAbstractSpinBox
+                                .UpDownArrows)
+                except Exception:
+                    pass
+                return
+            super()._refresh_binding_display(key, values=values)
+
         # -- picks --------------------------------------------------------
         def _add_edge(self, edge_sub):
-            """Add one edge sub; True when the selection changed."""
-            if edge_sub in self._edges:
+            """Add one edge sub to the CURRENT set; True when the
+            selection changed."""
+            cur = self._cur()
+            if edge_sub in cur["edges"]:
                 return False
             # Already covered by a picked face: the face rounds it.
-            shape = self._base_shape()
+            shape = self._current_base_shape()
             if shape is not None:
-                for face_sub in self._faces:
+                for face_sub in cur["faces"]:
                     if edge_sub in face_edges(shape, face_sub):
                         self.status_label.setText(
                             "%s is already included in %s — the face "
                             "rounds it." % (edge_sub, face_sub))
                         return False
-            self._edges.append(edge_sub)
+            cur["edges"].append(edge_sub)
+            self._sync_set_mirror()
             return True
 
         def _add_face(self, face_sub):
-            """Add one face sub; True when the selection changed.
-            Individually picked edges of that face are dropped —
-            the face rounds them, and the Base stays clean."""
-            if face_sub in self._faces:
+            """Add one face sub to the CURRENT set; True when the
+            selection changed.  Individually picked edges of that
+            face are dropped — the face rounds them, and the Base
+            stays clean.  In Full Round mode the face pick instead
+            computes the nearest buildable round (see
+            full_round_for_face) and stores its two edges."""
+            cur = self._cur()
+            if face_sub in cur["faces"]:
                 return False
-            shape = self._base_shape()
+            shape = self._current_base_shape()
+            if cur["radiustype"] == "Full Round":
+                face = None
+                if shape is not None:
+                    try:
+                        face = shape.getElement(face_sub)
+                    except Exception:
+                        face = None
+                result = full_round_for_face(face, shape) \
+                    if face is not None else None
+                if result is None:
+                    self.status_label.setText(
+                        "That face has no parallel edge pair for a "
+                        "full round — pick a face with two parallel "
+                        "long edges.")
+                    return False
+                edges, radius, width, side_faces = result
+                cur["edges"] = list(edges)
+                cur["faces"] = []
+                cur["radius"] = float(radius)
+                cur["fullround_face"] = face_sub
+                self._sync_set_mirror()
+                self.status_label.setText(
+                    "Full Round on %s — %s wide, %s + %s at R%.3g mm "
+                    "(width/2 − 0.1 mm — the nearest buildable "
+                    "round; a true full round cannot be built)."
+                    % (face_sub, "%.1f mm" % width, edges[0],
+                       edges[1], radius))
+                return True
             if shape is not None:
                 covered = set(face_edges(shape, face_sub))
-                self._edges = [e for e in self._edges
-                               if e not in covered]
-            self._faces.append(face_sub)
+                cur["edges"] = [e for e in cur["edges"]
+                                if e not in covered]
+            cur["faces"].append(face_sub)
+            self._sync_set_mirror()
             return True
 
         def _remove_edge(self, edge_sub):
-            if edge_sub in self._edges:
-                self._edges.remove(edge_sub)
+            cur = self._cur()
+            if edge_sub in cur["edges"]:
+                cur["edges"].remove(edge_sub)
+                self._sync_set_mirror()
                 return True
             return False
 
         def _remove_face(self, face_sub):
-            if face_sub in self._faces:
-                self._faces.remove(face_sub)
+            cur = self._cur()
+            if face_sub in cur["faces"]:
+                cur["faces"].remove(face_sub)
+                self._sync_set_mirror()
+                return True
+            # A Full Round set's face is stored on the set, not in
+            # the face list — unpicking it clears the round.
+            if cur.get("fullround_face") == face_sub:
+                cur["fullround_face"] = None
+                cur["edges"] = []
+                self._sync_set_mirror()
                 return True
             return False
 
@@ -15413,13 +18637,30 @@ if Gui is not None and QtWidgets is not None:
                     "Pick an edge or a face of the solid — not a "
                     "sketch.")
                 return
+            # F9: picks name edges/faces of the CURRENT set's base
+            # (the original base for set 1, the previous set's
+            # feature after).  A direct pick on that solid uses
+            # the sub as-is; a pick anywhere else visible in this
+            # Body (the Tip, the original base, an earlier
+            # feature) is mapped geometrically onto the current
+            # base shape — the same mapping the Tip pick already
+            # used, now with the current base as the target.
+            cur_base = self._current_base_feature()
+            cur_shape = self._current_base_shape()
+            if cur_base is None or cur_shape is None:
+                self.status_label.setText(
+                    "The set before this one has not built yet — "
+                    "fix its radius first.")
+                return
             base_name = getattr(base, "Name", None)
-            feat_name = getattr(self.feature, "Name", None)
+            cur_base_name = getattr(cur_base, "Name", None)
+            feat_name = getattr(
+                self._set_feature(self._current_set), "Name", None)
             target_name = getattr(target, "Name", None)
             changed = False
-            if target_name == base_name:
-                # Direct pick on the base solid: the sub names the
-                # base edge/face itself.
+            if target_name == cur_base_name:
+                # Direct pick on the current set's base solid: the
+                # sub names the edge/face itself.
                 if sub.startswith("Edge"):
                     changed = self._add_edge(sub)
                 elif sub.startswith("Face"):
@@ -15433,12 +18674,14 @@ if Gui is not None and QtWidgets is not None:
                     self.status_label.setText(
                         "Pick an edge or a face of the solid.")
                     return
-            elif target_name == feat_name:
-                # Tip pick: the Fillet is valid, so its own rounded
-                # solid covers the pick point (P6b bug 10) — map the
-                # picked edge/face back to the base geometrically.
+            elif (target_name in (feat_name, base_name)
+                    or (target.isDerivedFrom("Part::Feature")
+                        and self.body.hasObject(target))):
+                # Tip / original-base / earlier-feature pick: map
+                # the picked edge/face geometrically onto the
+                # current set's base.
                 try:
-                    shape = self.feature.Shape
+                    shape = target.Shape
                 except Exception:
                     shape = None
                 if shape is None or shape.isNull():
@@ -15448,8 +18691,7 @@ if Gui is not None and QtWidgets is not None:
                         picked = shape.getElement(sub)
                     except Exception:
                         picked = None
-                    names = fillet_edge_to_base(
-                        picked, self._base_shape())
+                    names = fillet_edge_to_base(picked, cur_shape)
                     if names:
                         changed = self._add_edge(names[0])
                     else:
@@ -15463,8 +18705,7 @@ if Gui is not None and QtWidgets is not None:
                         picked = shape.getElement(sub)
                     except Exception:
                         picked = None
-                    name = fillet_face_to_base(
-                        picked, self._base_shape())
+                    name = fillet_face_to_base(picked, cur_shape)
                     if name:
                         changed = self._add_face(name)
                     else:
@@ -15474,12 +18715,6 @@ if Gui is not None and QtWidgets is not None:
                         return
                 else:
                     return
-            elif (target.isDerivedFrom("Part::Feature")
-                    and self.body.hasObject(target)):
-                self.status_label.setText(
-                    "Pick an edge or a face of the current solid — "
-                    "not an earlier feature.")
-                return
             else:
                 self.status_label.setText(
                     "Pick an edge or a face of the solid.")
@@ -15497,20 +18732,31 @@ if Gui is not None and QtWidgets is not None:
                 return
             if target.isDerivedFrom("Sketcher::SketchObject"):
                 return
+            # F9: the unpick mirrors the pick — direct on the
+            # current set's base, geometrically mapped anywhere
+            # else visible in this Body.
+            cur_base = self._current_base_feature()
+            cur_shape = self._current_base_shape()
+            if cur_base is None or cur_shape is None:
+                return
             base_name = getattr(base, "Name", None)
-            feat_name = getattr(self.feature, "Name", None)
+            cur_base_name = getattr(cur_base, "Name", None)
+            feat_name = getattr(
+                self._set_feature(self._current_set), "Name", None)
             target_name = getattr(target, "Name", None)
             changed = False
-            if target_name == base_name:
+            if target_name == cur_base_name:
                 if sub.startswith("Edge"):
                     changed = self._remove_edge(sub)
                 elif sub.startswith("Face"):
                     changed = self._remove_face(sub)
                 else:
                     return
-            elif target_name == feat_name:
+            elif (target_name in (feat_name, base_name)
+                    or (target.isDerivedFrom("Part::Feature")
+                        and self.body.hasObject(target))):
                 try:
-                    shape = self.feature.Shape
+                    shape = target.Shape
                 except Exception:
                     shape = None
                 if shape is None or shape.isNull():
@@ -15520,8 +18766,7 @@ if Gui is not None and QtWidgets is not None:
                         picked = shape.getElement(sub)
                     except Exception:
                         picked = None
-                    names = fillet_edge_to_base(
-                        picked, self._base_shape())
+                    names = fillet_edge_to_base(picked, cur_shape)
                     if names:
                         changed = self._remove_edge(names[0])
                     else:
@@ -15531,8 +18776,7 @@ if Gui is not None and QtWidgets is not None:
                         picked = shape.getElement(sub)
                     except Exception:
                         picked = None
-                    name = fillet_face_to_base(
-                        picked, self._base_shape())
+                    name = fillet_face_to_base(picked, cur_shape)
                     if name:
                         changed = self._remove_face(name)
                     else:
@@ -15558,17 +18802,28 @@ if Gui is not None and QtWidgets is not None:
         def _removed_volume(self):
             """Signed volume change (base - filleted) in mm^3 for the
             current params, or None when there is no base, no
-            selection, or the fillet does not build (see
-            fillet_removed_volume)."""
+            selection, or a set does not build (see
+            fillet_removed_volume).  F9: summed per set, each set
+            measured against ITS OWN base (the previous set's
+            feature after set 1)."""
             base = self._base()
             if base is None:
                 return None
-            subs = list(self._edges) + list(self._faces)
-            if not subs:
-                return None
-            return fillet_removed_volume(
-                self.body, base, subs, self.radius_spin.value(),
-                feature=self.feature)
+            total = 0.0
+            for i, s in enumerate(self._sets):
+                subs = list(s["edges"]) + list(s["faces"])
+                if not subs:
+                    return None
+                sbase = self._base_feature_for_set(i)
+                if sbase is None:
+                    return None
+                vol = fillet_removed_volume(
+                    self.body, sbase, subs, s["radius"],
+                    feature=self._set_feature(i))
+                if vol is None:
+                    return None
+                total += vol
+            return total
 
         def _sync_feature(self):
             """Make the feature object match the panel's input.
@@ -15578,9 +18833,13 @@ if Gui is not None and QtWidgets is not None:
             no edges/faces yet there is nothing to compute: clear
             the Base and return WITHOUT recomputing, so a Fillet
             with no Base does not log a spurious error (and its
-            null shape is never shown as a preview).
+            null shape is never shown as a preview).  F9: set 1
+            drives this feature; later sets drive extra features
+            chained after it (see _apply_params).
             """
-            if not self._edges and not self._faces:
+            if not self._sets or all(
+                    not s["edges"] and not s["faces"]
+                    for s in self._sets):
                 self._clear_apply_error()
                 try:
                     self.feature.Base = None
@@ -15602,6 +18861,10 @@ if Gui is not None and QtWidgets is not None:
                             "Could not restore the fillet base link: "
                             "%s" % exc)
                         return
+                # F9: no set has content — ALL extras go (a later
+                # re-pick recreates them lazily); pruning to the
+                # set count would leave a stale extra behind.
+                self._remove_extra_features()
                 self._apply_preview_color()
                 return
             self._clear_apply_error()
@@ -15617,43 +18880,109 @@ if Gui is not None and QtWidgets is not None:
             if self.feature is None:
                 return
             base = self._base()
+            set1 = self._sets[0]
             if base is not None:
-                try:
-                    self.feature.Base = (
-                        base, list(self._edges) + list(self._faces))
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not set the fillet base (%d edges, "
-                        "%d faces): %s"
-                        % (len(self._edges), len(self._faces), exc))
-                    return
+                if set1["edges"] or set1["faces"]:
+                    try:
+                        self.feature.Base = (
+                            base, list(set1["edges"])
+                            + list(set1["faces"]))
+                    except Exception as exc:  # noqa: BLE001 - loud (F4)
+                        self._report_apply_error(
+                            "Could not set the fillet base (%d edges, "
+                            "%d faces): %s"
+                            % (len(set1["edges"]), len(set1["faces"]),
+                               exc))
+                        return
+                else:
+                    # Set 1 empty: clear its Base (an empty sub list
+                    # is not a fillet) — later sets cannot build
+                    # until it is filled again (see _is_valid).
+                    try:
+                        self.feature.Base = None
+                    except Exception as exc:  # noqa: BLE001 - loud (F4)
+                        self._report_apply_error(
+                            "Could not clear the fillet base: %s"
+                            % exc)
+                        return
+                    if self._base_obj is not None:
+                        try:
+                            self.feature.BaseFeature = self._base_obj
+                        except Exception:
+                            pass
             try:
-                self.feature.Radius = float(self.radius_spin.value())
+                self.feature.Radius = float(set1["radius"])
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not set the fillet radius (%.3f mm): %s"
-                    % (self.radius_spin.value(), exc))
+                    % (set1["radius"], exc))
+                return
+            # F9: sets 2+ — each drives an extra Fillet chained
+            # after the previous set's feature.  The chain is
+            # strictly sequential: an empty set stops it (its extra
+            # is cleared, later extras stay uncomputed) until the
+            # set is filled again.
+            chain_ok = bool(set1["edges"] or set1["faces"])
+            for i, s in enumerate(self._sets[1:], start=1):
+                if not s["edges"] and not s["faces"]:
+                    extra = self._set_feature(i)
+                    if extra is not None:
+                        try:
+                            extra.Base = None
+                        except Exception:
+                            pass
+                    chain_ok = False
+                    continue
+                if not chain_ok:
+                    continue
+                extra = self._extra_feature(i)
+                if extra is None:
+                    continue
+                try:
+                    prev = self._set_feature(i - 1)
+                    extra.Base = (
+                        prev, list(s["edges"]) + list(s["faces"]))
+                    extra.Radius = float(s["radius"])
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set fillet set %d (%d edges, "
+                        "%d faces): %s"
+                        % (i + 1, len(s["edges"]), len(s["faces"]),
+                           exc))
+                    return
+            self._prune_extra_features()
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
             if self._base() is None:
                 return False
-            if not self._edges and not self._faces:
+            if not self._sets:
                 return False
-            if self.radius_spin.value() <= 0.0:
-                return False
-            # The headline check: the fillet must build with this
-            # radius.  Read the feature's validity, never its
-            # shape — a too-large radius leaves the feature Invalid
-            # with the LAST GOOD shape still attached, so a volume
-            # read would lie.  Gated on live preview: with
-            # recompute off the validity is stale, so OK stays
-            # usable and accept() recomputes and refuses (the P2
-            # precedent) — never a silent failure either way.
+            # F9: EVERY set must have edges/faces and a positive
+            # radius — an empty set (or a set 1 emptied while later
+            # sets exist) greys OK instead of committing a broken
+            # chain.
+            for s in self._sets:
+                if not s["edges"] and not s["faces"]:
+                    return False
+                if s["radius"] <= 0.0:
+                    return False
+            # The headline check: every set's feature must build.
+            # Read the features' validity, never their shapes — a
+            # too-large radius leaves the feature Invalid with the
+            # LAST GOOD shape still attached, so a volume read
+            # would lie.  Gated on live preview: with recompute off
+            # the validity is stale, so OK stays usable and
+            # accept() recomputes and refuses (the P2 precedent) —
+            # never a silent failure either way.
             if self.recompute_check.isChecked():
                 try:
-                    if not self.feature.isValid():
-                        return False
+                    for i in range(len(self._sets)):
+                        feat = self._set_feature(i)
+                        if feat is None:
+                            return False
+                        if not feat.isValid():
+                            return False
                 except Exception:
                     return False
             return True
@@ -15687,15 +19016,29 @@ if Gui is not None and QtWidgets is not None:
                         "checked until OK; the preview shows the "
                         "last recompute."]
             else:
+                # F9: the first set whose feature did not build is
+                # named (single-set wording is unchanged).
+                bad_set = None
                 try:
-                    valid = self.feature.isValid()
+                    for i in range(len(self._sets)):
+                        feat = self._set_feature(i)
+                        if feat is None or not feat.isValid():
+                            bad_set = i
+                            break
                 except Exception:
-                    valid = False
-                if not valid:
-                    msgs = ["Radius %.1f mm is too large for the "
-                            "selected edges — the fillet cannot be "
-                            "built. Try a smaller radius."
-                            % radius]
+                    bad_set = None
+                if bad_set is not None:
+                    if len(self._sets) == 1:
+                        msgs = ["Radius %.1f mm is too large for the "
+                                "selected edges — the fillet cannot be "
+                                "built. Try a smaller radius."
+                                % radius]
+                    else:
+                        msgs = ["Set %d's radius %.1f mm is too large "
+                                "for its edges — the fillet cannot be "
+                                "built. Try a smaller radius."
+                                % (bad_set + 1,
+                                   self._sets[bad_set]["radius"])]
                 else:
                     removed = self._removed_volume()
                     if removed is None:
@@ -15721,8 +19064,23 @@ if Gui is not None and QtWidgets is not None:
                                 % (radius,
                                    self._selection_text()[len("Edges: "):],
                                    -removed)]
+            # F9: name the sets state — an empty set, and how many
+            # sets the panel holds.
+            for i, s in enumerate(self._sets):
+                if not s["edges"] and not s["faces"]:
+                    msgs.append("Set %d has no edges yet — pick "
+                                "some, or remove the set."
+                                % (i + 1))
+                    break
+            if len(self._sets) > 1:
+                msgs.append("%d sets — set %d is current."
+                            % (len(self._sets), self._current_set + 1))
             self.status_label.setText(" ".join(msgs))
-            vol = pad_volume(self.feature) if self.feature is not None else None
+            # F9: the volume is the FINAL solid (the last set's
+            # feature), not set 1's.
+            last_feat = self._set_feature(len(self._sets) - 1)
+            vol = pad_volume(last_feat) \
+                if last_feat is not None else None
             if base is None:
                 self.volume_label.setText(
                     "Volume: — (no solid to fillet yet)")
@@ -15737,8 +19095,13 @@ if Gui is not None and QtWidgets is not None:
                     self.volume_label.setText(
                         "Volume: — (live preview off)")
             else:
+                # F9: every set's feature must be valid for a
+                # volume to show.
                 try:
-                    valid = self.feature.isValid()
+                    valid = all(
+                        (self._set_feature(i) is not None
+                         and self._set_feature(i).isValid())
+                        for i in range(len(self._sets)))
                 except Exception:
                     valid = False
                 if not valid:
@@ -15775,19 +19138,47 @@ if Gui is not None and QtWidgets is not None:
                 return ret
             if self.radius_spin.value() <= 0.0:
                 return ret
+            # F9: every set's feature is checked (single-set
+            # wording is unchanged).
             try:
-                valid = self.feature.isValid()
+                bad_set = None
+                for i in range(len(self._sets)):
+                    feat = self._set_feature(i)
+                    if feat is None or not feat.isValid():
+                        bad_set = i
+                        break
+                valid = bad_set is None
             except Exception:
                 valid = True
+                bad_set = None
             if not valid:
                 try:
-                    self.status_label.setText(
-                        "Radius %.1f mm is too large for the "
-                        "selected edges — the fillet cannot be "
-                        "built. Try a smaller radius."
-                        % self.radius_spin.value())
+                    if len(self._sets) == 1:
+                        self.status_label.setText(
+                            "Radius %.1f mm is too large for the "
+                            "selected edges — the fillet cannot be "
+                            "built. Try a smaller radius."
+                            % self.radius_spin.value())
+                    else:
+                        self.status_label.setText(
+                            "Set %d's radius %.1f mm is too large "
+                            "for its edges — the fillet cannot be "
+                            "built. Try a smaller radius."
+                            % (bad_set + 1,
+                               self._sets[bad_set]["radius"]))
                 except Exception:
                     pass
+            return ret
+
+        def reject(self):
+            # F9: the session transaction was already committed
+            # (the Fillet panel never commits mid-panel itself, so
+            # this is belt-and-braces) — the extra features do not
+            # go with the abort, so they are removed by hand.
+            committed = bool(getattr(self, "_feature_committed", False))
+            ret = super().reject()
+            if committed:
+                self._remove_extra_features()
             return ret
 
         # -- Piece 5: param snapshot / restore -------------------------
@@ -15796,26 +19187,86 @@ if Gui is not None and QtWidgets is not None:
         # edge/face lists, and the kind map entry ("fillet") exists,
         # so a future leave/return path restores the panel exactly.
         def _snapshot_params(self):
+            # F9: the sets (backward-compatible: a single set also
+            # reads back as radius/edges/faces for old snapshots).
+            sets = []
+            for s in self._sets:
+                sets.append({
+                    "edges": list(s["edges"]),
+                    "faces": list(s["faces"]),
+                    "radius": float(s["radius"]),
+                    "radiustype": s["radiustype"],
+                    "fullround_face": s["fullround_face"],
+                })
+            cur = self._cur()
             return {
-                "radius": self.radius_spin.value(),
-                "edges": list(self._edges),
-                "faces": list(self._faces),
+                "radius": float(cur["radius"]),
+                "edges": list(cur["edges"]),
+                "faces": list(cur["faces"]),
+                "sets": sets,
+                "current_set": int(self._current_set),
             }
 
         def _restore_params(self, params):
+            # F9: sets first (new snapshots); old snapshots carry
+            # radius/edges/faces only and restore as a single set.
+            restored = None
             try:
-                self.radius_spin.setValue(
-                    float(params.get("radius", 1.0)))
+                raw = params.get("sets")
+                if isinstance(raw, list) and raw:
+                    restored = []
+                    for entry in raw:
+                        if not isinstance(entry, dict):
+                            continue
+                        restored.append({
+                            "edges": list(entry.get("edges") or []),
+                            "faces": list(entry.get("faces") or []),
+                            "radius": float(entry.get("radius", 1.0)),
+                            "radiustype": str(entry.get(
+                                "radiustype") or "Constant"),
+                            "fullround_face": entry.get(
+                                "fullround_face"),
+                        })
+            except Exception:
+                restored = None
+            if restored:
+                self._sets = restored
+                try:
+                    self._current_set = int(
+                        params.get("current_set", 0))
+                except Exception:
+                    self._current_set = 0
+                if self._current_set < 0 or self._current_set \
+                        >= len(self._sets):
+                    self._current_set = 0
+                # An edit restore owns exactly one set (see
+                # _edit_single_set) — a multi-set snapshot on the
+                # edit path collapses to its first set.
+                if self._edit_single_set and len(self._sets) > 1:
+                    self._sets = self._sets[:1]
+                    self._current_set = 0
+            else:
+                try:
+                    radius = float(params.get("radius", 1.0))
+                except Exception:
+                    radius = 1.0
+                try:
+                    edges = list(params.get("edges") or [])
+                except Exception:
+                    edges = []
+                try:
+                    faces = list(params.get("faces") or [])
+                except Exception:
+                    faces = []
+                self._sets = [{
+                    "edges": edges, "faces": faces, "radius": radius,
+                    "radiustype": "Constant", "fullround_face": None,
+                }]
+                self._current_set = 0
+            try:
+                self._sync_set_mirror()
             except Exception:
                 pass
-            try:
-                self._edges = list(params.get("edges") or [])
-            except Exception:
-                self._edges = []
-            try:
-                self._faces = list(params.get("faces") or [])
-            except Exception:
-                self._faces = []
 
         def _incanvas_spec(self):
             """F6: the overlay edits Radius (mm)."""
@@ -15941,6 +19392,12 @@ if Gui is not None and QtWidgets is not None:
           The signature is corrected in the base; Ctrl-click unpick
           works for every guided panel.  Verified present before
           building this piece.
+        * F9: chamfer type — Equal distance, Two distances (Size +
+          Size 2, each on its own adjacent face) and Distance and
+          Angle (Size at the given angle), all stock; Flip
+          direction swaps which adjacent face carries Size.  Corner
+          Type is shown greyed (App work, C-SH2); Tangent Chain is
+          checked but disabled — the expansion lands in F10.
         """
 
         def __init__(self, doc, body, feature):
@@ -16183,12 +19640,96 @@ if Gui is not None and QtWidgets is not None:
             self.size_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.size_spin, 0, 1)
-            # F7: Size binds (Size 2 / Angle have no fields in v1).
+            # F7: Size binds.
             grid.addWidget(self._register_binding_field(
                 self.size_spin, "size", "Size", "Size", "mm"),
                 0, 2)
 
+            # F9: chamfer type — all three are stock (ChamferType
+            # / Size2 / Angle / FlipDirection).  Size 2 lives only
+            # for Two distances; Angle only for Distance and Angle.
+            grid.addWidget(QtWidgets.QLabel("Type:"), 1, 0)
+            self.chamfertype_combo = QtWidgets.QComboBox()
+            self.chamfertype_combo.addItems(
+                ["Equal distance", "Two distances",
+                 "Distance and Angle"])
+            self.chamfertype_combo.setToolTip(
+                "Equal distance bevels both faces by Size; Two "
+                "distances bevels one face by Size and the other "
+                "by Size 2; Distance and Angle bevels by Size at "
+                "the given angle.")
+            self.chamfertype_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.chamfertype_combo, 1, 1)
+
+            grid.addWidget(QtWidgets.QLabel("Size 2:"), 2, 0)
+            self.size2_spin = QtWidgets.QDoubleSpinBox()
+            self.size2_spin.setRange(0.0, 100000.0)
+            self.size2_spin.setValue(1.0)
+            self.size2_spin.setSuffix(" mm")
+            self.size2_spin.setDecimals(3)
+            self.size2_spin.setToolTip(
+                "Second distance (Two distances only) — the bevel "
+                "on the other adjacent face.")
+            self.size2_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.size2_spin, 2, 1)
+            grid.addWidget(self._register_binding_field(
+                self.size2_spin, "size2", "Size 2", "Size2", "mm"),
+                2, 2)
+
+            grid.addWidget(QtWidgets.QLabel("Angle:"), 3, 0)
+            self.angle_spin = QtWidgets.QDoubleSpinBox()
+            self.angle_spin.setRange(0.0, 90.0)
+            self.angle_spin.setValue(45.0)
+            self.angle_spin.setSuffix("°")
+            self.angle_spin.setDecimals(1)
+            self.angle_spin.setToolTip(
+                "Bevel angle (Distance and Angle only) — between "
+                "0° and 90°.")
+            self.angle_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.angle_spin, 3, 1)
+            grid.addWidget(self._register_binding_field(
+                self.angle_spin, "angle", "Angle", "Angle", "deg"),
+                3, 2)
+
+            # F9: corner type — shown greyed with the reason (App
+            # work, C-SH2); the stock chamfer has no corner-type
+            # property.
+            grid.addWidget(QtWidgets.QLabel("Corner type:"), 4, 0)
+            self.chamfer_cornertype_combo = QtWidgets.QComboBox()
+            self.chamfer_cornertype_combo.addItems(
+                ["Default", "Miter", "Blend"])
+            self.chamfer_cornertype_combo.setEnabled(False)
+            self.chamfer_cornertype_combo.setToolTip(
+                "Corner type needs App work (C-SH2) — the stock "
+                "chamfer has no corner-type property.")
+            grid.addWidget(self.chamfer_cornertype_combo, 4, 1)
+
             layout.addLayout(grid)
+
+            # F9: flip direction — swaps which adjacent face carries
+            # Size (measured in the F9 probe: the (y, z) spans swap
+            # in every mode).  Tangent chain is checked but disabled
+            # — the expansion lands in F10.
+            self.flip_check = QtWidgets.QCheckBox(
+                "Flip direction")
+            self.flip_check.setChecked(False)
+            self.flip_check.setToolTip(
+                "Swap which adjacent face carries Size (the other "
+                "face takes Size 2 / the angle's other leg).")
+            self.flip_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.flip_check)
+            self.tangent_chain_check = QtWidgets.QCheckBox(
+                "Tangent chain")
+            self.tangent_chain_check.setChecked(True)
+            self.tangent_chain_check.setEnabled(False)
+            self.tangent_chain_check.setToolTip(
+                "Tangent-chain expansion lands in the next piece "
+                "(F10) — the chain is shown but not expanded yet.")
+            layout.addWidget(self.tangent_chain_check)
 
             self.recompute_check = QtWidgets.QCheckBox(
                 "Recompute on change (live preview)")
@@ -16561,7 +20102,8 @@ if Gui is not None and QtWidgets is not None:
             """Signed volume change (base - chamfered) in mm^3 for the
             current params, or None when there is no base, no
             selection, or the chamfer does not build (see
-            chamfer_removed_volume)."""
+            chamfer_removed_volume).  F9: the chamfer type / Size 2
+            / Angle / Flip ride along."""
             base = self._base()
             if base is None:
                 return None
@@ -16570,7 +20112,11 @@ if Gui is not None and QtWidgets is not None:
                 return None
             return chamfer_removed_volume(
                 self.body, base, subs, self.size_spin.value(),
-                feature=self.feature)
+                feature=self.feature,
+                chamfertype=self.chamfertype_combo.currentText(),
+                size2=self.size2_spin.value(),
+                angle=self.angle_spin.value(),
+                flip=bool(self.flip_check.isChecked()))
 
         def _sync_feature(self):
             """Make the feature object match the panel's input.
@@ -16631,7 +20177,13 @@ if Gui is not None and QtWidgets is not None:
                         % (len(self._edges), len(self._faces), exc))
                     return
             try:
+                self.feature.ChamferType = \
+                    self.chamfertype_combo.currentText()
                 self.feature.Size = float(self.size_spin.value())
+                self.feature.Size2 = float(self.size2_spin.value())
+                self.feature.Angle = float(self.angle_spin.value())
+                self.feature.FlipDirection = bool(
+                    self.flip_check.isChecked())
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not set the chamfer size (%.3f mm): %s"
@@ -16645,6 +20197,17 @@ if Gui is not None and QtWidgets is not None:
                 return False
             if self.size_spin.value() <= 0.0:
                 return False
+            # F9: Two distances needs a positive Size 2; Distance
+            # and Angle needs an angle strictly between 0° and 90°
+            # (0° or 90° is a degenerate bevel).
+            if self.chamfertype_combo.currentText() == "Two distances":
+                if self.size2_spin.value() <= 0.0:
+                    return False
+            if self.chamfertype_combo.currentText() == \
+                    "Distance and Angle":
+                if self.angle_spin.value() <= 0.0 or \
+                        self.angle_spin.value() >= 90.0:
+                    return False
             # The headline check: the chamfer must build with this
             # size.  Read the feature's validity, never its
             # shape — a too-large size leaves the feature Invalid
@@ -16671,8 +20234,29 @@ if Gui is not None and QtWidgets is not None:
             # shows the failure instead of the stale normal status.
             if self._refresh_status_apply_error():
                 return
-            self.operation_label.setText(
-                "Operation: Chamfer (bevels the selected edges at 45°)")
+            # F9: the operation line names the chamfer type (the
+            # angle is no longer always 45°).
+            chamfertype = self.chamfertype_combo.currentText()
+            if chamfertype == "Two distances":
+                op_text = ("Operation: Chamfer (Two distances — "
+                           "%.3g × %.3g mm)"
+                           % (self.size_spin.value(),
+                              self.size2_spin.value()))
+            elif chamfertype == "Distance and Angle":
+                op_text = ("Operation: Chamfer (Distance and Angle — "
+                           "%.3g mm at %.1f°)"
+                           % (self.size_spin.value(),
+                              self.angle_spin.value()))
+            else:
+                op_text = ("Operation: Chamfer (Equal distance — "
+                           "%.3g mm)" % self.size_spin.value())
+            self.operation_label.setText(op_text)
+            # F9: Size 2 lives only for Two distances; Angle only
+            # for Distance and Angle.
+            self.size2_spin.setEnabled(
+                chamfertype == "Two distances")
+            self.angle_spin.setEnabled(
+                chamfertype == "Distance and Angle")
             self.selection_label.setText(self._selection_text())
             base = self._base()
             size = self.size_spin.value()
@@ -16724,6 +20308,17 @@ if Gui is not None and QtWidgets is not None:
                                 % (size,
                                    self._selection_text()[len("Edges: "):],
                                    -removed)]
+            # F9: name the type refusals inline, and the flip.
+            if chamfertype == "Two distances" \
+                    and self.size2_spin.value() <= 0.0:
+                msgs.append("Size 2 must be more than 0 mm.")
+            if chamfertype == "Distance and Angle" \
+                    and (self.angle_spin.value() <= 0.0
+                         or self.angle_spin.value() >= 90.0):
+                msgs.append("Angle must be between 0° and 90°.")
+            if self.flip_check.isChecked():
+                msgs.append("Flipped — Size is on the other adjacent "
+                            "face.")
             self.status_label.setText(" ".join(msgs))
             vol = pad_volume(self.feature) if self.feature is not None else None
             if base is None:
@@ -16803,6 +20398,11 @@ if Gui is not None and QtWidgets is not None:
                 "size": self.size_spin.value(),
                 "edges": list(self._edges),
                 "faces": list(self._faces),
+                # F9: chamfer type / Size 2 / Angle / Flip.
+                "chamfertype": self.chamfertype_combo.currentText(),
+                "size2": self.size2_spin.value(),
+                "angle": self.angle_spin.value(),
+                "flip": bool(self.flip_check.isChecked()),
             }
 
         def _restore_params(self, params):
@@ -16819,6 +20419,29 @@ if Gui is not None and QtWidgets is not None:
                 self._faces = list(params.get("faces") or [])
             except Exception:
                 self._faces = []
+            # F9: chamfer type / Size 2 / Angle / Flip.
+            try:
+                idx = self.chamfertype_combo.findText(
+                    params.get("chamfertype") or "Equal distance")
+                if idx >= 0:
+                    self.chamfertype_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            try:
+                self.size2_spin.setValue(
+                    float(params.get("size2", 1.0)))
+            except Exception:
+                pass
+            try:
+                self.angle_spin.setValue(
+                    float(params.get("angle", 45.0)))
+            except Exception:
+                pass
+            try:
+                self.flip_check.setChecked(
+                    bool(params.get("flip", False)))
+            except Exception:
+                pass
 
         def _incanvas_spec(self):
             """F6: the overlay edits Size (mm)."""
@@ -16858,9 +20481,9 @@ if Gui is not None and QtWidgets is not None:
                 cham = doc.addObject("PartDesign::Chamfer", "Chamfer")
                 body.addObject(cham)
                 cham.Size = 1.0
-                # v1 is Equal distance only (the recording's type);
-                # Two distances / Distance and Angle are recorded
-                # follow-ups, not built here.
+                # F9: all three chamfer types are offered (Two
+                # distances / Distance and Angle were follow-ups
+                # in v1); Equal distance is the default.
                 cham.ChamferType = "Equal distance"
                 # No Base yet, no recompute: the Chamfer has no edges
                 # to chamfer until the user picks them.
@@ -16944,14 +20567,28 @@ if Gui is not None and QtWidgets is not None:
         * No profile section, no region list, no gap section: a
           Shell picks faces on a solid, not a sketch.  The panel
           never leaves for sketch edit (the Piece 5 snapshot
-          carries thickness + face list anyway, and the kind-map
-          entry "shell" exists).
-        * Inside/outside direction is NOT offered in v1: the
-          panel pins Reversed=True (inward shell, the Modern
-          behaviour), Mode='Skin', Join='Arc' in Activated.
-          Setting Reversed=False flips to a different 23-face
-          geometry (probe p10a_probe3), so it is never left to
-          chance.  Inside/outside is a recorded follow-up.
+          carries thickness + face list + direction anyway, and
+          the kind-map entry "shell" exists — F9 adds the
+          ``PartDesign::Thickness`` entry, so a shell re-opens in
+          its guided panel from the timeline).
+        * F9: direction — Inside hollows inward (the v1
+          behaviour), Outside grows the wall outward, Both is
+          stock RectoVerso (the single Value is split half each
+          side, so the field reads "Thickness (total — half each
+          side)").  Join stays Arc; Pipe mode is not offered.
+          The build test is "the volume changed", not "the volume
+          went down" — an outward shell can build above the base
+          (t=6 outward on the 10 mm block builds at 5714.34).
+          Both additionally requires a real inward half: stock
+          RectoVerso still "builds" when the inward offset cannot
+          form a cavity (t=12 returns the outward wall plus the
+          whole original solid, no hollow), so the panel checks
+          the enclosed hollow at half thickness and refuses with
+          the reason inline.  With no face picked the status
+          shows what the shell WOULD do (the enclosed hollow's
+          wall, or the outward growth) and OK stays greyed — the
+          stock feature does nothing with an empty Base.
+          Tangent Chain is checked but disabled — F10.
         * Shared-base fix this panel relies on (found by the P6c
           gate): FreeCAD calls the pick observer's
           ``removeSelection`` with THREE arguments (doc, obj, sub)
@@ -17193,7 +20830,8 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(QtWidgets.QLabel("Shell:"))
             grid = QtWidgets.QGridLayout()
 
-            grid.addWidget(QtWidgets.QLabel("Thickness:"), 0, 0)
+            self.thickness_label = QtWidgets.QLabel("Thickness:")
+            grid.addWidget(self.thickness_label, 0, 0)
             self.thickness_spin = QtWidgets.QDoubleSpinBox()
             self.thickness_spin.setRange(0.0, 100000.0)
             self.thickness_spin.setValue(1.0)
@@ -17207,7 +20845,36 @@ if Gui is not None and QtWidgets is not None:
                 self.thickness_spin, "thickness", "Thickness", "Value",
                 "mm"), 0, 2)
 
+            # F9: shell direction — Inside hollows inward (the v1
+            # behaviour), Outside grows the wall outward, Both
+            # splits the single Value half each side (stock
+            # RectoVerso: distance = |thickness| / 2).  Pipe mode
+            # is not offered (the Join stays Arc — a Pipe shell
+            # needs a different join model, not a direction).
+            grid.addWidget(QtWidgets.QLabel("Direction:"), 1, 0)
+            self.direction_combo = QtWidgets.QComboBox()
+            self.direction_combo.addItems(
+                ["Inside", "Outside", "Both"])
+            self.direction_combo.setToolTip(
+                "Inside hollows inward; Outside grows the wall "
+                "outward; Both puts half the thickness on each "
+                "side of the original surface.")
+            self.direction_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.direction_combo, 1, 1)
+
             layout.addLayout(grid)
+
+            # F9: tangent chain — checked but disabled; the
+            # expansion lands in F10.
+            self.tangent_chain_check = QtWidgets.QCheckBox(
+                "Tangent chain")
+            self.tangent_chain_check.setChecked(True)
+            self.tangent_chain_check.setEnabled(False)
+            self.tangent_chain_check.setToolTip(
+                "Tangent-chain expansion lands in the next piece "
+                "(F10) — the chain is shown but not expanded yet.")
+            layout.addWidget(self.tangent_chain_check)
 
             self.recompute_check = QtWidgets.QCheckBox(
                 "Recompute on change (live preview)")
@@ -17492,13 +21159,24 @@ if Gui is not None and QtWidgets is not None:
             not a Cut, so the preview is the solid colour, not red."""
             return ("Shell", False)
 
+        def _direction(self):
+            """Current shell direction: "Inside" | "Outside" |
+            "Both"."""
+            try:
+                return self.direction_combo.currentText()
+            except Exception:
+                return "Inside"
+
         def _removed_volume(self):
-            """Cavity volume (base - shelled) in mm^3 for the current
-            params, or None when there is no base, no selection, or
-            the shell does not build (see shell_removed_volume —
-            the build test is geometric, not validity: a too-large
-            thickness leaves the feature Valid with the base solid
-            still attached)."""
+            """Net material removed (base - shelled) in mm^3 for the
+            current params, or None when there is no base, no
+            selection, or the shell does not build (see
+            shell_removed_volume — the build test is geometric,
+            not validity: a too-large thickness leaves the feature
+            Valid with the base solid still attached).  F9: the
+            direction rides along (the live feature already
+            carries Mode / Reversed; the direction param covers
+            the scratch path)."""
             base = self._base()
             if base is None:
                 return None
@@ -17506,7 +21184,8 @@ if Gui is not None and QtWidgets is not None:
                 return None
             return shell_removed_volume(
                 self.body, base, list(self._faces),
-                self.thickness_spin.value(), feature=self.feature)
+                self.thickness_spin.value(), feature=self.feature,
+                direction=self._direction())
 
         def _sync_feature(self):
             """Make the feature object match the panel's input.
@@ -17565,6 +21244,27 @@ if Gui is not None and QtWidgets is not None:
                         % (len(self._faces), exc))
                     return
             try:
+                # F9: direction — Inside is the v1 behaviour
+                # (Skin / Arc / Reversed True); Outside grows the
+                # wall outward; Both is stock RectoVerso, which
+                # splits the single Value half each side.
+                direction = self._direction()
+                if direction == "Both":
+                    self.feature.Mode = "RectoVerso"
+                    self.feature.Reversed = False
+                elif direction == "Outside":
+                    self.feature.Mode = "Skin"
+                    self.feature.Reversed = False
+                else:
+                    self.feature.Mode = "Skin"
+                    self.feature.Reversed = True
+                self.feature.Join = "Arc"
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the shell direction (%s): %s"
+                    % (self._direction(), exc))
+                return
+            try:
                 self.feature.Value = float(
                     self.thickness_spin.value())
             except Exception as exc:  # noqa: BLE001 - loud (F4)
@@ -17572,12 +21272,39 @@ if Gui is not None and QtWidgets is not None:
                     "Could not set the shell thickness (%.3f mm): %s"
                     % (self.thickness_spin.value(), exc))
 
+        def _both_cavity_ok(self):
+            """True unless the direction is Both and the inward
+            half cannot form a cavity.  Stock RectoVerso still
+            "builds" then (measured: t=12 on the 10 mm block
+            returns the outward wall PLUS the whole original
+            solid — 6714.34 mm³, no hollow at all), so the panel
+            checks the enclosed hollow at half thickness
+            directly.  Pure geometry on the base shape — no
+            recompute staleness, so it applies with live preview
+            off too."""
+            if self._direction() != "Both":
+                return True
+            try:
+                shape = self._base_shape()
+                if shape is None:
+                    return False
+                return enclosed_hollow_volume(
+                    shape,
+                    self.thickness_spin.value() / 2.0) is not None
+            except Exception:
+                return False
+
         def _is_valid(self):
             if self._base() is None:
                 return False
             if not self._faces:
                 return False
             if self.thickness_spin.value() <= 0.0:
+                return False
+            # F9: Both needs a real inward half (see
+            # _both_cavity_ok) — otherwise OK would commit a
+            # "shell" with no hollow.
+            if not self._both_cavity_ok():
                 return False
             # The headline check: the shell must build with this
             # thickness.  Read the GEOMETRIC result, never the
@@ -17608,9 +21335,25 @@ if Gui is not None and QtWidgets is not None:
             # shows the failure instead of the stale normal status.
             if self._refresh_status_apply_error():
                 return
-            self.operation_label.setText(
-                "Operation: Shell (removes the selected faces; the "
-                "rest becomes a wall)")
+            direction = self._direction()
+            # F9: the operation line names the direction, and the
+            # thickness label says what the number means in Both.
+            if direction == "Both":
+                self.operation_label.setText(
+                    "Operation: Shell (Both — half the thickness "
+                    "on each side of the original surface)")
+                self.thickness_label.setText(
+                    "Thickness (total — half each side):")
+            elif direction == "Outside":
+                self.operation_label.setText(
+                    "Operation: Shell (Outside — the wall grows "
+                    "outward from the solid)")
+                self.thickness_label.setText("Thickness:")
+            else:
+                self.operation_label.setText(
+                    "Operation: Shell (removes the selected faces; "
+                    "the rest becomes a wall)")
+                self.thickness_label.setText("Thickness:")
             self.selection_label.setText(self._selection_text())
             base = self._base()
             thickness = self.thickness_spin.value()
@@ -17618,8 +21361,60 @@ if Gui is not None and QtWidgets is not None:
                 msgs = ["No solid to shell yet — extrude a solid "
                         "first; there are no faces to remove."]
             elif not self._faces:
-                msgs = ["Pick a face in the canvas — the dialog "
-                        "waits here until you do."]
+                # F9: no-face shell — the stock feature does
+                # nothing with an empty Base (measured: the volume
+                # stays at the base in every direction), so OK is
+                # greyed — but the panel shows what the shell
+                # WOULD do, so the wait is informative instead of
+                # a dead end.
+                wouldbe = None
+                per_side = thickness / 2.0 \
+                    if direction == "Both" else thickness
+                try:
+                    shape = self._base_shape()
+                    if shape is not None:
+                        if direction == "Outside":
+                            outer = shape.makeOffsetShape(
+                                thickness, 1e-6)
+                            if outer is not None \
+                                    and not outer.isNull():
+                                wouldbe = (outer.Volume
+                                           - shape.Volume)
+                        else:
+                            wouldbe = enclosed_hollow_volume(
+                                shape, per_side)
+                except Exception:
+                    wouldbe = None
+                if wouldbe is None:
+                    msgs = ["Pick a face in the canvas — the "
+                            "dialog waits here until you do. With "
+                            "no face removed the stock shell does "
+                            "nothing — it needs at least one face "
+                            "to open."]
+                elif direction == "Outside":
+                    msgs = ["Pick a face in the canvas — the "
+                            "dialog waits here until you do. With "
+                            "no face removed the stock shell does "
+                            "nothing — it needs at least one face "
+                            "to open. Growing outward at this "
+                            "thickness would add %.1f mm³."
+                            % wouldbe]
+                elif direction == "Both":
+                    msgs = ["Pick a face in the canvas — the "
+                            "dialog waits here until you do. With "
+                            "no face removed the stock shell does "
+                            "nothing — it needs at least one face "
+                            "to open. An enclosed hollow at %.3g "
+                            "mm a side would leave a wall of "
+                            "%.1f mm³." % (per_side, wouldbe)]
+                else:
+                    msgs = ["Pick a face in the canvas — the "
+                            "dialog waits here until you do. With "
+                            "no face removed the stock shell does "
+                            "nothing — it needs at least one face "
+                            "to open. An enclosed hollow at this "
+                            "thickness would leave a wall of "
+                            "%.1f mm³." % wouldbe]
             elif thickness <= 0.0:
                 msgs = ["Thickness must be more than 0 mm — the "
                         "shell cannot be built with thickness 0."]
@@ -17627,6 +21422,11 @@ if Gui is not None and QtWidgets is not None:
                 msgs = ["Live preview is off — the thickness is not "
                         "checked until OK; the preview shows the "
                         "last recompute."]
+            elif not self._both_cavity_ok():
+                msgs = ["Half-thickness %.1f mm is too large for "
+                        "the solid — the inward half cannot form a "
+                        "cavity. Try a smaller thickness."
+                        % (thickness / 2.0)]
             else:
                 removed = self._removed_volume()
                 if removed is None:
@@ -17634,13 +21434,35 @@ if Gui is not None and QtWidgets is not None:
                             "solid — the shell cannot be built. Try "
                             "a smaller thickness."
                             % thickness]
-                else:
+                elif direction == "Inside":
                     msgs = ["Shell · Thickness %.3g mm · %s — "
                             "removes %.1f mm³ — adjust the thickness, "
                             "the preview updates as you type."
                             % (thickness,
                                self._selection_text()[len("Faces: "):],
                                removed)]
+                else:
+                    # Outside / Both: the result IS the wall — the
+                    # net removed number is small or negative when
+                    # the wall adds material, so show the wall.
+                    wall = pad_volume(self.feature) \
+                        if self.feature is not None else None
+                    if wall is None:
+                        msgs = ["Shell · Thickness %.3g mm · %s — "
+                                "adjust the thickness, the preview "
+                                "updates as you type."
+                                % (thickness,
+                                   self._selection_text()[
+                                       len("Faces: "):])]
+                    else:
+                        msgs = ["Shell · Thickness %.3g mm · %s — "
+                                "wall %.1f mm³ — adjust the "
+                                "thickness, the preview updates as "
+                                "you type."
+                                % (thickness,
+                                   self._selection_text()[
+                                       len("Faces: "):],
+                                   wall)]
             self.status_label.setText(" ".join(msgs))
             vol = pad_volume(self.feature) if self.feature is not None else None
             if base is None:
@@ -17686,6 +21508,20 @@ if Gui is not None and QtWidgets is not None:
             off would silently commit a shell that kept the base
             solid.
             """
+            # F9: Both with no inward cavity — refuse before the
+            # base accept (the geometric check below would pass:
+            # stock RectoVerso "builds" a solid lump then).
+            if self._faces and self.thickness_spin.value() > 0.0 \
+                    and not self._both_cavity_ok():
+                try:
+                    self.status_label.setText(
+                        "Half-thickness %.1f mm is too large for "
+                        "the solid — the inward half cannot form a "
+                        "cavity. Try a smaller thickness."
+                        % (self.thickness_spin.value() / 2.0))
+                except Exception:
+                    pass
+                return False
             if self._faces and self.thickness_spin.value() > 0.0:
                 try:
                     self._sync_feature()
@@ -17731,6 +21567,8 @@ if Gui is not None and QtWidgets is not None:
             return {
                 "thickness": self.thickness_spin.value(),
                 "faces": list(self._faces),
+                # F9: shell direction.
+                "direction": self._direction(),
             }
 
         def _restore_params(self, params):
@@ -17743,6 +21581,14 @@ if Gui is not None and QtWidgets is not None:
                 self._faces = list(params.get("faces") or [])
             except Exception:
                 self._faces = []
+            # F9: shell direction.
+            try:
+                idx = self.direction_combo.findText(
+                    params.get("direction") or "Inside")
+                if idx >= 0:
+                    self.direction_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
 
         def _incanvas_spec(self):
             """F6: the overlay edits Thickness (mm)."""
@@ -17784,13 +21630,14 @@ if Gui is not None and QtWidgets is not None:
                 th = doc.addObject("PartDesign::Thickness", "Thickness")
                 body.addObject(th)
                 th.Value = 1.0
-                # v1 shells inward only (the Modern behaviour):
-                # Mode 'Skin', Join 'Arc', Reversed True are the
-                # stock defaults (probe p10a_probe4) and are pinned
-                # here so the panel never depends on a default —
-                # Reversed=False flips to a different 23-face
-                # geometry (probe p10a_probe3). Inside/outside is a
-                # recorded follow-up, not built here.
+                # F9: direction is offered (Inside / Outside /
+                # Both) — Inside is the v1 default: Mode 'Skin',
+                # Join 'Arc', Reversed True are the stock defaults
+                # (probe p10a_probe4) and are pinned here so the
+                # panel never depends on a default — Reversed=False
+                # flips to a different 23-face geometry (probe
+                # p10a_probe3).  Both is stock RectoVerso (the
+                # single Value is split half each side).
                 th.Mode = "Skin"
                 th.Join = "Arc"
                 th.Reversed = True
