@@ -1467,6 +1467,28 @@ def profile_faces(sketch, subs=None):
     return faces
 
 
+def face_normal(face):
+    """Outward normal of a planar face, at its parameter centre (F2).
+
+    A solid-face profile has no sketch placement to take the normal
+    from, so the tool builders take it from the face itself. Measured
+    on the corpus block: top face (0, 0, 1), side face (0, -1, 0).
+    Falls back to the plane's axis, then +Z, so a degenerate face
+    still yields a direction instead of raising.
+    """
+    if face is None:
+        return App.Vector(0, 0, 1)
+    try:
+        u0, u1, v0, v1 = face.ParameterRange
+        return face.normalAt((u0 + u1) / 2.0, (v0 + v1) / 2.0)
+    except Exception:
+        pass
+    try:
+        return face.Surface.Axis
+    except Exception:
+        return App.Vector(0, 0, 1)
+
+
 def sketch_regions(sketch):
     """Closed regions of a sketch: [(subname, area), ...].
 
@@ -1696,24 +1718,21 @@ def tool_interval(length, length2, type_, reversed_, midplane):
     return (0.0, length)
 
 
-def tool_shape(sketch, subs, length, length2=0.0, type_="Length",
-               reversed_=False, midplane=False):
-    """The extruded tool solid for the profile, or None.
+def tool_shape_from_faces(faces, normal, length, length2=0.0,
+                          type_="Length", reversed_=False, midplane=False):
+    """The extruded tool solid for given faces + normal, or None.
 
-    Built from the profile faces extruded along the sketch normal over
-    ``tool_interval``.  Used for the operation auto-detection (and for
-    nothing else — the feature itself is the real solid).
+    The extrusion core of ``tool_shape`` — the faces may come from a
+    sketch profile (``profile_faces``) or from a picked solid face
+    (F2: a face profile has no sketch, so its normal is the face
+    normal). Used for the operation auto-detection (and for nothing
+    else — the feature itself is the real solid).
     """
-    faces = profile_faces(sketch, subs)
     if not faces:
         return None
     lo, hi = tool_interval(length, length2, type_, reversed_, midplane)
     if hi - lo <= 0.0:
         return None
-    try:
-        normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
-    except Exception:
-        normal = App.Vector(0, 0, 1)
     solids = []
     for face in faces:
         try:
@@ -1735,6 +1754,25 @@ def tool_shape(sketch, subs, length, length2=0.0, type_="Length",
         except Exception:
             pass
     return tool
+
+
+def tool_shape(sketch, subs, length, length2=0.0, type_="Length",
+               reversed_=False, midplane=False):
+    """The extruded tool solid for the profile, or None.
+
+    Built from the profile faces extruded along the sketch normal over
+    ``tool_interval``.  Used for the operation auto-detection (and for
+    nothing else — the feature itself is the real solid).
+    """
+    faces = profile_faces(sketch, subs)
+    if not faces:
+        return None
+    try:
+        normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
+    except Exception:
+        normal = App.Vector(0, 0, 1)
+    return tool_shape_from_faces(faces, normal, length, length2, type_,
+                                 reversed_, midplane)
 
 
 def _base_shape(body, feature):
@@ -1801,6 +1839,24 @@ def detect_operation(body, sketch, subs, length, length2=0.0,
         return "NewBody"
     tool = tool_shape(sketch, subs, length, length2, type_,
                       reversed_, midplane)
+    if tool is None:
+        return "NewBody"
+    return _detect_from_tool(body, tool, feature)
+
+
+def detect_operation_faces(body, faces, normal, length, length2=0.0,
+                           type_="Length", reversed_=False, midplane=False,
+                           feature=None):
+    """Auto-detected operation for a solid-face profile (F2): the same
+    three-way rule as ``detect_operation``, with the tool extruded
+    from the picked face along its normal instead of from a sketch
+    profile. Returns "NewBody" when there is no solid yet, when the
+    tool cannot be built, or when the extent type has no bounded tool.
+    """
+    if type_ not in ("Length", "TwoLengths"):
+        return "NewBody"
+    tool = tool_shape_from_faces(faces, normal, length, length2, type_,
+                                 reversed_, midplane)
     if tool is None:
         return "NewBody"
     return _detect_from_tool(body, tool, feature)
@@ -1887,29 +1943,21 @@ def pocket_cut_interval(length, length2, type_, reversed_, midplane):
     return (-length, 0.0)
 
 
-def pocket_tool_shape(sketch, subs, length, length2=0.0, type_="Length",
-                      reversed_=False, midplane=False, base_shape=None):
-    """The tool solid a Pocket with these params would remove.
-
-    Bounded types use the cut interval (see pocket_cut_interval)
-    via the shared ``tool_shape`` builder, translated to the
-    interval.  "ThroughAll" extrudes the profile through the base
-    solid's whole extent along the sketch normal in the cut
-    direction (Reversed False cuts -normal, True +normal — measured
-    Dec 5), so the removed volume is computable even though the
-    extent is unbounded.  Returns None when there is no tool (no
-    profile faces, no base for ThroughAll, empty interval).
+def pocket_tool_shape_faces(faces, normal, origin, length, length2=0.0,
+                            type_="Length", reversed_=False, midplane=False,
+                            base_shape=None):
+    """The tool solid a Pocket with these params would remove, for
+    given faces + normal + origin (F2: a solid-face profile has no
+    sketch placement to take the normal and origin from — the face
+    supplies both). "ThroughAll" extrudes the profile through the
+    base solid's whole extent along the normal in the cut direction.
+    Returns None when there is no tool (no profile faces, no base
+    for ThroughAll, empty interval).
     """
     if type_ == "ThroughAll":
-        faces = profile_faces(sketch, subs)
         if not faces or base_shape is None:
             return None
         try:
-            normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
-        except Exception:
-            normal = App.Vector(0, 0, 1)
-        try:
-            origin = sketch.Placement.Base
             bbox = base_shape.BoundBox
             corners = [
                 App.Vector(x, y, z)
@@ -1956,20 +2004,45 @@ def pocket_tool_shape(sketch, subs, length, length2=0.0, type_="Length",
     lo, hi = interval
     if hi - lo <= 0.0:
         return None
-    tool = tool_shape(sketch, subs, hi - lo, 0.0, "Length",
-                      False, False)
+    tool = tool_shape_from_faces(faces, normal, hi - lo, 0.0, "Length",
+                                 False, False)
     if tool is None:
         return None
     if abs(lo) > 1e-9:
-        try:
-            normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
-        except Exception:
-            normal = App.Vector(0, 0, 1)
         try:
             tool.translate(normal * lo)
         except Exception:
             pass
     return tool
+
+
+def pocket_tool_shape(sketch, subs, length, length2=0.0, type_="Length",
+                      reversed_=False, midplane=False, base_shape=None):
+    """The tool solid a Pocket with these params would remove.
+
+    Bounded types use the cut interval (see pocket_cut_interval)
+    via the shared ``tool_shape`` builder, translated to the
+    interval.  "ThroughAll" extrudes the profile through the base
+    solid's whole extent along the sketch normal in the cut
+    direction (Reversed False cuts -normal, True +normal — measured
+    Dec 5), so the removed volume is computable even though the
+    extent is unbounded.  Returns None when there is no tool (no
+    profile faces, no base for ThroughAll, empty interval).
+    """
+    faces = profile_faces(sketch, subs)
+    if not faces:
+        return None
+    try:
+        normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
+    except Exception:
+        normal = App.Vector(0, 0, 1)
+    try:
+        origin = sketch.Placement.Base
+    except Exception:
+        origin = App.Vector(0, 0, 0)
+    return pocket_tool_shape_faces(faces, normal, origin, length,
+                                   length2, type_, reversed_, midplane,
+                                   base_shape)
 
 
 def pocket_removed_volume(body, sketch, subs, length, length2=0.0,
@@ -1992,6 +2065,33 @@ def pocket_removed_volume(body, sketch, subs, length, length2=0.0,
         return None
     tool = pocket_tool_shape(sketch, subs, length, length2, type_,
                              reversed_, midplane, base_shape)
+    if tool is None:
+        return None
+    try:
+        common = tool.common(base_shape)
+        if common is None or common.isNull():
+            return 0.0
+        return float(common.Volume)
+    except Exception:
+        return None
+
+
+def pocket_removed_volume_faces(body, faces, normal, origin, length,
+                                length2=0.0, type_="Length",
+                                reversed_=False, midplane=False,
+                                feature=None):
+    """Volume in mm^3 the Pocket params would remove, for a solid-face
+    profile (F2): the same geometric (tool ∩ base) rule as
+    ``pocket_removed_volume``, with the tool built from the picked
+    face along its normal. ``origin`` is the face's centre of mass
+    (the ThroughAll extent reference).
+    """
+    base_shape = _base_shape(body, feature)
+    if base_shape is None:
+        return None
+    tool = pocket_tool_shape_faces(faces, normal, origin, length,
+                                   length2, type_, reversed_, midplane,
+                                   base_shape)
     if tool is None:
         return None
     try:
@@ -3813,16 +3913,16 @@ def revolve_angle_intervals(angle, angle2=0.0, type_="Angle",
     return [(0.0, angle)]
 
 
-def revolve_tool_shape(sketch, subs, axis_ref, angle, angle2=0.0,
-                       type_="Angle", reversed_=False, midplane=False):
-    """The revolved tool solid for the profile, or None.
+def revolve_tool_shape_from_faces(faces, axis_ref, angle, angle2=0.0,
+                                  type_="Angle", reversed_=False,
+                                  midplane=False):
+    """The revolved tool solid for given faces + axis, or None.
 
-    Built from the profile faces revolved about the resolved axis
-    over ``revolve_angle_intervals``.  Used for the operation
-    auto-detection (and for nothing else — the feature itself is the
-    real solid), mirroring ``tool_shape`` for extrude.
+    The revolution core of ``revolve_tool_shape`` — the faces may come
+    from a sketch profile or from a picked solid face (F2). Used for
+    the operation auto-detection (and for nothing else — the feature
+    itself is the real solid).
     """
-    faces = profile_faces(sketch, subs)
     if not faces:
         return None
     axis = resolve_axis(axis_ref)
@@ -3855,6 +3955,22 @@ def revolve_tool_shape(sketch, subs, axis_ref, angle, angle2=0.0,
     return tool
 
 
+def revolve_tool_shape(sketch, subs, axis_ref, angle, angle2=0.0,
+                       type_="Angle", reversed_=False, midplane=False):
+    """The revolved tool solid for the profile, or None.
+
+    Built from the profile faces revolved about the resolved axis
+    over ``revolve_angle_intervals``.  Used for the operation
+    auto-detection (and for nothing else — the feature itself is the
+    real solid), mirroring ``tool_shape`` for extrude.
+    """
+    faces = profile_faces(sketch, subs)
+    if not faces:
+        return None
+    return revolve_tool_shape_from_faces(faces, axis_ref, angle, angle2,
+                                         type_, reversed_, midplane)
+
+
 def detect_operation_revolve(body, sketch, subs, axis_ref, angle,
                              angle2=0.0, type_="Angle", reversed_=False,
                              midplane=False, feature=None):
@@ -3868,6 +3984,24 @@ def detect_operation_revolve(body, sketch, subs, axis_ref, angle,
         return "NewBody"
     tool = revolve_tool_shape(sketch, subs, axis_ref, angle, angle2,
                               type_, reversed_, midplane)
+    if tool is None:
+        return "NewBody"
+    return _detect_from_tool(body, tool, feature)
+
+
+def detect_operation_revolve_faces(body, faces, axis_ref, angle,
+                                   angle2=0.0, type_="Angle",
+                                   reversed_=False, midplane=False,
+                                   feature=None):
+    """Auto-detected operation for a revolve from a solid-face profile
+    (F2): the same three-way rule as ``detect_operation_revolve``,
+    with the tool revolved from the picked face instead of from a
+    sketch profile.
+    """
+    if type_ not in ("Angle", "?TwoAngles"):
+        return "NewBody"
+    tool = revolve_tool_shape_from_faces(faces, axis_ref, angle, angle2,
+                                         type_, reversed_, midplane)
     if tool is None:
         return "NewBody"
     return _detect_from_tool(body, tool, feature)
@@ -4412,6 +4546,15 @@ if Gui is not None and QtWidgets is not None:
             # offer is staged for ((sketch, sub) or None).
             self._binder = None
             self._cross_body = None
+            # F2 (face-as-profile): (target, sub) of a solid-face
+            # profile, or None. Kept apart from sketch/_subs so the
+            # region path is untouched — a face pick replaces a
+            # sketch profile and vice versa, never both at once.
+            self._face_profile = None
+            # F2 (pick filter): None (off — the prior behaviour) or
+            # one of "sketch" / "face" / "edge" / "vertex". The row
+            # itself is the off-switch (D8): All is the default.
+            self._pick_filter = None
             # Piece 7 (flow return): the workbench the panel opened
             # from — accept()/reject() re-assert it, so the close
             # never drops the user back to another workbench.
@@ -4586,6 +4729,17 @@ if Gui is not None and QtWidgets is not None:
 
         def _apply_pick_visibility(self):
             """Apply the current pick row's hide policy."""
+            if getattr(self, "_pick_filter", None) == "face":
+                # F2: a face pick needs the solid visible — it IS the
+                # pick target. The row's hide policy is suspended
+                # while the filter is Faces; it resumes when the
+                # filter changes (the re-affirm timer keeps the
+                # solid visible, the same mechanism F1 uses when no
+                # sketch is visible).
+                self._restore_hidden_for_pick()
+                self._show_solid_for_pick(force=True)
+                self._start_solid_reaffirm_timer()
+                return
             if self._pick_rows.get(self._current_pick_row, False):
                 self._restore_shown_for_pick()
                 self._hide_solid_for_pick()
@@ -4869,14 +5023,34 @@ if Gui is not None and QtWidgets is not None:
         def _try_profile_pick(self, target, sub):
             """Apply a profile pick; True when the profile changed.
 
-            Owns only InternalFaceN / whole-sketch (sub "") picks on
-            sketches.  Returns False without a message for anything
-            else (an edge sub is P2's axis, not an error here) — the
-            caller decides what an unconsumed pick means.  A
-            cross-Body sketch stages the Piece 7 ShapeBinder offer
-            instead of refusing (``_offer_shape_binder``) — the
-            profile is set only when the user accepts the offer.
+            Owns InternalFaceN / whole-sketch (sub "") picks on
+            sketches, and solid-face (FaceN) picks on Part features
+            (F2: a solid face IS a profile — the App accepts it
+            directly, SH-1).  Returns False without a message for
+            anything else (an edge sub is P2's axis, not an error
+            here) — the caller decides what an unconsumed pick
+            means.  A cross-Body sketch stages the Piece 7
+            ShapeBinder offer instead of refusing
+            (``_offer_shape_binder``) — the profile is set only when
+            the user accepts the offer.  A face pick replaces a
+            sketch profile and vice versa, never both at once.
             """
+            if (target.isDerivedFrom("Part::Feature")
+                    and sub.startswith("Face")):
+                # A face pick replaces any sketch profile (and a
+                # sketch pick replaces it back — see below); the
+                # same face twice is a no-op. Faces are identified
+                # by the pick itself, never by assumed subname
+                # order (F0 §4 finding 4).
+                if self._face_profile == (target, sub):
+                    return False
+                self.sketch = None
+                self._subs = []
+                self._edit_sketch = None
+                self._drop_shape_binder()
+                self._face_profile = (target, sub)
+                self._profile_pick_explicit = True
+                return True
             if not target.isDerivedFrom("Sketcher::SketchObject"):
                 return False
             if sub.startswith("InternalFace"):
@@ -4924,6 +5098,9 @@ if Gui is not None and QtWidgets is not None:
                 self._subs = []
             else:
                 return False
+            # A sketch pick replaces a face profile (see the face
+            # branch above) — never both at once.
+            self._face_profile = None
             self._edit_sketch = target
             # P9: an explicit user pick — the documented fix for a
             # broken profile link — may rewrite even the same region
@@ -4934,6 +5111,12 @@ if Gui is not None and QtWidgets is not None:
 
         def _try_profile_unpick(self, target, sub):
             """Undo a profile pick; True when the profile changed."""
+            if self._face_profile is not None:
+                if (target == self._face_profile[0]
+                        and sub == self._face_profile[1]):
+                    self._face_profile = None
+                    return True
+                return False
             if self.sketch is None or target != self.sketch:
                 return False
             if sub.startswith("InternalFace") and sub in self._subs:
@@ -4952,11 +5135,54 @@ if Gui is not None and QtWidgets is not None:
             return True
 
         def _profile_count(self):
+            if self._face_profile is not None:
+                return 1
             if self.sketch is None:
                 return 0
             if self._subs:
                 return len(self._subs)
             return 1
+
+        def _has_profile(self):
+            """True when any profile is picked — sketch or face (F2)."""
+            return (self.sketch is not None
+                    or self._face_profile is not None)
+
+        def _profile_faces(self):
+            """Faces of the current profile, sketch or face (F2).
+
+            Sketch profiles resolve through ``profile_faces``; a face
+            profile IS its face. Used for the area readout and the
+            tool builders, so the panels never assume a sketch.
+            """
+            if self._face_profile is not None:
+                target, sub = self._face_profile
+                try:
+                    face = target.getSubObject(sub)
+                except Exception:
+                    return []
+                if face is not None and hasattr(face, "Area"):
+                    return [face]
+                return []
+            if self.sketch is None:
+                return []
+            return profile_faces(self.sketch, self._subs)
+
+        def _profile_normal(self):
+            """Profile normal: the sketch placement normal, or the
+            face normal for a face profile (F2)."""
+            if self._face_profile is not None:
+                faces = self._profile_faces()
+                if faces:
+                    return face_normal(faces[0])
+                return App.Vector(0, 0, 1)
+            if self.sketch is None:
+                return App.Vector(0, 0, 1)
+            try:
+                return self.sketch.Placement.Rotation.multVec(
+                    App.Vector(0, 0, 1))
+            except Exception:
+                return App.Vector(0, 0, 1)
 
         def _update_profile_button(self):
             n = self._profile_count()
@@ -4987,17 +5213,118 @@ if Gui is not None and QtWidgets is not None:
         def _on_profile_button(self):
             self._set_pick_row("profile")
             self.status_label.setText(
-                "Click a sketch region in the canvas to select the "
-                "profile. Several clicks accumulate; the profile area "
-                "shows below once picked.")
+                "Click a sketch region or a solid face in the canvas "
+                "to select the profile. Several clicks accumulate; "
+                "the profile area shows below once picked.")
 
         def _on_clear_profile(self):
             self.sketch = None
             self._subs = []
+            self._face_profile = None
             # Piece 7: Clear drops the ShapeBinder too — it only ever
             # carried this profile.
             self._drop_shape_binder()
             self._sync_feature()
+
+        # -- F2 pick filter (shared by the profile panels) --------------
+        # A filter row (All / Sketch regions / Faces / Edges /
+        # Vertices) constrains what the pick observer accepts. The
+        # row itself is the off-switch (D8): All is the default and
+        # the prior behaviour. Enforcement is panel-side, in each
+        # panel's _on_canvas_pick via _filter_allows — deliberately
+        # NOT the stock selection gate: the gate was probed (F2
+        # probe, Xvfb) and it DOES filter before the observer, but a
+        # gated pick produces no notification at all, so the panel
+        # could never show the inline refusal the acceptance
+        # requires ("refused inline" — a click that does nothing and
+        # says nothing is exactly the stall this work fights). The
+        # gate is also global: a missed removal would silently break
+        # picking everywhere. Panel-side enforcement keeps the
+        # refusal local and messaged.
+        def _create_filter_row(self):
+            """Build the pick-filter row; subclasses insert the
+            returned container in ``_build_form()`` after the
+            Profiles row. Creates ``self._filter_buttons`` (key ->
+            button) and ``self._filter_row``."""
+            container = QtWidgets.QWidget()
+            layout = QtWidgets.QHBoxLayout(container)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(QtWidgets.QLabel("Pick:"))
+            self._filter_group = QtWidgets.QButtonGroup(container)
+            self._filter_group.setExclusive(True)
+            self._filter_buttons = {}
+            for key, label, tip in (
+                    ("all", "All",
+                     "No filter — sketch regions, faces, edges and "
+                     "vertices are all pickable, as before."),
+                    ("sketch", "Sketch regions",
+                     "Only sketch regions (and whole sketches) are "
+                     "pickable — solid faces are refused."),
+                    ("face", "Faces",
+                     "Only solid faces are pickable — sketch regions "
+                     "are refused. The solid stays visible while "
+                     "picking."),
+                    ("edge", "Edges",
+                     "Only edges are pickable — regions and faces "
+                     "are refused."),
+                    ("vertex", "Vertices",
+                     "Only vertices are pickable — regions, faces "
+                     "and edges are refused.")):
+                btn = QtWidgets.QPushButton(label)
+                btn.setCheckable(True)
+                btn.setToolTip(tip)
+                btn.clicked.connect(
+                    lambda _checked, k=key: self._on_filter_changed(k))
+                self._filter_group.addButton(btn)
+                self._filter_buttons[key] = btn
+                layout.addWidget(btn)
+            layout.addStretch(1)
+            self._filter_buttons["all"].setChecked(True)
+            self._filter_row = container
+            return container
+
+        def _on_filter_changed(self, key):
+            """A filter button was clicked: apply the filter, re-apply
+            the pick visibility (Faces needs the solid visible), and
+            refresh the status so the panel says what it accepts."""
+            self._pick_filter = None if key == "all" else key
+            self._apply_pick_visibility()
+            self._refresh_status()
+
+        def _filter_allows(self, target, sub):
+            """(allowed, kind) for a canvas pick under the current
+            filter. kind is one of "sketch" / "face" / "edge" /
+            "vertex" / "other". With no filter everything is
+            allowed; with one, only its kind passes."""
+            if sub.startswith("InternalFace") or (
+                    sub == ""
+                    and target.isDerivedFrom("Sketcher::SketchObject")):
+                kind = "sketch"
+            elif sub.startswith("Face"):
+                kind = "face"
+            elif sub.startswith("Edge"):
+                kind = "edge"
+            elif sub.startswith("Vertex"):
+                kind = "vertex"
+            else:
+                kind = "other"
+            if self._pick_filter is None:
+                return True, kind
+            return self._pick_filter == kind, kind
+
+        def _filter_refusal(self, kind):
+            """Status text for a pick the filter refuses — the inline
+            refusal: it names the filter and what was filtered out,
+            so the click is never silently re-routed or swallowed."""
+            names = {"sketch": "sketch regions", "face": "solid faces",
+                     "edge": "edges", "vertex": "vertices",
+                     "other": "that pick"}
+            want = {"sketch": "Sketch regions", "face": "Faces",
+                    "edge": "Edges", "vertex": "Vertices"}.get(
+                        self._pick_filter, "All")
+            return ("Pick filter is set to %s — %s are filtered out. "
+                    "Switch the filter to All to pick them."
+                    % (want, names.get(kind, "that pick")))
             # P3: Clear also clears the canvas highlight — without
             # this the region stays selected in the 3D view while the
             # panel profile is empty (stale highlight, P1/P2 wart).
@@ -5170,7 +5497,27 @@ if Gui is not None and QtWidgets is not None:
             region exists again and the re-pick is the informed heal.
             Automatic syncs (return, parameter change) never set the
             flag and stay refused."""
-            if self.feature is None or self.sketch is None:
+            if self.feature is None:
+                return
+            if self._face_profile is not None:
+                # F2: a face profile writes as a plain PropertyLinkSub
+                # face ref — the App accepts it directly (SH-1) and
+                # the plain ref is what lets a later piece mix it with
+                # a cross-sketch axis (F5). It bypasses the broken-link
+                # guard below: that guard is about sketch regions
+                # renumbering after an edit (the heal-to-the-wrong-
+                # region trap); a face ref re-written after a solid
+                # edit is the normal path, and the feature's own
+                # validity check catches a real break. F13's delete
+                # guard must learn face references too (plan §8 risk,
+                # recorded in the F2 results doc).
+                target, sub = self._face_profile
+                try:
+                    self.feature.Profile = (target, [sub])
+                except Exception:
+                    pass
+                return
+            if self.sketch is None:
                 return
             explicit_pick = getattr(self, "_profile_pick_explicit", False)
             self._profile_pick_explicit = False
@@ -5489,6 +5836,7 @@ if Gui is not None and QtWidgets is not None:
                 pass
             self.sketch = None
             self._subs = []
+            self._face_profile = None
             self._edit_sketch = None
             try:
                 self._update_profile_button()
@@ -5596,6 +5944,23 @@ if Gui is not None and QtWidgets is not None:
             try:
                 region_list.blockSignals(True)
                 region_list.clear()
+                if self._face_profile is not None:
+                    # F2: the profile is a solid face — show it, not
+                    # the sketch's regions. Not checkable: a face
+                    # profile is one face, picked or not.
+                    target, sub = self._face_profile
+                    try:
+                        face = target.getSubObject(sub)
+                        area = face.Area if face is not None else 0.0
+                    except Exception:
+                        area = 0.0
+                    item = QtWidgets.QListWidgetItem(
+                        "Face %s — %.1f mm²" % (sub, area))
+                    item.setFlags(QtCore.Qt.NoItemFlags)
+                    region_list.addItem(item)
+                    if all_btn is not None:
+                        all_btn.setEnabled(False)
+                    return
                 if self.sketch is None:
                     item = QtWidgets.QListWidgetItem(
                         "No sketch selected — click a region in the "
@@ -5730,6 +6095,14 @@ if Gui is not None and QtWidgets is not None:
                                                          sub)
                         else:
                             Gui.Selection.addSelection(self.sketch)
+                    except Exception:
+                        pass
+                if self._face_profile is not None:
+                    # F2: highlight the profiled face the same way a
+                    # picked region is highlighted.
+                    try:
+                        Gui.Selection.addSelection(
+                            self._face_profile[0], self._face_profile[1])
                     except Exception:
                         pass
             finally:
@@ -6597,8 +6970,9 @@ if Gui is not None and QtWidgets is not None:
             prof_row = QtWidgets.QHBoxLayout()
             self.profile_btn = QtWidgets.QPushButton("Select")
             self.profile_btn.setToolTip(
-                "Click a sketch region in the canvas to select the "
-                "profile. Several clicks accumulate (\"N selected\").")
+                "Click a sketch region or a solid face in the "
+                "canvas to select the profile. Several clicks "
+                "accumulate (\"N selected\").")
             self.profile_btn.clicked.connect(self._on_profile_button)
             prof_row.addWidget(self.profile_btn, 1)
             self.clear_btn = QtWidgets.QPushButton("Clear")
@@ -6606,6 +6980,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_profile)
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
+            layout.addWidget(self._create_filter_row())
             layout.addWidget(self._create_binder_section())
             layout.addWidget(self._create_region_section())
             layout.addWidget(self._create_gap_section())
@@ -6721,6 +7096,12 @@ if Gui is not None and QtWidgets is not None:
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
                 return
+            # F2: the pick filter refuses inline, with the reason in
+            # the status line — never silently re-routed.
+            allowed, kind = self._filter_allows(target, sub)
+            if not allowed:
+                self.status_label.setText(self._filter_refusal(kind))
+                return
             if self._try_profile_pick(target, sub):
                 self._restore_hidden_for_pick()
                 self._sync_feature()
@@ -6751,8 +7132,8 @@ if Gui is not None and QtWidgets is not None:
                         "click inside the rectangle.")
             elif target.isDerivedFrom("Part::Feature"):
                 self.status_label.setText(
-                    "Pick a sketch region, not a solid face — the "
-                    "profile comes from a sketch.")
+                    "Pick a sketch region or a solid face for the "
+                    "profile — not an edge or a vertex.")
 
         def _on_canvas_unpick(self, target, sub):
             if self._applying or self._closed:
@@ -6781,6 +7162,17 @@ if Gui is not None and QtWidgets is not None:
             if choice != "Automatic":
                 return ({"Join": "Join", "Cut": "Cut",
                          "New Body": "NewBody"}[choice], False)
+            if self._face_profile is not None:
+                # F2: the tool is extruded from the picked face along
+                # its normal — the same three-way rule as a sketch.
+                op = detect_operation_faces(
+                    self.body, self._profile_faces(),
+                    self._profile_normal(),
+                    self.length_spin.value(), self.length2_spin.value(),
+                    self._pad_type(), self.reversed_check.isChecked(),
+                    self.midplane_check.isChecked(),
+                    feature=self.feature)
+                return (op, True)
             if self.sketch is None:
                 return ("NewBody", True)
             op = detect_operation(
@@ -6815,7 +7207,7 @@ if Gui is not None and QtWidgets is not None:
             semantics (one Body with two solids, not Body1/Body2),
             not validity — see the results doc correction (QA SF-3).
             """
-            if self.sketch is None:
+            if not self._has_profile():
                 self._apply_preview_color()
                 return
             op, _auto = self._resolved_operation()
@@ -6927,6 +7319,17 @@ if Gui is not None and QtWidgets is not None:
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
+            if self._face_profile is not None:
+                # F2: a face is closed by construction — only the
+                # extent needs checking.
+                type_ = self._pad_type()
+                if type_ in ("Length", "TwoLengths"):
+                    if self.length_spin.value() <= 0.0:
+                        return False
+                    if (type_ == "TwoLengths"
+                            and self.length2_spin.value() <= 0.0):
+                        return False
+                return True
             if self.sketch is None:
                 return False
             if self._subs:
@@ -6955,11 +7358,11 @@ if Gui is not None and QtWidgets is not None:
                 return
             op, auto = self._resolved_operation()
             op_names = {"Join": "Join", "Cut": "Cut", "NewBody": "New Body"}
-            if self.sketch is None:
+            if not self._has_profile():
                 if find_sketches(self.doc, self.body):
-                    msgs = ["Click a sketch region in the canvas to "
-                            "select the profile — the dialog waits here "
-                            "until you do."]
+                    msgs = ["Click a sketch region or a solid face in "
+                            "the canvas to select the profile — the "
+                            "dialog waits here until you do."]
                     if self._hidden_for_pick:
                         msgs.append("The existing solid is hidden while "
                                     "you pick, so the regions are visible.")
@@ -6968,7 +7371,16 @@ if Gui is not None and QtWidgets is not None:
                             "press “New sketch”, or draw a sketch first."]
                 self.operation_label.setText("Operation: —")
             else:
-                if not self._subs and not sketch_fully_closed(self.sketch):
+                if self._face_profile is not None:
+                    # F2: a face is closed by construction — the area
+                    # is the face's, and there is no open wire to
+                    # report.
+                    faces = self._profile_faces()
+                    area = sum(f.Area for f in faces) if faces else 0.0
+                    msgs = ["1 profile · Area: %.1f mm² — adjust the "
+                            "length, the preview updates as you type."
+                            % area]
+                elif not self._subs and not sketch_fully_closed(self.sketch):
                     msgs = ["Sketch “%s” has an open wire — the gap is "
                             "named in the Gap section below, with "
                             "one-click fixes; or pick a region instead."
@@ -7001,7 +7413,7 @@ if Gui is not None and QtWidgets is not None:
             vol = pad_volume(self.feature) if self.feature is not None else None
             if vol is not None:
                 self.volume_label.setText("Volume: %.1f mm³" % vol)
-            elif self.sketch is not None:
+            elif self._has_profile():
                 self.volume_label.setText(
                     "Volume: — (feature is not valid with these settings)")
             else:
@@ -7691,8 +8103,9 @@ if Gui is not None and QtWidgets is not None:
             prof_row = QtWidgets.QHBoxLayout()
             self.profile_btn = QtWidgets.QPushButton("Select")
             self.profile_btn.setToolTip(
-                "Click a sketch region in the canvas to select the "
-                "profile. Several clicks accumulate (\"N selected\").")
+                "Click a sketch region or a solid face in the "
+                "canvas to select the profile. Several clicks "
+                "accumulate (\"N selected\").")
             self.profile_btn.clicked.connect(self._on_profile_button)
             prof_row.addWidget(self.profile_btn, 1)
             self.clear_btn = QtWidgets.QPushButton("Clear")
@@ -7700,6 +8113,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_profile)
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
+            layout.addWidget(self._create_filter_row())
             layout.addWidget(self._create_binder_section())
             layout.addWidget(self._create_region_section())
             layout.addWidget(self._create_gap_section())
@@ -7967,13 +8381,22 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
-            # Profile: a sketch region, or the whole sketch (tree
-            # click).  Dispatch is by subelement type, as in Modern:
-            # a region click is a profile pick, an edge click an
-            # axis pick — no arming click between them.
+            # F2: the pick filter refuses inline, with the reason in
+            # the status line — never silently re-routed.
+            allowed, kind = self._filter_allows(target, sub)
+            if not allowed:
+                self.status_label.setText(self._filter_refusal(kind))
+                return
+            # Profile: a sketch region, the whole sketch (tree
+            # click), or a solid face (F2).  Dispatch is by
+            # subelement type, as in Modern: a region click is a
+            # profile pick, an edge click an axis pick — no arming
+            # click between them.
             if sub.startswith("InternalFace") or (
                     sub == ""
-                    and target.isDerivedFrom("Sketcher::SketchObject")):
+                    and target.isDerivedFrom("Sketcher::SketchObject")) or (
+                    sub.startswith("Face")
+                    and target.isDerivedFrom("Part::Feature")):
                 if self._try_profile_pick(target, sub):
                     self._restore_hidden_for_pick()
                     self._sync_feature()
@@ -7998,14 +8421,16 @@ if Gui is not None and QtWidgets is not None:
                 return
             if target.isDerivedFrom("Part::Feature"):
                 self.status_label.setText(
-                    "Pick a sketch region for the profile, or an edge "
-                    "for the axis — not a solid face.")
+                    "Pick a sketch region or a solid face for the "
+                    "profile, or an edge for the axis.")
 
         def _on_canvas_unpick(self, target, sub):
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
-            if sub.startswith("InternalFace") or sub == "":
+            if (sub.startswith("InternalFace") or sub == ""
+                    or (sub.startswith("Face")
+                        and target.isDerivedFrom("Part::Feature"))):
                 if not self._try_profile_unpick(target, sub):
                     return
                 self._sync_feature()
@@ -8043,6 +8468,18 @@ if Gui is not None and QtWidgets is not None:
             if choice != "Automatic":
                 return ({"Join": "Join", "Cut": "Cut",
                          "New Body": "NewBody"}[choice], False)
+            if self._face_profile is not None:
+                # F2: revolve the picked face about the chosen axis
+                # — the same three-way rule as a sketch profile.
+                if self.axis is None:
+                    return ("NewBody", True)
+                op = detect_operation_revolve_faces(
+                    self.body, self._profile_faces(), self.axis,
+                    self.angle_spin.value(), self.angle2_spin.value(),
+                    self._revolve_type(), self.reversed_check.isChecked(),
+                    self.midplane_check.isChecked(),
+                    feature=self.feature)
+                return (op, True)
             if self.sketch is None or self.axis is None:
                 return ("NewBody", True)
             op = detect_operation_revolve(
@@ -8068,7 +8505,7 @@ if Gui is not None and QtWidgets is not None:
             colour and return WITHOUT recomputing, so a Revolution
             with no axis does not log a spurious error.
             """
-            if self.sketch is None or self.axis is None:
+            if not self._has_profile() or self.axis is None:
                 self._apply_preview_color()
                 return
             op, _auto = self._resolved_operation()
@@ -8176,9 +8613,11 @@ if Gui is not None and QtWidgets is not None:
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
-            if self.sketch is None or self.axis is None:
+            if not self._has_profile() or self.axis is None:
                 return False
-            if self._subs:
+            if self._face_profile is not None:
+                pass  # a face is closed by construction
+            elif self._subs:
                 pass  # a region is closed by construction
             elif not sketch_fully_closed(self.sketch):
                 return False
@@ -8211,11 +8650,11 @@ if Gui is not None and QtWidgets is not None:
             # Angle 2 is live only for the two-angle type.
             self.angle2_spin.setEnabled(
                 self._revolve_type() == "?TwoAngles")
-            if self.sketch is None:
+            if not self._has_profile():
                 if find_sketches(self.doc, self.body):
-                    msgs = ["Click a sketch region in the canvas to "
-                            "select the profile — the dialog waits here "
-                            "until you do."]
+                    msgs = ["Click a sketch region or a solid face in "
+                            "the canvas to select the profile — the "
+                            "dialog waits here until you do."]
                     if self._hidden_for_pick:
                         msgs.append("The existing solid is hidden while "
                                     "you pick, so the regions are visible.")
@@ -8224,7 +8663,15 @@ if Gui is not None and QtWidgets is not None:
                             "press “New sketch”, or draw a sketch first."]
                 self.operation_label.setText("Operation: —")
             elif self.axis is None:
-                if not self._subs and not sketch_fully_closed(self.sketch):
+                if self._face_profile is not None:
+                    # F2: a face is closed by construction.
+                    faces = self._profile_faces()
+                    area = sum(f.Area for f in faces) if faces else 0.0
+                    msgs = ["1 profile · Area: %.1f mm² — now pick an "
+                            "axis: click an edge in the canvas, or "
+                            "choose a standard axis from the list."
+                            % area]
+                elif not self._subs and not sketch_fully_closed(self.sketch):
                     msgs = ["Sketch “%s” has an open wire — the gap is "
                             "named in the Gap section below, with "
                             "one-click fixes; or pick a region instead."
@@ -8239,7 +8686,20 @@ if Gui is not None and QtWidgets is not None:
                             % (n, "s" if n != 1 else "", area)]
                 self.operation_label.setText("Operation: —")
             else:
-                if not self._subs and not sketch_fully_closed(self.sketch):
+                if self._face_profile is not None:
+                    # F2: a face is closed by construction and cannot
+                    # cross the axis in the sketch sense — the stock
+                    # feature still fails loud if the swept face hits
+                    # the axis, and the invalid message below covers
+                    # that via the feature's own isValid().
+                    faces = self._profile_faces()
+                    area = sum(f.Area for f in faces) if faces else 0.0
+                    msgs = ["1 profile · Area: %.1f mm² · Axis: %s "
+                            "— adjust the angle, the preview updates "
+                            "as you type."
+                            % (area, axis_label(self.axis, self.doc,
+                                                self.body, self.sketch))]
+                elif not self._subs and not sketch_fully_closed(self.sketch):
                     msgs = ["Sketch “%s” has an open wire — the gap is "
                             "named in the Gap section below, with "
                             "one-click fixes; or pick a region instead."
@@ -8456,10 +8916,11 @@ if Gui is not None and QtWidgets is not None:
             prof_row = QtWidgets.QHBoxLayout()
             self.profile_btn = QtWidgets.QPushButton("Select")
             self.profile_btn.setToolTip(
-                "Click a sketch region in the canvas to select the "
-                "profile. Several clicks accumulate (\"N selected\"). "
-                "A sketch already used by another feature works — "
-                "it is reused, not re-prompted.")
+                "Click a sketch region or a solid face in the "
+                "canvas to select the profile. Several clicks "
+                "accumulate (\"N selected\"). A sketch already "
+                "used by another feature works — it is reused, "
+                "not re-prompted.")
             self.profile_btn.clicked.connect(self._on_profile_button)
             prof_row.addWidget(self.profile_btn, 1)
             self.clear_btn = QtWidgets.QPushButton("Clear")
@@ -8467,6 +8928,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_profile)
             prof_row.addWidget(self.clear_btn)
             layout.addLayout(prof_row)
+            layout.addWidget(self._create_filter_row())
             layout.addWidget(self._create_binder_section())
             layout.addWidget(self._create_region_section())
             layout.addWidget(self._create_gap_section())
@@ -8576,6 +9038,12 @@ if Gui is not None and QtWidgets is not None:
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
                 return
+            # F2: the pick filter refuses inline, with the reason in
+            # the status line — never silently re-routed.
+            allowed, kind = self._filter_allows(target, sub)
+            if not allowed:
+                self.status_label.setText(self._filter_refusal(kind))
+                return
             if self._try_profile_pick(target, sub):
                 self._restore_hidden_for_pick()
                 self._sync_feature()
@@ -8606,8 +9074,8 @@ if Gui is not None and QtWidgets is not None:
                         "click inside the rectangle.")
             elif target.isDerivedFrom("Part::Feature"):
                 self.status_label.setText(
-                    "Pick a sketch region, not a solid face — the "
-                    "profile comes from a sketch.")
+                    "Pick a sketch region or a solid face for the "
+                    "profile — not an edge or a vertex.")
 
         def _on_canvas_unpick(self, target, sub):
             if self._applying or self._closed:
@@ -8637,6 +9105,20 @@ if Gui is not None and QtWidgets is not None:
             """Volume the current params would remove (see
             pocket_removed_volume): float, 0.0 when the tool misses
             the solid, None when there is no solid or no tool."""
+            if self._face_profile is not None:
+                # F2: the tool is built from the picked face along
+                # its normal; the origin is the face's centre of
+                # mass (the ThroughAll extent reference).
+                faces = self._profile_faces()
+                if not faces:
+                    return None
+                return pocket_removed_volume_faces(
+                    self.body, faces, self._profile_normal(),
+                    faces[0].CenterOfMass,
+                    self.depth_spin.value(), 0.0, self._pocket_type(),
+                    self.reversed_check.isChecked(),
+                    self.midplane_check.isChecked(),
+                    feature=self.feature)
             if self.sketch is None:
                 return None
             return pocket_removed_volume(
@@ -8655,22 +9137,26 @@ if Gui is not None and QtWidgets is not None:
             depth = self.depth_spin.value()
             reversed_ = self.reversed_check.isChecked()
             midplane = self.midplane_check.isChecked()
+            # F2: a face profile cuts from the face plane, not a
+            # sketch plane — the direction line says which.
+            plane = ("face plane" if self._face_profile is not None
+                     else "sketch plane")
             if type_ == "ThroughAll":
                 if reversed_:
-                    text = ("Direction: through all, above the sketch "
-                            "plane (+normal)")
+                    text = ("Direction: through all, above the %s "
+                            "(+normal)" % plane)
                 else:
-                    text = ("Direction: through all, below the sketch "
-                            "plane (−normal)")
+                    text = ("Direction: through all, below the %s "
+                            "(−normal)" % plane)
             elif midplane:
                 text = ("Direction: cuts %.1f mm each side of the "
-                        "sketch plane" % depth)
+                        "%s" % (depth, plane))
             elif reversed_:
-                text = ("Direction: cuts %.1f mm above the sketch "
-                        "plane (+normal)" % depth)
+                text = ("Direction: cuts %.1f mm above the %s "
+                        "(+normal)" % (depth, plane))
             else:
-                text = ("Direction: cuts %.1f mm below the sketch "
-                        "plane (−normal)" % depth)
+                text = ("Direction: cuts %.1f mm below the %s "
+                        "(−normal)" % (depth, plane))
             return text, self._removed_volume()
 
         def _sync_feature(self):
@@ -8683,7 +9169,7 @@ if Gui is not None and QtWidgets is not None:
             preview colour and return WITHOUT recomputing, so a
             Pocket with no profile does not log a spurious error.
             """
-            if self.sketch is None:
+            if not self._has_profile():
                 self._apply_preview_color()
                 return
             self._apply_params()
@@ -8714,9 +9200,11 @@ if Gui is not None and QtWidgets is not None:
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
-            if self.sketch is None:
+            if not self._has_profile():
                 return False
-            if self._subs:
+            if self._face_profile is not None:
+                pass  # a face is closed by construction
+            elif self._subs:
                 pass  # a region is closed by construction
             elif not sketch_fully_closed(self.sketch):
                 return False
@@ -8746,11 +9234,11 @@ if Gui is not None and QtWidgets is not None:
             self.midplane_check.setEnabled(bounded)
             self.operation_label.setText(
                 "Operation: Cut (pocket — removes material)")
-            if self.sketch is None:
+            if not self._has_profile():
                 if find_sketches(self.doc, self.body):
-                    msgs = ["Click a sketch region in the canvas to "
-                            "select the profile — the dialog waits here "
-                            "until you do."]
+                    msgs = ["Click a sketch region or a solid face in "
+                            "the canvas to select the profile — the "
+                            "dialog waits here until you do."]
                     if self._hidden_for_pick:
                         msgs.append("The existing solid is hidden while "
                                     "you pick, so the regions are visible.")
@@ -8759,7 +9247,30 @@ if Gui is not None and QtWidgets is not None:
                             "press “New sketch”, or draw a sketch first."]
                 self.direction_label.setText("Direction: —")
             else:
-                if not self._subs and not sketch_fully_closed(self.sketch):
+                if self._face_profile is not None:
+                    # F2: a face is closed by construction.
+                    faces = self._profile_faces()
+                    area = sum(f.Area for f in faces) if faces else 0.0
+                    msgs = ["1 profile · Area: %.1f mm² — adjust "
+                            "the depth, the preview updates as you type."
+                            % area]
+                    direction, removed = self._direction_text()
+                    if removed is None:
+                        self.direction_label.setText(
+                            direction + " — no solid to cut yet")
+                        msgs.append("No solid to cut yet — extrude a "
+                                    "solid first; the Pocket has nothing "
+                                    "to remove.")
+                    elif removed <= 1e-6:
+                        self.direction_label.setText(
+                            "%s — removes nothing" % direction)
+                        msgs.append("This direction removes nothing — "
+                                    "flip Reversed to cut the other way.")
+                    else:
+                        self.direction_label.setText(
+                            "%s — removes %.1f mm³"
+                            % (direction, removed))
+                elif not self._subs and not sketch_fully_closed(self.sketch):
                     msgs = ["Sketch “%s” has an open wire — the gap is "
                             "named in the Gap section below, with "
                             "one-click fixes; or pick a region instead."
@@ -8790,7 +9301,7 @@ if Gui is not None and QtWidgets is not None:
                             % (direction, removed))
             self.status_label.setText(" ".join(msgs))
             vol = pad_volume(self.feature) if self.feature is not None else None
-            if self.sketch is not None and _base_shape(
+            if self._has_profile() and _base_shape(
                     self.body, self.feature) is None:
                 # No solid to cut: the feature's own volume is the
                 # tool volume (measured Dec 5: an empty-body Pocket
@@ -8799,7 +9310,7 @@ if Gui is not None and QtWidgets is not None:
                     "Volume: — (no solid to cut yet)")
             elif vol is not None:
                 self.volume_label.setText("Volume: %.1f mm³" % vol)
-            elif self.sketch is not None:
+            elif self._has_profile():
                 self.volume_label.setText(
                     "Volume: — (feature is not valid with these settings)")
             else:
