@@ -1369,23 +1369,55 @@ def origin_planes(body):
     return planes
 
 
-def planar_faces(body):
-    """(label, (feature, subname)) pairs for planar faces of the Body tip.
+def _plane_base_feature(body, feature):
+    """The feature owning the solid before the feature under edit.
 
-    Lets a new sketch attach to an existing planar face, not only to an
-    origin plane.  Empty until the Body has a solid.
+    On the create path the Body Tip is the new, still-empty feature,
+    so the Tip is not the base solid; on the edit path the feature
+    is mid-chain and the Tip already contains its effect. The base
+    is ``feature.BaseFeature`` when the feature has one, else the
+    Tip — the same rule as ``_base_shape``, but returning the
+    feature (the sketch attach needs the owner, not just its shape).
+    Returns None when there is no prior solid.
+    """
+    base = None
+    if feature is not None:
+        try:
+            base = feature.BaseFeature
+        except Exception:
+            base = None
+    if base is None:
+        try:
+            base = body.Tip
+        except Exception:
+            base = None
+    return base
+
+
+def planar_faces(body, feature=None):
+    """(label, (feature, subname)) pairs for planar faces of the
+    Body's base solid.
+
+    Lets a new sketch attach to an existing planar face, not only to
+    an origin plane. The faces belong to the base solid (see
+    ``_plane_base_feature``): reading the Body Tip lists no faces at
+    all on the create path, because the Tip is the new empty feature
+    (F3 probe: the plane combo showed only origin planes with a
+    1000 mm^3 block present). Empty until the Body has a solid.
     """
     faces = []
     try:
-        tip = body.Tip
-        shape = tip.Shape if tip is not None else None
+        base = _plane_base_feature(body, feature)
+        if base is None:
+            return faces
+        shape = base.Shape
         if shape is None or shape.isNull():
             return faces
         for i, face in enumerate(shape.Faces):
             surf = face.Surface
             if surf.TypeId == "Part::GeomPlane":
-                faces.append(("Face %d of %s" % (i + 1, tip.Label),
-                              (tip, "Face%d" % (i + 1))))
+                faces.append(("Face %d of %s" % (i + 1, base.Label),
+                              (base, "Face%d" % (i + 1))))
     except Exception:
         pass
     return faces
@@ -4555,6 +4587,14 @@ if Gui is not None and QtWidgets is not None:
             # one of "sketch" / "face" / "edge" / "vertex". The row
             # itself is the off-switch (D8): All is the default.
             self._pick_filter = None
+            # F3 (sketch-on-face): True while the plane picker is
+            # waiting for a canvas face pick ("Pick a face in the
+            # canvas…" chosen, New sketch pressed). While armed,
+            # canvas picks go to _try_plane_pick instead of the
+            # profile handler. The pick row active before arming is
+            # kept in _plane_pick_prev_row and restored on disarm.
+            self._plane_pick_armed = False
+            self._plane_pick_prev_row = None
             # Piece 7 (flow return): the workbench the panel opened
             # from — accept()/reject() re-assert it, so the close
             # never drops the user back to another workbench.
@@ -6379,7 +6419,13 @@ if Gui is not None and QtWidgets is not None:
                 self._plane_entries = [
                     (label, (obj, "")) for label, obj in
                     origin_planes(self.body)]
-                self._plane_entries += planar_faces(self.body)
+                self._plane_entries += planar_faces(
+                    self.body, self.feature)
+                # F3: the canvas face pick is a plane source too —
+                # support None marks the sentinel entry; New sketch
+                # arms the canvas pick instead of creating a sketch.
+                self._plane_entries.append(
+                    ("Pick a face in the canvas…", None))
                 self.plane_combo.clear()
                 for label, _support in self._plane_entries:
                     self.plane_combo.addItem(label)
@@ -6424,6 +6470,13 @@ if Gui is not None and QtWidgets is not None:
                     self._feature_committed = True
             else:
                 self._commit_feature_transaction()
+            if support is None:
+                # F3: "Pick a face in the canvas…" — arm the canvas
+                # pick instead of creating a sketch now. The feature
+                # transaction is already committed above, so the
+                # sketch created on the picked face is not part of it.
+                self._arm_plane_face_pick()
+                return
             try:
                 self.doc.openTransaction("Modern New Sketch")
                 sk = create_sketch(self.doc, self.body, support)
@@ -6456,6 +6509,129 @@ if Gui is not None and QtWidgets is not None:
                     "Sketch created on %s — press “Edit sketch…” to "
                     "draw it." % label)
                 self._refresh_status()
+
+        # -- F3: canvas face pick for the new sketch's plane --------
+        def _plane_entry_is_canvas_pick(self):
+            """True when the plane combo's current entry is the canvas
+            face-pick sentinel (support None)."""
+            try:
+                idx = self.plane_combo.currentIndex()
+                if idx < 0 or idx >= len(self._plane_entries):
+                    return False
+                return self._plane_entries[idx][1] is None
+            except Exception:
+                return False
+
+        def _arm_plane_face_pick(self):
+            """Arm the canvas face pick for the new sketch's plane.
+
+            The solid must be visible and clickable: the plane row
+            (hide_solid=False) suspends the profile row's hide policy
+            and the observer's hide-row face routing, so a face click
+            reaches this panel as a face. With no base solid yet the
+            pick is refused inline with the reason and nothing arms.
+            """
+            base = _plane_base_feature(self.body, self.feature)
+            if (base is None or getattr(base, "Shape", None) is None
+                    or base.Shape.isNull()):
+                self.status_label.setText(
+                    "No solid face to pick yet — build a solid first, "
+                    "then pick a face for the new sketch.")
+                return
+            self._plane_pick_armed = True
+            self._plane_pick_prev_row = self._current_pick_row
+            self._register_pick_row("plane", hide_solid=False)
+            self._set_pick_row("plane")
+            self.status_label.setText(
+                "Click a flat solid face in the canvas for the new "
+                "sketch.")
+
+        def _disarm_plane_pick(self):
+            """Leave the canvas face-pick mode; the previous pick row
+            resumes (the profile row's hide policy returns)."""
+            self._plane_pick_armed = False
+            try:
+                prev = self._plane_pick_prev_row
+                if prev in self._pick_rows:
+                    self._set_pick_row(prev)
+            except Exception:
+                pass
+            self._plane_pick_prev_row = None
+
+        def _try_plane_pick(self, target, sub):
+            """Consume a canvas pick while the plane face-pick is
+            armed (F3).
+
+            Returns True when the pick was handled: a planar face of
+            this Body creates the sketch attached FlatFace to it and
+            the panel leaves for sketch edit, exactly as the combo
+            path does; any other pick is refused inline with the
+            reason and the pick stays armed. Returns False when the
+            plane pick is not armed, or the combo moved off the
+            canvas entry while armed (disarms, and the pick falls
+            through to normal handling).
+            """
+            if not getattr(self, "_plane_pick_armed", False):
+                return False
+            if not self._plane_entry_is_canvas_pick():
+                self._disarm_plane_pick()
+                return False
+            sub = sub if isinstance(sub, str) else ""
+            if (target is None
+                    or not target.isDerivedFrom("Part::Feature")
+                    or not sub.startswith("Face")):
+                self.status_label.setText(
+                    "Click a solid face in the canvas for the new "
+                    "sketch.")
+                return True
+            if not self.body.hasObject(target):
+                self.status_label.setText(
+                    "That face belongs to another Body — pick a face "
+                    "of this Body for the new sketch.")
+                return True
+            try:
+                face = target.getSubObject(sub)
+            except Exception:
+                face = None
+            if face is None or getattr(
+                    getattr(face, "Surface", None),
+                    "TypeId", "") != "Part::GeomPlane":
+                self.status_label.setText(
+                    "That face is not flat — pick a flat face for "
+                    "the sketch.")
+                return True
+            # Planar face of this Body: create the sketch on it and
+            # leave for sketch edit, exactly as the combo path does.
+            self._disarm_plane_pick()
+            label = "Face %s of %s" % (sub, target.Label)
+            try:
+                self.doc.openTransaction("Modern New Sketch")
+                sk = create_sketch(self.doc, self.body, (target, sub))
+                self.doc.commitTransaction()
+            except Exception as exc:  # noqa: BLE001 - report inline
+                try:
+                    self.doc.abortTransaction()
+                except Exception:
+                    pass
+                self.status_label.setText(
+                    "Could not create the sketch on %s: %s"
+                    % (label, exc))
+                return True
+            self._edit_sketch = sk
+            try:
+                if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
+                    sk.ViewObject.Visibility = True
+            except Exception:
+                pass
+            self.sketch = sk
+            self._subs = []
+            if not self._leave_for_sketch_edit(sk):
+                self._refresh_profile_section()
+                self.status_label.setText(
+                    "Sketch created on %s — press “Edit sketch…” to "
+                    "draw it." % label)
+                self._refresh_status()
+            return True
 
         def _on_edit_sketch(self):
             sk = self._edit_sketch or self.sketch
@@ -7095,6 +7271,10 @@ if Gui is not None and QtWidgets is not None:
         # -- profile (shared behaviour lives in GuidedPanelBase) -------
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
+                return
+            # F3: while the plane face-pick is armed, canvas picks
+            # are plane picks, not profile picks.
+            if self._try_plane_pick(target, sub):
                 return
             # F2: the pick filter refuses inline, with the reason in
             # the status line — never silently re-routed.
@@ -8380,6 +8560,10 @@ if Gui is not None and QtWidgets is not None:
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
                 return
+            # F3: while the plane face-pick is armed, canvas picks
+            # are plane picks, not profile picks.
+            if self._try_plane_pick(target, sub):
+                return
             sub = sub if isinstance(sub, str) else ""
             # F2: the pick filter refuses inline, with the reason in
             # the status line — never silently re-routed.
@@ -9037,6 +9221,10 @@ if Gui is not None and QtWidgets is not None:
         # -- profile (shared behaviour lives in GuidedPanelBase) -------
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
+                return
+            # F3: while the plane face-pick is armed, canvas picks
+            # are plane picks, not profile picks.
+            if self._try_plane_pick(target, sub):
                 return
             # F2: the pick filter refuses inline, with the reason in
             # the status line — never silently re-routed.
@@ -9972,6 +10160,10 @@ if Gui is not None and QtWidgets is not None:
 
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
+                return
+            # F3: while the plane face-pick is armed, canvas picks
+            # are plane picks, not profile picks.
+            if self._try_plane_pick(target, sub):
                 return
             sub = sub if isinstance(sub, str) else ""
             # Profile: a sketch picked whole (tree click), by region
