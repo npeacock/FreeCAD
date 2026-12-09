@@ -1561,6 +1561,13 @@ def route_click_to_sketch_region(panel, pnt):
         return None
     for sk in sketches:
         try:
+            # F1: a hidden sketch's regions are not pickable — the
+            # pick ray must not pass through it to a region. A
+            # sketch with no view provider (headless) is treated
+            # as visible.
+            _vobj = getattr(sk, "ViewObject", None)
+            if _vobj is not None and not _vobj.Visibility:
+                continue
             placement = sk.Placement
             base = placement.Base
             normal = placement.Rotation.multVec(App.Vector(0, 0, 1))
@@ -4426,6 +4433,27 @@ if Gui is not None and QtWidgets is not None:
                 Gui.Selection.addObserver(self._observer)
             except Exception:
                 pass
+            # F1: remember every sketch's visibility as the panel
+            # found it. The panel never re-shows a hidden sketch
+            # (R-1); Cancel restores this snapshot, OK hides only
+            # the profile sketches it committed (see _teardown and
+            # _hide_profile_sketches_after_commit).
+            self._sketch_visibility_snapshot = {}
+            try:
+                for _sk in find_sketches(self.doc, self.body):
+                    _vobj = getattr(_sk, "ViewObject", None)
+                    if _vobj is not None:
+                        self._sketch_visibility_snapshot[_sk.Name] = (
+                            bool(_vobj.Visibility))
+            except Exception:
+                pass
+            self._solid_reaffirm_timer = None
+            # Arm the form-destroyed reap (see
+            # _arm_form_destroyed_hook): closeDialog() never calls
+            # reject(), so a panel closed from outside would
+            # otherwise leave the shared _active_panel global
+            # pointing at deleted widgets.
+            QtCore.QTimer.singleShot(0, self._arm_form_destroyed_hook)
 
         # -- feature identity (architect SF-4) ------------------------
         def add_feature_listener(self, callback):
@@ -4562,10 +4590,13 @@ if Gui is not None and QtWidgets is not None:
                 self._restore_shown_for_pick()
                 self._hide_solid_for_pick()
             else:
+                # F1: the show-row branch owns the solid's visibility
+                # itself — the F1 re-affirm timer must not fight it.
+                self._stop_solid_reaffirm_timer()
                 self._restore_hidden_for_pick()
                 self._show_solid_for_pick()
 
-        def _show_solid_for_pick(self):
+        def _show_solid_for_pick(self, force=False):
             """Force the solid under edit visible for a show-row.
 
             PartDesign hides the feature's BaseFeature behind the Tip
@@ -4577,8 +4608,13 @@ if Gui is not None and QtWidgets is not None:
             a model edge could never be picked as an axis — the solid
             would be invisible for the whole axis pick. Only while
             the current pick row wants it shown.
+
+            F1: force=True bypasses the row check — when no body
+            sketch is visible the solid must be visible for a face
+            click to reach it at all (the panel would otherwise
+            hide it and the canvas would show nothing clickable).
             """
-            if self._pick_rows.get(self._current_pick_row, False):
+            if not force and self._pick_rows.get(self._current_pick_row, False):
                 return
             try:
                 base = self.feature.BaseFeature
@@ -4618,6 +4654,153 @@ if Gui is not None and QtWidgets is not None:
                     pass
             self._shown_for_pick = []
 
+        def _body_sketches_visible(self):
+            """True when at least one sketch of this Body is
+            currently visible (F1 b). A sketch with no view
+            provider (headless) counts as visible, so headless
+            runs keep the old hide-while-picking behaviour."""
+            try:
+                sketches = find_sketches(self.doc, self.body)
+            except Exception:
+                return True
+            for sk in sketches:
+                try:
+                    vobj = getattr(sk, "ViewObject", None)
+                    if vobj is None or vobj.Visibility:
+                        return True
+                except Exception:
+                    return True
+            return False
+
+        def _start_solid_reaffirm_timer(self):
+            """Re-assert the forced-visible solid every 250 ms while
+            the panel lives (F1 b) — the body view provider's Tip
+            enforcement can re-hide it on a later view update (the
+            same one-shot hide P2 measured for _show_solid_for_
+            pick). Idempotent: an existing timer is reused."""
+            if getattr(self, "_solid_reaffirm_timer", None) is not None:
+                return
+            if self._closed or self._torn_down:
+                return
+            try:
+                timer = QtCore.QTimer()
+                timer.setInterval(250)
+                timer.timeout.connect(self._reaffirm_solid_visible)
+                timer.start()
+                self._solid_reaffirm_timer = timer
+            except Exception:
+                self._solid_reaffirm_timer = None
+
+        def _stop_solid_reaffirm_timer(self):
+            """Stop the F1 re-affirm timer (F1 b)."""
+            timer = getattr(self, "_solid_reaffirm_timer", None)
+            if timer is None:
+                return
+            try:
+                timer.stop()
+            except Exception:
+                pass
+            self._solid_reaffirm_timer = None
+
+        def _reaffirm_solid_visible(self):
+            """Timer tick (F1 b): while no body sketch is visible,
+            keep the forced-visible solid visible; stop the timer
+            the moment a sketch becomes visible (the hide branch
+            takes over) or the panel closes."""
+            if self._closed or self._torn_down:
+                self._stop_solid_reaffirm_timer()
+                return
+            if self._body_sketches_visible():
+                self._stop_solid_reaffirm_timer()
+                return
+            try:
+                base = self.feature.BaseFeature
+            except Exception:
+                base = None
+            if base is None:
+                return
+            try:
+                vobj = base.ViewObject
+                if vobj is not None and not vobj.Visibility:
+                    vobj.Visibility = True
+            except Exception:
+                pass
+
+        def _restore_sketch_visibility_snapshot(self):
+            """Restore the sketch visibility the panel found at open
+            (F1 c) — Cancel (and any external close) must leave the
+            model exactly as the user left it. Only sketches recorded
+            in the snapshot are touched; a sketch created mid-panel
+            (P5) is not in it and keeps its own state."""
+            snapshot = getattr(self, "_sketch_visibility_snapshot", None)
+            if not snapshot:
+                return
+            try:
+                sketches = {sk.Name: sk
+                            for sk in find_sketches(self.doc, self.body)}
+            except Exception:
+                sketches = {}
+            for name, was_visible in snapshot.items():
+                sk = sketches.get(name)
+                if sk is None:
+                    continue
+                try:
+                    if sk.ViewObject is not None:
+                        sk.ViewObject.Visibility = bool(was_visible)
+                except Exception:
+                    pass
+
+        def _hide_profile_sketches_after_commit(self):
+            """Hide the profile sketches after OK (F1 a).
+
+            A committed feature owns its profile; the sketch
+            staying visible beside the new solid is what made
+            the next panel's face clicks land on the sketch
+            (R-1). Hides only the profile sketch this panel
+            committed — never any other sketch. The user
+            re-shows it from the tree when the sketch itself
+            is wanted again."""
+            targets = []
+            try:
+                if getattr(self, "sketch", None) is not None:
+                    targets.append(self.sketch)
+            except Exception:
+                pass
+            for sk in targets:
+                try:
+                    if sk.ViewObject is not None:
+                        sk.ViewObject.Visibility = False
+                except Exception:
+                    pass
+
+        def _arm_form_destroyed_hook(self):
+            """Connect the form's destroyed signal to teardown (F1 d).
+
+            closeDialog() never calls reject(), so a panel closed
+            from outside (harness, another command) would otherwise
+            leave the shared _active_panel global pointing at
+            deleted widgets. The form is deleted when the dialog
+            closes; the signal reaps the panel then. Idempotent:
+            _teardown() early-returns when it already ran."""
+            if self._closed or self._torn_down:
+                return
+            form = getattr(self, "form", None)
+            if form is None:
+                return
+            try:
+                form.destroyed.connect(self._on_form_destroyed)
+            except Exception:
+                pass
+
+        def _on_form_destroyed(self, _obj=None):
+            """The task dialog's form was deleted — reap the panel
+            (see _arm_form_destroyed_hook). Never raises: the
+            signal fires during Qt object destruction."""
+            try:
+                self._teardown()
+            except Exception:
+                pass
+
         def _hide_solid_for_pick(self):
             """Hide the solid under edit (the feature's BaseFeature)
             so the sketch regions are visible and clickable in the
@@ -4629,6 +4812,17 @@ if Gui is not None and QtWidgets is not None:
                 return
             if not self._pick_rows.get(self._current_pick_row, False):
                 return
+            # F1: when no body sketch is visible there is nothing
+            # to pick in the canvas except the solid — hiding it
+            # would leave the canvas empty (and a hidden sketch
+            # must never be re-shown to fill it). Force the solid
+            # visible instead, re-affirmed while the panel lives.
+            if not self._body_sketches_visible():
+                self._restore_hidden_for_pick()
+                self._show_solid_for_pick(force=True)
+                self._start_solid_reaffirm_timer()
+                return
+            self._stop_solid_reaffirm_timer()
             try:
                 base = self.feature.BaseFeature
             except Exception:
@@ -6190,6 +6384,13 @@ if Gui is not None and QtWidgets is not None:
                 Gui.Selection.removeObserver(self._observer)
             except Exception:
                 pass
+            # F1: stop the re-affirm timer, and restore the sketch
+            # visibility the panel found at open — Cancel (and any
+            # external close) leaves the model as the user left it.
+            # On OK the caller hides the profile sketches itself
+            # after this returns (see accept()).
+            self._stop_solid_reaffirm_timer()
+            self._restore_sketch_visibility_snapshot()
             # Piece 4: gap markers live on the sketch root, not in
             # the document — remove them on every close path.
             self._remove_gap_markers()
@@ -6271,6 +6472,12 @@ if Gui is not None and QtWidgets is not None:
             # On OK the previous solid stays hidden behind the new Tip,
             # which is normal PartDesign display — do not restore it.
             self._teardown(restore_hidden=False)
+            # F1: the committed feature owns its profile — hide the
+            # profile sketches so the next panel's face clicks land
+            # on the solid, not on the sketch (R-1). Teardown first
+            # restored the open-time snapshot; the commit-hide runs
+            # after it so it is not undone.
+            self._hide_profile_sketches_after_commit()
             # Piece 7: stay in the flow — selection on the new
             # feature, opening workbench re-asserted, strip refreshed.
             self._return_to_flow(self.feature)
@@ -6305,6 +6512,9 @@ if Gui is not None and QtWidgets is not None:
                 # Piece 7: a binder created mid-panel was committed
                 # too — remove it, or it lingers with no consumer.
                 self._drop_shape_binder()
+            # F1: _teardown() already restored the sketch
+            # visibility snapshot, so Cancel leaves the model exactly
+            # as the user left it.
             # Piece 7: stay in the flow — selection on the Tip that
             # survived, opening workbench re-asserted, strip refreshed.
             try:
@@ -6346,14 +6556,10 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.ViewObject.showPreview(True)
             except Exception:
                 pass
-            # Sketches must be visible to be clicked in the canvas
-            # (Modern keeps the sketch visible beside the solid).
-            try:
-                for sk in find_sketches(self.doc, self.body):
-                    if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
-                        sk.ViewObject.Visibility = True
-            except Exception:
-                pass
+            # F1: sketches stay exactly as the user left them — a
+            # hidden sketch is never re-shown by a panel open.
+            # A visible sketch is clickable as before; a hidden
+            # one is picked from the tree, or a new sketch is made.
             # The existing solid would occlude the sketch regions in
             # the canvas (its top face sits over them), so while no
             # profile is picked yet the solid is hidden — the regions
@@ -7448,13 +7654,10 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.ViewObject.showPreview(True)
             except Exception:
                 pass
-            # Sketches must be visible to be clicked in the canvas.
-            try:
-                for sk in find_sketches(self.doc, self.body):
-                    if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
-                        sk.ViewObject.Visibility = True
-            except Exception:
-                pass
+            # F1: sketches stay exactly as the user left them — a
+            # hidden sketch is never re-shown by a panel open.
+            # A visible sketch is clickable as before; a hidden
+            # one is picked from the tree, or a new sketch is made.
             # The existing solid would occlude the sketch regions in
             # the canvas, so while no profile is picked yet the solid
             # is hidden — it returns the moment a profile is picked,
@@ -8215,14 +8418,10 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.ViewObject.showPreview(True)
             except Exception:
                 pass
-            # Sketches must be visible to be clicked in the canvas
-            # (Modern keeps the sketch visible beside the solid).
-            try:
-                for sk in find_sketches(self.doc, self.body):
-                    if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
-                        sk.ViewObject.Visibility = True
-            except Exception:
-                pass
+            # F1: sketches stay exactly as the user left them — a
+            # hidden sketch is never re-shown by a panel open.
+            # A visible sketch is clickable as before; a hidden
+            # one is picked from the tree, or a new sketch is made.
             # The existing solid would occlude the sketch regions in
             # the canvas (its top face sits over them), so while no
             # profile is picked yet the solid is hidden — the regions
@@ -8798,16 +8997,10 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.ViewObject.showPreview(True)
             except Exception:
                 pass
-            # Sketches must be visible to be clicked in the canvas
-            # on the profile row (Modern keeps the sketch visible
-            # beside the solid); the face row hides them again
-            # (see _apply_pick_visibility).
-            try:
-                for sk in find_sketches(self.doc, self.body):
-                    if hasattr(sk, "ViewObject") and sk.ViewObject is not None:
-                        sk.ViewObject.Visibility = True
-            except Exception:
-                pass
+            # F1: sketches stay exactly as the user left them — a
+            # hidden sketch is never re-shown by a panel open.
+            # A visible sketch is clickable as before; a hidden
+            # one is picked from the tree, or a new sketch is made.
             # The face row wants the solid visible (a show-row):
             # force the BaseFeature visible so its faces are
             # clickable — the P2 axis-row pattern.
@@ -8831,7 +9024,6 @@ if Gui is not None and QtWidgets is not None:
             if self._pick_rows.get(self._current_pick_row, False):
                 self._stop_face_row_timer()
                 self._restore_hidden_sketches_for_face()
-                self._show_body_sketches()
             else:
                 self._hide_body_sketches_for_face()
                 self._start_face_row_timer()
@@ -8921,13 +9113,6 @@ if Gui is not None and QtWidgets is not None:
                     pass
             self._hidden_sketches_for_face = []
 
-        def _show_body_sketches(self):
-            for sk in find_sketches(self.doc, self.body):
-                try:
-                    if sk.ViewObject is not None:
-                        sk.ViewObject.Visibility = True
-                except Exception:
-                    pass
 
         def _teardown(self, restore_hidden=True):
             # Never leave the body's sketches hidden after the
@@ -9863,7 +10048,6 @@ if Gui is not None and QtWidgets is not None:
             if self._pick_rows.get(self._current_pick_row, False):
                 self._stop_pick_row_timer()
                 self._restore_hidden_sketches_for_pick()
-                self._show_body_sketches()
             else:
                 self._hide_body_sketches_for_pick()
                 self._start_pick_row_timer()
@@ -9952,13 +10136,6 @@ if Gui is not None and QtWidgets is not None:
                     pass
             self._hidden_sketches_for_pick = []
 
-        def _show_body_sketches(self):
-            for sk in find_sketches(self.doc, self.body):
-                try:
-                    if sk.ViewObject is not None:
-                        sk.ViewObject.Visibility = True
-                except Exception:
-                    pass
 
         def _teardown(self, restore_hidden=True):
             # Never leave the body's sketches hidden after the
@@ -10849,7 +11026,6 @@ if Gui is not None and QtWidgets is not None:
             if self._pick_rows.get(self._current_pick_row, False):
                 self._stop_pick_row_timer()
                 self._restore_hidden_sketches_for_pick()
-                self._show_body_sketches()
             else:
                 self._hide_body_sketches_for_pick()
                 self._start_pick_row_timer()
@@ -10938,13 +11114,6 @@ if Gui is not None and QtWidgets is not None:
                     pass
             self._hidden_sketches_for_pick = []
 
-        def _show_body_sketches(self):
-            for sk in find_sketches(self.doc, self.body):
-                try:
-                    if sk.ViewObject is not None:
-                        sk.ViewObject.Visibility = True
-                except Exception:
-                    pass
 
         def _teardown(self, restore_hidden=True):
             # Never leave the body's sketches hidden after the
@@ -11852,7 +12021,6 @@ if Gui is not None and QtWidgets is not None:
             if self._pick_rows.get(self._current_pick_row, False):
                 self._stop_pick_row_timer()
                 self._restore_hidden_sketches_for_pick()
-                self._show_body_sketches()
             else:
                 self._hide_body_sketches_for_pick()
                 self._start_pick_row_timer()
@@ -11941,13 +12109,6 @@ if Gui is not None and QtWidgets is not None:
                     pass
             self._hidden_sketches_for_pick = []
 
-        def _show_body_sketches(self):
-            for sk in find_sketches(self.doc, self.body):
-                try:
-                    if sk.ViewObject is not None:
-                        sk.ViewObject.Visibility = True
-                except Exception:
-                    pass
 
         def _teardown(self, restore_hidden=True):
             # Never leave the body's sketches hidden after the
