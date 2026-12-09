@@ -1967,6 +1967,291 @@ def two_lengths_refusal(type_):
 
 
 # ---------------------------------------------------------------------------
+# F7: feature-panel parameter binding — headless engine
+# ---------------------------------------------------------------------------
+# The S9b parameter engine (ModernDisplaySketch) already binds sketch
+# dimensions to the document's Parameters VarSet; the feature panels
+# reuse it for feature values (Pad Length, Revolution Angle, ...).
+# These helpers are headless (FreeCADCmd): they bind any feature
+# property path to an expression, validate before writing, and never
+# leave a bad binding behind (D6). The guided panels call them
+# through the binding fields below; the corpus and probes call them
+# directly. No product names anywhere in this code (naming rule D9).
+
+_SKETCH_PARAMETER_FUNCTIONS = None
+
+
+def _sketch_parameter_functions():
+    """(normalize, display, find_refs, get_object, list_params,
+    set_value, delete, rename, add) from the sketch parameter engine,
+    lazily imported and cached — this module must stay importable
+    without the sketch module loaded. None when unavailable."""
+    global _SKETCH_PARAMETER_FUNCTIONS
+    if _SKETCH_PARAMETER_FUNCTIONS is not None:
+        return _SKETCH_PARAMETER_FUNCTIONS
+    try:
+        import ModernDisplaySketch as _Sk
+        _SKETCH_PARAMETER_FUNCTIONS = (
+            _Sk.normalize_expression, _Sk.display_expression,
+            _Sk.find_parameter_references, _Sk.get_parameters_object,
+            _Sk.list_parameters, _Sk.set_parameter_value,
+            _Sk.delete_parameter, _Sk.rename_parameter,
+            _Sk.add_parameter)
+    except Exception:
+        _SKETCH_PARAMETER_FUNCTIONS = None
+    return _SKETCH_PARAMETER_FUNCTIONS
+
+
+def _invalid_object_names(doc):
+    """Names of objects whose State contains "Invalid"."""
+    out = []
+    try:
+        objects = list(doc.Objects)
+    except Exception:
+        return out
+    for obj in objects:
+        try:
+            if "Invalid" in (obj.State or []):
+                out.append(obj.Name)
+        except Exception:
+            continue
+    return out
+
+
+def _feature_expression_value(result, unit, expression):
+    """float value of an evalExpression result, with a unit check.
+
+    ``unit`` is the feature property's unit: "mm" (length), "deg"
+    (angle), "count" (an integer occurrence count). A length result
+    is accepted for a length property, an angle result for an angle
+    property, a plain number for any of them (taken as the property's
+    unit); a count must also be integral. Anything else fails loud,
+    naming the expression and the expected unit — the stock engine
+    does NOT refuse a unit mismatch on a feature property (a deg
+    expression bound to Length stores 90.0 as the length, probe
+    2026-12-09), so this check is what keeps a bad binding from
+    silently becoming a wrong value (D6).
+    """
+    try:
+        import FreeCAD as _App
+    except Exception:
+        _App = App
+    if isinstance(result, (int, float)):
+        value = float(result)
+    else:
+        try:
+            qty = result.Value
+        except Exception:
+            raise ValueError(
+                "expression %r did not evaluate to a number"
+                % (expression,))
+        try:
+            result_unit = result.Unit
+        except Exception:
+            result_unit = None
+        if result_unit is not None:
+            try:
+                if unit == "mm":
+                    ok = result_unit == _App.Units.Unit("mm") \
+                        or result_unit == _App.Units.Unit("")
+                elif unit == "deg":
+                    ok = result_unit == _App.Units.Unit("deg") \
+                        or result_unit == _App.Units.Unit("")
+                elif unit == "count":
+                    ok = result_unit == _App.Units.Unit("")
+                else:
+                    ok = True
+            except Exception:
+                ok = True
+            if not ok:
+                raise ValueError(
+                    "expression %r evaluates to %s, but this value "
+                    "needs %s" % (expression, result_unit, unit))
+        value = float(qty)
+    if unit == "count":
+        if abs(value - round(value)) > 1e-9:
+            raise ValueError(
+                "expression %r evaluates to %s, but an occurrence "
+                "count must be a whole number" % (expression, value))
+        return int(round(value))
+    return value
+
+
+def feature_expression(feature, path):
+    """The expression bound to a feature property path, or None.
+
+    ``path`` is a property name ("Length") or a dotted sub-path
+    ("AttachmentOffset.Base.z"). Stock stores a sub-path binding
+    with a leading dot (".AttachmentOffset.Base.z", probe
+    2026-12-09) while a plain property is stored bare — both
+    spellings are checked.
+    """
+    if feature is None:
+        return None
+    try:
+        engine = feature.ExpressionEngine or []
+    except Exception:
+        return None
+    for entry_path, expr in engine:
+        try:
+            if entry_path == path or entry_path == "." + path:
+                return expr
+        except Exception:
+            continue
+    return None
+
+
+def _feature_path_value(feature, path):
+    """The current (evaluated) value of a property path, as a float.
+
+    Dotted paths walk attributes ("AttachmentOffset.Base.z" reads the
+    Placement's z in mm). Raises ValueError when the path does not
+    resolve to a number.
+    """
+    try:
+        obj = feature
+        for part in str(path).split("."):
+            obj = getattr(obj, part)
+    except Exception as exc:
+        raise ValueError(
+            "could not read %r on %s: %s"
+            % (path, getattr(feature, "Name", "?"), exc))
+    try:
+        return float(obj.Value) if hasattr(obj, "Value") else float(obj)
+    except Exception:
+        raise ValueError(
+            "%r on %s did not read as a number"
+            % (path, getattr(feature, "Name", "?")))
+
+
+def _feature_set_path_value(feature, path, value):
+    """Set a property path to a static value, preserving siblings.
+
+    A plain property is a setattr. A dotted path sets only the leaf:
+    "AttachmentOffset.Base.z" rebuilds the Placement with just Base.z
+    replaced, so x, y and the rotation survive the write.
+    """
+    parts = str(path).split(".")
+    if len(parts) == 1:
+        try:
+            setattr(feature, parts[0], float(value))
+        except Exception as exc:
+            raise ValueError("could not set %r: %s" % (path, exc))
+        return
+    if parts == ["AttachmentOffset", "Base", "z"]:
+        try:
+            pl = feature.AttachmentOffset
+            base = pl.Base
+            feature.AttachmentOffset = App.Placement(
+                App.Vector(base.x, base.y, float(value)), pl.Rotation)
+        except Exception as exc:
+            raise ValueError("could not set %r: %s" % (path, exc))
+        return
+    raise ValueError("unsupported dotted path %r" % (path,))
+
+
+def bind_feature_to_expression(feature, path, expression, unit):
+    """Bind a feature property to an expression.
+
+    ``expression`` is user text ("=width * 2") or the engine form;
+    it is normalized (S9b rules) and validated (evalExpression +
+    unit check) before anything is written. A bad name or a unit
+    mismatch raises ValueError naming the parameter — nothing is
+    written. On a post-recompute Invalid (the feature, or any object
+    newly invalid) the binding is removed again, the old value /
+    expression restored, and ValueError raised with the expression
+    named. Returns the evaluated value. The caller owns the
+    transaction.
+    """
+    fns = _sketch_parameter_functions()
+    if fns is None:
+        raise ValueError("the parameter engine is unavailable")
+    normalize = fns[0]
+    if feature is None:
+        raise ValueError("no feature to bind")
+    normalized = normalize(expression, feature.Document)
+    try:
+        result = feature.evalExpression(normalized)
+    except Exception as exc:
+        raise ValueError("expression %r failed: %s" % (expression, exc))
+    value = _feature_expression_value(result, unit, expression)
+    old_expr = feature_expression(feature, path)
+    try:
+        old_value = _feature_path_value(feature, path)
+    except Exception:
+        old_value = None
+    try:
+        invalid_before = set(_invalid_object_names(feature.Document))
+    except Exception:
+        invalid_before = set()
+    feature.setExpression(path, normalized)
+    try:
+        feature.Document.recompute()
+    except Exception:
+        pass
+    try:
+        invalid_after = set(_invalid_object_names(feature.Document))
+    except Exception:
+        invalid_after = set()
+    newly_invalid = invalid_after - invalid_before
+    if "Invalid" in (feature.State or []) or newly_invalid:
+        try:
+            feature.setExpression(path, old_expr)
+        except Exception:
+            pass
+        if old_expr is None and old_value is not None:
+            try:
+                _feature_set_path_value(feature, path, old_value)
+            except Exception:
+                pass
+        try:
+            feature.Document.recompute()
+        except Exception:
+            pass
+        raise ValueError(
+            "expression %r did not recompute for %s%s — the binding "
+            "was removed"
+            % (expression, path,
+               (" (left %s invalid)" % ", ".join(sorted(newly_invalid)))
+               if newly_invalid else ""))
+    return value
+
+
+def unbind_feature(feature, path):
+    """Clear a feature property's expression binding, keeping its value.
+
+    The property keeps its current evaluated value as a plain static
+    value. Returns the value, or None when there was no binding.
+    The caller owns the transaction.
+    """
+    if feature is None:
+        return None
+    if feature_expression(feature, path) is None:
+        try:
+            return _feature_path_value(feature, path)
+        except Exception:
+            return None
+    try:
+        value = _feature_path_value(feature, path)
+    except Exception:
+        value = None
+    try:
+        feature.setExpression(path, None)
+    except Exception:
+        pass
+    if value is not None:
+        try:
+            _feature_set_path_value(feature, path, value)
+        except Exception:
+            pass
+    try:
+        feature.Document.recompute()
+    except Exception:
+        pass
+    return value
+
+
+# ---------------------------------------------------------------------------
 # Piece 6a core: guided Pocket — cut interval / removed volume (GUI-optional)
 # ---------------------------------------------------------------------------
 
@@ -4583,6 +4868,21 @@ if Gui is not None and QtWidgets is not None:
             _INC_CANVAS_TOOLS = None
         return _INC_CANVAS_TOOLS
 
+    _PARAMETER_ENGINE = None
+
+    def _parameter_engine():
+        """The sketch parameter engine functions for the panels, lazily
+        imported and cached (same pattern as _incanvas_tools): the
+        tuple from _sketch_parameter_functions, or None."""
+        global _PARAMETER_ENGINE
+        if _PARAMETER_ENGINE is not None:
+            return _PARAMETER_ENGINE
+        try:
+            _PARAMETER_ENGINE = _sketch_parameter_functions()
+        except Exception:
+            _PARAMETER_ENGINE = None
+        return _PARAMETER_ENGINE
+
     def _incanvas_pick_qt(pnt):
         """GL-local Qt point for a recorded pick point (the observer's
         pnt), or None. The anchor comes from the recorded event
@@ -4725,6 +5025,15 @@ if Gui is not None and QtWidgets is not None:
             return None
         if length <= 0:
             return None
+        # F7: a Length bound to a parameter cannot be drag-edited —
+        # the drag writes Length directly, which the engine would
+        # silently ignore on recompute (D6) — so a bound feature is
+        # not a drag target at all.
+        try:
+            if feature_expression(feature, "Length") is not None:
+                return None
+        except Exception:
+            pass
         profile = getattr(feature, "Profile", None)
         sketch = None
         if profile is not None:
@@ -5584,6 +5893,58 @@ if Gui is not None and QtWidgets is not None:
     def drag_face_manager_installed():
         return _DRAG_FACE_MANAGER is not None
 
+    class _BindingLineEdit(QtWidgets.QLineEdit):
+        """Expression entry for one bindable panel field (F7).
+
+        Return / focus-out commits (editingFinished); Escape reverts
+        the text to what the field showed when it got focus, then
+        drops focus without committing. The panel owns the commit.
+        """
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self._focus_text = ""
+            self.on_escape = None
+
+        def focusInEvent(self, event):
+            try:
+                self._focus_text = self.text()
+            except Exception:
+                self._focus_text = ""
+            super().focusInEvent(event)
+
+        def keyPressEvent(self, event):
+            if event.key() in (QtCore.Qt.Key_Return,
+                               QtCore.Qt.Key_Enter):
+                # Commit via focus-out (editingFinished) and swallow
+                # the key: otherwise the task dialog's default button
+                # (OK) also fires and the panel closes mid-bind.
+                try:
+                    self.clearFocus()
+                except Exception:
+                    pass
+                event.accept()
+                return
+            try:
+                if event.key() == QtCore.Qt.Key_Escape:
+                    try:
+                        self.setText(self._focus_text)
+                    except Exception:
+                        pass
+                    try:
+                        self.clearFocus()
+                    except Exception:
+                        pass
+                    try:
+                        if self.on_escape is not None:
+                            self.on_escape()
+                    except Exception:
+                        pass
+                    return
+            except Exception:
+                pass
+            super().keyPressEvent(event)
+
     class GuidedPanelBase:
         """Shared shell for the guided Modern panels (architect SF-1).
 
@@ -5732,6 +6093,11 @@ if Gui is not None and QtWidgets is not None:
             # status line shows the message instead of the normal
             # status; _apply_params clears it on each fresh attempt.
             self._apply_error = None
+            # F7: bindable numeric fields — {key: descriptor} (see
+            # _register_binding_field). A field is bound when its
+            # feature property carries an expression; the engine owns
+            # the value then, and the spinbox only displays it.
+            self._binding_fields = {}
             # Edit-path guard (architect SF-4): the create path allows
             # mid-panel commits; the P8 edit path must set this False
             # (see the class docstring) before any sketch is created
@@ -5847,6 +6213,14 @@ if Gui is not None and QtWidgets is not None:
             """Replace the panel's feature object and notify listeners
             (architect SF-4).  All replacements go through here."""
             self.feature = new_feature
+            # F7: bindings live on the feature object — a replaced
+            # feature carries none, so the binding widgets reset to
+            # unbound (state only: the panel's values stay, they are
+            # what _apply_params writes to the new feature).
+            try:
+                self._refresh_binding_displays(values=False)
+            except Exception:
+                pass
             for cb in list(self._feature_listeners):
                 try:
                     cb(new_feature)
@@ -8105,6 +8479,13 @@ if Gui is not None and QtWidgets is not None:
             if self._closed:
                 return
             self._update_ok_button()
+            # F7: a re-opened panel (edit path) shows the feature's
+            # existing bindings — the edit text, the read-only
+            # spinbox, the evaluated value.
+            try:
+                self._refresh_binding_displays()
+            except Exception:
+                pass
             try:
                 QtCore.QTimer.singleShot(100, self._refocus_param_field)
             except Exception:
@@ -8214,8 +8595,19 @@ if Gui is not None and QtWidgets is not None:
                 except Exception:
                     pass
             self._sync_feature()
+            # F7: a bound value follows its parameter, not the panel —
+            # refresh the bound displays from the feature after the
+            # sync, so the spinbox shows the evaluated value.
+            try:
+                self._refresh_binding_displays()
+            except Exception:
+                pass
             self._update_ok_button()
             self._refresh_status()
+            try:
+                self._append_binding_hint_to_status()
+            except Exception:
+                pass
 
         # -- F6: in-canvas numeric input (shared overlay) ------------------
         def _incanvas_spec(self):
@@ -8292,6 +8684,24 @@ if Gui is not None and QtWidgets is not None:
                              "dimension")
             except Exception:
                 return False
+            # F7: a bound primary field shows its expression, not the
+            # number, with the shared "Bound to ..." hint — the same
+            # hint the panel shows (the gate asserts they match).
+            try:
+                bound_hint = self._binding_hint_text(key)
+            except Exception:
+                bound_hint = ""
+            if bound_hint:
+                try:
+                    _lab, edit = box._fields[key]
+                    edit.setText(self._field_binding_display(key))
+                    edit.selectAll()
+                except Exception:
+                    pass
+                try:
+                    box.set_hint(bound_hint)
+                except Exception:
+                    pass
             return True
 
         def _hide_incanvas_input(self):
@@ -8378,8 +8788,10 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 raw = {}
             # Expression-shaped text ("=width", or a bare parameter
-            # name) is refused — it binds with parameter binding
-            # (F7), not here, and never silently.
+            # name) binds the primary field to the parameter (F7) —
+            # it never silently becomes a static value (D6). A plain
+            # number on a bound field unbinds it first (the S9b rule:
+            # typing a plain value over a bound value unbinds).
             try:
                 tools = _incanvas_tools()
                 _expr = tools[5] if tools is not None else None
@@ -8393,10 +8805,11 @@ if Gui is not None and QtWidgets is not None:
                 except Exception:
                     _shaped = False
                 if _shaped:
-                    self._incanvas_refuse(
-                        "Expressions like \u201c%s\u201d bind to a "
-                        "parameter \u2014 that arrives with parameter "
-                        "binding; type a plain number here." % _text)
+                    ok, msg = self._bind_primary_from_overlay(_text)
+                    if not ok:
+                        self._incanvas_refuse(msg)
+                        return
+                    self._hide_incanvas_input()
                     return
             value = None
             if raw and key in raw:
@@ -8427,6 +8840,20 @@ if Gui is not None and QtWidgets is not None:
                 return
             if unit == "count":
                 value = int(round(float(value)))
+            # F7: a plain number typed over a bound value unbinds
+            # first (S9b) — the spinbox write below would be silently
+            # ignored on recompute while the expression holds (D6).
+            try:
+                _bound = self._field_binding(key)
+            except Exception:
+                _bound = None
+            if _bound:
+                ok, msg = self._unbind_field(key, value)
+                if not ok:
+                    self._incanvas_refuse(msg)
+                    return
+                self._hide_incanvas_input()
+                return
             self._incanvas_applying = True
             try:
                 if isinstance(spinbox, QtWidgets.QSpinBox):
@@ -8470,6 +8897,468 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             self._hide_incanvas_input()
+
+
+        # -- F7: feature-panel parameter binding -------------------------
+        def _register_binding_field(self, spinbox, key, label, path,
+                                    unit, display_unit=None,
+                                    sign_fn=None, display_fn=None,
+                                    value_fn=None):
+            """Register one bindable numeric field and build its
+            expression edit.
+
+            ``spinbox`` is the panel's value widget; ``key`` is the
+            field key (the same key the in-canvas overlay uses for the
+            primary field); ``path`` is the feature property path
+            ("Length") or a zero-arg callable returning it (the Pattern
+            size field's path follows its mode); ``unit`` is the
+            property unit ("mm" | "deg" | "count") for expression
+            validation, or a callable returning it; ``display_unit``
+            is the unit the panel shows ("mm" | "deg" | "in" |
+            "count" — the Offset Plane distance shows inches);
+            ``sign_fn`` (Offset Plane only) returns -1/+1 for the
+            direction the expression is stored with; ``display_fn`` /
+            ``value_fn`` convert between the feature value and the
+            spinbox value (Offset Plane: |z| mm <-> inches). Returns
+            the expression QLineEdit — the panel places it in its own
+            form layout.
+            """
+            edit = _BindingLineEdit()
+            edit.setObjectName("ModernExprEdit_%s" % key)
+            edit.setPlaceholderText("=param...")
+            edit.setMinimumWidth(110)
+            edit.setToolTip(
+                "Bind this value to a parameter: type =name or "
+                "=name * 2 and press Enter. A plain number unbinds "
+                "and sets a static value; empty clears the binding.")
+            edit.editingFinished.connect(
+                lambda _k=key: self._on_binding_edit_finished(_k))
+            edit.on_escape = lambda _k=key: self._refresh_binding_display(
+                _k)
+            self._binding_fields[key] = {
+                "spinbox": spinbox, "label": label, "path": path,
+                "unit": unit, "display_unit": display_unit or unit,
+                "sign_fn": sign_fn, "display_fn": display_fn,
+                "value_fn": value_fn, "edit": edit,
+                "orig_range": None,
+            }
+            try:
+                self._binding_fields[key]["orig_range"] = (
+                    float(spinbox.minimum()), float(spinbox.maximum()))
+            except Exception:
+                pass
+            return edit
+
+        def _binding_path(self, desc):
+            path = desc["path"]
+            try:
+                return path() if callable(path) else path
+            except Exception:
+                return None
+
+        def _binding_unit(self, desc):
+            unit = desc["unit"]
+            try:
+                return unit() if callable(unit) else unit
+            except Exception:
+                return None
+
+        def _binding_display_unit(self, desc):
+            unit = desc.get("display_unit") or desc.get("unit")
+            try:
+                return unit() if callable(unit) else unit
+            except Exception:
+                return None
+
+        def _field_binding(self, key):
+            """The engine expression bound to a field, or None."""
+            desc = self._binding_fields.get(key)
+            if desc is None or self.feature is None:
+                return None
+            path = self._binding_path(desc)
+            if path is None:
+                return None
+            try:
+                return feature_expression(self.feature, path)
+            except Exception:
+                return None
+
+        def _field_binding_display(self, key):
+            """The bound expression as the user typed it ("=width"),
+            or "" when unbound. The Offset Plane sign (baked into the
+            stored expression, Flip off) is stripped back out for
+            display — the Flip checkbox carries the direction."""
+            expr = self._field_binding(key)
+            if not expr:
+                return ""
+            try:
+                fns = _parameter_engine()
+                disp = fns[1](expr, self.doc) if fns is not None \
+                    else str(expr)
+            except Exception:
+                disp = str(expr)
+            try:
+                desc = self._binding_fields.get(key)
+                if desc is not None and desc.get("sign_fn") is not None:
+                    try:
+                        sign = desc["sign_fn"]()
+                    except Exception:
+                        sign = 1
+                    if sign < 0 and disp.startswith("-"):
+                        disp = disp[1:]
+            except Exception:
+                pass
+            return "=" + disp
+
+        def _binding_hint_text(self, key):
+            """The shared "Bound to ..." hint for a field, or ""."""
+            disp = self._field_binding_display(key)
+            if not disp:
+                return ""
+            return "Bound to %s" % disp
+
+        def _binding_hints(self):
+            """[(key, hint)] for every bound field."""
+            out = []
+            for key in list(self._binding_fields):
+                try:
+                    hint = self._binding_hint_text(key)
+                except Exception:
+                    hint = ""
+                if hint:
+                    out.append((key, hint))
+            return out
+
+        def _append_binding_hint_to_status(self):
+            """Append the bound fields' "Bound to ..." hints to the
+            status line (the panel surface of the shared hint — the
+            overlay shows the same text). No-op when nothing is
+            bound; the status is rebuilt by _refresh_status on every
+            change, so the append never duplicates."""
+            hints = self._binding_hints()
+            if not hints:
+                return
+            try:
+                cur = self.status_label.text() or ""
+                add = "; ".join(h for _k, h in hints)
+                if add not in cur:
+                    self.status_label.setText(
+                        (cur + " " + add).strip())
+            except Exception:
+                pass
+
+        def _display_to_feature(self, desc, display_value):
+            """A display-unit number (panel units: mm/deg/in/count) ->
+            the feature-unit value for the binding path."""
+            fn = desc.get("value_fn")
+            if fn is not None:
+                try:
+                    return fn(float(display_value))
+                except Exception:
+                    pass
+            if (desc.get("display_unit") or desc.get("unit")) == "count":
+                return int(round(float(display_value)))
+            return float(display_value)
+
+        def _bind_field(self, key, text):
+            """Bind a field to typed expression text ("=width").
+
+            Returns (True, hint) on success; (False, reason) on a
+            loud refusal — the feature is untouched, the edit keeps
+            the text, red-marked, with the reason in its tooltip and
+            the status line. A plain number never reaches here (the
+            edit commit routes numbers to _unbind_field).
+            """
+            desc = self._binding_fields.get(key)
+            if desc is None or self.feature is None:
+                return (False, "no bindable field")
+            path = self._binding_path(desc)
+            unit = self._binding_unit(desc)
+            if path is None or unit is None:
+                return (False, "this field cannot bind here")
+            expr_text = str(text).strip()
+            try:
+                fns = _parameter_engine()
+                normalized = fns[0](expr_text, self.doc) \
+                    if fns is not None else expr_text
+            except ValueError as exc:
+                return (False, str(exc))
+            except Exception:
+                normalized = expr_text
+            # The Offset Plane distance is a signed mm value; the
+            # panel shows an unsigned distance in inches with Flip
+            # for the direction. The sign is baked into the stored
+            # expression at bind time (Flip is frozen while bound),
+            # so the plane lands on the side the panel shows — an
+            # expression typed with its own leading "-" keeps it.
+            sign_fn = desc.get("sign_fn")
+            if sign_fn is not None:
+                try:
+                    sign = sign_fn()
+                except Exception:
+                    sign = 1
+                if sign < 0 and not normalized.lstrip().startswith("-"):
+                    normalized = "-" + normalized
+            try:
+                bind_feature_to_expression(
+                    self.feature, path, normalized, unit)
+            except ValueError as exc:
+                return (False, str(exc))
+            except Exception as exc:  # noqa: BLE001 - loud, keep edit
+                return (False, "could not bind %s: %s" % (key, exc))
+            # The feature owns the value now: refresh the displays
+            # (spinbox read-only, edit shows the binding).
+            self._refresh_binding_display(key)
+            try:
+                self._refresh_status()
+            except Exception:
+                pass
+            self._append_binding_hint_to_status()
+            return (True, self._binding_hint_text(key))
+
+        def _unbind_field(self, key, display_value=None):
+            """Clear a field's binding, keeping its value (or setting
+            it to a typed plain number in the field's display unit).
+            Returns (True, "") or (False, reason).
+            """
+            desc = self._binding_fields.get(key)
+            if desc is None or self.feature is None:
+                return (False, "no bindable field")
+            path = self._binding_path(desc)
+            if path is None:
+                return (False, "this field cannot bind here")
+            try:
+                if display_value is None:
+                    unbind_feature(self.feature, path)
+                else:
+                    # A typed plain number replaces the binding: clear
+                    # the expression, then write the static value.
+                    unbind_feature(self.feature, path)
+                    value = self._display_to_feature(desc, display_value)
+                    _feature_set_path_value(self.feature, path, value)
+                    try:
+                        self.doc.recompute()
+                    except Exception:
+                        pass
+            except ValueError as exc:
+                return (False, str(exc))
+            except Exception as exc:  # noqa: BLE001 - loud, keep edit
+                return (False, "could not unbind %s: %s" % (key, exc))
+            self._refresh_binding_display(key)
+            if display_value is not None:
+                # The feature took the typed number, but the spinbox
+                # still shows the old bound value (the unbound
+                # refresh never syncs it from the feature) — drive it
+                # to the typed display value so the panel shows what
+                # the feature has (D6).
+                try:
+                    spinbox = desc["spinbox"]
+                    self._applying = True
+                    try:
+                        if isinstance(spinbox, QtWidgets.QSpinBox):
+                            spinbox.setValue(
+                                int(round(float(display_value))))
+                        else:
+                            spinbox.setValue(float(display_value))
+                    finally:
+                        self._applying = False
+                except Exception:
+                    pass
+            try:
+                self._refresh_status()
+            except Exception:
+                pass
+            self._append_binding_hint_to_status()
+            return (True, "")
+
+        def _parse_binding_number(self, desc, text):
+            """float (display unit) for typed plain-number text, or None."""
+            tools = _incanvas_tools()
+            dunit = self._binding_display_unit(desc)
+            try:
+                if dunit == "in":
+                    return _incanvas_parse_inches(text)
+                if dunit == "count":
+                    return float(int(str(text).strip()))
+                if dunit == "deg":
+                    return tools[4](text) if tools is not None else None
+                return tools[3](text) if tools is not None else None
+            except Exception:
+                return None
+
+        def _on_binding_edit_finished(self, key):
+            """Commit an expression edit: Return or focus-out.
+
+            Empty clears the binding; expression-shaped text binds
+            (loud on failure); a plain number unbinds and sets the
+            static value. Unchanged text is a no-op.
+            """
+            desc = self._binding_fields.get(key)
+            if desc is None or self.feature is None or self._closed:
+                return
+            edit = desc["edit"]
+            try:
+                text = str(edit.text()).strip()
+            except Exception:
+                return
+            current = self._field_binding_display(key)
+            if text == current:
+                return
+            if text == "":
+                ok, msg = self._unbind_field(key)
+                if not ok:
+                    self._refuse_binding(key, msg)
+                return
+            try:
+                tools = _incanvas_tools()
+                shaped = bool(tools[5](text)) if tools is not None \
+                    else str(text).strip().startswith("=")
+            except Exception:
+                shaped = str(text).strip().startswith("=")
+            if shaped:
+                ok, msg = self._bind_field(key, text)
+                if not ok:
+                    self._refuse_binding(key, msg)
+                return
+            number = self._parse_binding_number(desc, text)
+            if number is None:
+                self._refuse_binding(
+                    key, "%r is not a number or an expression — type a "
+                    "plain value, or =parameter" % text)
+                return
+            ok, msg = self._unbind_field(key, number)
+            if not ok:
+                self._refuse_binding(key, msg)
+
+        def _refuse_binding(self, key, reason):
+            """A binding commit failed loudly (D6): the reason in the
+            status line, the edit red-marked with the reason in its
+            tooltip, the edit kept open for fixing — never a silent
+            static value."""
+            desc = self._binding_fields.get(key)
+            if desc is None:
+                return
+            try:
+                self.status_label.setText(reason)
+            except Exception:
+                pass
+            try:
+                desc["edit"].setStyleSheet(
+                    "QLineEdit { border: 1px solid red; }")
+                desc["edit"].setToolTip(reason)
+            except Exception:
+                pass
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
+
+        def _refresh_binding_display(self, key, values=True):
+            """Sync one field's widgets to its binding state.
+
+            Bound: the edit shows the expression, the spinbox shows
+            the evaluated value (read-only, no step buttons — the
+            engine owns it), the Offset Plane Flip is frozen.
+            Unbound: the edit is empty, the spinbox is editable.
+            ``values=False`` refreshes state only (feature replace:
+            the new feature takes the panel's values as-is).
+            """
+            desc = self._binding_fields.get(key)
+            if desc is None:
+                return
+            spinbox = desc["spinbox"]
+            edit = desc["edit"]
+            bound = self._field_binding(key)
+            display = self._field_binding_display(key) if bound else ""
+            try:
+                edit.blockSignals(True)
+                try:
+                    edit.setText(display)
+                finally:
+                    edit.blockSignals(False)
+            except Exception:
+                pass
+            try:
+                edit.setToolTip(
+                    ("Bound to %s — edit the expression to change it, "
+                     "or clear it to type a value." % display)
+                    if bound else
+                    "Bind this value to a parameter: type =name or "
+                    "=name * 2 and press Enter.")
+            except Exception:
+                pass
+            try:
+                edit.setStyleSheet("")
+            except Exception:
+                pass
+            try:
+                edit.setEnabled(spinbox.isEnabled())
+            except Exception:
+                pass
+            try:
+                spinbox.setReadOnly(bool(bound))
+            except Exception:
+                pass
+            try:
+                spinbox.setButtonSymbols(
+                    QtWidgets.QAbstractSpinBox.NoButtons if bound
+                    else QtWidgets.QAbstractSpinBox.UpDownArrows)
+            except Exception:
+                pass
+            # The Offset Plane direction is frozen while bound (the
+            # sign is baked into the stored expression at bind time).
+            try:
+                flip = getattr(self, "flip_check", None)
+                if flip is not None and desc.get("sign_fn") is not None:
+                    flip.setEnabled(not bool(bound))
+            except Exception:
+                pass
+            if not values or not bound:
+                return
+            try:
+                value = _feature_path_value(
+                    self.feature, self._binding_path(desc))
+            except Exception:
+                return
+            try:
+                shown = desc["display_fn"](value) \
+                    if desc.get("display_fn") is not None else value
+            except Exception:
+                shown = value
+            # A bound value outside the spinbox range would clamp
+            # silently (D6) — widen the range to show the truth.
+            try:
+                orig = desc.get("orig_range")
+                if orig is not None:
+                    spinbox.setRange(min(orig[0], float(shown)),
+                                     max(orig[1], float(shown)))
+            except Exception:
+                pass
+            self._applying = True
+            try:
+                if isinstance(spinbox, QtWidgets.QSpinBox):
+                    spinbox.setValue(int(round(float(shown))))
+                else:
+                    spinbox.setValue(float(shown))
+            finally:
+                self._applying = False
+
+        def _refresh_binding_displays(self, values=True):
+            """Sync every registered field's widgets to its binding."""
+            if getattr(self, "_closed", False):
+                return
+            for key in list(getattr(self, "_binding_fields", {})):
+                try:
+                    self._refresh_binding_display(key, values=values)
+                except Exception:
+                    continue
+
+        def _bind_primary_from_overlay(self, text):
+            """Bind the overlay's primary field from typed text."""
+            spec = self._incanvas_spec()
+            if spec is None:
+                return (False, "this panel has no value field")
+            return self._bind_field(spec[3], text)
 
         def _focus_value_field(self):
             """Focus the primary value field after a pick change: the
@@ -8860,6 +9749,11 @@ if Gui is not None and QtWidgets is not None:
             self.length_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.length_spin, 1, 1)
+            # F7: Length binds to a parameter (Length2 is
+            # disabled-with-reason, F4 — no binding there).
+            grid.addWidget(self._register_binding_field(
+                self.length_spin, "length", "Length", "Length", "mm"),
+                1, 2)
 
             grid.addWidget(QtWidgets.QLabel("Length 2:"), 2, 0)
             self.length2_spin = QtWidgets.QDoubleSpinBox()
@@ -10082,6 +10976,10 @@ if Gui is not None and QtWidgets is not None:
             self.angle_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.angle_spin, 1, 1)
+            # F7: Angle binds (key "value" matches the overlay spec).
+            grid.addWidget(self._register_binding_field(
+                self.angle_spin, "value", "Angle", "Angle", "deg"),
+                1, 2)
 
             grid.addWidget(QtWidgets.QLabel("Angle 2:"), 2, 0)
             self.angle2_spin = QtWidgets.QDoubleSpinBox()
@@ -10093,6 +10991,10 @@ if Gui is not None and QtWidgets is not None:
             self.angle2_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.angle2_spin, 2, 1)
+            # F7: Angle 2 binds (enabled only for "Two angles").
+            grid.addWidget(self._register_binding_field(
+                self.angle2_spin, "angle2", "Angle 2", "Angle2", "deg"),
+                2, 2)
 
             layout.addLayout(grid)
 
@@ -10975,6 +11877,10 @@ if Gui is not None and QtWidgets is not None:
             self.depth_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.depth_spin, 1, 1)
+            # F7: Depth binds to the Pocket's Length.
+            grid.addWidget(self._register_binding_field(
+                self.depth_spin, "depth", "Depth", "Length", "mm"),
+                1, 2)
 
             layout.addLayout(grid)
 
@@ -11778,6 +12684,10 @@ if Gui is not None and QtWidgets is not None:
             self.diameter_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.diameter_spin, 1, 1)
+            # F7: Diameter binds.
+            grid.addWidget(self._register_binding_field(
+                self.diameter_spin, "diameter", "Diameter", "Diameter",
+                "mm"), 1, 2)
 
             grid.addWidget(QtWidgets.QLabel("Depth:"), 2, 0)
             self.depth_spin = QtWidgets.QDoubleSpinBox()
@@ -11788,6 +12698,10 @@ if Gui is not None and QtWidgets is not None:
             self.depth_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.depth_spin, 2, 1)
+            # F7: Depth binds.
+            grid.addWidget(self._register_binding_field(
+                self.depth_spin, "depth", "Depth", "Depth", "mm"),
+                2, 2)
 
             layout.addLayout(grid)
 
@@ -12766,6 +13680,10 @@ if Gui is not None and QtWidgets is not None:
             self.radius_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.radius_spin, 0, 1)
+            # F7: Radius binds.
+            grid.addWidget(self._register_binding_field(
+                self.radius_spin, "radius", "Radius", "Radius", "mm"),
+                0, 2)
 
             layout.addLayout(grid)
 
@@ -13764,6 +14682,10 @@ if Gui is not None and QtWidgets is not None:
             self.size_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.size_spin, 0, 1)
+            # F7: Size binds (Size 2 / Angle have no fields in v1).
+            grid.addWidget(self._register_binding_field(
+                self.size_spin, "size", "Size", "Size", "mm"),
+                0, 2)
 
             layout.addLayout(grid)
 
@@ -14779,6 +15701,10 @@ if Gui is not None and QtWidgets is not None:
             self.thickness_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.thickness_spin, 0, 1)
+            # F7: Thickness binds to the shell's Value.
+            grid.addWidget(self._register_binding_field(
+                self.thickness_spin, "thickness", "Thickness", "Value",
+                "mm"), 0, 2)
 
             layout.addLayout(grid)
 
@@ -15857,6 +16783,12 @@ if Gui is not None and QtWidgets is not None:
             self.size_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.size_spin, 1, 1)
+            # F7: Spacing/Extent binds — the property and unit follow
+            # the mode (Offset/Length/Angle, mm/deg).
+            grid.addWidget(self._register_binding_field(
+                self.size_spin, "size", "Size",
+                self._pattern_size_path, self._pattern_size_unit,
+                display_unit=self._pattern_size_unit), 1, 2)
 
             grid.addWidget(QtWidgets.QLabel("Occurrences:"), 2, 0)
             self.occurrences_spin = QtWidgets.QSpinBox()
@@ -15865,6 +16797,10 @@ if Gui is not None and QtWidgets is not None:
             self.occurrences_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.occurrences_spin, 2, 1)
+            # F7: Occurrences binds to an integer parameter.
+            grid.addWidget(self._register_binding_field(
+                self.occurrences_spin, "occurrences", "Occurrences",
+                "Occurrences", "count"), 2, 2)
 
             layout.addLayout(grid)
 
@@ -16262,6 +17198,17 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 return None
 
+        def _pattern_size_path(self):
+            """The feature property the Size field edits right now
+            (F7: the binding path follows the mode)."""
+            if self._size_mode == "Spacing":
+                return "Offset"
+            return "Length" if self._mode == "rect" else "Angle"
+
+        def _pattern_size_unit(self):
+            """The Size field's unit right now (F7: mm rect, deg polar)."""
+            return "mm" if self._mode == "rect" else "deg"
+
         def _update_size_row(self):
             """Size label / unit / range for the current mode and
             size mode, with the spin showing the stored value for
@@ -16313,6 +17260,12 @@ if Gui is not None and QtWidgets is not None:
             self._size_mode = "Extent" if index == 1 else "Spacing"
             self._update_size_row()
             self._sync_feature()
+            # F7: the Size binding path follows the mode — refresh the
+            # binding displays for the new path.
+            try:
+                self._refresh_binding_displays()
+            except Exception:
+                pass
             self._update_ok_button()
             self._refresh_status()
 
@@ -20758,6 +21711,20 @@ if Gui is not None and QtWidgets is not None:
             self.distance_spin.valueChanged.connect(
                 self._on_params_changed)
             dist_row.addWidget(self.distance_spin, 1)
+            # F7: Distance binds to AttachmentOffset.Base.z (mm). The
+            # panel shows inches with Flip for the direction; the sign
+            # is baked into the stored expression at bind time and
+            # Flip is frozen while bound.
+            dist_row.addWidget(self._register_binding_field(
+                self.distance_spin, "distance", "Distance",
+                "AttachmentOffset.Base.z", "mm", display_unit="in",
+                sign_fn=lambda: (-1 if not self.flip_check.isChecked()
+                                 else 1),
+                display_fn=lambda z: abs(float(z)) / 25.4,
+                value_fn=lambda inches: (
+                    -float(inches) * 25.4
+                    if not self.flip_check.isChecked()
+                    else float(inches) * 25.4)))
             layout.addLayout(dist_row)
 
             # Flip — reverses the sign (out of the solid instead of
