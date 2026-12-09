@@ -46,6 +46,7 @@ reservations remain in the guided set.  The strip is still a strip, not true tab
 import time
 
 import FreeCAD as App
+import ModernDisplayCmd
 
 STRIP_DOCK_OBJECT_NAME = "ModernTaskStripDock"
 STRIP_DOCK_TITLE = "Modern Task Strip — task strip, not true tabs"
@@ -425,6 +426,29 @@ class TaskStrip:
                     )
                 row.addWidget(button)
                 self._command_buttons[command or label] = button
+        # F6b: Instant3D drag-face editing toggle (D8 off-switch,
+        # default ON, persisted as a user parameter). Checked means
+        # dragging a committed feature's face resizes it live;
+        # unchecked restores panel-only editing (a face click then
+        # selects only).
+        _toggle = QtWidgets.QPushButton("Instant3D", self.widget)
+        _toggle.setCheckable(True)
+        _toggle.setObjectName("ModernStrip_Instant3D")
+        _toggle.setToolTip(
+            "Drag-face editing: dragging a committed feature's face "
+            "resizes it live (1 mm snap); dragging past zero flips "
+            "it between extrude and cut. Off restores panel-only "
+            "editing."
+        )
+        try:
+            _toggle.setChecked(ModernDisplayCmd.instant3d_enabled())
+        except Exception:
+            _toggle.setChecked(True)
+        _toggle.clicked.connect(
+            lambda _checked=False: self._on_instant3d_clicked()
+        )
+        row.addWidget(_toggle)
+        self._instant3d_button = _toggle
         row.addStretch(1)
         outer.addLayout(row)
 
@@ -438,11 +462,32 @@ class TaskStrip:
             )
         self._refresh_checked()
 
+    def _on_instant3d_clicked(self):
+        try:
+            ModernDisplayCmd.set_instant3d(
+                self._instant3d_button.isChecked()
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: Instant3D toggle failed (%s)\n" % (exc,)
+            )
+        self._refresh_checked()
+
     def _refresh_checked(self):
         try:
             active = _active_workbench_name()
         except Exception:
             return
+        # F6b: keep the Instant3D toggle in sync with the
+        # persisted parameter (it can change without a strip click —
+        # e.g. a probe toggling it). Runs on every tick, before the
+        # workbench early-return below.
+        try:
+            _btn = getattr(self, "_instant3d_button", None)
+            if _btn is not None:
+                _btn.setChecked(ModernDisplayCmd.instant3d_enabled())
+        except Exception:
+            pass
         if active == self._last_active:
             return
         self._last_active = active

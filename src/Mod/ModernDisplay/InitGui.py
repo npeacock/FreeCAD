@@ -309,6 +309,11 @@ class ModernDisplayWorkbench(Gui.Workbench):
         # workbench activation, so the observer switches tabs by
         # activating the owning workbench — see ModernDisplayCmd.
         ModernDisplayCmd.install_selection_observer()
+        # F6b — drag-face editing: install the drag manager once, on
+        # first activation of this workbench. It stays installed for
+        # the session; the persisted Mod/ModernDisplay/Instant3D
+        # parameter gates whether it acts (default ON).
+        ModernDisplayCmd.install_drag_manager()
         # A1 — status-bar selection info: install the readout observer
         # (global, survives workbench switches; re-installed here on
         # every activation, so it survives a restart too).

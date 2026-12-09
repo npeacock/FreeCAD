@@ -1006,6 +1006,32 @@ def set_selection_switching(enabled):
     return bool(enabled)
 
 
+def instant3d_enabled():
+    """Instant3D drag-face editing on/off (persisted user parameter,
+    default ON). The drag manager (ModernDisplayGuided) and the strip
+    toggle read this; the parameter group + key are the shared
+    contract with ModernDisplayGuided.drag_face_enabled."""
+    try:
+        return _moderndisplay_param_group().GetBool("Instant3D", True)
+    except Exception:
+        return True
+
+
+def set_instant3d(enabled):
+    """Set the Instant3D toggle and persist it. Enabling (re)installs
+    the drag manager; disabling leaves it installed but inert (the
+    manager checks this flag on every selection and drag)."""
+    _moderndisplay_param_group().SetBool("Instant3D", bool(enabled))
+    App.saveParameter()
+    if enabled:
+        install_drag_manager()
+    App.Console.PrintMessage(
+        "ModernDisplay: drag-face editing (Instant3D) %s.\n"
+        % ("ON" if enabled else "OFF")
+    )
+    return bool(enabled)
+
+
 def _active_workbench_name():
     """Class name (e.g. 'PartDesignWorkbench') of the active workbench,
     found by identity against Gui.listWorkbenches() — the workbench
@@ -1289,6 +1315,35 @@ def install_selection_observer():
 
 def selection_observer_installed():
     return _SELECTION_OBSERVER is not None
+
+
+_DRAG_MANAGER = None
+
+
+def install_drag_manager():
+    """Install the drag-face manager once per session (GUI only):
+    the selection observer + GL event filter in ModernDisplayGuided.
+    Returns True if newly installed, False if already installed or no
+    GUI is available. The manager stays installed for the session; the
+    persisted Mod/ModernDisplay/Instant3D parameter gates whether it
+    acts (default ON)."""
+    global _DRAG_MANAGER
+    if _DRAG_MANAGER is not None:
+        return False
+    try:
+        import FreeCADGui as Gui  # noqa: F401  (Gui must exist)
+    except Exception:
+        return False
+    try:
+        import ModernDisplayGuided as Guided
+        _DRAG_MANAGER = Guided.get_drag_face_manager()
+    except Exception:
+        _DRAG_MANAGER = None
+    return _DRAG_MANAGER is not None
+
+
+def drag_manager_installed():
+    return _DRAG_MANAGER is not None
 
 
 # --- A1: status-bar selection info -----------------------------------------

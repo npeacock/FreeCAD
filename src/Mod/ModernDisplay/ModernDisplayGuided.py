@@ -4437,6 +4437,15 @@ if Gui is not None and QtWidgets is not None:
                 kind, target, sub, pnt = self._queue.pop(0)
                 try:
                     if kind == "pick":
+                        # F6: record the pick point (the observer's
+                        # pnt) for the in-canvas overlay anchor — the
+                        # recorded event position, never a live
+                        # QCursor.pos() read during a drag (S10/S12).
+                        try:
+                            panel._last_pick_pnt = pnt
+                            panel._last_pick_qt = _incanvas_pick_qt(pnt)
+                        except Exception:
+                            pass
                         panel._on_canvas_pick(target, sub)
                     else:
                         panel._on_canvas_unpick(target, sub)
@@ -4546,6 +4555,1034 @@ if Gui is not None and QtWidgets is not None:
 
         def setSelection(self, doc):
             pass
+
+    # -- F6: in-canvas numeric input (shared overlay) ----------------------
+    # The S2 dimension box (ModernDisplaySketch.DimensionValueBox) is
+    # the shared in-canvas input — F6 reuses it rather than
+    # duplicating it, so the feature panels and the sketch tools show
+    # the same floating input. The import is lazy (this module must
+    # stay importable without the sketch module loaded) and cached;
+    # None when the import fails — the panels then fall back to
+    # spinbox focus, exactly as before F6.
+    _INC_CANVAS_TOOLS = None
+
+    def _incanvas_tools():
+        """(DimensionValueBox, _to_gl_local, _gl_widget,
+        parse_dimension_value, parse_angle_value, expression_is_shaped)
+        from the sketch module, or None when unavailable."""
+        global _INC_CANVAS_TOOLS
+        if _INC_CANVAS_TOOLS is not None:
+            return _INC_CANVAS_TOOLS
+        try:
+            import ModernDisplaySketch as _Sk
+            _INC_CANVAS_TOOLS = (
+                _Sk.DimensionValueBox, _Sk._to_gl_local, _Sk._gl_widget,
+                _Sk.parse_dimension_value, _Sk.parse_angle_value,
+                _Sk.expression_is_shaped)
+        except Exception:
+            _INC_CANVAS_TOOLS = None
+        return _INC_CANVAS_TOOLS
+
+    def _incanvas_pick_qt(pnt):
+        """GL-local Qt point for a recorded pick point (the observer's
+        pnt), or None. The anchor comes from the recorded event
+        position — never from a live QCursor.pos() read during a drag
+        (S10/S12: QCursor.pos() stays frozen at the press point
+        during a press+move drag)."""
+        if pnt is None:
+            return None
+        try:
+            tools = _incanvas_tools()
+            if tools is None:
+                return None
+            return tools[1](App.Vector(pnt))
+        except Exception:
+            return None
+
+    def _incanvas_parse_inches(text):
+        """float inches from typed text, or None. A bare number is
+        inches; an explicit "in" suffix is accepted; a metric suffix
+        is refused (ambiguous — the box already parses it to mm, so
+        accepting it here would silently mean something else). Zero
+        is allowed (a plane on the face); negatives are refused."""
+        if text is None:
+            return None
+        try:
+            txt = str(text).strip().lower()
+        except Exception:
+            return None
+        if not txt:
+            return None
+        if txt.endswith(("mm", "cm", "m", "deg")):
+            return None
+        if txt.endswith("inches"):
+            txt = txt[:-6].strip()
+        elif txt.endswith("inch"):
+            txt = txt[:-4].strip()
+        elif txt.endswith("in"):
+            txt = txt[:-2].strip()
+        try:
+            value = float(txt)
+        except Exception:
+            return None
+        try:
+            import math as _math
+            if not _math.isfinite(value) or value < 0.0:
+                return None
+        except Exception:
+            return None
+        return value
+
+    # -- F6b: drag-face editing (Instant3D) --------------------------------
+    # After a feature commits, selecting its driving face shows the
+    # driving dimension in the shared F6 overlay, and dragging the face
+    # resizes the feature live (1 mm snap, release commits one
+    # transaction); a typed value overrides the drag; dragging past
+    # zero flips the feature type (Pad <-> Pocket). Gui Python only —
+    # the manager is a selection observer plus a Qt event filter on the
+    # GL widget, installed by ModernDisplayCmd (mirroring
+    # install_selection_observer). No panel is involved, and the manager
+    # is inactive while a guided panel is open, while a sketch is being
+    # edited, or while Instant3D is off — then the canvas behaves
+    # exactly as before F6b (panel-only editing).
+    _DRAG_PARAM_GROUP = \
+        "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+
+    def drag_face_enabled():
+        """Instant3D on/off (persisted user parameter, default ON)."""
+        try:
+            return App.ParamGet(_DRAG_PARAM_GROUP).GetBool(
+                "Instant3D", True)
+        except Exception:
+            return True
+
+    def set_drag_face_enabled(on):
+        """Set the Instant3D toggle and persist it."""
+        try:
+            grp = App.ParamGet(_DRAG_PARAM_GROUP)
+            grp.SetBool("Instant3D", bool(on))
+            App.saveParameter()
+        except Exception:
+            pass
+        return bool(on)
+
+    def _drag_body_of(feature):
+        """The Body owning a feature, or None."""
+        try:
+            body = feature.getParentGeoFeatureGroup()
+            if body is not None:
+                return body
+        except Exception:
+            pass
+        try:
+            doc = App.ActiveDocument
+            if doc is not None:
+                for obj in doc.Objects:
+                    try:
+                        if obj.isDerivedFrom("PartDesign::Body") \
+                                and feature in (obj.Group or []):
+                            return obj
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        return None
+
+    def _drag_face_target(feature, sub=None):
+        """Driving-face description for (feature, sub), or None.
+
+        v1 scope: a committed PartDesign::Pad / Pocket with a sketch
+        profile, not Reversed, not Midplane, Type Length. The face must
+        be a driving face — the Pad's end face(s) or the Pocket's floor
+        face(s), identified geometrically: the face centre's signed
+        distance from the profile plane along the profile normal equals
+        +Length (Pad) or -Length (Pocket). With sub None, the first
+        driving face found is returned (used after a flip, when the
+        subname may have changed). Returns a dict with the feature,
+        kind, current signed value, plane point/normal, face
+        centre/normal, and the subname — or None when the pick is not
+        a driving face.
+        """
+        if feature is None:
+            return None
+        try:
+            type_id = feature.TypeId
+        except Exception:
+            return None
+        if type_id not in ("PartDesign::Pad", "PartDesign::Pocket"):
+            return None
+        try:
+            if not feature.isValid():
+                return None
+            if getattr(feature, "Reversed", False):
+                return None
+            if getattr(feature, "Midplane", False):
+                return None
+            if getattr(feature, "Type", "Length") != "Length":
+                return None
+            length = float(feature.Length)
+        except Exception:
+            return None
+        if length <= 0:
+            return None
+        profile = getattr(feature, "Profile", None)
+        sketch = None
+        if profile is not None:
+            try:
+                if profile.isDerivedFrom("Sketcher::SketchObject"):
+                    sketch = profile
+            except Exception:
+                pass
+            if sketch is None:
+                try:
+                    obj = (profile[0]
+                           if isinstance(profile, (tuple, list)) else None)
+                    if obj is not None and obj.isDerivedFrom(
+                            "Sketcher::SketchObject"):
+                        sketch = obj
+                except Exception:
+                    pass
+        if sketch is None:
+            return None
+        try:
+            shape = feature.Shape
+            if shape is None or shape.isNull():
+                return None
+            placement = sketch.Placement
+            p0 = placement.Base
+            normal = placement.Rotation.multVec(App.Vector(0, 0, 1))
+        except Exception:
+            return None
+        want = length if type_id == "PartDesign::Pad" else -length
+        tol = 1e-6 * max(1.0, abs(length))
+        try:
+            faces = []
+            if sub is not None:
+                if not isinstance(sub, str) or not sub.startswith("Face"):
+                    return None
+                faces = [(sub, shape.getElement(sub))]
+            else:
+                faces = [("Face%d" % (i + 1), f)
+                         for i, f in enumerate(shape.Faces)]
+            for name, face in faces:
+                try:
+                    center = face.CenterOfMass
+                    d = (center - p0).dot(normal)
+                except Exception:
+                    continue
+                if abs(d - want) > tol:
+                    continue
+                try:
+                    face_normal = face.Surface.Axis
+                except Exception:
+                    try:
+                        face_normal = face.normalAt(0.5, 0.5)
+                    except Exception:
+                        continue
+                try:
+                    if face_normal.Length < 0.5:
+                        continue
+                    face_normal = face_normal / face_normal.Length
+                except Exception:
+                    continue
+                return {
+                    "feature": feature,
+                    "kind": ("Pad" if type_id == "PartDesign::Pad"
+                             else "Pocket"),
+                    "type_id": type_id,
+                    "sub": name,
+                    "value": d,
+                    "length": length,
+                    "plane_point": p0,
+                    "plane_normal": normal,
+                    "face_center": center,
+                    "face_normal": face_normal,
+                }
+        except Exception:
+            return None
+        return None
+
+    def _flip_drag_feature(doc, body, feature, new_kind, length):
+        """Replace a committed Pad/Pocket with the other kind (the F6b
+        flip), keeping Profile, BaseFeature, the successor link and the
+        Tip. Returns the new feature, or None. Mirrors the guided
+        panels' _replace_feature (remove first, then add); the caller
+        owns the transaction. The Pocket's default cut direction is
+        into the solid below the profile plane (measured: a Pocket
+        Length 3 on the XY sketch cuts z -3..0, i.e. -normal), which
+        is exactly the flipped cut — no Reversed flag is needed."""
+        try:
+            old = feature
+            profile = old.Profile
+            base = getattr(old, "BaseFeature", None)
+            was_tip = False
+            successor = None
+            try:
+                was_tip = (body is not None and body.Tip is old)
+            except Exception:
+                pass
+            try:
+                if body is not None:
+                    for obj in body.Group:
+                        if getattr(obj, "BaseFeature", None) is old:
+                            successor = obj
+                            break
+            except Exception:
+                pass
+            old_name = old.Name
+            doc.removeObject(old_name)
+            type_id = ("PartDesign::Pocket" if new_kind == "Pocket"
+                       else "PartDesign::Pad")
+            feat = doc.addObject(type_id, old_name)
+            if body is not None:
+                body.addObject(feat)
+            try:
+                feat.Profile = profile
+            except Exception:
+                pass
+            try:
+                if base is not None:
+                    feat.BaseFeature = base
+            except Exception:
+                pass
+            try:
+                feat.Length = float(length)
+                feat.Type = "Length"
+                feat.Reversed = False
+                feat.Midplane = False
+            except Exception:
+                pass
+            if successor is not None:
+                try:
+                    successor.BaseFeature = feat
+                except Exception:
+                    pass
+            if was_tip and body is not None:
+                try:
+                    body.Tip = feat
+                except Exception:
+                    pass
+            doc.recompute()
+            try:
+                if not feat.isValid():
+                    return None
+            except Exception:
+                pass
+            # The remove re-shows the profile sketch (stock
+            # remove-object behaviour); a committed feature's profile
+            # stays hidden, so hide it again — otherwise its face
+            # occludes the new feature's driving face in the canvas
+            # and the flipped face cannot be picked.
+            try:
+                _prof = profile
+                if isinstance(_prof, (tuple, list)):
+                    _prof = _prof[0] if _prof else None
+                if _prof is not None:
+                    _prof.ViewObject.Visibility = False
+            except Exception:
+                pass
+            return feat
+        except Exception:
+            return None
+
+    class _DragFaceManager(QtCore.QObject):
+        """Drag-face editing (F6b): a Qt event filter on the GL widget
+        plus the selection handling. Selecting a driving face of a
+        committed Pad/Pocket shows the driving dimension in the shared
+        F6 overlay; press-drag on the face resizes it live (1 mm snap,
+        release commits one transaction); a typed value overrides the
+        drag; dragging past zero flips Pad <-> Pocket. Inactive while a
+        guided panel is open, while a sketch is being edited, or while
+        Instant3D is off."""
+
+        def __init__(self):
+            super().__init__()
+            self._box = None
+            self._box_gl = None
+            self._filter_gl = None
+            self._target = None
+            self._anchor_qt = None
+            self._press_pos = None
+            self._drag = None
+            self._observer = None
+            self._longpress_saved = None
+            self._poll = QtCore.QTimer(self)
+            self._poll.setInterval(250)
+            self._poll.timeout.connect(self._on_poll)
+            self._poll.start()
+
+        # -- activation guards -------------------------------------------
+        def _active(self):
+            if not drag_face_enabled():
+                return False
+            # A guided panel IS a task dialog — activeTaskDialog() is
+            # the ground truth for "a panel is open". The _active_panel
+            # global can go stale: after a sketch round-trip the panel
+            # is re-created, and a later closeDialog() need not destroy
+            # the form, so the form-destroyed hook never fires and the
+            # global keeps pointing at the closed panel (seen live:
+            # gate_f6b after gate_f5 section D stayed inactive).
+            try:
+                if Gui.Control.activeTaskDialog() is not None:
+                    return False
+            except Exception:
+                pass
+            try:
+                gui_doc = Gui.ActiveDocument
+                if gui_doc is None:
+                    return False
+                if gui_doc.getInEdit() is not None:
+                    return False
+            except Exception:
+                return False
+            return True
+
+        # -- long-press clarify suppression ---------------------------
+        def _suppress_longpress(self):
+            """Set EnableLongPressClarifySelection False in memory
+            while a drag-face interaction is pending, so the viewer's
+            1.0 s long-press timer never fires Std_ClarifySelection
+            mid-drag (the drag filter consumes the moves/releases the
+            viewer would use to cancel/stop it, and the modal menu
+            then steals the release and wedges the app). Restored by
+            _restore_longpress when the overlay hides. No
+            saveParameter: a crash can never persist the suppression.
+            """
+            if getattr(self, "_longpress_saved", None) is not None:
+                return
+            try:
+                group = App.ParamGet(
+                    "User parameter:BaseApp/Preferences/View")
+                saved = group.GetBool("EnableLongPressClarifySelection",
+                                      True)
+                if saved:
+                    group.SetBool("EnableLongPressClarifySelection",
+                                  False)
+                self._longpress_saved = saved
+            except Exception:
+                self._longpress_saved = None
+
+        def _restore_longpress(self):
+            saved = getattr(self, "_longpress_saved", None)
+            if saved is None:
+                return
+            self._longpress_saved = None
+            try:
+                group = App.ParamGet(
+                    "User parameter:BaseApp/Preferences/View")
+                group.SetBool("EnableLongPressClarifySelection", saved)
+            except Exception:
+                pass
+
+        def _suppress_longpress_for_press(self, pos):
+            """Press-time pick: if the press point is on a driving
+            face, a drag may start from it, so suppress the long-press
+            timer now (before the event reaches the viewer's filter,
+            which arms the timer on press). The overlay-show path
+            covers the already-selected case; this covers a
+            press-drag from unselected."""
+            if getattr(self, "_longpress_saved", None) is not None:
+                return
+            if not self._active():
+                return
+            try:
+                view = Gui.ActiveDocument.ActiveView
+                info = view.getObjectInfo((int(pos.x()), int(pos.y())))
+            except Exception:
+                return
+            if not info:
+                return
+            try:
+                obj = App.ActiveDocument.getObject(info["Object"])
+                target = _drag_face_target(obj, info["Component"])
+            except Exception:
+                return
+            if target is not None:
+                self._suppress_longpress()
+
+        def _gl(self):
+            try:
+                tools = _incanvas_tools()
+                return tools[2]() if tools is not None else None
+            except Exception:
+                return None
+
+        def _ensure_filter(self):
+            gl = self._gl()
+            if gl is None:
+                return
+            if getattr(self, "_filter_gl", None) is gl:
+                return
+            try:
+                old = getattr(self, "_filter_gl", None)
+                if old is not None:
+                    old.removeEventFilter(self)
+            except Exception:
+                pass
+            try:
+                gl.installEventFilter(self)
+                self._filter_gl = gl
+            except Exception:
+                self._filter_gl = None
+
+        def _on_poll(self):
+            """Guards that need no event: keep the filter on the
+            current GL widget; hide the overlay when a panel opens, a
+            sketch edit starts, Instant3D goes off, or the target
+            feature is gone/invalid."""
+            try:
+                self._ensure_filter()
+            except Exception:
+                pass
+            if self._drag is not None:
+                return
+            if self._target is None and self._box is None:
+                return
+            if not self._active():
+                self._hide_overlay()
+                self._target = None
+                return
+            try:
+                target = self._target
+                feat = target["feature"]
+                if feat is None or not feat.isValid():
+                    self._hide_overlay()
+                    self._target = None
+                    return
+                fresh = _drag_face_target(feat, target["sub"])
+                if fresh is None:
+                    self._hide_overlay()
+                    self._target = None
+                    return
+                self._target = fresh
+            except Exception:
+                self._hide_overlay()
+                self._target = None
+
+        # -- overlay -----------------------------------------------------
+        def _ensure_box(self):
+            gl = self._gl()
+            if gl is None:
+                return None
+            if self._box is not None and self._box_gl is gl:
+                return self._box
+            try:
+                if self._box is not None:
+                    self._box.hide()
+                    self._box.deleteLater()
+            except Exception:
+                pass
+            self._box = None
+            self._box_gl = None
+            try:
+                tools = _incanvas_tools()
+                if tools is None:
+                    return None
+                self._box = tools[0](gl)
+                self._box_gl = gl
+                self._box.on_commit = self._on_overlay_commit
+                self._box.on_cancel = self._on_overlay_cancel
+            except Exception:
+                self._box = None
+                self._box_gl = None
+            return self._box
+
+        def _show_overlay(self, target, anchor_qt):
+            box = self._ensure_box()
+            if box is None:
+                return False
+            try:
+                title = "%s Length" % target["kind"]
+                hint = ("Drag the face to resize (1 mm snap), or type "
+                        "the length and press Enter.")
+                box.show_for([("length", "Length", abs(target["value"]),
+                               "mm", True)], title, hint, anchor_qt,
+                             "drag")
+                self._suppress_longpress()
+                return True
+            except Exception:
+                return False
+
+        def _hide_overlay(self):
+            self._restore_longpress()
+            box = getattr(self, "_box", None)
+            if box is None:
+                return
+            try:
+                box.on_commit = None
+                box.on_cancel = None
+            except Exception:
+                pass
+            try:
+                box.hide()
+            except Exception:
+                pass
+
+        def _refocus_overlay(self):
+            try:
+                if self._box is not None and self._box.isVisible():
+                    self._box.focus_first_field()
+            except Exception:
+                pass
+
+        def _update_overlay_live(self, value, pos):
+            try:
+                box = self._box
+                if box is None or not box.isVisible():
+                    return
+                box.set_live_values([("length", "Length", abs(value),
+                                      "mm", True)])
+                try:
+                    box.move_near(pos)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+        def _on_overlay_commit(self, values):
+            """A typed value overrides the drag (or the shown value):
+            a plain number sets the current feature's Length; the
+            overlay hides — the edit is complete."""
+            try:
+                value = None
+                if isinstance(values, dict):
+                    value = values.get("length")
+                if value is None:
+                    return
+                value = float(value)
+                if value <= 0:
+                    return
+                target = self._target
+                if target is None:
+                    return
+                feature = target["feature"]
+                if feature is None or not feature.isValid():
+                    return
+                if abs(float(feature.Length) - value) > 1e-9:
+                    doc = App.ActiveDocument
+                    doc.openTransaction("Drag Length")
+                    try:
+                        feature.Length = value
+                        doc.recompute()
+                        doc.commitTransaction()
+                    except Exception:
+                        try:
+                            doc.abortTransaction()
+                        except Exception:
+                            pass
+                        return
+                self._target = _drag_face_target(feature, target["sub"]) \
+                    or target
+            except Exception:
+                pass
+            finally:
+                self._hide_overlay()
+                self._target = None
+
+        def _on_overlay_cancel(self):
+            """Esc in the overlay field: abort an active drag, else
+            just hide the overlay."""
+            if self._drag is not None:
+                self._end_drag(False)
+            else:
+                self._hide_overlay()
+                self._target = None
+
+        # -- selection ---------------------------------------------------
+        def on_selection(self, target_obj, sub, pnt):
+            """A face was picked: show the overlay when it is a driving
+            face and the manager is active; otherwise hide. GUI work
+            only — no document writes in the notification."""
+            if not self._active():
+                self._hide_overlay()
+                self._target = None
+                return
+            try:
+                target = _drag_face_target(target_obj, sub)
+            except Exception:
+                target = None
+            if target is None:
+                self._hide_overlay()
+                self._target = None
+                return
+            self._target = target
+            anchor = _incanvas_pick_qt(pnt)
+            if anchor is None:
+                try:
+                    tools = _incanvas_tools()
+                    anchor = (tools[1](target["face_center"])
+                              if tools is not None else None)
+                except Exception:
+                    anchor = None
+            if anchor is None:
+                anchor = QtCore.QPoint(100, 100)
+            self._anchor_qt = anchor
+            self._ensure_filter()
+            self._show_overlay(target, anchor)
+
+        def on_deselection(self, target_obj, sub):
+            try:
+                target = self._target
+                if target is not None and target["feature"] is target_obj \
+                        and target["sub"] == sub:
+                    self._hide_overlay()
+                    self._target = None
+            except Exception:
+                pass
+
+        def on_clear_selection(self):
+            self._hide_overlay()
+            self._target = None
+
+        def on_set_selection(self):
+            """A programmatic set: re-evaluate the live selection
+            deferred (the notification carries no pick)."""
+            try:
+                QtCore.QTimer.singleShot(0, self._reselect_from_live)
+            except Exception:
+                pass
+
+        def _reselect_from_live(self):
+            if self._drag is not None:
+                return
+            if not self._active():
+                self._hide_overlay()
+                self._target = None
+                return
+            try:
+                import FreeCADGui as _Gui
+                sel = _Gui.Selection.getSelectionEx()
+            except Exception:
+                return
+            if len(sel) != 1:
+                self._hide_overlay()
+                self._target = None
+                return
+            try:
+                subs = sel[0].SubElementNames or []
+                if len(subs) != 1:
+                    self._hide_overlay()
+                    self._target = None
+                    return
+                self.on_selection(sel[0].Object, subs[0], None)
+            except Exception:
+                pass
+
+        # -- drag --------------------------------------------------------
+        def _screen_dir_and_scale(self, target):
+            """(screen unit vector (qx, qy), px per mm) for the face
+            normal, or (None, 0). Projects the face centre and the
+            centre + 1 mm along the normal to GL-local Qt coords. A
+            normal nearly perpendicular to the view has ~0 px/mm and
+            cannot be dragged (the overlay still offers typing)."""
+            try:
+                tools = _incanvas_tools()
+                if tools is None:
+                    return None, 0.0
+                to_gl = tools[1]
+                c = target["face_center"]
+                n = target["face_normal"]
+                q0 = to_gl(c)
+                q1 = to_gl(c + n * 1.0)
+                if q0 is None or q1 is None:
+                    return None, 0.0
+                dx = q1.x() - q0.x()
+                dy = q1.y() - q0.y()
+                scale = (dx * dx + dy * dy) ** 0.5
+                if scale < 1.0:
+                    return None, 0.0
+                return (dx / scale, dy / scale), scale
+            except Exception:
+                return None, 0.0
+
+        def _try_start_drag(self, pos):
+            """Start a drag on the first move after a press: the
+            press's click has selected whatever is under it by now, so
+            re-read the live selection — a driving face means the press
+            was on it. Returns True when a drag started."""
+            if not self._active():
+                return False
+            if self._press_pos is None:
+                return False
+            try:
+                import FreeCADGui as _Gui
+                sel = _Gui.Selection.getSelectionEx()
+            except Exception:
+                return False
+            if len(sel) != 1:
+                return False
+            try:
+                subs = sel[0].SubElementNames or []
+                if len(subs) != 1:
+                    return False
+                target = _drag_face_target(sel[0].Object, subs[0])
+            except Exception:
+                return False
+            if target is None:
+                return False
+            direction, scale = self._screen_dir_and_scale(target)
+            if direction is None:
+                return False
+            self._target = target
+            self._drag = {
+                "target": target,
+                "press_pos": QtCore.QPoint(self._press_pos),
+                "direction": direction,
+                "scale": scale,
+                "value0": target["value"],
+                "applied": target["value"],
+                "feature": target["feature"],
+                "txn_open": False,
+                "last_pos": QtCore.QPoint(pos),
+            }
+            # Fresh overlay at the press point (resets typed state).
+            self._anchor_qt = QtCore.QPoint(self._press_pos)
+            self._show_overlay(target, self._anchor_qt)
+            self._drag_to(pos)
+            return True
+
+        def _drag_to(self, pos):
+            drag = self._drag
+            if drag is None:
+                return
+            if not self._active():
+                self._end_drag(False)
+                return
+            try:
+                drag["last_pos"] = QtCore.QPoint(pos)
+                dx = pos.x() - drag["press_pos"].x()
+                dy = pos.y() - drag["press_pos"].y()
+                dirx, diry = drag["direction"]
+                delta = (dx * dirx + dy * diry) / drag["scale"]
+                value = drag["value0"] + delta
+                # 1 mm snap, half away from zero.
+                import math as _math
+                snapped = float(_math.floor(abs(value) + 0.5)) \
+                    * (1.0 if value >= 0 else -1.0)
+                if snapped != drag["applied"]:
+                    if self._apply_drag_value(snapped):
+                        drag["applied"] = snapped
+                self._update_overlay_live(snapped, pos)
+            except Exception:
+                pass
+
+        def _apply_drag_value(self, value):
+            """Apply a snapped drag value live. Opens the drag
+            transaction lazily on the first real change. A sign change
+            flips Pad <-> Pocket; value 0 is never applied (a
+            zero-length feature is invalid — the drag passes through
+            it to the flip). Returns True when the solid shows it."""
+            if value == 0.0:
+                return False
+            drag = self._drag
+            if drag is None:
+                return False
+            feature = drag["feature"]
+            if feature is None:
+                return False
+            try:
+                if not feature.isValid():
+                    return False
+            except Exception:
+                return False
+            try:
+                doc = App.ActiveDocument
+                if doc is None:
+                    return False
+                if not drag["txn_open"]:
+                    doc.openTransaction("Drag Length")
+                    drag["txn_open"] = True
+                want_kind = "Pad" if value > 0 else "Pocket"
+                current_kind = ("Pad" if feature.TypeId == "PartDesign::Pad"
+                                else "Pocket")
+                if want_kind != current_kind:
+                    body = _drag_body_of(feature)
+                    new = _flip_drag_feature(doc, body, feature,
+                                             want_kind, abs(value))
+                    if new is None:
+                        return False
+                    drag["feature"] = new
+                    fresh = _drag_face_target(new, None)
+                    if fresh is not None:
+                        drag["target"] = fresh
+                        self._target = fresh
+                        try:
+                            self._show_overlay(
+                                fresh, drag["last_pos"])
+                        except Exception:
+                            pass
+                    return True
+                if abs(float(feature.Length) - abs(value)) < 1e-9:
+                    return True
+                feature.Length = abs(value)
+                doc.recompute()
+                try:
+                    if not feature.isValid():
+                        return False
+                except Exception:
+                    return False
+                return True
+            except Exception:
+                return False
+
+        def _end_drag(self, commit):
+            drag = self._drag
+            self._drag = None
+            self._press_pos = None
+            if drag is None:
+                return
+            if not drag["txn_open"]:
+                # No change was ever applied — nothing to commit.
+                self._refocus_overlay()
+                return
+            try:
+                doc = App.ActiveDocument
+                if commit:
+                    doc.commitTransaction()
+                else:
+                    doc.abortTransaction()
+            except Exception:
+                pass
+            if not commit:
+                # The transaction rolled the feature back; the overlay
+                # (showing the dragged value) no longer matches it.
+                self._hide_overlay()
+                self._target = None
+            else:
+                # Keep the overlay showing with the final value, field
+                # focused, so a typed value can override the drag.
+                try:
+                    feat = drag["feature"]
+                    if feat is not None and feat.isValid():
+                        fresh = _drag_face_target(
+                            feat, drag["target"]["sub"])
+                        if fresh is not None:
+                            self._target = fresh
+                            self._update_overlay_live(
+                                fresh["value"], drag["last_pos"])
+                except Exception:
+                    pass
+                self._refocus_overlay()
+
+        # -- Qt event filter ---------------------------------------------
+        def eventFilter(self, obj, event):
+            try:
+                return self._event_filter(obj, event)
+            except Exception:
+                return False
+
+        def _event_filter(self, obj, event):
+            etype = event.type()
+            if etype == QtCore.QEvent.MouseButtonPress:
+                if event.button() == QtCore.Qt.LeftButton:
+                    self._press_pos = event.pos()
+                    self._ensure_filter()
+                    self._suppress_longpress_for_press(event.pos())
+                return False
+            if etype == QtCore.QEvent.MouseMove:
+                if self._drag is not None:
+                    if event.buttons() & QtCore.Qt.LeftButton:
+                        self._drag_to(event.pos())
+                        return True
+                    self._end_drag(False)
+                    return False
+                if (self._press_pos is not None
+                        and event.buttons() & QtCore.Qt.LeftButton):
+                    if self._try_start_drag(event.pos()):
+                        return True
+                return False
+            if etype == QtCore.QEvent.MouseButtonRelease:
+                if event.button() == QtCore.Qt.LeftButton:
+                    if self._drag is not None:
+                        self._end_drag(True)
+                        return True
+                    self._press_pos = None
+                    try:
+                        _vis = (self._box is not None
+                                and self._box.isVisible())
+                    except Exception:
+                        _vis = False
+                    if not _vis:
+                        self._restore_longpress()
+                return False
+            if etype == QtCore.QEvent.KeyPress:
+                if (event.key() == QtCore.Qt.Key_Escape
+                        and self._drag is not None):
+                    self._end_drag(False)
+                    return True
+                return False
+            return False
+
+    class _DragFaceSelectionObserver:
+        """FreeCAD selection observer for drag-face editing: a face
+        pick arms the manager's overlay; a deselect hides it. No
+        document work in the notifications — the manager only reads
+        and shows GUI."""
+
+        def __init__(self, manager):
+            self._manager = manager
+
+        def _resolve(self, doc, obj):
+            try:
+                doc_obj = (App.getDocument(doc) if isinstance(doc, str)
+                           else doc)
+                target = (doc_obj.getObject(obj)
+                          if doc_obj is not None and isinstance(obj, str)
+                          else obj)
+            except Exception:
+                return None
+            return target
+
+        def addSelection(self, doc, obj, sub, pnt):
+            try:
+                self._manager.on_selection(
+                    self._resolve(doc, obj),
+                    sub if isinstance(sub, str) else "", pnt)
+            except Exception:
+                pass
+
+        def removeSelection(self, doc, obj, sub):
+            try:
+                self._manager.on_deselection(
+                    self._resolve(doc, obj),
+                    sub if isinstance(sub, str) else "")
+            except Exception:
+                pass
+
+        def clearSelection(self, doc):
+            try:
+                self._manager.on_clear_selection()
+            except Exception:
+                pass
+
+        def setSelection(self, doc):
+            try:
+                self._manager.on_set_selection()
+            except Exception:
+                pass
+
+    _DRAG_FACE_MANAGER = None
+
+    def get_drag_face_manager():
+        """The session's drag-face manager, created on demand (and its
+        selection observer installed). Returns None when the GUI is
+        unavailable."""
+        global _DRAG_FACE_MANAGER
+        if _DRAG_FACE_MANAGER is not None:
+            return _DRAG_FACE_MANAGER
+        try:
+            manager = _DragFaceManager()
+            manager._observer = _DragFaceSelectionObserver(manager)
+            Gui.Selection.addObserver(manager._observer)
+            manager._ensure_filter()
+            _DRAG_FACE_MANAGER = manager
+            return manager
+        except Exception:
+            _DRAG_FACE_MANAGER = None
+            return None
+
+    def drag_face_manager_installed():
+        return _DRAG_FACE_MANAGER is not None
 
     class GuidedPanelBase:
         """Shared shell for the guided Modern panels (architect SF-1).
@@ -4784,6 +5821,14 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             self._solid_reaffirm_timer = None
+            # F6 (in-canvas numeric input): the recorded pick point
+            # (3D) and its GL-local screen point, the shared overlay
+            # box, and the value it is editing (for Esc restore).
+            self._last_pick_pnt = None
+            self._last_pick_qt = None
+            self._incanvas_box = None
+            self._incanvas_prev_value = None
+            self._incanvas_applying = False
             # Arm the form-destroyed reap (see
             # _arm_form_destroyed_hook): closeDialog() never calls
             # reject(), so a panel closed from outside would
@@ -4917,6 +5962,9 @@ if Gui is not None and QtWidgets is not None:
             """Activate a pick row, applying its hide policy now."""
             if name not in self._pick_rows:
                 return
+            # F6: the overlay belongs to the previous row's value —
+            # a row change hides it (it reappears on the next pick).
+            self._hide_incanvas_input()
             self._current_pick_row = name
             self._apply_pick_visibility()
 
@@ -5255,6 +6303,31 @@ if Gui is not None and QtWidgets is not None:
         # a tree click takes the whole sketch.  The dispatch itself
         # stays in the subclass — P2 also accepts edge picks as its
         # axis — but the profile mutation lives here, once.
+        def _pick_is_current_profile(self, target, sub):
+            """True when the pick names the profile the panel already
+            holds (a re-click): a sketch region already in _subs,
+            the whole sketch when it is the profile with no subs, or
+            the face already stored as _face_profile. The F6 re-show
+            branch uses it — a re-click re-shows the overlay instead
+            of silently doing nothing (the hide-row router rewrites
+            a solid-face click to the region under it, so a re-click
+            arrives as the already-picked region, not as the solid
+            face)."""
+            try:
+                face_profile = getattr(self, "_face_profile", None)
+                if face_profile is not None                         and face_profile == (target, sub):
+                    return True
+                if target.isDerivedFrom("Sketcher::SketchObject"):
+                    if self.sketch is target:
+                        subs = getattr(self, "_subs", None) or []
+                        if sub == "" and not subs:
+                            return True
+                        if sub.startswith("InternalFace") and sub in subs:
+                            return True
+            except Exception:
+                pass
+            return False
+
         def _try_profile_pick(self, target, sub):
             """Apply a profile pick; True when the profile changed.
 
@@ -5277,6 +6350,15 @@ if Gui is not None and QtWidgets is not None:
                 # same face twice is a no-op. Faces are identified
                 # by the pick itself, never by assumed subname
                 # order (F0 §4 finding 4).
+                # F6: the panel's own feature is never a profile
+                # source — its faces are the feature's own output,
+                # so taking one as the profile would be a
+                # self-referential link. (The preview solid covers
+                # the sketch region once it builds, so a re-click
+                # after Esc lands here.) Refuse it without a
+                # message; the caller's re-show branch handles it.
+                if target is self.feature:
+                    return False
                 if self._face_profile == (target, sub):
                     return False
                 self.sketch = None
@@ -5453,6 +6535,8 @@ if Gui is not None and QtWidgets is not None:
                 "the profile area shows below once picked.")
 
         def _on_clear_profile(self):
+            # F6: the profile is gone — its value has nothing to edit.
+            self._hide_incanvas_input()
             self.sketch = None
             self._subs = []
             self._face_profile = None
@@ -7118,9 +8202,298 @@ if Gui is not None and QtWidgets is not None:
         def _on_params_changed(self, _value=None):
             if self._applying:
                 return
+            # F6: a value change that did not come from the overlay
+            # (e.g. typing in the panel spinbox) leaves the overlay
+            # stale — hide it. The overlay's own commit sets
+            # _incanvas_applying around its setValue.
+            if (not getattr(self, "_incanvas_applying", False)
+                    and getattr(self, "_incanvas_box", None) is not None):
+                try:
+                    if self._incanvas_box.isVisible():
+                        self._hide_incanvas_input()
+                except Exception:
+                    pass
             self._sync_feature()
             self._update_ok_button()
             self._refresh_status()
+
+        # -- F6: in-canvas numeric input (shared overlay) ------------------
+        def _incanvas_spec(self):
+            """(spinbox, label, unit, key) for the panel's primary
+            value field — the field the in-canvas overlay edits.
+            None when the panel has no numeric primary field (Mirror /
+            Loft / Sweep / Split Body); those panels never show the
+            overlay. Subclasses override; the base returns None."""
+            return None
+
+        def _incanvas_anchor(self):
+            """GL-local Qt point for the overlay: the recorded pick
+            position, else the centre of the GL widget, else
+            (100, 100)."""
+            qpt = getattr(self, "_last_pick_qt", None)
+            if qpt is not None:
+                return qpt
+            try:
+                tools = _incanvas_tools()
+                gl = tools[2]() if tools is not None else None
+                if gl is not None:
+                    return QtCore.QPoint(gl.width() // 2,
+                                         gl.height() // 2)
+            except Exception:
+                pass
+            return QtCore.QPoint(100, 100)
+
+        def _show_incanvas_input(self):
+            """Show the floating overlay for the panel's primary value
+            field at the recorded pick position. Returns True when the
+            overlay is showing (and its field has focus); False when
+            it cannot show — the caller falls back to spinbox focus."""
+            spec = self._incanvas_spec()
+            if spec is None:
+                return False
+            spinbox, label, unit, key = spec
+            tools = _incanvas_tools()
+            if tools is None:
+                return False
+            _Box, _to_gl, _gl_widget, _pdv, _pav, _expr = tools
+            try:
+                gl = _gl_widget()
+            except Exception:
+                gl = None
+            if gl is None:
+                return False
+            try:
+                current = float(spinbox.value())
+            except Exception:
+                return False
+            box = getattr(self, "_incanvas_box", None)
+            if box is None:
+                try:
+                    box = _Box(gl)
+                    self._incanvas_box = box
+                except Exception:
+                    return False
+            self._incanvas_prev_value = current
+            # The box formats "mm" for any unit it does not know, so
+            # the inch field displays as unit-less text (the title
+            # carries "(in)"); the commit parses inches from the raw
+            # text (see _incanvas_commit).
+            display_unit = "text" if unit == "in" else unit
+            title = "%s — %s%s" % (
+                self._command_name, label,
+                " (in)" if unit == "in" else "")
+            hint = ("Type the %s, Enter to commit, Esc to cancel."
+                    % label.lower())
+            box.on_commit = self._incanvas_commit
+            box.on_cancel = self._incanvas_cancel
+            try:
+                box.show_for([(key, label, current, display_unit, True)],
+                             title, hint, self._incanvas_anchor(),
+                             "dimension")
+            except Exception:
+                return False
+            return True
+
+        def _hide_incanvas_input(self):
+            """Hide the overlay (panel close, pick-row change, value
+            committed or cancelled). Never raises."""
+            box = getattr(self, "_incanvas_box", None)
+            if box is None:
+                return
+            try:
+                box.on_commit = None
+                box.on_cancel = None
+            except Exception:
+                pass
+            try:
+                box.hide()
+            except Exception:
+                pass
+
+        def _incanvas_refuse(self, message):
+            """Refuse an overlay value loudly (D6): the reason in the
+            status line, the field red-marked, the overlay kept open
+            so the value can be fixed — never a silent different value."""
+            try:
+                self.status_label.setText(message)
+            except Exception:
+                pass
+            try:
+                box = getattr(self, "_incanvas_box", None)
+                spec = self._incanvas_spec()
+                if box is not None and spec is not None:
+                    box._mark_valid(spec[3], False)
+            except Exception:
+                pass
+            try:
+                self._update_ok_button()
+            except Exception:
+                pass
+
+        def _incanvas_parse_number(self, text, unit, key):
+            """float for typed overlay text in the field's own unit, or
+            None when it is not a plain number in that unit. The box's
+            read_typed already validated the text as a number; this
+            re-parse from the raw text is what keeps the inch field
+            in inches (the box parses "0.5 in" to 12.7 mm) and the
+            count field integral."""
+            tools = _incanvas_tools()
+            _pdv = tools[3] if tools is not None else None
+            if unit == "in":
+                return _incanvas_parse_inches(text)
+            if unit == "count":
+                try:
+                    return float(int(str(text).strip()))
+                except Exception:
+                    return None
+            if _pdv is None:
+                return None
+            try:
+                return _pdv(text)
+            except Exception:
+                return None
+
+        def _incanvas_commit(self, values):
+            """On-commit for the overlay: ``values`` is {key: float}
+            from the box (read_typed, or read_all when nothing was
+            typed). The commit goes through the panel's own commit
+            path — the spinbox value drives valueChanged ->
+            _on_params_changed -> _apply_params — so the overlay and
+            the spinbox are one path, not two (F7 wires its
+            expression class into this same path). Expression-shaped
+            text is refused, never silently bound (that arrives with
+            parameter binding); a value outside the spinbox range is
+            refused (setValue would clamp silently — D6); a loud
+            _apply_params failure keeps the overlay open so the value
+            can be fixed."""
+            spec = self._incanvas_spec()
+            if spec is None:
+                self._hide_incanvas_input()
+                return
+            spinbox, label, unit, key = spec
+            box = getattr(self, "_incanvas_box", None)
+            raw = {}
+            try:
+                raw = box.read_typed_raw() if box is not None else {}
+            except Exception:
+                raw = {}
+            # Expression-shaped text ("=width", or a bare parameter
+            # name) is refused — it binds with parameter binding
+            # (F7), not here, and never silently.
+            try:
+                tools = _incanvas_tools()
+                _expr = tools[5] if tools is not None else None
+            except Exception:
+                _expr = None
+            for _k, _text in (raw or {}).items():
+                _shaped = False
+                try:
+                    _shaped = bool(_expr(_text)) if _expr is not None \
+                        else str(_text).strip().startswith("=")
+                except Exception:
+                    _shaped = False
+                if _shaped:
+                    self._incanvas_refuse(
+                        "Expressions like \u201c%s\u201d bind to a "
+                        "parameter \u2014 that arrives with parameter "
+                        "binding; type a plain number here." % _text)
+                    return
+            value = None
+            if raw and key in raw:
+                value = self._incanvas_parse_number(raw[key], unit, key)
+                if value is None:
+                    self._incanvas_refuse(
+                        "\u201c%s\u201d is not a plain %s \u2014 type "
+                        "a number."
+                        % (raw[key],
+                           "distance in inches" if unit == "in"
+                           else "number"))
+                    return
+            elif values and key in values:
+                value = values[key]
+            else:
+                self._hide_incanvas_input()
+                return
+            # Range: the spinbox would clamp silently (D6).
+            try:
+                lo = float(spinbox.minimum())
+                hi = float(spinbox.maximum())
+            except Exception:
+                lo, hi = None, None
+            if lo is not None and not (lo <= float(value) <= hi):
+                self._incanvas_refuse(
+                    "%s must be between %g and %g \u2014 %s is outside."
+                    % (label, lo, hi, value))
+                return
+            if unit == "count":
+                value = int(round(float(value)))
+            self._incanvas_applying = True
+            try:
+                if isinstance(spinbox, QtWidgets.QSpinBox):
+                    spinbox.setValue(int(value))
+                else:
+                    spinbox.setValue(float(value))
+            finally:
+                self._incanvas_applying = False
+            # A loud commit-path failure (F4) already named itself in
+            # the status line and greyed OK — keep the overlay open
+            # so the value can be fixed instead of hiding the failure.
+            if getattr(self, "_apply_error", None) is not None:
+                try:
+                    if box is not None:
+                        box._mark_valid(key, False)
+                except Exception:
+                    pass
+                return
+            self._hide_incanvas_input()
+
+        def _incanvas_cancel(self):
+            """Esc cancels (S2 pattern): restore the value the overlay
+            opened with — it never applied live, so the spinbox still
+            holds it; restore anyway so no partial commit can leave a
+            changed value behind — then hide."""
+            try:
+                spec = self._incanvas_spec()
+                if spec is not None \
+                        and self._incanvas_prev_value is not None:
+                    spinbox = spec[0]
+                    prev = float(self._incanvas_prev_value)
+                    if abs(float(spinbox.value()) - prev) > 1e-9:
+                        self._incanvas_applying = True
+                        try:
+                            if isinstance(spinbox, QtWidgets.QSpinBox):
+                                spinbox.setValue(int(prev))
+                            else:
+                                spinbox.setValue(prev)
+                        finally:
+                            self._incanvas_applying = False
+            except Exception:
+                pass
+            self._hide_incanvas_input()
+
+        def _focus_value_field(self):
+            """Focus the primary value field after a pick change: the
+            in-canvas overlay when the panel is valid and the overlay
+            can show (anchored at the recorded pick position); the
+            panel spinbox when it cannot (the pre-F6 fallback); hide
+            the overlay when the panel is no longer valid. Called
+            from the pick-success paths — never from restore paths
+            (a sketch round-trip return is not a pick)."""
+            try:
+                if not self._is_valid():
+                    self._hide_incanvas_input()
+                    return
+            except Exception:
+                return
+            try:
+                if self._show_incanvas_input():
+                    return
+            except Exception:
+                pass
+            try:
+                self._focus_param_field()
+            except Exception:
+                pass
 
         def _apply_preview_color(self):
             """RED translucent = Cut, solid colour = Join / New Body
@@ -7151,6 +8524,17 @@ if Gui is not None and QtWidgets is not None:
                 return
             self._torn_down = True
             self._closed = True
+            # F6: the overlay is a child of the GL widget, not the
+            # panel form — it would outlive the panel without this.
+            # (The form-destroyed hook calls _teardown, so an
+            # external closeDialog is covered too.)
+            self._hide_incanvas_input()
+            try:
+                if getattr(self, "_incanvas_box", None) is not None:
+                    self._incanvas_box.deleteLater()
+                    self._incanvas_box = None
+            except Exception:
+                pass
             try:
                 Gui.Selection.removeObserver(self._observer)
             except Exception:
@@ -7541,15 +8925,26 @@ if Gui is not None and QtWidgets is not None:
                 self._update_profile_button()
                 self._update_ok_button()
                 self._refresh_status()
-                # QA SF-4: the Length field takes focus when the profile
-                # becomes valid, so typing goes straight there — no extra
-                # click on the field, and the counted flow is honestly
-                # 4 actions (open, region click, type, OK).
-                if self._is_valid():
-                    try:
-                        self.length_spin.setFocus()
-                    except Exception:
-                        pass
+                # F6: the in-canvas overlay takes the value at the
+                # cursor when it can show; the spinbox focus stays
+                # as the fallback (QA SF-4 — the counted flow is
+                # honestly 4 actions: open, region click, type, OK).
+                self._focus_value_field()
+                return
+            if (target is self.feature and sub.startswith("Face")) \
+                    or self._pick_is_current_profile(target, sub):
+                # F6: a click on the panel's own preview solid, or a
+                # re-click on the profile itself, re-shows the overlay
+                # at the cursor. After Esc the preview covers the
+                # sketch region in Top view, so the region itself is
+                # no longer clickable — the solid's face is the
+                # re-show handle; and the hide-row router rewrites a
+                # solid-face click to the region under it, so a
+                # re-click arrives as the already-picked region.
+                # (The face is never a profile: _try_profile_pick
+                # refuses the panel's own feature, so this cannot
+                # corrupt the profile.)
+                self._focus_value_field()
                 return
             # Unconsumed: the base helper owns no message for edge
             # subs, so the panel says it here.
@@ -7576,6 +8971,10 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
+            # F6: an unpick that empties the panel hides the overlay
+            # (its value has nothing to edit now).
+            if not self._is_valid():
+                self._hide_incanvas_input()
 
         # -- operation + feature sync --------------------------------------
         def _pad_type(self):
@@ -7921,6 +9320,10 @@ if Gui is not None and QtWidgets is not None:
                     bool(params.get("midplane", False)))
             except Exception:
                 pass
+
+        def _incanvas_spec(self):
+            """F6: the overlay edits Length (mm)."""
+            return (self.length_spin, "Length", "mm", "length")
 
         def _focus_param_field(self):
             try:
@@ -8887,12 +10290,9 @@ if Gui is not None and QtWidgets is not None:
             # QA SF-4 (P1 Length analogue): the Angle field takes
             # focus when profile + axis become valid, so the angle
             # can be typed with no extra click — and the counted
-            # flow stays honest.
-            if self._is_valid():
-                try:
-                    self.angle_spin.setFocus()
-                except Exception:
-                    pass
+            # flow stays honest. F6: the in-canvas overlay takes
+            # the value at the cursor when it can show.
+            self._focus_value_field()
 
         # -- picks --------------------------------------------------------
         def _on_canvas_pick(self, target, sub):
@@ -8939,6 +10339,18 @@ if Gui is not None and QtWidgets is not None:
                             "this profile's plane.")
                     self._focus_angle_if_valid()
                 return
+            if (target is self.feature and sub.startswith("Face")) \
+                    or self._pick_is_current_profile(target, sub):
+                # F6: a click on the panel's own preview solid, or a
+                # re-click on the profile itself, re-shows the overlay
+                # at the cursor (after Esc the preview covers the
+                # sketch region, so the region itself is no longer
+                # clickable; the hide-row router rewrites a
+                # solid-face click to the region under it). The face
+                # is never a profile: _try_profile_pick refuses the
+                # panel's own feature.
+                self._focus_angle_if_valid()
+                return
             # Axis: a linear edge (sketch or model) or an origin
             # axis line.
             if sub.startswith("Edge") or target.isDerivedFrom("App::Line"):
@@ -8972,6 +10384,9 @@ if Gui is not None and QtWidgets is not None:
                 self._refresh_axis_combo()
                 self._update_ok_button()
                 self._refresh_status()
+                # F6: an unpick that empties the panel hides the overlay.
+                if not self._is_valid():
+                    self._hide_incanvas_input()
                 return
             if sub.startswith("Edge") or target.isDerivedFrom("App::Line"):
                 if target.isDerivedFrom("App::Line"):
@@ -8985,6 +10400,9 @@ if Gui is not None and QtWidgets is not None:
                     self._update_axis_button()
                     self._update_ok_button()
                     self._refresh_status()
+                    # F6: an unpick that empties the panel hides the overlay.
+                    if not self._is_valid():
+                        self._hide_incanvas_input()
 
         # -- operation + feature sync --------------------------------------
         def _revolve_type(self):
@@ -9359,6 +10777,14 @@ if Gui is not None and QtWidgets is not None:
                     self.axis = None
             self._update_axis_button()
 
+        def _incanvas_spec(self):
+            """F6: the overlay edits Angle (degrees). The key is
+            "value", not "angle": the sketch box's angle rule rejects
+            360 (a dimension angle must be < 360), but a full 360
+            revolve is the common case — the plain-number parse
+            accepts it and the spinbox range (0..360) is the bound."""
+            return (self.angle_spin, "Angle", "deg", "value")
+
         def _focus_param_field(self):
             try:
                 self.angle_spin.setFocus()
@@ -9611,15 +11037,26 @@ if Gui is not None and QtWidgets is not None:
                 self._update_profile_button()
                 self._update_ok_button()
                 self._refresh_status()
-                # QA SF-4: the Depth field takes focus when the profile
-                # becomes valid, so typing goes straight there — no extra
-                # click on the field, and the counted flow is honestly
-                # 4 actions (open, region click, type, OK).
-                if self._is_valid():
-                    try:
-                        self.depth_spin.setFocus()
-                    except Exception:
-                        pass
+                # F6: the in-canvas overlay takes the value at the
+                # cursor when it can show; the spinbox focus stays
+                # as the fallback (QA SF-4 — the counted flow is
+                # honestly 4 actions: open, region click, type, OK).
+                self._focus_value_field()
+                return
+            if (target is self.feature and sub.startswith("Face")) \
+                    or self._pick_is_current_profile(target, sub):
+                # F6: a click on the panel's own preview solid, or a
+                # re-click on the profile itself, re-shows the overlay
+                # at the cursor. After Esc the preview covers the
+                # sketch region in Top view, so the region itself is
+                # no longer clickable — the solid's face is the
+                # re-show handle; and the hide-row router rewrites a
+                # solid-face click to the region under it, so a
+                # re-click arrives as the already-picked region.
+                # (The face is never a profile: _try_profile_pick
+                # refuses the panel's own feature, so this cannot
+                # corrupt the profile.)
+                self._focus_value_field()
                 return
             # Unconsumed: the base helper owns no message for edge
             # subs, so the panel says it here.
@@ -9646,6 +11083,10 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
+            # F6: an unpick that empties the panel hides the overlay
+            # (its value has nothing to edit now).
+            if not self._is_valid():
+                self._hide_incanvas_input()
 
         # -- operation + feature sync --------------------------------------
         def _pocket_type(self):
@@ -9913,6 +11354,10 @@ if Gui is not None and QtWidgets is not None:
                     bool(params.get("midplane", False)))
             except Exception:
                 pass
+
+        def _incanvas_spec(self):
+            """F6: the overlay edits Depth (mm)."""
+            return (self.depth_spin, "Depth", "mm", "depth")
 
         def _focus_param_field(self):
             try:
@@ -10587,16 +12032,11 @@ if Gui is not None and QtWidgets is not None:
                 self._update_profile_button()
                 self._update_ok_button()
                 self._refresh_status()
-                # QA SF-4: the Diameter field takes focus when the
-                # profile becomes valid, so typing goes straight
-                # there — no extra click on the field, and the
-                # counted flow is honestly 3 actions (open, face
-                # click, OK) with typing on top.
-                if self._is_valid():
-                    try:
-                        self.diameter_spin.setFocus()
-                    except Exception:
-                        pass
+                # F6: the in-canvas overlay takes the value at the
+                # cursor when it can show; the spinbox focus stays
+                # as the fallback (QA SF-4 — the counted flow is
+                # honestly 3 actions: open, face click, OK).
+                self._focus_value_field()
                 return
             # Face: a planar face of a solid in this Body.
             if (target.isDerivedFrom("Part::Feature")
@@ -10606,11 +12046,10 @@ if Gui is not None and QtWidgets is not None:
                     self._update_profile_button()
                     self._update_ok_button()
                     self._refresh_status()
-                    if self._is_valid():
-                        try:
-                            self.diameter_spin.setFocus()
-                        except Exception:
-                            pass
+                    # F6: the in-canvas overlay takes the value at the
+                    # cursor when it can show; the spinbox focus stays
+                    # as the fallback.
+                    self._focus_value_field()
                 return
             if target.isDerivedFrom("Part::Feature"):
                 self.status_label.setText(
@@ -10640,6 +12079,10 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
+            # F6: an unpick that empties the panel hides the overlay
+            # (its value has nothing to edit now).
+            if not self._is_valid():
+                self._hide_incanvas_input()
 
         # -- operation + feature sync --------------------------------------
         def _hole_type(self):
@@ -10947,6 +12390,11 @@ if Gui is not None and QtWidgets is not None:
             if self.sketch is not None:
                 self._set_pick_row("profile")
             super()._finish_restore()
+
+        def _incanvas_spec(self):
+            """F6: the overlay edits Diameter (mm). Depth is the
+            secondary field — not wired (see the results doc)."""
+            return (self.diameter_spin, "Diameter", "mm", "diameter")
 
         def _focus_param_field(self):
             try:
@@ -11526,11 +12974,10 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
-            if self._is_valid():
-                try:
-                    self.radius_spin.setFocus()
-                except Exception:
-                    pass
+            # F6: the in-canvas overlay takes the value at the
+            # cursor when the panel is valid; the spinbox focus
+            # stays as the fallback.
+            self._focus_value_field()
 
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
@@ -11950,6 +13397,10 @@ if Gui is not None and QtWidgets is not None:
                 self._faces = list(params.get("faces") or [])
             except Exception:
                 self._faces = []
+
+        def _incanvas_spec(self):
+            """F6: the overlay edits Radius (mm)."""
+            return (self.radius_spin, "Radius", "mm", "radius")
 
         def _focus_param_field(self):
             try:
@@ -12521,11 +13972,10 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
-            if self._is_valid():
-                try:
-                    self.size_spin.setFocus()
-                except Exception:
-                    pass
+            # F6: the in-canvas overlay takes the value at the
+            # cursor when the panel is valid; the spinbox focus
+            # stays as the fallback.
+            self._focus_value_field()
 
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
@@ -12946,6 +14396,10 @@ if Gui is not None and QtWidgets is not None:
                 self._faces = list(params.get("faces") or [])
             except Exception:
                 self._faces = []
+
+        def _incanvas_spec(self):
+            """F6: the overlay edits Size (mm)."""
+            return (self.size_spin, "Size", "mm", "size")
 
         def _focus_param_field(self):
             try:
@@ -13476,11 +14930,10 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
-            if self._is_valid():
-                try:
-                    self.thickness_spin.setFocus()
-                except Exception:
-                    pass
+            # F6: the in-canvas overlay takes the value at the
+            # cursor when the panel is valid; the spinbox focus
+            # stays as the fallback.
+            self._focus_value_field()
 
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
@@ -13863,6 +15316,10 @@ if Gui is not None and QtWidgets is not None:
                 self._faces = list(params.get("faces") or [])
             except Exception:
                 self._faces = []
+
+        def _incanvas_spec(self):
+            """F6: the overlay edits Thickness (mm)."""
+            return (self.thickness_spin, "Thickness", "mm", "thickness")
 
         def _focus_param_field(self):
             try:
@@ -14889,11 +16346,10 @@ if Gui is not None and QtWidgets is not None:
             self._focus_count_if_valid()
 
         def _focus_count_if_valid(self):
-            if self._is_valid():
-                try:
-                    self.occurrences_spin.setFocus()
-                except Exception:
-                    pass
+            # F6: the in-canvas overlay takes the value at the
+            # cursor when it can show; the spinbox focus stays
+            # as the fallback.
+            self._focus_value_field()
 
         def _try_feature_pick(self, target, sub):
             """Apply a feature pick; True when the original changed.
@@ -15600,6 +17056,12 @@ if Gui is not None and QtWidgets is not None:
                 self._refresh_direction_combo()
             except Exception:
                 pass
+
+        def _incanvas_spec(self):
+            """F6: the overlay edits Occurrences (a count). Size is
+            the secondary field — not wired (see the results doc)."""
+            return (self.occurrences_spin, "Occurrences", "count",
+                    "occurrences")
 
         def _focus_param_field(self):
             try:
@@ -19454,13 +20916,14 @@ if Gui is not None and QtWidgets is not None:
             """Sync + status after the selection changed. The
             Distance field takes focus (P1 QA SF-4: typing goes
             straight there, no click on the field) — the counted
-            flow is open, face click, type, OK."""
+            flow is open, face click, type, OK. F6: the in-canvas
+            overlay takes the value at the cursor when it can show."""
             self._sync_feature()
             self._sync_region_selection()
             self._update_profile_button()
             self._update_ok_button()
             self._refresh_status()
-            self._focus_param_field()
+            self._focus_value_field()
 
         def _try_face_pick(self, target, sub):
             """Apply a face pick; True when the face changed.
@@ -19823,6 +21286,12 @@ if Gui is not None and QtWidgets is not None:
                 self.flip_check.setChecked(bool(params.get("flip", False)))
             except Exception:
                 pass
+
+        def _incanvas_spec(self):
+            """F6: the overlay edits Distance (inches — the panel's
+            own unit; the commit parses inches from the raw text,
+            never the box's mm conversion)."""
+            return (self.distance_spin, "Distance", "in", "distance")
 
         def _focus_param_field(self):
             """Focus the Distance field (P1 QA SF-4: typing goes
