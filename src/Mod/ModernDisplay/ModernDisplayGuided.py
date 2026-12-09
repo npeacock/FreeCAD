@@ -1942,6 +1942,30 @@ def pocket_params_for_interval(lo, hi):
     return ("TwoLengths", -lo, hi, False, False)
 
 
+# F4 (D6): the stock two-sided extent with different lengths cannot
+# be built on this version — the feature comes out invalid — so the
+# guided panels never write "TwoLengths" to a feature: the option is
+# disabled-with-reason and the commit path refuses it loudly instead.
+# The underlying repair is C-SH1. Defined at module level (outside
+# the Gui-only block below) so the SH-5 corpus case can assert the
+# refusal headlessly.
+TWO_DIMENSIONS_UNAVAILABLE = (
+    "“Two dimensions” is unavailable: two-sided with different "
+    "lengths cannot be built in this version — the feature comes "
+    "out invalid. Use two one-sided features instead.")
+
+
+def two_lengths_refusal(type_):
+    """The F4 (D6) refusal for a two-sided extent with different
+    lengths: the user-facing reason, or None when the type is
+    buildable. Shared by the panels' validation and commit paths so
+    the reason cannot drift — and by the SH-5 corpus case, which
+    asserts the refusal headlessly."""
+    if type_ == "TwoLengths":
+        return TWO_DIMENSIONS_UNAVAILABLE
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Piece 6a core: guided Pocket — cut interval / removed volume (GUI-optional)
 # ---------------------------------------------------------------------------
@@ -4542,6 +4566,12 @@ if Gui is not None and QtWidgets is not None:
             self._leaving_for_sketch = False
             self._txn_open = True
             self._applying = False
+            # F4 (D6): the last loud commit-path failure (a property
+            # write that failed — the message names the property and
+            # the value), or None. While set, OK is greyed and the
+            # status line shows the message instead of the normal
+            # status; _apply_params clears it on each fresh attempt.
+            self._apply_error = None
             # Edit-path guard (architect SF-4): the create path allows
             # mid-panel commits; the P8 edit path must set this False
             # (see the class docstring) before any sketch is created
@@ -5048,11 +5078,53 @@ if Gui is not None and QtWidgets is not None:
                     # Piece 9: a profile link broken by a sketch edit
                     # greys OK in every panel — the panel must not
                     # commit a feature whose profile no longer resolves.
+                    # F4 (D6): a loud commit-path failure greys OK too.
                     btn.setEnabled(self._is_valid()
                                    and self._profile_broken_reason()
-                                   is None)
+                                   is None
+                                   and self._apply_error is None)
                 except Exception:
                     pass
+
+        def _report_apply_error(self, detail):
+            """F4 (D6): a property write in the commit path failed —
+            say so loudly in the status line and grey OK, instead of
+            swallowing it. ``detail`` names the property and the
+            value that failed."""
+            self._apply_error = detail
+            try:
+                self.status_label.setText(detail)
+            except Exception:
+                pass
+            self._update_ok_button()
+
+        def _clear_apply_error(self):
+            """Clear the loud commit-path failure — a fresh
+            _apply_params attempt starts clean, so a fixed input
+            does not stay refused."""
+            self._apply_error = None
+
+        def _refresh_status_apply_error(self):
+            """When a commit-path write failed, say so loudly in the
+            status line and grey OK (via _update_ok_button) — instead
+            of the panel's normal status, which would show the stale
+            values as if nothing had happened. Returns True when it
+            handled the status (the caller returns early); False
+            when there is no apply error. Mirrors
+            _refresh_status_broken."""
+            if getattr(self, "_apply_error", None) is None:
+                return False
+            try:
+                self.status_label.setText(self._apply_error)
+            except Exception:
+                pass
+            try:
+                self.volume_label.setText(
+                    "Volume: — (settings could not be applied)")
+            except Exception:
+                pass
+            self._update_ok_button()
+            return True
 
         # -- shared profile behaviour (P1 + P2) -------------------------
         # Every guided panel picks its profile the same way (recording
@@ -5554,8 +5626,10 @@ if Gui is not None and QtWidgets is not None:
                 target, sub = self._face_profile
                 try:
                     self.feature.Profile = (target, [sub])
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the profile to face %s: %s"
+                        % (sub, exc))
                 return
             if self.sketch is None:
                 return
@@ -5582,6 +5656,14 @@ if Gui is not None and QtWidgets is not None:
                         return
             except Exception:
                 pass
+            if self._binder is not None:
+                _profile_desc = "binder %s" % self._binder.Name
+            elif self._subs:
+                _profile_desc = ("sketch %s regions %s"
+                                 % (self.sketch.Name,
+                                    list(self._subs)))
+            else:
+                _profile_desc = "sketch %s" % self.sketch.Name
             try:
                 if self._binder is not None:
                     self._sync_shape_binder()
@@ -5591,8 +5673,10 @@ if Gui is not None and QtWidgets is not None:
                                             list(self._subs))
                 else:
                     self.feature.Profile = self.sketch
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the profile (%s): %s"
+                    % (_profile_desc, exc))
 
         def _drop_shape_binder(self):
             """Remove the panel's ShapeBinder (if any) — used when the
@@ -6371,6 +6455,14 @@ if Gui is not None and QtWidgets is not None:
                     "Added %d coincident constraint%s — the gap is "
                     "closed and the profile validates now."
                     % (added, "s" if added != 1 else ""))
+            elif _found:
+                # F4: coincident pairs existed but the constraints
+                # could not be added — say so instead of claiming
+                # the ends are too far apart.
+                self.status_label.setText(
+                    "Could not add the %d coincident constraint%s — "
+                    "the gap is still open; edit the sketch "
+                    "directly." % (_found, "s" if _found != 1 else ""))
             else:
                 nearest = nearest_gap_distance(self.sketch)
                 if nearest is None:
@@ -6409,6 +6501,13 @@ if Gui is not None and QtWidgets is not None:
                         "profile is left; draw a closed profile (Edit "
                         "sketch…)."
                         % (len(marked), "s" if len(marked) != 1 else ""))
+            elif open_gap_geometries(self.sketch):
+                # F4: open lines remain but none were marked — say
+                # so instead of claiming there are no open lines.
+                self.status_label.setText(
+                    "Could not mark the open lines construction — "
+                    "the gap is still open; edit the sketch "
+                    "directly.")
             else:
                 self.status_label.setText(
                     "No open lines to mark construction.")
@@ -6976,7 +7075,19 @@ if Gui is not None and QtWidgets is not None:
             if self._profile_broken_reason() is not None:
                 self._refresh_status()
                 return False
+            # F4 (D6): a commit-path write failed loudly — the dialog
+            # stays open with the reason instead of committing a
+            # feature whose settings never applied.
+            if getattr(self, "_apply_error", None) is not None:
+                self._refresh_status()
+                return False
             self._sync_feature()
+            # F4: the accept-time sync itself may have failed loudly
+            # (a param change since the last live sync) — refuse
+            # before the recompute/commit below.
+            if getattr(self, "_apply_error", None) is not None:
+                self._refresh_status()
+                return False
             try:
                 self.doc.recompute()
             except Exception:
@@ -7215,6 +7326,20 @@ if Gui is not None and QtWidgets is not None:
             self.type_combo = QtWidgets.QComboBox()
             self.type_combo.addItems(
                 ["Dimension", "Two dimensions", "Up to last"])
+            # F4 (D6): "Two dimensions" is disabled-with-reason (see
+            # two_lengths_refusal) — the stock two-sided extrude
+            # builds an invalid solid, so the option must not be
+            # pickable. The model item's tooltip carries the reason;
+            # a programmatic selection is still refused loudly by
+            # _is_valid / _apply_params below.
+            _two_dim_model = self.type_combo.model()
+            if hasattr(_two_dim_model, "item"):
+                _two_dim_item = _two_dim_model.item(
+                    self.type_combo.findText("Two dimensions"))
+                if _two_dim_item is not None:
+                    _two_dim_item.setEnabled(False)
+                    _two_dim_item.setToolTip(
+                        TWO_DIMENSIONS_UNAVAILABLE)
             self.type_combo.currentIndexChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.type_combo, 0, 1)
@@ -7441,12 +7566,27 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
+            # F4 (D6): a fresh attempt starts clean — a fixed input
+            # must not stay refused by a stale failure.
+            self._clear_apply_error()
             type_ = self._pad_type()
             self.length2_spin.setEnabled(type_ == "TwoLengths")
+            # F4: "Two dimensions" never reaches a feature — the
+            # option is disabled-with-reason, and this refusal is
+            # the backstop for a programmatic selection (e.g.
+            # restored params). Nothing is written: the feature keeps
+            # its previous params instead of silently building
+            # one-sided.
+            _refusal = two_lengths_refusal(type_)
+            if _refusal is not None:
+                self._report_apply_error(_refusal)
+                return
             # Piece 7: the profile link goes through the shared
             # helper — the ShapeBinder when one carries a
             # cross-Body sketch, else (sketch, subs) / the sketch.
             self._set_feature_profile()
+            if self._apply_error is not None:
+                return
             try:
                 if self._feature_kind == "Pocket":
                     lo, hi = tool_interval(
@@ -7460,6 +7600,14 @@ if Gui is not None and QtWidgets is not None:
                     else:
                         ptype, plen, plen2, prev, pmid = \
                             pocket_params_for_interval(lo, hi)
+                        # F4: a two-sided Pocket interval maps to
+                        # "TwoLengths", which the stock Pocket cannot
+                        # build either — refuse loudly instead of
+                        # keeping the Pocket's stale params.
+                        _refusal = two_lengths_refusal(ptype)
+                        if _refusal is not None:
+                            self._report_apply_error(_refusal)
+                            return
                         self.feature.Type = ptype
                         self.feature.Length = float(plen)
                         self.feature.Length2 = float(plen2)
@@ -7473,8 +7621,12 @@ if Gui is not None and QtWidgets is not None:
                         self.reversed_check.isChecked())
                     self.feature.Midplane = bool(
                         self.midplane_check.isChecked())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not apply Extrude settings (Type=%r, "
+                    "Length=%.3f, Length2=%.3f): %s"
+                    % (type_, self.length_spin.value(),
+                       self.length2_spin.value(), exc))
 
         def _clone_feature_to_body(self, new_body, binder):
             """Clone this panel's Pad into ``new_body`` (Piece 7
@@ -7499,6 +7651,12 @@ if Gui is not None and QtWidgets is not None:
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
+            # F4: "Two dimensions" can never commit
+            # (disabled-with-reason); a programmatic selection (e.g.
+            # restored params) is refused here as well as in
+            # _apply_params.
+            if two_lengths_refusal(self._pad_type()) is not None:
+                return False
             if self._face_profile is not None:
                 # F2: a face is closed by construction — only the
                 # extent needs checking.
@@ -7535,6 +7693,10 @@ if Gui is not None and QtWidgets is not None:
             # loudly instead of the normal status (which would show
             # the renumbered region's area as if nothing happened).
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             op, auto = self._resolved_operation()
             op_names = {"Join": "Join", "Cut": "Cut", "NewBody": "New Body"}
@@ -8744,16 +8906,22 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
+            self._clear_apply_error()
             # Piece 7: the profile link goes through the shared
             # helper — the ShapeBinder when one carries a
             # cross-Body sketch, else (sketch, subs) / the sketch.
             self._set_feature_profile()
+            if self._apply_error is not None:
+                return
             if self.axis is not None:
                 try:
                     obj, sub = self.axis
                     self.feature.ReferenceAxis = (obj, [sub])
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the revolve axis (%s): %s"
+                        % (self.axis, exc))
+                    return
             try:
                 # Groove takes the identical parameters (probe4).
                 self.feature.Type = self._revolve_type()
@@ -8763,8 +8931,12 @@ if Gui is not None and QtWidgets is not None:
                     self.reversed_check.isChecked())
                 self.feature.Midplane = bool(
                     self.midplane_check.isChecked())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not apply Revolve settings (Type=%r, "
+                    "Angle=%.3f, Angle2=%.3f): %s"
+                    % (self._revolve_type(), self.angle_spin.value(),
+                       self.angle2_spin.value(), exc))
 
         def _clone_feature_to_body(self, new_body, binder):
             """Clone this panel's Revolution into ``new_body``
@@ -8828,6 +9000,10 @@ if Gui is not None and QtWidgets is not None:
             # Piece 9: a profile link broken by a sketch edit says so
             # loudly instead of the normal status.
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             op, auto = self._resolved_operation()
             op_names = {"Join": "Join", "Cut": "Cut", "NewBody": "New Body"}
@@ -9371,10 +9547,13 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
+            self._clear_apply_error()
             # Piece 7: the profile link goes through the shared
             # helper — the ShapeBinder when one carries a
             # cross-Body sketch, else (sketch, subs) / the sketch.
             self._set_feature_profile()
+            if self._apply_error is not None:
+                return
             try:
                 self.feature.Type = self._pocket_type()
                 self.feature.Length = float(self.depth_spin.value())
@@ -9383,8 +9562,12 @@ if Gui is not None and QtWidgets is not None:
                     self.reversed_check.isChecked())
                 self.feature.Midplane = bool(
                     self.midplane_check.isChecked())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not apply Pocket settings (Type=%r, "
+                    "Depth=%.3f): %s"
+                    % (self._pocket_type(), self.depth_spin.value(),
+                       exc))
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
@@ -9415,6 +9598,10 @@ if Gui is not None and QtWidgets is not None:
             # Piece 9: a profile link broken by a sketch edit says so
             # loudly instead of the normal status.
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             # Depth / Midplane are live only for the Dimension type.
             bounded = self._pocket_type() == "Length"
@@ -10330,10 +10517,13 @@ if Gui is not None and QtWidgets is not None:
             log a spurious error.
             """
             if self.sketch is None:
+                self._clear_apply_error()
                 try:
                     self.feature.Profile = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the hole Profile link: %s" % exc)
+                    return
                 self._apply_preview_color()
                 return
             self._apply_params()
@@ -10347,12 +10537,15 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
+            self._clear_apply_error()
             # Piece 7: the profile link goes through the shared
             # helper — the ShapeBinder when one carries a
             # cross-Body sketch, else the whole sketch (a Hole
             # always takes the whole sketch; region subs are
             # meaningless here).
             self._set_feature_profile()
+            if self._apply_error is not None:
+                return
             try:
                 self.feature.DepthType = self._hole_type()
                 self.feature.Diameter = float(self.diameter_spin.value())
@@ -10363,8 +10556,12 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.DrillPoint = "Flat"
                 self.feature.Reversed = bool(
                     self.reversed_check.isChecked())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not apply Hole settings (Type=%r, "
+                    "Diameter=%.3f, Depth=%.3f): %s"
+                    % (self._hole_type(), self.diameter_spin.value(),
+                       self.depth_spin.value(), exc))
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
@@ -10394,6 +10591,10 @@ if Gui is not None and QtWidgets is not None:
             # Piece 9: a profile link broken by a sketch edit says so
             # loudly instead of the normal status.
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             # Depth is live only for the Dimension type.
             bounded = self._hole_type() == "Dimension"
@@ -11322,10 +11523,13 @@ if Gui is not None and QtWidgets is not None:
             null shape is never shown as a preview).
             """
             if not self._edges and not self._faces:
+                self._clear_apply_error()
                 try:
                     self.feature.Base = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the fillet base: %s" % exc)
+                    return
                 # Setting Base=None also clears BaseFeature (stock:
                 # it is derived from the Base link — probe2, Dec
                 # 5), and re-setting Base later does NOT restore
@@ -11335,10 +11539,14 @@ if Gui is not None and QtWidgets is not None:
                 if self._base_obj is not None:
                     try:
                         self.feature.BaseFeature = self._base_obj
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001 - loud (F4)
+                        self._report_apply_error(
+                            "Could not restore the fillet base link: "
+                            "%s" % exc)
+                        return
                 self._apply_preview_color()
                 return
+            self._clear_apply_error()
             self._apply_params()
             self._apply_preview_color()
             if self.recompute_check.isChecked():
@@ -11355,12 +11563,18 @@ if Gui is not None and QtWidgets is not None:
                 try:
                     self.feature.Base = (
                         base, list(self._edges) + list(self._faces))
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the fillet base (%d edges, "
+                        "%d faces): %s"
+                        % (len(self._edges), len(self._faces), exc))
+                    return
             try:
                 self.feature.Radius = float(self.radius_spin.value())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the fillet radius (%.3f mm): %s"
+                    % (self.radius_spin.value(), exc))
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
@@ -11391,6 +11605,10 @@ if Gui is not None and QtWidgets is not None:
             # the broken-profile early return is a no-op — kept for
             # the shared shape (a future profiled panel inherits it).
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             self.operation_label.setText(
                 "Operation: Fillet (rounds the selected edges)")
@@ -12300,10 +12518,13 @@ if Gui is not None and QtWidgets is not None:
             null shape is never shown as a preview).
             """
             if not self._edges and not self._faces:
+                self._clear_apply_error()
                 try:
                     self.feature.Base = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the chamfer base: %s" % exc)
+                    return
                 # Setting Base=None also clears BaseFeature (stock:
                 # it is derived from the Base link — probe
                 # p6d_probe §10, Dec 5), and re-setting Base later
@@ -12314,10 +12535,14 @@ if Gui is not None and QtWidgets is not None:
                 if self._base_obj is not None:
                     try:
                         self.feature.BaseFeature = self._base_obj
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001 - loud (F4)
+                        self._report_apply_error(
+                            "Could not restore the chamfer base link: "
+                            "%s" % exc)
+                        return
                 self._apply_preview_color()
                 return
+            self._clear_apply_error()
             self._apply_params()
             self._apply_preview_color()
             if self.recompute_check.isChecked():
@@ -12334,12 +12559,18 @@ if Gui is not None and QtWidgets is not None:
                 try:
                     self.feature.Base = (
                         base, list(self._edges) + list(self._faces))
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the chamfer base (%d edges, "
+                        "%d faces): %s"
+                        % (len(self._edges), len(self._faces), exc))
+                    return
             try:
                 self.feature.Size = float(self.size_spin.value())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the chamfer size (%.3f mm): %s"
+                    % (self.size_spin.value(), exc))
 
         # -- parameters / live preview ------------------------------------
         def _is_valid(self):
@@ -12370,6 +12601,10 @@ if Gui is not None and QtWidgets is not None:
             # the broken-profile early return is a no-op — kept for
             # the shared shape (a future profiled panel inherits it).
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             self.operation_label.setText(
                 "Operation: Chamfer (bevels the selected edges at 45°)")
@@ -13212,10 +13447,13 @@ if Gui is not None and QtWidgets is not None:
             (and its base shape is never shown as a preview).
             """
             if not self._faces:
+                self._clear_apply_error()
                 try:
                     self.feature.Base = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the shell base: %s" % exc)
+                    return
                 # Setting Base=None also clears BaseFeature (stock:
                 # it is derived from the Base link — probe
                 # p10a_probe, Dec 6), and re-setting Base later
@@ -13226,10 +13464,14 @@ if Gui is not None and QtWidgets is not None:
                 if self._base_obj is not None:
                     try:
                         self.feature.BaseFeature = self._base_obj
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001 - loud (F4)
+                        self._report_apply_error(
+                            "Could not restore the shell base link: "
+                            "%s" % exc)
+                        return
                 self._apply_preview_color()
                 return
+            self._clear_apply_error()
             self._apply_params()
             self._apply_preview_color()
             if self.recompute_check.isChecked():
@@ -13245,13 +13487,18 @@ if Gui is not None and QtWidgets is not None:
             if base is not None:
                 try:
                     self.feature.Base = (base, list(self._faces))
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the shell base (%d faces): %s"
+                        % (len(self._faces), exc))
+                    return
             try:
                 self.feature.Value = float(
                     self.thickness_spin.value())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the shell thickness (%.3f mm): %s"
+                    % (self.thickness_spin.value(), exc))
 
         def _is_valid(self):
             if self._base() is None:
@@ -13284,6 +13531,10 @@ if Gui is not None and QtWidgets is not None:
             # the broken-profile early return is a no-op — kept for
             # the shared shape (a future profiled panel inherits it).
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             self.operation_label.setText(
                 "Operation: Shell (removes the selected faces; the "
@@ -14666,8 +14917,9 @@ if Gui is not None and QtWidgets is not None:
                     setattr(self.feature, prop,
                             (self._direction[0],
                              [self._direction[1]]))
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the pattern %s: %s" % (prop, exc))
 
         def _sync_feature(self):
             """Make the feature object match the panel's input.
@@ -14688,10 +14940,13 @@ if Gui is not None and QtWidgets is not None:
             if self.feature is None:
                 return
             if self._original is None:
+                self._clear_apply_error()
                 try:
                     self.feature.Originals = []
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the pattern originals: %s"
+                        % exc)
                 try:
                     self._write_direction()
                 except Exception:
@@ -14709,13 +14964,18 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
+            self._clear_apply_error()
             try:
                 self.feature.Originals = (
                     [self._original]
                     if self._original is not None else [])
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the pattern originals: %s" % exc)
+                return
             self._write_direction()
+            if self._apply_error is not None:
+                return
             try:
                 size = float(self.size_spin.value())
                 if self._mode == "rect":
@@ -14730,18 +14990,27 @@ if Gui is not None and QtWidgets is not None:
                         self.feature.Offset = size
                     else:
                         self.feature.Angle = size
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not apply Pattern settings (Mode=%r, "
+                    "size=%.3f): %s"
+                    % (self._size_mode, self.size_spin.value(), exc))
+                return
             try:
                 self.feature.Occurrences = int(
                     self.occurrences_spin.value())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the pattern occurrences (%s): %s"
+                    % (self.occurrences_spin.value(), exc))
+                return
             try:
                 self.feature.Reversed = bool(
                     self.reversed_check.isChecked())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the pattern Reversed flag: %s"
+                    % exc)
 
         def _is_valid(self):
             if self._base() is None:
@@ -14828,6 +15097,10 @@ if Gui is not None and QtWidgets is not None:
             # kept for the shared shape (a future profiled panel
             # inherits it).
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             mode_name = ("Circular" if self._mode == "circ"
                          else "Rectangular")
@@ -14985,15 +15258,21 @@ if Gui is not None and QtWidgets is not None:
                     return False
                 try:
                     self.body.Tip = self.feature
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not make the new feature the Tip of "
+                        "Body “%s”: %s"
+                        % (self.body.Label, exc))
+                    return False
             ret = super().accept()
             if not ret:
                 try:
                     if self._base_obj is not None:
                         self.body.Tip = self._base_obj
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not restore the Tip to %s after the "
+                        "refused OK: %s" % (self._base_obj.Label, exc))
             return ret
 
         def reject(self):
@@ -16202,8 +16481,9 @@ if Gui is not None and QtWidgets is not None:
                 else:
                     self.feature.MirrorPlane = (
                         self._plane[0], [self._plane[1]])
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the mirror plane: %s" % exc)
 
         def _sync_feature(self):
             """Make the feature object match the panel's input.
@@ -16225,12 +16505,14 @@ if Gui is not None and QtWidgets is not None:
             if self.feature is None:
                 return
             if self._original is None or self._plane is None:
+                self._clear_apply_error()
                 try:
                     self.feature.Originals = (
                         [self._original]
                         if self._original is not None else [])
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the mirror originals: %s" % exc)
                 try:
                     self._write_plane()
                 except Exception:
@@ -16248,13 +16530,18 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
+            self._clear_apply_error()
             try:
                 self.feature.Originals = (
                     [self._original]
                     if self._original is not None else [])
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the mirror originals: %s" % exc)
+                return
             self._write_plane()
+            if self._apply_error is not None:
+                return
 
         def _is_valid(self):
             if self._base() is None:
@@ -16337,6 +16624,10 @@ if Gui is not None and QtWidgets is not None:
             # kept for the shared shape (a future profiled panel
             # inherits it).
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             self.operation_label.setText(
                 "Operation: Mirror (replicates the picked feature "
@@ -16460,15 +16751,21 @@ if Gui is not None and QtWidgets is not None:
                     return False
                 try:
                     self.body.Tip = self.feature
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not make the new feature the Tip of "
+                        "Body “%s”: %s"
+                        % (self.body.Label, exc))
+                    return False
             ret = super().accept()
             if not ret:
                 try:
                     if self._base_obj is not None:
                         self.body.Tip = self._base_obj
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not restore the Tip to %s after the "
+                        "refused OK: %s" % (self._base_obj.Label, exc))
             return ret
 
         def reject(self):
@@ -17023,6 +17320,7 @@ if Gui is not None and QtWidgets is not None:
             """
             if self.feature is None:
                 return
+            self._clear_apply_error()
             # Restore BaseFeature if stock ever cleared it (the
             # Fillet/Chamfer precedent: clearing a link can clear
             # BaseFeature — the panel caches the base at open).
@@ -17030,8 +17328,9 @@ if Gui is not None and QtWidgets is not None:
                 if (self._base_obj is not None
                         and self.feature.BaseFeature is None):
                     self.feature.BaseFeature = self._base_obj
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not restore the base solid link: %s" % exc)
             if len(self._profiles) < 2:
                 try:
                     if self._profiles:
@@ -17039,12 +17338,16 @@ if Gui is not None and QtWidgets is not None:
                         self.feature.Profile = (obj, [sub])
                     else:
                         self.feature.Profile = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the loft profile: %s" % exc)
+                    return
                 try:
                     self.feature.Sections = []
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the loft sections: %s" % exc)
+                    return
                 self._apply_preview_color()
                 return
             self._apply_params()
@@ -17058,16 +17361,21 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
+            self._clear_apply_error()
             try:
                 obj, sub = self._profiles[0]
                 self.feature.Profile = (obj, [sub])
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the loft profile: %s" % exc)
+                return
             try:
                 self.feature.Sections = [
                     (o, [s]) for (o, s) in self._profiles[1:]]
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the loft sections (%d): %s"
+                    % (len(self._profiles) - 1, exc))
 
         def _is_valid(self):
             if len(self._profiles) < 2:
@@ -17152,6 +17460,10 @@ if Gui is not None and QtWidgets is not None:
             # is a no-op — kept for the shared shape (a future
             # profiled panel inherits it).
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             self.operation_label.setText(
                 "Operation: Loft (blends the picked profiles into "
@@ -17269,15 +17581,21 @@ if Gui is not None and QtWidgets is not None:
                     return False
                 try:
                     self.body.Tip = self.feature
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not make the new feature the Tip of "
+                        "Body “%s”: %s"
+                        % (self.body.Label, exc))
+                    return False
             ret = super().accept()
             if not ret:
                 try:
                     if self._base_obj is not None:
                         self.body.Tip = self._base_obj
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not restore the Tip to %s after the "
+                        "refused OK: %s" % (self._base_obj.Label, exc))
             return ret
 
         def reject(self):
@@ -18086,6 +18404,7 @@ if Gui is not None and QtWidgets is not None:
             """
             if self.feature is None:
                 return
+            self._clear_apply_error()
             # Restore BaseFeature if stock ever cleared it (the
             # Fillet/Chamfer precedent: clearing a link can clear
             # BaseFeature — the panel caches the base at open).
@@ -18093,8 +18412,9 @@ if Gui is not None and QtWidgets is not None:
                 if (self._base_obj is not None
                         and self.feature.BaseFeature is None):
                     self.feature.BaseFeature = self._base_obj
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not restore the base solid link: %s" % exc)
             if self._profile is None or self._path is None \
                     or self._meet_reason() is not None:
                 try:
@@ -18103,16 +18423,20 @@ if Gui is not None and QtWidgets is not None:
                         self.feature.Profile = (obj, [sub])
                     else:
                         self.feature.Profile = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the sweep profile: %s" % exc)
+                    return
                 try:
                     if self._path is not None:
                         obj, sub = self._path
                         self.feature.Spine = (obj, [sub])
                     else:
                         self.feature.Spine = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the sweep path: %s" % exc)
+                    return
                 self._apply_preview_color()
                 return
             self._apply_params()
@@ -18126,16 +18450,20 @@ if Gui is not None and QtWidgets is not None:
         def _apply_params(self):
             if self.feature is None:
                 return
+            self._clear_apply_error()
             try:
                 obj, sub = self._profile
                 self.feature.Profile = (obj, [sub])
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the sweep profile: %s" % exc)
+                return
             try:
                 obj, sub = self._path
                 self.feature.Spine = (obj, [sub])
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the sweep path: %s" % exc)
 
         def _is_valid(self):
             if self._profile is None or self._path is None:
@@ -18233,6 +18561,10 @@ if Gui is not None and QtWidgets is not None:
             # shared shape (the profile half of this panel is a
             # single sketch, like the profiled panels).
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             self.operation_label.setText(
                 "Operation: Sweep (sweeps the profile along the "
@@ -18360,15 +18692,21 @@ if Gui is not None and QtWidgets is not None:
                     return False
                 try:
                     self.body.Tip = self.feature
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not make the new feature the Tip of "
+                        "Body “%s”: %s"
+                        % (self.body.Label, exc))
+                    return False
             ret = super().accept()
             if not ret:
                 try:
                     if self._base_obj is not None:
                         self.body.Tip = self._base_obj
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not restore the Tip to %s after the "
+                        "refused OK: %s" % (self._base_obj.Label, exc))
             return ret
 
         def reject(self):
@@ -19031,44 +19369,65 @@ if Gui is not None and QtWidgets is not None:
             if self.feature is None:
                 return
             if self._face is None:
+                self._clear_apply_error()
                 try:
                     self.feature.AttachmentSupport = []
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the plane attachment: %s"
+                        % exc)
+                    return
                 try:
                     self.feature.MapMode = "Deactivated"
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the plane MapMode to "
+                        "Deactivated: %s" % exc)
+                    return
                 try:
                     self.feature.AttachmentOffset = App.Placement(
                         App.Vector(0, 0, 0), App.Rotation())
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not reset the plane offset: %s" % exc)
+                    return
                 self._apply_preview_color()
                 return
+            self._clear_apply_error()
             try:
                 obj, sub = self._face
                 self.feature.AttachmentSupport = [(obj, [sub])]
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not attach the plane (%s): %s"
+                    % (self._face, exc))
+                return
             try:
                 self.feature.MapMode = "FlatFace"
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the plane MapMode to FlatFace: %s"
+                    % exc)
+                return
             try:
                 self.feature.AttachmentOffset = App.Placement(
                     App.Vector(0, 0, self._signed_offset_mm()),
                     App.Rotation())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the plane offset: %s" % exc)
+                return
             self._apply_preview_color()
             try:
                 if (self.body.Tip is not None
                         and self._same_obj(self.body.Tip, self.feature)
                         and self._tip_obj is not None):
                     self.body.Tip = self._tip_obj
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not restore the Tip to the solid: %s"
+                    % exc)
+                return
             if self.recompute_check.isChecked():
                 try:
                     self.doc.recompute()
@@ -19098,6 +19457,10 @@ if Gui is not None and QtWidgets is not None:
             # the shared shape (this panel has no profile sketch,
             # so the check always returns None here).
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             self.operation_label.setText(
                 "Operation: Offset Plane (a datum plane offset from "
@@ -19188,8 +19551,10 @@ if Gui is not None and QtWidgets is not None:
                 try:
                     if self._tip_obj is not None:
                         self.body.Tip = self._tip_obj
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not restore the Tip to the solid after "
+                        "the refused OK: %s" % exc)
             return ret
 
         def reject(self):
@@ -20200,6 +20565,9 @@ if Gui is not None and QtWidgets is not None:
             """
             if self.feature is None:
                 return
+            # F4 (D6): a fresh sync starts clean — a fixed input
+            # must not stay refused by a stale failure.
+            self._clear_apply_error()
             base = self._base_shape()
             if self._tool is None or base is None:
                 # Clear the links: a stale UpToFace to the old
@@ -20209,16 +20577,24 @@ if Gui is not None and QtWidgets is not None:
                 # UpToFace is a dangling state.
                 try:
                     self.feature.Profile = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the split Profile link: %s"
+                        % exc)
+                    return
                 try:
                     self.feature.UpToFace = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the split UpToFace link: %s"
+                        % exc)
+                    return
                 try:
                     self.feature.Type = "Length"
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not reset the split Type: %s" % exc)
+                    return
                 self._remove_profile_sketch()
                 self._remove_preview_overlay()
                 self._preview = (None, None)
@@ -20243,16 +20619,24 @@ if Gui is not None and QtWidgets is not None:
                 # link after a retarget).
                 try:
                     self.feature.Profile = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the split Profile link: %s"
+                        % exc)
+                    return
                 try:
                     self.feature.UpToFace = None
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the split UpToFace link: %s"
+                        % exc)
+                    return
                 try:
                     self.feature.Type = "Length"
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not reset the split Type: %s" % exc)
+                    return
                 self._remove_profile_sketch()
                 self._remove_preview_overlay()
                 self._preview = (None, None)
@@ -20272,8 +20656,10 @@ if Gui is not None and QtWidgets is not None:
             # moves — the sketch itself is not a link yet.
             try:
                 self.feature.Profile = None
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not clear the split Profile link: %s" % exc)
+                return
             self._remove_profile_sketch()
             sk = None
             try:
@@ -20295,24 +20681,33 @@ if Gui is not None and QtWidgets is not None:
             # set is clean (no 'links are out of scope' warning).
             try:
                 self.feature.Label = "Split Body"
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not label the split feature: %s" % exc)
+                return
             try:
                 self.feature.Profile = sk
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the split profile: %s" % exc)
+                return
             try:
                 self.feature.Type = "UpToFace"
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the split Type to UpToFace: %s"
+                    % exc)
+                return
             try:
                 if self._tool[0] == "plane":
                     self.feature.UpToFace = (self._tool[1], ["Face1"])
                 else:
                     self.feature.UpToFace = (
                         self._tool[1][0], [self._tool[1][1]])
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the split plane link: %s" % exc)
+                return
             self._apply_preview_color()
             self._sync_preview_overlay()
             if self.recompute_check.isChecked():
@@ -20357,6 +20752,10 @@ if Gui is not None and QtWidgets is not None:
             # the shared shape (this panel has no profile sketch
             # pick, so the check always returns None here).
             if self._refresh_status_broken():
+                return
+            # F4 (D6): a commit-path write failed loudly — the status
+            # shows the failure instead of the stale normal status.
+            if self._refresh_status_apply_error():
                 return
             self.operation_label.setText(
                 "Operation: Split Body (Pocket UpToFace to the "
