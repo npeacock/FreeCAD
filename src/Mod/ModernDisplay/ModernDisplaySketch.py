@@ -9,7 +9,9 @@ hover-suggest + snap legend, grey-out, tangent line, glyph delete)
 — see the S8 section in the file; S8b the assumption log + decline
 levels (this piece) — see the S8b section in the file; S9b named
 parameters + expressions + rebuild on change — see the S9b section
-in the file.
+in the file; SK-H1 one-click cleanup of extra constraints + the
+plain-words solver readout (this piece) — see the SK-H1 section in
+the file (cleanup_sketch + the Sketch health palette section).
 
 Gui Python only. Drives the stock Sketcher App calls (``create_sketch``,
 ``Sketcher`` geometry/constraints) and the stock sketch edit mode — no
@@ -1496,6 +1498,790 @@ def toggle_dimension_driving(sketch, index):
     if not ok:
         return (None, error)
     return (not current, None)
+
+
+# --- SK-H1: one-click sketch-health cleanup (Neal, 2026-12-09) -----------
+#
+# Neal, hands-on testing, hit the Sketcher's hidden rules: a sketch
+# with 12 redundant constraints renders ALL geometry orange (the
+# stock invalid colour), he deleted a random constraint and the
+# sketch went under-constrained, and Validate Sketch was greyed out.
+# This section is the one-click fix: remove only what the solver
+# itself reports as extra, say what was removed and why in plain
+# words, and read the solver state back in plain words instead of a
+# colour code.
+#
+# The stock solver already knows which constraints are extra:
+# SketchObject.autoRemoveRedundants() deletes exactly
+# getLastRedundant() (C++, SketchObjectConstraints.cpp). The cleanup
+# wires that call into the UI; it invents no removal algorithm. One
+# call does not remove everything (the redundant list is a pivot
+# choice — 6 extras needed 3 passes in the scoping probes), so the
+# cleanup is a bounded loop. Deleting an extra can never add DoF;
+# deleting a load-bearing one adds exactly +1 — DoF is the invariant,
+# checked every pass. Conflicting sketches are refused out loud (the
+# stock call silently no-ops on them); partials are never deleted,
+# only listed.
+#
+# Layering: Gui Python only. The stock autoRemoveRedundants is
+# CALLED, not reimplemented — a call into the existing Sketcher App
+# Python API (the same call the existing solver_state helper makes),
+# not a new dependency.
+
+_SK_H1_MAX_PASSES = 10
+_SK_H1_UNUSED_REF = -2000  # Sketcher's "no geometry" sentinel for refs
+_SKETCH_HEALTH_PARAM_KEY = "SketchHealthEnabled"
+
+
+def sketch_health_enabled():
+    """Whether the SK-H1 Sketch health section is on (D8 switch).
+
+    User parameter BaseApp/Preferences/Mod/ModernDisplay,
+    key SketchHealthEnabled, default True. Never raises.
+    """
+    try:
+        grp = App.ParamGet(S8B_PARAM_GROUP)
+        return bool(grp.GetBool(_SKETCH_HEALTH_PARAM_KEY, True))
+    except Exception:
+        return True
+
+
+def set_sketch_health_enabled(enabled):
+    """Write the SK-H1 D8 switch (flushed). Returns the new value."""
+    try:
+        grp = App.ParamGet(S8B_PARAM_GROUP)
+        grp.SetBool(_SKETCH_HEALTH_PARAM_KEY, bool(enabled))
+        try:
+            App.saveParameter()
+        except Exception:
+            pass
+        return sketch_health_enabled()
+    except Exception:
+        return True
+
+
+def sketch_health_state(sketch, solve=True):
+    """Solver state for the health readout (never raises).
+
+    Returns {"rc", "dof", "redundant", "conflicting", "partial",
+    "malformed", "fully_constrained", "n_constraints"} — the
+    redundant/conflicting/partial/malformed lists are 1-based
+    constraint indices, as the stock properties report them.
+    ``solve=False`` skips the solve() call (the caller just solved).
+    """
+    state = {"rc": _SOLVE_ERROR, "dof": None, "redundant": [],
+             "conflicting": [], "partial": [], "malformed": [],
+             "fully_constrained": False, "n_constraints": 0}
+    if sketch is None:
+        return state
+    if solve:
+        try:
+            state["rc"] = int(sketch.solve())
+        except Exception:
+            state["rc"] = _SOLVE_ERROR
+    try:
+        state["dof"] = int(sketch.DoF)
+    except Exception:
+        pass
+    try:
+        state["fully_constrained"] = bool(sketch.FullyConstrained)
+    except Exception:
+        pass
+    try:
+        state["n_constraints"] = len(sketch.Constraints)
+    except Exception:
+        pass
+    for key, prop in (("redundant", "RedundantConstraints"),
+                      ("conflicting", "ConflictingConstraints"),
+                      ("partial", "PartiallyRedundantConstraints"),
+                      ("malformed", "MalformedConstraints")):
+        try:
+            state[key] = [int(c) for c in getattr(sketch, prop)]
+        except Exception:
+            pass
+    if not solve:
+        # No fresh solve: derive rc from the lists the caller's
+        # solve just refreshed (the codes mirror the lists).
+        if state["conflicting"]:
+            state["rc"] = _SOLVE_CONFLICTING
+        elif state["malformed"]:
+            state["rc"] = _SOLVE_MALFORMED
+        elif state["redundant"]:
+            state["rc"] = _SOLVE_REDUNDANT
+        else:
+            state["rc"] = _SOLVE_OK
+    return state
+
+
+def _conflict_pair(sketch, conf):
+    """(1-based index, 1-based index) of the disagreeing pair, or None.
+
+    Two dimensional constraints with identical refs but different
+    values are the pair that actually disagrees. The solver's
+    conflict list can blame nearly everything for one bad dimension
+    (a broad list on an under-constrained sketch), so the pair is
+    found by content, not by position in the list.
+    """
+    try:
+        cons = sketch.Constraints
+    except Exception:
+        return None
+    seen = {}
+    for idx in conf:
+        try:
+            con = cons[int(idx) - 1]
+        except Exception:
+            continue
+        if str(con.Type) not in _DIMENSIONAL_TYPES:
+            continue
+        key = (str(con.Type), int(con.First), int(con.FirstPos),
+               int(con.Second), int(con.SecondPos),
+               int(con.Third), int(con.ThirdPos))
+        try:
+            value = float(con.Value)
+        except Exception:
+            continue
+        if key in seen:
+            prev_idx, prev_value = seen[key]
+            if abs(value - prev_value) > 1e-9:
+                return (prev_idx, int(idx))
+        else:
+            seen[key] = (int(idx), value)
+    return None
+
+
+def cleanup_refusal(sketch, state=None):
+    """Refusal text for a sketch the cleanup must not touch, or None.
+
+    Conflicts, malformed constraints and solver errors refuse out
+    loud — the stock autoRemoveRedundants silently no-ops on a
+    conflicting sketch, which would look like success. The conflict
+    refusal names the disagreeing pair by content (the solver's
+    conflict list blames nearly everything for one bad dimension,
+    so the whole list is never dumped).
+    """
+    if state is None:
+        state = sketch_health_state(sketch)
+    rc = state.get("rc")
+    try:
+        conf = list(state.get("conflicting") or [])
+    except Exception:
+        conf = []
+    try:
+        malformed = list(state.get("malformed") or [])
+    except Exception:
+        malformed = []
+    if conf or rc in (_SOLVE_CONFLICTING, _SOLVE_OVERCONSTRAINED):
+        pair_idx = _conflict_pair(sketch, conf)
+        if pair_idx is not None:
+            a, b = pair_idx
+        elif len(conf) >= 2:
+            a, b = conf[0], conf[1]
+        elif len(conf) == 1:
+            a, b = conf[0], None
+        else:
+            a, b = None, None
+        if a is not None and b is not None:
+            pair = "%s and %s" % (
+                _describe_constraint(sketch, a - 1),
+                _describe_constraint(sketch, b - 1))
+        elif a is not None:
+            pair = "%s" % _describe_constraint(sketch, a - 1)
+        else:
+            pair = "two dimensions"
+        return ("I can't clean this up — %s disagree. Fix one of "
+                "those first. Close the sketch, select it, then "
+                "Sketch → Validate sketch to find the gap." % pair)
+    if malformed or rc == _SOLVE_MALFORMED:
+        return ("I can't clean this up — a constraint is broken (it "
+                "points at geometry that isn't there any more). "
+                "Delete it by hand.")
+    if rc in (_SOLVE_ERROR, _SOLVE_INVALID_GEOMETRY):
+        if rc == _SOLVE_INVALID_GEOMETRY:
+            why = "the sketch has invalid geometry"
+        else:
+            why = "the solver reported an error"
+        return "I can't clean this up — %s." % why
+    return None
+
+
+def _short_refusal_reason(sketch, state):
+    """Short button reason for a refusal ("Can't clean up — ...")."""
+    try:
+        conf = list(state.get("conflicting") or [])
+    except Exception:
+        conf = []
+    try:
+        malformed = list(state.get("malformed") or [])
+    except Exception:
+        malformed = []
+    rc = state.get("rc")
+    if conf or rc in (_SOLVE_CONFLICTING, _SOLVE_OVERCONSTRAINED):
+        return "Can't clean up — 2 dimensions disagree."
+    if malformed or rc == _SOLVE_MALFORMED:
+        return "Can't clean up — a constraint is broken."
+    return "Can't clean up — the solver failed."
+
+
+def _constraint_record(sketch, index):
+    """Constructor record for the constraint at 0-based ``index``.
+
+    The tuple the per-row Undo rebuilds from (Type, First, FirstPos,
+    Second, SecondPos, Third, ThirdPos, Value, Driving) plus the
+    saved Constraint object (the fallback re-add) and the plain-words
+    description. Value is recorded only for dimensional types —
+    Constraint.Value reads 0.0 even for a Horizontal, which would
+    poison the rebuild. The record is a plain dict (log-safe).
+    """
+    con = sketch.Constraints[int(index)]
+    if con.Type in _DIMENSIONAL_TYPES:
+        try:
+            value = float(con.Value)
+        except Exception:
+            value = None
+    else:
+        value = None
+    try:
+        driving = bool(con.Driving)
+    except Exception:
+        driving = True
+    return {"type": str(con.Type), "first": int(con.First),
+            "first_pos": int(con.FirstPos), "second": int(con.Second),
+            "second_pos": int(con.SecondPos), "third": int(con.Third),
+            "third_pos": int(con.ThirdPos), "value": value,
+            "driving": driving,
+            "description": _describe_constraint(sketch, int(index)),
+            "saved": con}
+
+
+def _constraint_args_from_record(record):
+    """Sketcher.Constraint positional args for a recorded constraint.
+
+    Probed on the 26.3 binary for every stock type (SK-H1 re-add
+    probes v1–v3): the unused-ref sentinel is -2000, not -1 —
+    external geometry refs (-1 X axis, -2 Y axis) are real refs.
+    Third != -2000 takes the 7-arg form (Symmetric); a point first
+    + whole second takes the 4-arg form (PointOnObject); a whole
+    first + point second takes the 5-arg form (point-to-line
+    Distance).
+    """
+    t = record["type"]
+    f = record["first"]
+    fp = record["first_pos"]
+    s = record["second"]
+    sp = record["second_pos"]
+    th = record["third"]
+    tp = record["third_pos"]
+    v = record.get("value")
+    if th != _SK_H1_UNUSED_REF:
+        return (t, f, fp, s, sp, th, tp)
+    if s != _SK_H1_UNUSED_REF:
+        if fp != 0 and sp != 0:
+            if v is not None:
+                return (t, f, fp, s, sp, v)
+            return (t, f, fp, s, sp)
+        if fp != 0 and sp == 0:
+            return (t, f, fp, s)
+        if fp == 0 and sp != 0:
+            if v is not None:
+                return (t, f, s, sp, v)
+            return (t, f, s, sp)
+        if v is not None:
+            return (t, f, s, v)
+        return (t, f, s)
+    if v is not None:
+        return (t, f, v)
+    return (t, f)
+
+
+def _constraint_record_matches(sketch, index, record):
+    """True when the constraint at 0-based ``index`` is the recorded one.
+
+    Field-by-field (value to 1e-9); the rebuild is verified against
+    the record, never trusted on construction alone (D6).
+    """
+    try:
+        con = sketch.Constraints[int(index)]
+    except Exception:
+        return False
+    try:
+        if str(con.Type) != record["type"]:
+            return False
+        if int(con.First) != record["first"]:
+            return False
+        if int(con.FirstPos) != record["first_pos"]:
+            return False
+        if int(con.Second) != record["second"]:
+            return False
+        if int(con.SecondPos) != record["second_pos"]:
+            return False
+        if int(con.Third) != record["third"]:
+            return False
+        if int(con.ThirdPos) != record["third_pos"]:
+            return False
+        if record.get("value") is not None:
+            if abs(float(con.Value) - float(record["value"])) > 1e-9:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _readd_constraint(sketch, record):
+    """Re-add a recorded constraint. Returns (new 0-based index,
+    method) or (None, None).
+
+    Method "tuple" first: rebuild from the recorded constructor
+    tuple, then set Driving when the record is non-driving
+    (Constraint.Driving is read-only — setDriving after add).
+    Method "saved-object" second: re-add the saved Constraint
+    object itself. Both paths verify the rebuilt constraint
+    field-by-field against the record (and the Driving flag); a
+    mismatch is deleted again and the next path is tried — a wrong
+    constraint is never left behind (D6, never-guess).
+    """
+    def _try_add(con):
+        idx = int(sketch.addConstraint(con))
+        if not record.get("driving", True):
+            try:
+                sketch.setDriving(idx, False)
+            except Exception:
+                pass
+        try:
+            driving_ok = (bool(sketch.Constraints[idx].Driving)
+                          == bool(record.get("driving", True)))
+        except Exception:
+            driving_ok = False
+        if driving_ok and _constraint_record_matches(sketch, idx, record):
+            return idx
+        try:
+            sketch.delConstraint(idx)
+        except Exception:
+            pass
+        return None
+
+    try:
+        import Sketcher
+    except Exception:
+        return (None, None)
+    try:
+        idx = _try_add(
+            Sketcher.Constraint(*_constraint_args_from_record(record)))
+        if idx is not None:
+            return (idx, "tuple")
+    except Exception:
+        pass
+    try:
+        saved = record.get("saved")
+        if saved is not None:
+            idx = _try_add(saved)
+            if idx is not None:
+                return (idx, "saved-object")
+    except Exception:
+        pass
+    return (None, None)
+
+
+def _find_cleanup_twin(sketch, record):
+    """(1-based index, description) of a KEPT driving twin, or None.
+
+    A twin is a constraint in the sketch NOW with identical
+    (Type, First, FirstPos, Second, SecondPos, Third, ThirdPos,
+    value) that is driving — only a driving twin actually holds
+    the size. The twin must exist in the final sketch: a twin that
+    was itself removed in a later pass cannot be named as still
+    holding the size (that is why the search runs after the loop,
+    not per pass).
+    """
+    try:
+        cons = sketch.Constraints
+    except Exception:
+        return None
+    for idx, con in enumerate(cons):
+        try:
+            if str(con.Type) != record["type"]:
+                continue
+            if int(con.First) != record["first"]:
+                continue
+            if int(con.FirstPos) != record["first_pos"]:
+                continue
+            if int(con.Second) != record["second"]:
+                continue
+            if int(con.SecondPos) != record["second_pos"]:
+                continue
+            if int(con.Third) != record["third"]:
+                continue
+            if int(con.ThirdPos) != record["third_pos"]:
+                continue
+            if record.get("value") is not None:
+                if abs(float(con.Value) - float(record["value"])) > 1e-9:
+                    continue
+            if not bool(con.Driving):
+                continue
+            return (idx + 1, _describe_constraint(sketch, idx))
+        except Exception:
+            continue
+    return None
+
+
+def cleanup_sketch(sketch, max_passes=_SK_H1_MAX_PASSES):
+    """Remove the solver-reported extra constraints, in one transaction.
+
+    Loop: snapshot the redundant list (1-based) → record each
+    constraint (description + constructor tuple + saved object) →
+    sk.autoRemoveRedundants(True) → solve → assert DoF unchanged.
+    Stops when the redundant list is empty; bounded at
+    ``max_passes``. The whole loop runs in ONE transaction
+    ("Clean up sketch") so Ctrl+Z undoes all passes at once; any
+    failure (DoF moved, count mismatch, cap reached) aborts the
+    transaction and the sketch is left exactly as found.
+    Conflicts / malformed / solver errors refuse before the first
+    pass (no deletion). Returns the result dict; never raises.
+    """
+    result = {"ok": False, "removed": [], "passes": 0,
+              "dof_before": None, "dof_after": None,
+              "partial": [], "refusal": None, "notice": ""}
+    if sketch is None:
+        result["refusal"] = {"kind": "no-sketch",
+                             "text": "No sketch is in edit."}
+        result["notice"] = result["refusal"]["text"]
+        return result
+    try:
+        doc = sketch.Document
+    except Exception:
+        doc = None
+    if doc is None:
+        result["refusal"] = {"kind": "no-document",
+                             "text": "I can't clean this up — the "
+                                     "sketch has no document."}
+        result["notice"] = result["refusal"]["text"]
+        return result
+    state = sketch_health_state(sketch)
+    result["dof_before"] = state.get("dof")
+    result["dof_after"] = state.get("dof")
+    try:
+        result["partial"] = list(state.get("partial") or [])
+    except Exception:
+        result["partial"] = []
+    refusal = cleanup_refusal(sketch, state)
+    if refusal is not None:
+        kind = "conflict"
+        if state.get("malformed") or state.get("rc") == _SOLVE_MALFORMED:
+            kind = "malformed"
+        elif state.get("rc") in (_SOLVE_ERROR, _SOLVE_INVALID_GEOMETRY):
+            kind = "solver-error"
+        result["refusal"] = {"kind": kind, "text": refusal}
+        result["notice"] = refusal
+        return result
+    if not state.get("redundant"):
+        result["ok"] = True
+        result["notice"] = "Nothing to clean up."
+        return result
+    try:
+        doc.openTransaction("Clean up sketch")
+    except Exception as exc:
+        result["refusal"] = {"kind": "transaction",
+                             "text": "I can't clean this up — couldn't "
+                                     "start (%s)." % exc}
+        result["notice"] = result["refusal"]["text"]
+        return result
+    committed = False
+    try:
+        dof_before = state.get("dof")
+        for p in range(1, int(max_passes) + 1):
+            before = sketch_health_state(sketch)
+            red = list(before.get("redundant") or [])
+            if not red:
+                break
+            records = []
+            for cid in red:
+                try:
+                    records.append(_constraint_record(sketch, cid - 1))
+                except Exception:
+                    continue
+            n_before = len(sketch.Constraints)
+            try:
+                sketch.autoRemoveRedundants(True)
+            except Exception as exc:
+                raise RuntimeError(
+                    "I stopped — the cleanup call failed (%s), so I "
+                    "put everything back." % exc)
+            try:
+                sketch.solve()
+            except Exception:
+                pass
+            after = sketch_health_state(sketch)
+            if after.get("dof") != dof_before:
+                raise RuntimeError(
+                    "I stopped — the sketch changed while cleaning "
+                    "up, so I put everything back.")
+            removed_here = n_before - len(sketch.Constraints)
+            if removed_here != len(records):
+                raise RuntimeError(
+                    "I stopped — the cleanup removed %d constraints "
+                    "but I recorded %d, so I put everything back."
+                    % (removed_here, len(records)))
+            # A pass counts only when it removed something — the
+            # empty check that ends the loop is not a pass (the
+            # scoping probe counts 3 removal passes, not 4).
+            result["passes"] = p
+            for rec in records:
+                result["removed"].append(rec)
+            result["dof_after"] = after.get("dof")
+        final = sketch_health_state(sketch)
+        if final.get("redundant"):
+            raise RuntimeError(
+                "I couldn't finish — %d extra constraints are still "
+                "left." % len(final.get("redundant")))
+        result["dof_after"] = final.get("dof")
+        # Twins are named against the FINAL sketch (see
+        # _find_cleanup_twin): a twin removed in a later pass is
+        # not named as still holding the size.
+        for rec in result["removed"]:
+            twin = _find_cleanup_twin(sketch, rec)
+            gloss = _constraint_gloss(sketch, rec)
+            label = rec["description"]
+            if gloss:
+                label = "%s (%s)" % (label, gloss)
+            if twin is not None:
+                rec["twin_index"], rec["twin_description"] = twin
+                rec["note"] = ("Removed %s — the same size is still "
+                               "held by %s."
+                               % (label, twin[1]))
+            else:
+                rec["twin_index"] = None
+                rec["twin_description"] = None
+                rec["note"] = ("Removed %s — already fixed by the "
+                               "other constraints together."
+                               % label)
+        result["ok"] = True
+        n = len(result["removed"])
+        result["notice"] = ("Removed %d extra constraint%s."
+                            % (n, "s" if n != 1 else ""))
+        try:
+            doc.commitTransaction()
+            committed = True
+        except Exception:
+            pass
+    except Exception as exc:
+        result["ok"] = False
+        result["removed"] = []
+        result["refusal"] = {"kind": "unfinished",
+                             "text": str(exc)}
+        result["notice"] = result["refusal"]["text"]
+        result["dof_after"] = result["dof_before"]
+    finally:
+        if not committed:
+            try:
+                doc.abortTransaction()
+            except Exception:
+                pass
+    return result
+
+
+def _fmt_num(value):
+    """Compact number for plain-words geometry text ("44", "12.5")."""
+    try:
+        return "%g" % float(value)
+    except Exception:
+        return str(value)
+
+
+_GEOMETRY_FREE_DOF = {"LineSegment": 4, "Circle": 3, "ArcOfCircle": 5,
+                      "Ellipse": 5, "Point": 2}
+
+
+def _describe_geometry(sketch, index, capital=True):
+    """Plain-words description of one geometry ("The circle, radius
+    12 mm"). Construction geometry is named as such. ``capital=False``
+    gives the lowercase form for a parenthetical gloss ("circle,
+    radius 12 mm")."""
+    try:
+        geo = sketch.Geometry[int(index)]
+    except Exception:
+        return "The geometry" if capital else "geometry"
+    try:
+        construction = bool(sketch.getConstruction(int(index)))
+    except Exception:
+        construction = False
+    if capital:
+        prefix = "The construction " if construction else "The "
+    else:
+        prefix = "construction " if construction else ""
+    try:
+        import Part as _Part
+        if isinstance(geo, _Part.LineSegment):
+            a = geo.StartPoint
+            b = geo.EndPoint
+            return ("%sline from (%s, %s) to (%s, %s)"
+                    % (prefix, _fmt_num(a.x), _fmt_num(a.y),
+                       _fmt_num(b.x), _fmt_num(b.y)))
+        if isinstance(geo, _Part.Circle):
+            return "%scircle, radius %s mm" % (prefix, _fmt_num(geo.Radius))
+        if isinstance(geo, _Part.ArcOfCircle):
+            return "%sarc, radius %s mm" % (prefix, _fmt_num(geo.Radius))
+        if isinstance(geo, _Part.Ellipse):
+            return "%sellipse" % prefix
+        if isinstance(geo, _Part.BSplineCurve):
+            return "%sspline" % prefix
+        if isinstance(geo, _Part.Point):
+            return "%spoint" % prefix
+    except Exception:
+        pass
+    return "%sgeometry" % prefix
+
+
+def _constraint_gloss(sketch, record):
+    """Short parenthetical for a removed constraint's note ("line
+    from (0, 0) to (44, 0)") — the geometry the constraint sits on,
+    so two removals with the same description stay distinguishable
+    (the pass-2 / pass-3 "#15 DistanceX" rows). External first refs
+    read as the axis name."""
+    try:
+        first = int(record.get("first"))
+    except Exception:
+        return ""
+    if first == -1:
+        return "X axis"
+    if first == -2:
+        return "Y axis"
+    if first < 0:
+        return "external geometry"
+    try:
+        return _describe_geometry(sketch, first, capital=False)
+    except Exception:
+        return ""
+
+
+def _geometry_free_dof(sketch, index):
+    """Parameter count of one geometry (its free DoF when nothing
+    holds it). Unknown types contribute 0 — the readout then errs
+    toward 'partly free', never toward hiding free motion."""
+    try:
+        geo = sketch.Geometry[int(index)]
+    except Exception:
+        return 0
+    try:
+        return _GEOMETRY_FREE_DOF.get(geo.__class__.__name__, 0)
+    except Exception:
+        return 0
+
+
+def _unconstrained_geometries(sketch):
+    """0-based indices of geometries held by NO driving constraint.
+
+    Only driving constraints count: a driven (reference) dimension
+    measures, it does not hold — a geometry held by driven
+    constraints alone can still move.
+    """
+    try:
+        cons = sketch.Constraints
+        geos = sketch.Geometry
+    except Exception:
+        return []
+    held = set()
+    for con in cons:
+        try:
+            if not bool(con.Driving):
+                continue
+        except Exception:
+            pass
+        for ref in (con.First, con.Second, con.Third):
+            try:
+                if int(ref) >= 0:
+                    held.add(int(ref))
+            except Exception:
+                continue
+    return [i for i in range(len(geos)) if i not in held]
+
+
+def health_readout(sketch, solve=True):
+    """(status_text, button_enabled, button_reason) — the plain-words
+    solver readout for the Sketch health section. Never raises.
+
+    The status line never shows a bare "Under-constrained: N Degrees
+    of Freedom" and never asks the user to decode a colour: DoF is
+    "N things can still move. That's fine — this sketch will still
+    build as-is."; the orange is named once, in words; geometries
+    with no driving constraint are named; the rest of the free DoF
+    is counted as partly-free pieces.
+    """
+    try:
+        state = sketch_health_state(sketch, solve=solve)
+    except Exception:
+        state = sketch_health_state(sketch, solve=False)
+    return health_readout_for_state(sketch, state)
+
+
+def health_readout_for_state(sketch, state):
+    """Readout for a pre-read state (the palette's solve already ran)."""
+    parts = []
+    try:
+        dof = state.get("dof")
+    except Exception:
+        dof = None
+    try:
+        n_red = len(state.get("redundant") or [])
+    except Exception:
+        n_red = 0
+    try:
+        partial = list(state.get("partial") or [])
+    except Exception:
+        partial = []
+    refusal = cleanup_refusal(sketch, state)
+    if refusal is not None:
+        parts.append(refusal)
+        return (" ".join(parts), False,
+                _short_refusal_reason(sketch, state))
+    if n_red:
+        parts.append("This sketch is orange because %d constraint%s %s "
+                     "extra — not because anything is broken."
+                     % (n_red, "s" if n_red != 1 else "",
+                        "are" if n_red != 1 else "is"))
+    if dof is None:
+        parts.append("I can't tell whether this sketch can move.")
+    elif dof == 0:
+        parts.append("Fully fixed — nothing in this sketch can move.")
+    else:
+        parts.append("%d things can still move. That's fine — this "
+                     "sketch will still build as-is." % dof)
+        try:
+            free = _unconstrained_geometries(sketch)
+        except Exception:
+            free = []
+        for idx in free[:3]:
+            parts.append("%s has no constraints holding it — it can "
+                         "move anywhere."
+                         % _describe_geometry(sketch, idx))
+        if len(free) > 3:
+            parts.append("And %d more pieces have no constraints."
+                         % (len(free) - 3))
+        if free:
+            try:
+                accounted = sum(_geometry_free_dof(sketch, i)
+                                for i in free)
+            except Exception:
+                accounted = 0
+            remaining = dof - accounted
+            if remaining > 0:
+                if remaining == 1:
+                    parts.append("And 1 more piece is partly free.")
+                else:
+                    parts.append("And %d more pieces are partly free."
+                                 % remaining)
+    if partial:
+        try:
+            names = ", ".join(
+                _describe_constraint(sketch, int(c) - 1) for c in partial)
+        except Exception:
+            names = ""
+        if names:
+            parts.append("%s %s partly held by another constraint — "
+                         "left alone."
+                         % (names, "is" if len(partial) == 1 else "are"))
+    if n_red:
+        return (" ".join(parts), True, "")
+    return (" ".join(parts), False, "Nothing to clean up")
 
 
 def dimension_anchor(sketch, index):
@@ -8473,6 +9259,8 @@ if QtWidgets is not None:
             self._last_signature = None
             self._last_solve = 0.0
             self._last_summary = None
+            self._last_health = None  # SK-H1: last health readout
+            self._health_notice = None  # SK-H1: (text, signature)
             self._last_selection_sig = None
             self._options_owner = None  # None | "stock" | "clone"
             self._options_widget = None
@@ -8626,6 +9414,40 @@ if QtWidgets is not None:
                 self.assumption_group)
             self.assumption_group.hide()
             layout.addWidget(self.assumption_group)
+            # SK-H1 Sketch health: one-click cleanup of extra
+            # constraints + the plain-words solver readout. The
+            # toggle is the D8 off-switch (persisted
+            # SketchHealthEnabled, default on): off hides the status
+            # line + the Clean up button and no cleanup runs; the
+            # toggle itself stays so it can be turned back on.
+            self.health_group = QtWidgets.QGroupBox("Sketch health", self)
+            self.health_group.setObjectName("ModernSketchHealth")
+            self._health_layout = QtWidgets.QVBoxLayout(self.health_group)
+            self.health_toggle = QtWidgets.QCheckBox(
+                "Enable sketch health", self.health_group)
+            self.health_toggle.setObjectName("ModernSketchHealthToggle")
+            self.health_toggle.setToolTip(
+                "Sketch health cleanup: remove extra constraints and "
+                "read the solver state in plain words. Off hides the "
+                "status line and the Clean up button; nothing is "
+                "removed automatically either way.")
+            self.health_toggle.setChecked(True)
+            self.health_toggle.toggled.connect(self._on_health_toggled)
+            self._health_layout.addWidget(self.health_toggle)
+            self.health_status = QtWidgets.QLabel("", self.health_group)
+            self.health_status.setObjectName("ModernSketchHealthStatus")
+            self.health_status.setWordWrap(True)
+            self._health_layout.addWidget(self.health_status)
+            self.health_cleanup_button = QtWidgets.QPushButton(
+                "Clean up", self.health_group)
+            self.health_cleanup_button.setObjectName(
+                "ModernSketchCleanupButton")
+            self.health_cleanup_button.setToolTip(
+                "Remove the extra constraints the solver reports.")
+            self.health_cleanup_button.clicked.connect(
+                self._on_cleanup_clicked)
+            self._health_layout.addWidget(self.health_cleanup_button)
+            layout.addWidget(self.health_group)
             # S9b mounting point: a named, empty Parameters section
             # the manager's panel attaches to when a sketch session
             # starts. Hidden until something is mounted. See
@@ -8912,6 +9734,121 @@ if QtWidgets is not None:
                 return
             set_grid_visible(sk, bool(checked))
 
+        # -- SK-H1: Sketch health section ---------------------------------
+        def set_health_notice(self, text):
+            """Sticky SK-H1 notice, shown with the readout until the
+            sketch changes (signature-keyed)."""
+            try:
+                sk = sketch_in_edit()
+                if sk is not None:
+                    sig = (len(sk.Geometry), len(sk.Constraints))
+                else:
+                    sig = None
+            except Exception:
+                sig = None
+            try:
+                self._health_notice = (str(text), sig)
+            except Exception:
+                pass
+
+        def _refresh_health(self, sk, signature):
+            """Sync the SK-H1 health section from the last readout."""
+            try:
+                enabled = sketch_health_enabled()
+            except Exception:
+                enabled = True
+            try:
+                self.health_toggle.blockSignals(True)
+                try:
+                    self.health_toggle.setChecked(bool(enabled))
+                finally:
+                    self.health_toggle.blockSignals(False)
+            except Exception:
+                pass
+            if not enabled:
+                try:
+                    self.health_status.hide()
+                except Exception:
+                    pass
+                try:
+                    self.health_cleanup_button.hide()
+                except Exception:
+                    pass
+                return
+            try:
+                self.health_status.show()
+            except Exception:
+                pass
+            try:
+                self.health_cleanup_button.show()
+            except Exception:
+                pass
+            health = getattr(self, "_last_health", None)
+            if health is None:
+                return
+            text, can_clean, reason = health
+            notice = getattr(self, "_health_notice", None)
+            if notice is not None:
+                try:
+                    notice_text, notice_sig = notice
+                    if notice_sig == signature:
+                        text = ("%s %s" % (notice_text, text)
+                                if text else notice_text)
+                except Exception:
+                    pass
+            try:
+                self.health_status.setText(text)
+            except Exception:
+                pass
+            try:
+                self.health_cleanup_button.setEnabled(bool(can_clean))
+            except Exception:
+                pass
+            try:
+                self.health_cleanup_button.setToolTip(
+                    reason if reason else
+                    "Remove the extra constraints the solver reports.")
+            except Exception:
+                pass
+
+        def _on_cleanup_clicked(self):
+            """SK-H1: run the cleanup on the session sketch (the only
+            entry point besides the Modern_SketchCleanup command)."""
+            try:
+                if not sketch_health_enabled():
+                    return
+            except Exception:
+                pass
+            try:
+                mgr = dimension_manager()
+            except Exception:
+                mgr = None
+            if mgr is None:
+                return
+            try:
+                mgr.cleanup_sketch_health()
+            except Exception:
+                return
+            try:
+                sk = sketch_in_edit()
+                if sk is not None:
+                    self._refresh(sk)
+            except Exception:
+                pass
+
+        def _on_health_toggled(self, checked):
+            """SK-H1 D8 switch: persist + refresh the section."""
+            try:
+                set_sketch_health_enabled(bool(checked))
+            except Exception:
+                pass
+            try:
+                sk = sketch_in_edit()
+                if sk is not None:
+                    self._refresh(sk)
+            except Exception:
+                pass
+
         def _on_snap_toggled(self, checked):
             self._snap_touched = True
             set_snap(bool(checked))
@@ -9102,6 +10039,8 @@ if QtWidgets is not None:
             self._last_signature = None
             self._last_solve = 0.0
             self._last_summary = None
+            self._last_health = None  # SK-H1: fresh sketch, fresh readout
+            self._health_notice = None
             self._last_selection_sig = None
             self._prev_defaults = apply_modern_sketch_defaults(sk)
             try:
@@ -9167,6 +10106,13 @@ if QtWidgets is not None:
                 self._last_signature = signature
                 self._last_solve = now
                 self._last_summary = summary
+                # SK-H1: health readout follows the same gating —
+                # it needs the solver state the summary's solve
+                # just refreshed (solve=False: no second solve).
+                try:
+                    self._last_health = health_readout(sk, solve=False)
+                except Exception:
+                    self._last_health = None
             else:
                 summary = self._last_summary
             status = summary.get("status") or "Unknown"
@@ -9188,6 +10134,14 @@ if QtWidgets is not None:
             if summary.get("error"):
                 detail.append("error: %s" % summary["error"])
             self.detail_label.setText(" · ".join(detail))
+            # SK-H1: Sketch health section follows the live solver
+            # state (same gating as the summary above). The sticky
+            # notice (post-cleanup / per-row Undo) overlays the
+            # readout while the signature it was set for still holds.
+            try:
+                self._refresh_health(sk, signature)
+            except Exception:
+                pass
             # Origin hint (E9): only while the sketch is empty.
             try:
                 self.origin_hint.setVisible(
@@ -12004,6 +12958,10 @@ if QtWidgets is not None:
             entry = self._find_action(entry_id)
             if entry is None or entry.get("status") != "active":
                 return False
+            if entry.get("kind") == "cleanup":
+                # A cleanup row re-ADDS its constraint — the
+                # opposite direction from an inference revert.
+                return self.undo_cleanup(entry_id)
             sk = self.session_sketch()
             if sk is None:
                 return False
@@ -12083,6 +13041,128 @@ if QtWidgets is not None:
             except Exception:
                 pass
             return ok
+
+        # -- SK-H1: one-click sketch-health cleanup ----------------------
+        def cleanup_sketch_health(self):
+            """Run the one-click cleanup on the session sketch.
+
+            User-invoked only (the palette button / the
+            Modern_SketchCleanup command) — never automatic. The
+            loop itself runs in one "Clean up sketch" transaction;
+            each removed constraint becomes one log row (kind
+            "cleanup") with its constructor record for per-row Undo.
+            Returns the cleanup result dict (never raises).
+            """
+            sk = self.session_sketch()
+            if sk is None:
+                return {"ok": False, "removed": [], "passes": 0,
+                        "dof_before": None, "dof_after": None,
+                        "partial": [],
+                        "refusal": {"kind": "no-sketch",
+                                    "text": "No sketch is in edit."},
+                        "notice": ""}
+            result = cleanup_sketch(sk)
+            try:
+                if result.get("ok") and result.get("removed"):
+                    for rec in result["removed"]:
+                        try:
+                            self._action_seq += 1
+                            entry = {"id": self._action_seq,
+                                     "kind": "cleanup",
+                                     "note": rec.get("note") or
+                                             rec.get("description") or "",
+                                     "status": "active",
+                                     "cleanup_record": rec}
+                            self._inferred_actions.append(entry)
+                        except Exception:
+                            continue
+                    try:
+                        self._refresh_assumption_log()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                pal = sketch_palette()
+                if pal is not None and result.get("notice"):
+                    pal.set_health_notice(result["notice"])
+            except Exception:
+                pass
+            return result
+
+        def undo_cleanup(self, entry_id):
+            """Per-row Undo for a cleanup log row — re-add exactly
+            that constraint from its recorded constructor tuple
+            (fallback: the saved Constraint object), in its own
+            transaction, so the re-add is itself undoable. Marks
+            the row undone; the status line says the constraint is
+            extra again. Returns True when the row was found and
+            the constraint is back."""
+            entry = self._find_action(entry_id)
+            if entry is None or entry.get("status") != "active":
+                return False
+            if entry.get("kind") != "cleanup":
+                return False
+            rec = entry.get("cleanup_record") or {}
+            sk = self.session_sketch()
+            if sk is None:
+                return False
+            try:
+                doc = sk.Document
+            except Exception:
+                doc = None
+            try:
+                if doc is not None:
+                    doc.openTransaction("Clean up undo")
+            except Exception:
+                pass
+            committed = False
+            idx = None
+            method = None
+            try:
+                idx, method = _readd_constraint(sk, rec)
+                if idx is None:
+                    raise RuntimeError("could not put it back")
+                try:
+                    sk.solve()
+                except Exception:
+                    pass
+                try:
+                    if doc is not None:
+                        doc.commitTransaction()
+                        committed = True
+                except Exception:
+                    pass
+            except Exception:
+                idx = None
+                method = None
+            finally:
+                if not committed:
+                    try:
+                        if doc is not None:
+                            doc.abortTransaction()
+                    except Exception:
+                        pass
+            if idx is None:
+                return False
+            try:
+                entry["status"] = "undone"
+                entry["cleanup_readd_method"] = method
+            except Exception:
+                pass
+            try:
+                self._refresh_assumption_log()
+            except Exception:
+                pass
+            try:
+                pal = sketch_palette()
+                if pal is not None:
+                    pal.set_health_notice(
+                        "%s is back — it's extra again, that's fine."
+                        % rec.get("description", "The constraint"))
+            except Exception:
+                pass
+            return True
 
         def _mount_assumption_log(self):
             """Mount the S8b log widget into the live palette's
@@ -12207,33 +13287,55 @@ if QtWidgets is not None:
                         entries.setItem(row, 0, item)
                         active = (status == "active")
                         eid = a.get("id")
+                        # SK-H1: a cleanup row has no rule to
+                        # decline — its Undo re-adds the constraint
+                        # (undo_cleanup), and the decline buttons
+                        # stay disabled.
+                        is_cleanup = (a.get("kind") == "cleanup")
                         buttons = [
                             ("Undo", "undo",
+                             "Put this constraint back"
+                             if is_cleanup else
                              "Revert this assumption only"),
                             ("No", "once",
+                             "Cleanup rows have no rule to decline"
+                             if is_cleanup else
                              "Revert this one only — the rule "
                              "stays on"),
                             ("No+", "feature",
+                             "Cleanup rows have no rule to decline"
+                             if is_cleanup else
                              "Revert, and not again for this "
                              "feature"),
                             ("No++", "document",
+                             "Cleanup rows have no rule to decline"
+                             if is_cleanup else
                              "Revert, and not again for this part"),
                             ("No+++", "never",
+                             "Cleanup rows have no rule to decline"
+                             if is_cleanup else
                              "Revert, and never again (saved in "
                              "settings)"),
                         ]
                         for col, (label, level, tip) in enumerate(
                                 buttons, start=1):
                             btn = QtWidgets.QPushButton(label, widget)
-                            btn.setEnabled(bool(active))
+                            btn.setEnabled(bool(active)
+                                           and not (is_cleanup
+                                                    and level != "undo"))
                             try:
                                 btn.setToolTip(tip)
                             except Exception:
                                 pass
                             if level == "undo":
-                                btn.clicked.connect(
-                                    lambda _c=False, _e=eid:
-                                        self.undo_assumption(_e))
+                                if is_cleanup:
+                                    btn.clicked.connect(
+                                        lambda _c=False, _e=eid:
+                                            self.undo_cleanup(_e))
+                                else:
+                                    btn.clicked.connect(
+                                        lambda _c=False, _e=eid:
+                                            self.undo_assumption(_e))
                             else:
                                 btn.clicked.connect(
                                     lambda _c=False, _e=eid, _l=level:
@@ -19060,3 +20162,43 @@ class ModernCreateSketchCommand:
                 "(%s)\\n" % exc)
             dialog._teardown()
             return
+
+
+class SketchCleanupCommand:
+    """SK-H1: one-click cleanup of extra constraints (palette button
+    entry point — the button, the palette and the gates all invoke
+    the manager's cleanup_sketch_health through here)."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Clean up sketch",
+            "ToolTip": "Remove the extra constraints the solver "
+                       "reports — only those, never a constraint "
+                       "that holds the sketch together — and say "
+                       "what was removed in plain words.",
+        }
+
+    def IsActive(self):
+        if Gui is None:
+            return False
+        try:
+            if not sketch_health_enabled():
+                return False
+        except Exception:
+            pass
+        try:
+            return sketch_in_edit() is not None
+        except Exception:
+            return False
+
+    def Activated(self):
+        try:
+            mgr = dimension_manager()
+        except Exception:
+            mgr = None
+        if mgr is None:
+            return
+        try:
+            mgr.cleanup_sketch_health()
+        except Exception:
+            pass
