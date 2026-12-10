@@ -1292,6 +1292,30 @@ def repair_stale_body_shape(body):
 # Diagnostics of the last persistent-set reconciliation.
 LAST_RECONCILE = {}
 
+# Last-written persistent exclusion set per document, keyed by the
+# document's Uid (stable for the document's lifetime, never reused
+# after close — unlike the Name). _write_rollback_excluded compares
+# against this cache instead of reading the live property, and
+# rollback_excluded_names reports it when known.
+#
+# WHY (F11 mode-switch segfault, diagnosed 2026-12-09): the live
+# property cannot be read safely once it holds a deleted object.
+# FreeCAD's removeObject does NOT clean Document-level link lists, so
+# a feature deleted while it is in doc.RollbackExcluded leaves a
+# dangling pointer there, and the next read segfaults inside
+# PropertyLinkList::getPyObject (it calls isAttachedToDocument() on
+# the freed object). A try/except cannot catch a segfault. The write
+# path is safe on a poisoned list: for a Document property the
+# container is the Document (not a DocumentObject), so setValues
+# skips backlink maintenance and never dereferences the old entries
+# (PropertyLinks.cpp). The cache therefore lets every reconcile heal
+# a poisoned set with a blind write instead of crashing on the read.
+# The cache is initialised from one live read on first use for a
+# document — safe then, because the set only gains entries from our
+# own writes (which populate the cache) or from a file load (where
+# missing links resolve to None, never to a dangling pointer).
+_ROLLBACK_WRITTEN = {}
+
 
 def rollback_excluded_names(doc):
     """Names in the document's persistent exclusion set
@@ -1301,6 +1325,14 @@ def rollback_excluded_names(doc):
     (its bounded calls still carry the per-call exclusion)."""
     if doc is None:
         return []
+    try:
+        uid = doc.Uid
+    except Exception:
+        return []
+    if uid in _ROLLBACK_WRITTEN:
+        # Never read the live property when the cache knows it: the
+        # live read segfaults on a poisoned set (see _ROLLBACK_WRITTEN).
+        return list(_ROLLBACK_WRITTEN[uid])
     try:
         return [o.Name for o in list(doc.RollbackExcluded)]
     except Exception:
@@ -1348,20 +1380,67 @@ def _write_rollback_excluded(doc, objects):
     state never churns the document. Returns True when it wrote.
     Callers that move the Tip call this inside the same transaction
     as the Tip assignment, before any recompute runs, so no recompute
-    can ever observe Tip-moved-but-set-stale."""
+    can ever observe Tip-moved-but-set-stale.
+
+    The equality check compares against _ROLLBACK_WRITTEN (the
+    last-written set for this document) instead of reading the live
+    property, and the write is blind: a live read segfaults once the
+    set holds a deleted object, while the write is safe on a
+    poisoned list (see _ROLLBACK_WRITTEN) — so a reconcile heals a
+    poisoned set instead of crashing on it."""
     if doc is None:
         return False
     try:
-        current = list(doc.RollbackExcluded)
+        uid = doc.Uid
     except Exception:
         return False
-    if sorted(o.Name for o in current) == sorted(o.Name for o in objects):
+    wanted = sorted(o.Name for o in objects)
+    if uid not in _ROLLBACK_WRITTEN:
+        # First use for this document: initialise the cache from one
+        # live read (safe — see _ROLLBACK_WRITTEN; a stock binary
+        # has no such property and returns False here).
+        try:
+            _ROLLBACK_WRITTEN[uid] = sorted(
+                o.Name for o in list(doc.RollbackExcluded))
+        except Exception:
+            return False
+    if _ROLLBACK_WRITTEN[uid] == wanted:
         return False
     try:
         doc.RollbackExcluded = list(objects)
     except Exception:
         return False
+    _ROLLBACK_WRITTEN[uid] = wanted
     return True
+
+
+def remove_from_rollback_excluded(doc, feature):
+    """Remove one feature from ``doc.RollbackExcluded`` BEFORE the
+    feature is deleted. Callers: guided-panel feature replacement
+    and Cancel, which delete a feature that may still be post-Tip
+    and therefore in the set. FreeCAD's removeObject does not clean
+    Document-level link lists, so deleting without this leaves a
+    dangling pointer in the set and the next read segfaults (F11
+    mode-switch crash, 2026-12-09). The read here is safe: the
+    feature is still alive at call time, and our own deletes are
+    all scrubbed first, so no earlier entry can be dangling.
+    No-op when the feature is not in the set. Returns True when it
+    removed the feature."""
+    if doc is None or feature is None:
+        return False
+    try:
+        current = list(doc.RollbackExcluded)
+    except Exception:
+        return False
+    try:
+        fname = feature.Name
+    except Exception:
+        return False
+    kept = [o for o in current
+            if o is not feature and o.Name != fname]
+    if len(kept) == len(current):
+        return False
+    return _write_rollback_excluded(doc, kept)
 
 
 def reconcile_rollback_excluded(doc):

@@ -313,8 +313,15 @@ pattern shows as the translucent preview) and sets
 ``body.Tip = pattern`` in ``accept()`` before the base commit
 (probe7: safe — BaseFeature stays the original across
 recomputes; Cancel aborts the transaction, which restores the
-Tip). A second direction (``Direction2``) is NOT offered in v1
-(recorded follow-up); the panel is single-direction. Timeline
+Tip). F11 wires the second direction (``Direction2`` / ``Mode2`` /
+``Offset2`` / ``Length2`` / ``Occurrences2`` / ``Reversed2``)
+plus a Symmetric emulation (the second direction mirrors the
+first — Quantity counts total, odd only), per-instance
+Suppression (``SuppressedIndices`` / ``SuppressedPositions``),
+whole-shape ``TransformMode``, the closed-loop warning on
+circular patterns, and the high-quantity warning dialog;
+Compute Type has no stock property (C-SH14) and there is no
+stock path pattern to carry a Start Point (C-SH15). Timeline
 Edit falls back to the stock panel (no ``_GUIDED_EDIT_KIND``
 entry — the P10a Shell precedent); the kind-map entry "pattern"
 exists for the snapshot round-trip.
@@ -323,7 +330,8 @@ Piece 10c (guided Mirror, ``Modern_Mirror``) drives the stock
 ``PartDesign::Mirrored`` through its public properties,
 subclassing ``GuidedPanelBase`` — the third of the Piece 10 second
 wave, ONE panel, no mode switch (a mirror has no numeric
-parameters; ``TransformMode`` is pinned to 'Features' in v1).
+parameters; F11 wires ``TransformMode`` (Features / Whole shape) and the
+status states which objects get a mirrored copy).
 The App mechanism was verified by execution on the 26.3 binary
 (probes p10c_probe–p10c_probe4, Dec 6): ``Originals`` is the list
 of features to mirror (v1 mirrors exactly one — a multi-original
@@ -4204,6 +4212,83 @@ def _edge_tangent_at(edge, param):
     except Exception:
         return None
     return _unit(t)
+
+
+def _is_subtractive_feature(obj):
+    """True when the feature removes material (Pocket / Groove /
+    Hole / SubtractiveLoft / SubtractivePipe / Fillet / Chamfer).
+    F11: a whole-shape pattern/mirror unions copies of the whole
+    body, so a subtractive original's cut can be filled back in
+    where copies overlap — the panel warns, it does not refuse."""
+    try:
+        return obj.TypeId in (
+            "PartDesign::Pocket", "PartDesign::Groove",
+            "PartDesign::Hole", "PartDesign::SubtractiveLoft",
+            "PartDesign::SubtractivePipe", "PartDesign::Fillet",
+            "PartDesign::Chamfer")
+    except Exception:
+        return False
+
+
+def closed_loop_distinct(mode, size_mode, size, occurrences):
+    """Number of distinct instance positions of a circular
+    pattern, or None when the inputs do not describe one.
+    Spacing copies sit at i*step; two coincide exactly when
+    their angles differ by a whole number of turns, so the
+    distinct count is the number of distinct residues of i*step
+    mod 360. A step that divides 360 wraps forever: step 30
+    shows at most 12 distinct holes, however high Quantity goes
+    (measured: n=12, 13 and 14 all show 12, 12086.37). Extent
+    never coincides (see closed_loop_coincides), so the count
+    is n. Headless-importable (SH-14)."""
+    try:
+        n = int(occurrences)
+    except Exception:
+        return None
+    if mode != "circ" or n < 1:
+        return None
+    if size_mode != "Spacing":
+        return n
+    try:
+        step = float(size)
+    except Exception:
+        return None
+    if abs(step) < 1e-9:
+        return n
+    seen = set()
+    for i in range(n):
+        seen.add(round((i * step) % 360.0, 6))
+    return len(seen)
+
+
+def closed_loop_coincides(mode, size_mode, size, occurrences):
+    """True when any two instances of a circular pattern land on
+    each other (the closed-loop duplicate-endpoint trap, F11).
+    Stock (Part::PolarPatternExtension::calculateTransformations)
+    puts Extent copies at i*Angle/n for a full 360 deg turn (the
+    360 case is special-cased to /n) and i*Angle/(n-1) otherwise
+    — so an Extent pattern NEVER coincides: 360x12 shows 12
+    distinct holes (12086.37), 360x13 shows 13 (12046.37); the
+    reference product's closed-loop count does NOT carry over to
+    stock Extent mode. Spacing copies sit at i*Offset (Offset is
+    the step; Angle is ignored in Spacing mode); two coincide
+    exactly when their separation is a whole number of turns —
+    step 30 wraps every 12 steps (n>12 coincides), step 120
+    every 3 (n>3 coincides, the last copy landing on the second
+    for n=5). The distinct count is closed_loop_distinct.
+    Rectangular patterns never close a loop.
+    Headless-importable (SH-14)."""
+    try:
+        n = int(occurrences)
+    except Exception:
+        return False
+    if mode != "circ" or n < 2:
+        return False
+    if size_mode != "Spacing":
+        return False
+    distinct = closed_loop_distinct(mode, size_mode, size,
+                                    occurrences)
+    return distinct is not None and distinct < n
 
 
 def tangent_chain_edges(shape, seed_sub, tol=1e-4, cos_tol=1e-4):
@@ -8828,6 +8913,19 @@ if Gui is not None and QtWidgets is not None:
                     raise RuntimeError("the new Body feature is invalid")
                 # The clone is good: drop the original. The old
                 # Body's Tip reverts to the previous feature.
+                # F11: scrub this feature from the timeline's
+                # rollback set BEFORE deleting it — removeObject
+                # does not clean Document-level link lists, and
+                # a deleted object left in doc.RollbackExcluded
+                # segfaults the next read (the mode-switch crash:
+                # the set holds a post-Tip feature until the
+                # poll's Tip-forward clears it).
+                try:
+                    import ModernDisplayTimeline as _Timeline
+                    _Timeline.remove_from_rollback_excluded(
+                        self.doc, old_feature)
+                except Exception:
+                    pass
                 self.doc.removeObject(old_feature.Name)
                 self.doc.recompute()
                 self._set_feature(new_feature)  # notifies listeners
@@ -8845,6 +8943,19 @@ if Gui is not None and QtWidgets is not None:
                     "second Body (%s) — keeping the feature in %s\n"
                     % (exc, old_body.Label))
                 try:
+                    # F11: scrub this feature from the timeline's
+                    # rollback set BEFORE deleting it — removeObject
+                    # does not clean Document-level link lists, and
+                    # a deleted object left in doc.RollbackExcluded
+                    # segfaults the next read (the mode-switch crash:
+                    # the set holds a post-Tip feature until the
+                    # poll's Tip-forward clears it).
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, new_feature)
+                    except Exception:
+                        pass
                     if own_txn:
                         self.doc.abortTransaction()
                     else:
@@ -11190,6 +11301,19 @@ if Gui is not None and QtWidgets is not None:
                 return True
             self._teardown(restore_hidden=True)
             if self._txn_open:
+                # F11: scrub this feature from the timeline's
+                # rollback set BEFORE deleting it — removeObject
+                # does not clean Document-level link lists, and
+                # a deleted object left in doc.RollbackExcluded
+                # segfaults the next read (the mode-switch crash:
+                # the set holds a post-Tip feature until the
+                # poll's Tip-forward clears it).
+                try:
+                    import ModernDisplayTimeline as _Timeline
+                    _Timeline.remove_from_rollback_excluded(
+                        self.doc, self.feature)
+                except Exception:
+                    pass
                 try:
                     self.doc.abortTransaction()
                 except Exception:
@@ -11200,6 +11324,19 @@ if Gui is not None and QtWidgets is not None:
                 # mid-panel; remove only this panel's own feature.
                 try:
                     if self.doc.getObject(self.feature.Name) is not None:
+                        # F11: scrub this feature from the timeline's
+                        # rollback set BEFORE deleting it — removeObject
+                        # does not clean Document-level link lists, and
+                        # a deleted object left in doc.RollbackExcluded
+                        # segfaults the next read (the mode-switch crash:
+                        # the set holds a post-Tip feature until the
+                        # poll's Tip-forward clears it).
+                        try:
+                            import ModernDisplayTimeline as _Timeline
+                            _Timeline.remove_from_rollback_excluded(
+                                self.doc, self.feature)
+                        except Exception:
+                            pass
                         self.doc.removeObject(self.feature.Name)
                     self.doc.recompute()
                 except Exception:
@@ -11927,6 +12064,19 @@ if Gui is not None and QtWidgets is not None:
                 if old is not None:
                     try:
                         old.ViewObject.showPreview(False)
+                    except Exception:
+                        pass
+                    # F11: scrub this feature from the timeline's
+                    # rollback set BEFORE deleting it — removeObject
+                    # does not clean Document-level link lists, and
+                    # a deleted object left in doc.RollbackExcluded
+                    # segfaults the next read (the mode-switch crash:
+                    # the set holds a post-Tip feature until the
+                    # poll's Tip-forward clears it).
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, old)
                     except Exception:
                         pass
                     self.doc.removeObject(old.Name)
@@ -13646,6 +13796,19 @@ if Gui is not None and QtWidgets is not None:
                 if old is not None:
                     try:
                         old.ViewObject.showPreview(False)
+                    except Exception:
+                        pass
+                    # F11: scrub this feature from the timeline's
+                    # rollback set BEFORE deleting it — removeObject
+                    # does not clean Document-level link lists, and
+                    # a deleted object left in doc.RollbackExcluded
+                    # segfaults the next read (the mode-switch crash:
+                    # the set holds a post-Tip feature until the
+                    # poll's Tip-forward clears it).
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, old)
                     except Exception:
                         pass
                     self.doc.removeObject(old.Name)
@@ -22131,8 +22294,22 @@ if Gui is not None and QtWidgets is not None:
           The panel never leaves for sketch edit (the Piece 5
           snapshot carries mode + original + direction + params
           anyway, and the kind-map entry "pattern" exists).
-        * A second direction (``Direction2``) is NOT offered in
-          v1: single-direction only (recorded follow-up).
+        * F11 — second direction (rectangular only): the panel
+          offers Direction 2 with its own Type / size /
+          Occurrences / Reversed, a Symmetric toggle that
+          mirrors direction 1 about the original (Quantity
+          counts total, odd only — it uses the second
+          direction, so a real second direction cannot be
+          combined with it), per-instance Suppression
+          checkboxes, whole-shape TransformMode, a closed-loop
+          warning on circular patterns, and a high-quantity
+          warning dialog at 75 instances. Compute Type has no
+          stock property (C-SH14); there is no stock path
+          pattern for a Start Point (C-SH15). Stock quirk the
+          panel works around: ``Direction2`` set before the
+          feature's first compute is ignored forever (probes
+          f11_probe_beh5) — the panel writes direction 1,
+          recomputes, then writes direction 2.
         * Timeline Edit falls back to the stock panel (no
           ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent).
         """
@@ -22155,6 +22332,21 @@ if Gui is not None and QtWidgets is not None:
             # (target Name, subname, monotonic time) of the feature
             # pick that auto-armed the row, or None.
             self._suppress_direction_pick = None
+            # F11 state: second direction (rectangular only) and
+            # its Symmetric emulation, per-instance suppression,
+            # and the high-quantity warning's previous counts.
+            self._direction2 = None
+            self._direction2_entries = []  # (label, axis_ref)
+            self._size_mode2 = "Spacing"
+            self._dir2_enabled = False
+            self._symmetric = False
+            self._suppression_on = False
+            self._suppressed = set()  # ints (1D/polar) or (i, j)
+            self._suppression_boxes = {}
+            self._last_suppression_shape = None
+            self._hq_prev = None  # (total, occ, occ2)
+            self._hq_reverting = False
+            self._f11_note = None  # one-shot refusal note
             # Rectangular (LinearPattern) or Circular (PolarPattern).
             self._mode = ("circ" if feature.TypeId
                           == "PartDesign::PolarPattern" else "rect")
@@ -22189,6 +22381,7 @@ if Gui is not None and QtWidgets is not None:
             # solid, so the solid stays VISIBLE for both.
             self._register_pick_row("feature", hide_solid=False)
             self._register_pick_row("direction", hide_solid=False)
+            self._register_pick_row("direction2", hide_solid=False)
             self._build_form()
             self._set_pick_row("feature")
             self._update_ok_button()
@@ -22212,6 +22405,18 @@ if Gui is not None and QtWidgets is not None:
                 self._vis_timer.start(700)
             except Exception:
                 self._vis_timer = None
+            # F11: seed the high-quantity previous-values record
+            # at open, so the first real count change is compared
+            # against the open-time total. The lazy init inside
+            # _maybe_high_quantity_warning set the record to the
+            # crossing values and returned — the first crossing
+            # (e.g. 3 -> 75) never fired its warning.
+            try:
+                self._hq_prev = (self._total_instances(),
+                                 int(self.occurrences_spin.value()),
+                                 int(self.occurrences2_spin.value()))
+            except Exception:
+                self._hq_prev = None
 
         # -- base solid -------------------------------------------------
         def _base(self):
@@ -22556,6 +22761,151 @@ if Gui is not None and QtWidgets is not None:
                 self._on_params_changed)
             layout.addWidget(self.reversed_check)
 
+            # F11: Symmetric — mirror direction 1 about the original
+            # (rectangular only; the section hides in circular mode).
+            # It is an emulation through the second direction (see
+            # _apply_params): Quantity counts total, odd only.
+            self.symmetric_check = QtWidgets.QCheckBox("Symmetric")
+            self.symmetric_check.setToolTip(
+                "Pattern both ways from the original — the second "
+                "direction mirrors this one. Quantity counts total "
+                "instances and must be odd (5 gives 2 per side plus "
+                "the original). A real second direction cannot be "
+                "combined with it.")
+            self.symmetric_check.stateChanged.connect(
+                self._on_symmetric_changed)
+            layout.addWidget(self.symmetric_check)
+
+            # F11: second direction section (rectangular only).
+            self.dir2_section = QtWidgets.QWidget()
+            dir2_layout = QtWidgets.QVBoxLayout(self.dir2_section)
+            dir2_layout.setContentsMargins(0, 0, 0, 0)
+            dir2_layout.addWidget(
+                QtWidgets.QLabel("Second direction:"))
+            self.dir2_enable_check = QtWidgets.QCheckBox(
+                "Second direction")
+            self.dir2_enable_check.setToolTip(
+                "Pattern along a second axis too — a 2D grid of "
+                "copies. Turning this on turns Symmetric off: the "
+                "two cannot be combined.")
+            self.dir2_enable_check.stateChanged.connect(
+                self._on_dir2_enable_changed)
+            dir2_layout.addWidget(self.dir2_enable_check)
+            dir2_row = QtWidgets.QHBoxLayout()
+            self.direction2_btn = QtWidgets.QPushButton("Select")
+            self.direction2_btn.setToolTip(
+                "Click a straight edge or a face in the canvas — "
+                "or pick a standard axis from the list below.")
+            self.direction2_btn.clicked.connect(
+                self._on_direction2_button)
+            dir2_row.addWidget(self.direction2_btn, 1)
+            self.direction2_clear_btn = QtWidgets.QPushButton("Clear")
+            self.direction2_clear_btn.setToolTip(
+                "Clear the second direction selection.")
+            self.direction2_clear_btn.clicked.connect(
+                self._on_clear_direction2)
+            dir2_row.addWidget(self.direction2_clear_btn)
+            dir2_layout.addLayout(dir2_row)
+            dir2_std_row = QtWidgets.QHBoxLayout()
+            dir2_std_row.addWidget(QtWidgets.QLabel("Standard axis:"))
+            self.direction2_combo = QtWidgets.QComboBox()
+            self.direction2_combo.setToolTip(
+                "The original feature's sketch axes and the Body "
+                "X/Y/Z axes — these cannot be clicked in the canvas, "
+                "so pick them here.")
+            self.direction2_combo.currentIndexChanged.connect(
+                self._on_direction2_combo)
+            dir2_std_row.addWidget(self.direction2_combo, 1)
+            dir2_layout.addLayout(dir2_std_row)
+            dir2_grid = QtWidgets.QGridLayout()
+            dir2_grid.addWidget(QtWidgets.QLabel("Type:"), 0, 0)
+            self.type2_combo = QtWidgets.QComboBox()
+            self.type2_combo.addItems(["Spacing", "Extent"])
+            self.type2_combo.currentIndexChanged.connect(
+                self._on_size_mode2_changed)
+            dir2_grid.addWidget(self.type2_combo, 0, 1)
+            self.size2_label = QtWidgets.QLabel("Spacing:")
+            dir2_grid.addWidget(self.size2_label, 1, 0)
+            self.size2_spin = QtWidgets.QDoubleSpinBox()
+            self.size2_spin.setRange(0.0, 100000.0)
+            self.size2_spin.setDecimals(3)
+            self.size2_spin.setValue(10.0)
+            self.size2_spin.valueChanged.connect(
+                self._on_params_changed)
+            dir2_grid.addWidget(self.size2_spin, 1, 1)
+            dir2_grid.addWidget(self._register_binding_field(
+                self.size2_spin, "size2", "Size 2",
+                self._pattern_size2_path, self._pattern_size2_unit,
+                display_unit=self._pattern_size2_unit), 1, 2)
+            dir2_grid.addWidget(QtWidgets.QLabel("Occurrences:"), 2, 0)
+            self.occurrences2_spin = QtWidgets.QSpinBox()
+            self.occurrences2_spin.setRange(0, 100)
+            self.occurrences2_spin.setValue(2)
+            self.occurrences2_spin.valueChanged.connect(
+                self._on_params_changed)
+            dir2_grid.addWidget(self.occurrences2_spin, 2, 1)
+            dir2_grid.addWidget(self._register_binding_field(
+                self.occurrences2_spin, "occurrences2",
+                "Occurrences 2", "Occurrences2", "count"), 2, 2)
+            dir2_layout.addLayout(dir2_grid)
+            self.reversed2_check = QtWidgets.QCheckBox("Reversed")
+            self.reversed2_check.setToolTip(
+                "Flip the second direction to the other side.")
+            self.reversed2_check.stateChanged.connect(
+                self._on_params_changed)
+            dir2_layout.addWidget(self.reversed2_check)
+            layout.addWidget(self.dir2_section)
+
+            # F11: whole-shape transform (both modes).
+            transform_row = QtWidgets.QHBoxLayout()
+            transform_row.addWidget(QtWidgets.QLabel("Transform:"))
+            self.transform_combo = QtWidgets.QComboBox()
+            self.transform_combo.addItems(["Features", "Whole shape"])
+            self.transform_combo.setToolTip(
+                "Features patterns just the picked feature; Whole "
+                "shape patterns the entire body as it stands at "
+                "this feature. Whole shape unions the copies — a "
+                "subtractive original's cut can be filled back in "
+                "where copies overlap.")
+            self.transform_combo.currentIndexChanged.connect(
+                self._on_params_changed)
+            transform_row.addWidget(self.transform_combo, 1)
+            layout.addLayout(transform_row)
+
+            # F11: Compute Type — no stock property exists (C-SH14),
+            # so the row is Identical-only and disabled, with the
+            # reason in the tooltip (the F9 disabled-with-reason
+            # pattern). The high-quantity warning dialog is the live
+            # part (see _maybe_high_quantity_warning).
+            compute_row = QtWidgets.QHBoxLayout()
+            compute_row.addWidget(QtWidgets.QLabel("Compute type:"))
+            self.compute_combo = QtWidgets.QComboBox()
+            self.compute_combo.addItems(["Identical"])
+            self.compute_combo.setEnabled(False)
+            self.compute_combo.setToolTip(
+                "Identical only — an Optimized compute switch does "
+                "not exist in stock (App piece C-SH14).")
+            compute_row.addWidget(self.compute_combo, 1)
+            layout.addLayout(compute_row)
+
+            # F11: per-instance Suppression — checkboxes in the
+            # dialog (the UI form of SuppressedIndices /
+            # SuppressedPositions). The box grid is rebuilt by
+            # _rebuild_suppression_boxes whenever the counts change.
+            self.suppression_check = QtWidgets.QCheckBox(
+                "Suppress instances")
+            self.suppression_check.setToolTip(
+                "Uncheck boxes per instance to suppress individual "
+                "occurrences — suppressing one removes only it.")
+            self.suppression_check.stateChanged.connect(
+                self._on_suppression_toggled)
+            layout.addWidget(self.suppression_check)
+            self.suppression_box = QtWidgets.QWidget()
+            self.suppression_grid = QtWidgets.QGridLayout(
+                self.suppression_box)
+            self.suppression_grid.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(self.suppression_box)
+
             self.recompute_check = QtWidgets.QCheckBox(
                 "Recompute on change (live preview)")
             self.recompute_check.setChecked(True)
@@ -22576,6 +22926,12 @@ if Gui is not None and QtWidgets is not None:
             self._direction_entries = []  # (label, axis_ref)
             self._update_size_row()
             self._refresh_direction_combo()
+            # F11: second-direction rows follow the fresh feature's
+            # stock defaults; visibility follows the mode.
+            self._update_size2_row()
+            self._refresh_direction2_combo()
+            self._update_f11_visibility()
+            self._rebuild_suppression_boxes()
 
         # -- selection text / buttons -----------------------------------
         def _selection_text(self):
@@ -22797,6 +23153,114 @@ if Gui is not None and QtWidgets is not None:
             self._refresh_status()
             self._focus_count_if_valid()
 
+        # -- F11: second direction (rectangular only) ----------------
+        def _refresh_direction2_combo(self):
+            """Rebuild the second-direction standard list (same
+            entries as the first direction — F5: other sketches'
+            axes are a Revolve-axis listing, not a pattern one)."""
+            self._applying = True
+            try:
+                sketch = self._original_sketch()
+                entries = [("Standard axis…", None)]
+                entries += axis_candidates(self.doc, self.body, sketch,
+                                           include_others=False)
+                self._direction2_entries = entries
+                self.direction2_combo.clear()
+                for label, _ref in entries:
+                    self.direction2_combo.addItem(label)
+                self._update_direction2_button()
+            finally:
+                self._applying = False
+
+        def _on_direction2_combo(self, index):
+            if self._applying:
+                return
+            if index <= 0 or index >= len(self._direction2_entries):
+                # Placeholder: arm canvas picking.
+                self._on_direction2_button()
+                return
+            self._direction2 = self._direction2_entries[index][1]
+            self._set_pick_row("direction2")
+            self._sync_feature()
+            self._update_direction2_button()
+            self._update_ok_button()
+            self._refresh_status()
+            self._focus_count_if_valid()
+
+        def _update_direction2_button(self):
+            if self._direction2 is None:
+                self.direction2_btn.setText("Select")
+            else:
+                self.direction2_btn.setText(
+                    self._direction_label(self._direction2))
+            self.direction2_clear_btn.setEnabled(
+                self._direction2 is not None)
+            # Keep the list in step with a canvas pick (the P2
+            # axis-combo pattern, as in _update_direction_button).
+            try:
+                idx = 0
+                for i, (_label, ref) in enumerate(
+                        self._direction2_entries):
+                    if (ref is not None and self._direction2 is not None
+                            and self._same_obj(ref[0],
+                                               self._direction2[0])
+                            and ref[1] == self._direction2[1]):
+                        idx = i
+                        break
+                self._applying = True
+                try:
+                    self.direction2_combo.setCurrentIndex(idx)
+                finally:
+                    self._applying = False
+            except Exception:
+                pass
+
+        def _on_direction2_button(self):
+            self._set_pick_row("direction2")
+            self.status_label.setText(
+                "Click a straight edge or a face in the canvas for "
+                "the second direction — a face gives its normal — "
+                "or pick a standard axis from the list below.")
+
+        def _on_clear_direction2(self):
+            if self._direction2 is None:
+                return
+            self._direction2 = None
+            self._sync_feature()
+            self._update_direction2_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _try_direction2_pick(self, target, sub):
+            """Apply a second-direction pick; True when it changed
+            (same validation as _try_direction_pick, rectangular
+            mode only — the second direction is never an axis)."""
+            if target.isDerivedFrom("App::Line"):
+                ref = (target, "")
+            elif isinstance(sub, str) and sub.startswith("Edge"):
+                ref = (target, sub)
+            elif isinstance(sub, str) and sub.startswith("Face"):
+                ref = (target, sub)
+            else:
+                return False
+            if (self._direction2 is not None
+                    and self._same_obj(self._direction2[0], ref[0])
+                    and self._direction2[1] == ref[1]):
+                return False  # already the second direction
+            if not self._direction_ref_ok(ref):
+                if isinstance(sub, str) and sub.startswith("Edge"):
+                    self.status_label.setText(
+                        "That edge cannot be a pattern direction — "
+                        "pick a straight edge (a line, not an arc or "
+                        "curve).")
+                else:
+                    self.status_label.setText(
+                        "That cannot be a second direction — pick a "
+                        "straight edge, a face, or a standard axis.")
+                return False
+            self._direction2 = ref
+            return True
+
         # -- pick-row buttons --------------------------------------------
         def _on_feature_button(self):
             self._set_pick_row("feature")
@@ -22820,6 +23284,7 @@ if Gui is not None and QtWidgets is not None:
                 return
             self._original = None
             self._refresh_direction_combo()
+            self._refresh_direction2_combo()
             self._sync_feature()
             self._sync_region_selection()
             self._update_profile_button()
@@ -22847,6 +23312,10 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             try:
+                self._refresh_direction2_combo()
+            except Exception:
+                pass
+            try:
                 self._update_ok_button()
             except Exception:
                 pass
@@ -22868,6 +23337,19 @@ if Gui is not None and QtWidgets is not None:
                 if old is not None:
                     try:
                         old.ViewObject.showPreview(False)
+                    except Exception:
+                        pass
+                    # F11: scrub this feature from the timeline's
+                    # rollback set BEFORE deleting it — removeObject
+                    # does not clean Document-level link lists, and
+                    # a deleted object left in doc.RollbackExcluded
+                    # segfaults the next read (the mode-switch crash:
+                    # the set holds a post-Tip feature until the
+                    # poll's Tip-forward clears it).
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, old)
                     except Exception:
                         pass
                     self.doc.removeObject(old.Name)
@@ -22902,6 +23384,12 @@ if Gui is not None and QtWidgets is not None:
                 pass
             self._update_size_row()
             self._refresh_direction_combo()
+            # F11: the fresh feature's second-direction rows follow
+            # its stock defaults (a mode switch back to rectangular
+            # re-creates the LinearPattern — the dir2 state persists
+            # and _apply_params re-activates it via the split write).
+            self._update_size2_row()
+            self._refresh_direction2_combo()
             self._apply_params()
             try:
                 feat.ViewObject.showPreview(True)
@@ -22918,6 +23406,8 @@ if Gui is not None and QtWidgets is not None:
                 return
             self._replace_feature(kind)
             self._update_direction_button()
+            self._update_f11_visibility()
+            self._rebuild_suppression_boxes()
             self._update_ok_button()
             self._refresh_status()
             self._focus_count_if_valid()
@@ -23028,6 +23518,79 @@ if Gui is not None and QtWidgets is not None:
                 return size != 0.0
             return size > 0.0
 
+        # -- F11: second-direction size row ---------------------------
+        def _pattern_size2_path(self):
+            """The feature property the Size 2 field edits right now
+            (F7: the binding path follows the mode)."""
+            if self._size_mode2 == "Spacing":
+                return "Offset2"
+            return "Length2"
+
+        def _pattern_size2_unit(self):
+            """The Size 2 field's unit (rectangular only: mm)."""
+            return "mm"
+
+        def _size2_value_for_current(self):
+            """The feature's stored value for the current second-
+            direction size mode (the stock default on a fresh
+            feature)."""
+            if self.feature is None:
+                return None
+            try:
+                if self._size_mode2 == "Spacing":
+                    return float(self.feature.Offset2)
+                return float(self.feature.Length2)
+            except Exception:
+                return None
+
+        def _update_size2_row(self):
+            """Size 2 label / value for the current second-direction
+            size mode, mirroring _update_size_row."""
+            if self._mode != "rect":
+                return
+            label = ("Spacing:" if self._size_mode2 == "Spacing"
+                     else "Extent:")
+            self.size2_spin.setRange(0.0, 100000.0)
+            try:
+                self.size2_label.setText(label)
+            except Exception:
+                pass
+            try:
+                self.size2_spin.setSuffix(" mm")
+            except Exception:
+                pass
+            value = self._size2_value_for_current()
+            if value is None:
+                value = 10.0 if self._size_mode2 == "Spacing" else 100.0
+            self._applying = True
+            try:
+                self.type2_combo.setCurrentIndex(
+                    0 if self._size_mode2 == "Spacing" else 1)
+                self.size2_spin.setValue(float(value))
+            finally:
+                self._applying = False
+
+        def _on_size_mode2_changed(self, index):
+            if self._applying:
+                return
+            self._size_mode2 = "Extent" if index == 1 else "Spacing"
+            self._update_size2_row()
+            self._sync_feature()
+            try:
+                self._refresh_binding_displays()
+            except Exception:
+                pass
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _size2_ok(self):
+            """The second-direction size is in range (same rule as
+            _size_ok, rectangular only): zero/negative cannot build."""
+            try:
+                return float(self.size2_spin.value()) > 0.0
+            except Exception:
+                return False
+
         # -- picks ---------------------------------------------------------
         def _after_pick_change(self):
             """Sync + status after the selection changed; focus the
@@ -23109,6 +23672,32 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
+            if self._current_pick_row == "direction2":
+                # Second direction row (F11): same validation as the
+                # first direction; no auto-arm after (the user arms
+                # this row from its button).
+                if self._same_obj(target, self.feature):
+                    return
+                if target.isDerivedFrom("Sketcher::SketchObject"):
+                    if sub.startswith("Edge"):
+                        if self._try_direction2_pick(target, sub):
+                            self._after_pick_change()
+                        return
+                    self.status_label.setText(
+                        "Pick an edge of the solid for the second "
+                        "direction — a sketch region is not a "
+                        "direction. Sketch axes are in the list "
+                        "below.")
+                    return
+                if (sub.startswith("Edge") or sub.startswith("Face")
+                        or target.isDerivedFrom("App::Line")):
+                    if self._try_direction2_pick(target, sub):
+                        self._after_pick_change()
+                    return
+                self.status_label.setText(
+                    "Pick a straight edge or a face for the second "
+                    "direction.")
+                return
             if self._current_pick_row == "direction":
                 # Direction / axis row.
                 # Queued selection notifications arrive after a pick
@@ -23181,6 +23770,11 @@ if Gui is not None and QtWidgets is not None:
             if target.isDerivedFrom("Part::Feature"):
                 if self._try_feature_pick(target, sub):
                     self._refresh_direction_combo()
+                    # F11: the second-direction list offers the
+                    # same sketch axes — refresh it with the
+                    # first list, or it keeps its open-time
+                    # entries (no sketch axes) after the pick.
+                    self._refresh_direction2_combo()
                     self._after_pick_change()
                     # Auto-arm the Direction row: the next canvas
                     # click is the direction (Modern's flow: pick
@@ -23211,6 +23805,16 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
+            if self._current_pick_row == "direction2":
+                if (self._direction2 is not None
+                        and self._same_obj(target, self._direction2[0])
+                        and sub == self._direction2[1]):
+                    self._direction2 = None
+                    self._sync_feature()
+                    self._update_direction2_button()
+                    self._update_ok_button()
+                    self._refresh_status()
+                return
             if self._current_pick_row == "direction":
                 if (self._direction is not None
                         and self._same_obj(target, self._direction[0])
@@ -23252,6 +23856,64 @@ if Gui is not None and QtWidgets is not None:
                 return None
             return pattern_delta_volume(self.feature, base)
 
+        def _all_suppressed(self):
+            """True when suppression is on and every instance in
+            the current grid is unchecked — the pattern then does
+            nothing the user asked for (and, by Transformed
+            semantics, the result is the solid before the
+            original, so the original cut is gone too). OK must
+            grey, never bless that commit."""
+            if not self._suppression_on:
+                return False
+            try:
+                rows, cols = self._suppression_grid_shape()
+            except Exception:
+                return False
+            if rows < 1 or cols < 1:
+                return False
+            if cols == 1:
+                return all(i in self._suppressed for i in range(rows))
+            return all((r, c) in self._suppressed
+                       for r in range(rows) for c in range(cols))
+
+        def _pattern_changes_solid(self):
+            """True when the pattern's result differs from the
+            pre-pattern solid — geometrically, not just by volume.
+            A volume-only read is blind to a moved cut:
+            suppressing the original instance relocates the pocket
+            without changing the volume (5-suppressed reads delta
+            0 while the shape moved). Equal volume therefore falls
+            back to a set comparison: the same volume and a common
+            that is the whole result means the same solid;
+            anything else means it changed. False when the
+            pattern does not build (delta None)."""
+            try:
+                delta = self._pattern_delta()
+            except Exception:
+                return False
+            if delta is None:
+                return False
+            try:
+                base_vol = self._base_volume()
+                tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+            except Exception:
+                tol = 1e-6
+            if abs(delta) > tol:
+                return True
+            try:
+                fshape = self.feature.Shape
+                bshape = self._base().Shape
+                if (fshape is None or fshape.isNull()
+                        or bshape is None or bshape.isNull()):
+                    return False
+                common = fshape.common(bshape)
+                if common is None or common.isNull():
+                    return True
+                return (abs(float(common.Volume)
+                            - float(fshape.Volume)) > tol)
+            except Exception:
+                return False
+
         def _write_direction(self):
             """Write the direction/axis link to the feature (the
             property name differs per mode)."""
@@ -23268,6 +23930,60 @@ if Gui is not None and QtWidgets is not None:
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not set the pattern %s: %s" % (prop, exc))
+
+        def _write_direction2(self):
+            """Write the second-direction link to the feature
+            (rectangular only)."""
+            if self.feature is None:
+                return
+            try:
+                if self._direction2 is None:
+                    setattr(self.feature, "Direction2", None)
+                else:
+                    setattr(self.feature, "Direction2",
+                            (self._direction2[0],
+                             [self._direction2[1]]))
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the pattern Direction2: %s" % exc)
+
+        def _write_symmetric(self):
+            """Write the Symmetric emulation: Direction2 mirrors
+            Direction1 (same axis, Reversed2), same size mode and
+            size, Occurrences2 = the per-side count — so 2k-1
+            distinct instances for a total Quantity of 2k-1."""
+            if self.feature is None:
+                return
+            try:
+                if self._direction is None:
+                    self.feature.Direction2 = None
+                else:
+                    self.feature.Direction2 = (
+                        self._direction[0], [self._direction[1]])
+                self.feature.Reversed2 = True
+                self.feature.Mode2 = self._size_mode
+                size = float(self.size_spin.value())
+                if self._size_mode == "Spacing":
+                    self.feature.Offset2 = size
+                else:
+                    self.feature.Length2 = size
+                self.feature.Occurrences2 = self._pattern_occurrences()
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not apply the Symmetric emulation: %s"
+                    % exc)
+
+        def _pattern_occurrences(self):
+            """The Occurrences value the feature gets: the spin value,
+            except under Symmetric, where the spin counts TOTAL
+            instances (odd) and each side gets (N+1)/2."""
+            try:
+                n = int(self.occurrences_spin.value())
+            except Exception:
+                return 1
+            if self._symmetric and self._mode == "rect":
+                return (n + 1) // 2
+            return n
 
         def _sync_feature(self):
             """Make the feature object match the panel's input.
@@ -23345,8 +24061,7 @@ if Gui is not None and QtWidgets is not None:
                     % (self._size_mode, self.size_spin.value(), exc))
                 return
             try:
-                self.feature.Occurrences = int(
-                    self.occurrences_spin.value())
+                self.feature.Occurrences = self._pattern_occurrences()
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not set the pattern occurrences (%s): %s"
@@ -23358,6 +24073,90 @@ if Gui is not None and QtWidgets is not None:
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not set the pattern Reversed flag: %s"
+                    % exc)
+                return
+            # F11: TransformMode + Suppression (both modes).
+            try:
+                self.feature.TransformMode = (
+                    self.transform_combo.currentText())
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the pattern TransformMode: %s"
+                    % exc)
+                return
+            try:
+                self._write_suppression()
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the pattern suppression: %s" % exc)
+                return
+            if self._apply_error is not None:
+                return
+            # F11: second direction / Symmetric (rectangular only).
+            # STOCK QUIRK (probes f11_probe_beh5): Direction2 set
+            # before the feature's first compute is ignored forever
+            # — no later recompute or property touch revives it.
+            # The panel therefore writes direction 1, recomputes,
+            # and only then writes direction 2 (the B-sequence that
+            # stock honours). On an edit-open the feature already
+            # computed, so the same order is harmless. The mid-apply
+            # recompute runs even with live preview off — without it
+            # the first compute at OK would carry both directions
+            # and stock would ignore the second (case A).
+            if self._mode != "rect":
+                return
+            if self._symmetric:
+                try:
+                    self.doc.recompute()
+                except Exception:
+                    pass
+                self._write_symmetric()
+                return
+            if not self._dir2_enabled:
+                try:
+                    self.feature.Direction2 = None
+                    self.feature.Occurrences2 = 1
+                    self.feature.Reversed2 = False
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not clear the pattern Direction2: %s"
+                        % exc)
+                return
+            try:
+                self.doc.recompute()
+            except Exception:
+                pass
+            self._write_direction2()
+            if self._apply_error is not None:
+                return
+            try:
+                size2 = float(self.size2_spin.value())
+                self.feature.Mode2 = self._size_mode2
+                if self._size_mode2 == "Spacing":
+                    self.feature.Offset2 = size2
+                else:
+                    self.feature.Length2 = size2
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not apply Pattern second-direction "
+                    "settings (Mode2=%r, size=%.3f): %s"
+                    % (self._size_mode2, self.size2_spin.value(),
+                       exc))
+                return
+            try:
+                self.feature.Occurrences2 = int(
+                    self.occurrences2_spin.value())
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the pattern Occurrences2 (%s): %s"
+                    % (self.occurrences2_spin.value(), exc))
+                return
+            try:
+                self.feature.Reversed2 = bool(
+                    self.reversed2_check.isChecked())
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the pattern Reversed2 flag: %s"
                     % exc)
 
         def _is_valid(self):
@@ -23374,6 +24173,24 @@ if Gui is not None and QtWidgets is not None:
                 return False
             if not self._size_ok():
                 return False
+            # F11: second direction / Symmetric (rectangular only).
+            if self._mode == "rect":
+                if self._symmetric:
+                    try:
+                        if int(self.occurrences_spin.value()) % 2 == 0:
+                            return False
+                    except Exception:
+                        return False
+                elif self._dir2_enabled:
+                    if self._direction2 is None:
+                        return False
+                    try:
+                        if int(self.occurrences2_spin.value()) < 2:
+                            return False
+                    except Exception:
+                        return False
+                    if not self._size2_ok():
+                        return False
             # The headline check: the pattern must build AND change
             # the solid. Read the GEOMETRIC result, never the
             # feature's validity alone — a pattern with no copies
@@ -23392,13 +24209,10 @@ if Gui is not None and QtWidgets is not None:
                         return False
                 except Exception:
                     return False
+                if self._all_suppressed():
+                    return False
                 try:
-                    delta = self._pattern_delta()
-                    if delta is None:
-                        return False
-                    base_vol = self._base_volume()
-                    tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
-                    if abs(delta) <= tol:
+                    if not self._pattern_changes_solid():
                         return False
                 except Exception:
                     return False
@@ -23420,6 +24234,14 @@ if Gui is not None and QtWidgets is not None:
                         "The pattern cannot be built with these "
                         "settings — try different values.")
             try:
+                if self._all_suppressed():
+                    return (False,
+                            "Every instance is suppressed — re-check "
+                            "at least one box, or the pattern does "
+                            "nothing.")
+            except Exception:
+                pass
+            try:
                 delta = self._pattern_delta()
             except Exception:
                 delta = None
@@ -23428,11 +24250,13 @@ if Gui is not None and QtWidgets is not None:
                         "The pattern cannot be built with these "
                         "settings — try different values.")
             try:
-                base_vol = self._base_volume()
-                tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+                if not self._pattern_changes_solid():
+                    return (False,
+                            "The copies add nothing — they fall "
+                            "outside the solid (or coincide with the "
+                            "original). Change the spacing or "
+                            "direction.")
             except Exception:
-                tol = 1e-6
-            if abs(delta) <= tol:
                 return (False,
                         "The copies add nothing — they fall outside "
                         "the solid (or coincide with the original). "
@@ -23454,6 +24278,10 @@ if Gui is not None and QtWidgets is not None:
                          else "Rectangular")
             dir_name = ("Axis" if self._mode == "circ"
                         else "Direction")
+            if getattr(self, "_f11_note", None):
+                self.status_label.setText(self._f11_note)
+                self._f11_note = None
+                return
             self.operation_label.setText(
                 "Operation: Pattern (%s — replicates the picked "
                 "feature)" % mode_name)
@@ -23478,6 +24306,28 @@ if Gui is not None and QtWidgets is not None:
             elif count < 2:
                 msgs = ["Occurrences must be at least 2 — one copy "
                         "is no pattern."]
+            elif (self._mode == "rect" and self._symmetric
+                    and count % 2 == 0):
+                msgs = ["Symmetric needs an odd count — %d gives %d "
+                        "per side plus the original; use %d."
+                        % (count, count // 2, count + 1)]
+            elif (self._mode == "rect" and self._dir2_enabled
+                    and not self._symmetric
+                    and self._direction2 is None):
+                msgs = ["Pick a second direction — an edge or a "
+                        "face in the canvas, or a standard axis "
+                        "from the list below."]
+            elif (self._mode == "rect" and self._dir2_enabled
+                    and not self._symmetric
+                    and int(self.occurrences2_spin.value()) < 2):
+                msgs = ["Second-direction occurrences must be at "
+                        "least 2 — one copy is no pattern."]
+            elif (self._mode == "rect" and self._dir2_enabled
+                    and not self._symmetric
+                    and not self._size2_ok()):
+                msgs = ["The second-direction size must be more "
+                        "than 0 mm — the pattern cannot be built "
+                        "with size 0."]
             elif not self._size_ok():
                 if self._mode == "circ" and self._size_mode == "Spacing":
                     msgs = ["The polar step must not be 0 — the "
@@ -23497,13 +24347,15 @@ if Gui is not None and QtWidgets is not None:
                 msgs = ["Live preview is off — the pattern is not "
                         "checked until OK; the preview shows the "
                         "last recompute."]
+            elif self._all_suppressed():
+                msgs = ["Every instance is suppressed — re-check at "
+                        "least one box, or the pattern does nothing."]
             else:
                 delta = self._pattern_delta()
                 if delta is None:
                     msgs = ["The pattern cannot be built with these "
                             "settings — try different values."]
-                elif abs(delta) <= 1e-6 * max(
-                        1.0, abs(self._base_volume() or 0.0)):
+                elif not self._pattern_changes_solid():
                     msgs = ["The copies add nothing — they fall "
                             "outside the solid (or coincide with the "
                             "original). Change the spacing or "
@@ -23523,6 +24375,10 @@ if Gui is not None and QtWidgets is not None:
                             "adjust the values, the preview updates "
                             "as you type."
                             % (mode_name, count, size_name, change)]
+            # F11 notes (appended to the normal status, never
+            # replacing it): second direction / Symmetric /
+            # closed-loop / whole-shape / suppression.
+            msgs += self._f11_status_notes()
             self.status_label.setText(" ".join(msgs))
             vol = pad_volume(self.feature) if self.feature is not None else None
             if base is None:
@@ -23563,6 +24419,395 @@ if Gui is not None and QtWidgets is not None:
             self._update_profile_button()
             self._update_direction_button()
             self._update_ok_button()
+
+        # -- F11: suppression / Symmetric / high quantity --------
+        def _suppression_grid_shape(self):
+            """(rows, cols) of the suppression checkbox grid from the
+            FEATURE counts: 1D/polar -> (n, 1); 2D -> (n1, n2).
+            Under Symmetric the feature holds k=(N+1)/2 per side,
+            so the grid is k x k even though the spin shows N."""
+            try:
+                n = self._pattern_occurrences()
+            except Exception:
+                n = 0
+            if self._mode != "rect":
+                return (n, 1)
+            if self._symmetric or self._dir2_enabled:
+                try:
+                    n2 = int(self.occurrences2_spin.value())
+                except Exception:
+                    n2 = 1
+                if self._symmetric:
+                    n2 = n
+                return (n, n2)
+            return (n, 1)
+
+        def _total_instances(self):
+            """Computed instances (for the high-quantity warning):
+            the feature grid — Occurrences, times Occurrences2
+            when the second direction (or Symmetric) is active."""
+            try:
+                rows, cols = self._suppression_grid_shape()
+                return rows * cols
+            except Exception:
+                return 0
+
+        def _f11_status_notes(self):
+            """F11 status notes appended to the normal status line:
+            second direction / Symmetric / closed-loop / whole-shape
+            / suppression. Each is a plain sentence — the panel
+            never claims behaviour it does not have."""
+            notes = []
+            if self._mode == "rect":
+                if self._symmetric:
+                    try:
+                        n = int(self.occurrences_spin.value())
+                    except Exception:
+                        n = 0
+                    notes.append(
+                        "Symmetric: %d per side · %d total "
+                        "(second direction mirrors this one)."
+                        % ((n + 1) // 2, n))
+                elif self._dir2_enabled:
+                    notes.append("Second direction on.")
+            if closed_loop_coincides(
+                    self._mode, self._size_mode,
+                    self.size_spin.value(),
+                    self.occurrences_spin.value()):
+                try:
+                    n = int(self.occurrences_spin.value())
+                except Exception:
+                    n = 0
+                distinct = closed_loop_distinct(
+                    self._mode, self._size_mode,
+                    self.size_spin.value(),
+                    self.occurrences_spin.value())
+                # Raising Quantity past the wrap point adds no
+                # distinct holes (a step that divides 360 wraps
+                # forever) — only a different step, or Extent
+                # 360, shows more.
+                notes.append(
+                    "Closed loop: copies land on each other — "
+                    "Quantity %d shows %d distinct holes; change "
+                    "the step to show more."
+                    % (n, distinct if distinct is not None else n))
+            if (self.transform_combo.currentText() == "Whole shape"
+                    and self._original is not None
+                    and _is_subtractive_feature(self._original)):
+                notes.append(
+                    "Whole shape transforms the entire body — "
+                    "copies that overlap the original's cut fill it "
+                    "back in.")
+            if self._suppression_on and self._suppressed:
+                notes.append("%d of %d instances suppressed."
+                             % (len(self._suppressed),
+                                self._total_instances()))
+            return notes
+
+        def _write_suppression(self):
+            """Write SuppressedIndices (1D / polar) or
+            SuppressedPositions (2D) from the checkbox state; the
+            other list is cleared so stock never sees both. Keys
+            outside the current grid are dropped (a count change
+            prunes them)."""
+            if self.feature is None:
+                return
+            rows, cols = self._suppression_grid_shape()
+            if not self._suppression_on:
+                idx, pos = [], []
+            elif cols == 1:
+                idx = sorted(k for k in self._suppressed
+                             if isinstance(k, int) and 0 <= k < rows)
+                pos = []
+            else:
+                idx = []
+                pos = sorted(p for p in self._suppressed
+                             if isinstance(p, tuple)
+                             and 0 <= p[0] < rows
+                             and 0 <= p[1] < cols)
+            try:
+                self.feature.SuppressedIndices = idx
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set SuppressedIndices: %s" % exc)
+                return
+            # SuppressedPositions exists only on LinearPattern
+            # (PolarPattern has no such property — writing it would
+            # fail loud on every polar apply).
+            if self._mode == "rect" and cols > 1:
+                try:
+                    self.feature.SuppressedPositions = pos
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set SuppressedPositions: %s" % exc)
+            elif hasattr(self.feature, "SuppressedPositions"):
+                try:
+                    self.feature.SuppressedPositions = []
+                except Exception:
+                    pass
+
+        def _rebuild_suppression_boxes(self):
+            """Rebuild the suppression checkbox grid for the current
+            counts/mode. Prunes suppressed keys outside the grid.
+            The boxes are unchecked = suppressed (the reference
+            product's form: uncheck a box to suppress that
+            instance)."""
+            try:
+                box = self.suppression_box
+                grid = self.suppression_grid
+            except Exception:
+                return
+            rows, cols = self._suppression_grid_shape()
+            try:
+                while grid.count():
+                    item = grid.takeAt(0)
+                    try:
+                        w = item.widget()
+                        if w is not None:
+                            w.deleteLater()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            if cols == 1:
+                self._suppressed = set(
+                    k for k in self._suppressed
+                    if isinstance(k, int) and 0 <= k < rows)
+            else:
+                self._suppressed = set(
+                    p for p in self._suppressed
+                    if isinstance(p, tuple)
+                    and 0 <= p[0] < rows and 0 <= p[1] < cols)
+            self._suppression_boxes = {}
+            show = bool(self._suppression_on) and rows >= 2
+            try:
+                box.setVisible(show)
+            except Exception:
+                pass
+            if not show:
+                return
+            self._applying = True
+            try:
+                for i in range(rows):
+                    for j in range(cols):
+                        if cols == 1:
+                            key = i
+                            label = "%d%s" % (
+                                i + 1, " (original)" if i == 0 else "")
+                        else:
+                            key = (i, j)
+                            label = "(%d, %d)" % (i + 1, j + 1)
+                        cb = QtWidgets.QCheckBox(label)
+                        cb.setChecked(key not in self._suppressed)
+                        cb.setToolTip(
+                            "Uncheck to suppress this instance — "
+                            "suppressing one removes only it.")
+                        cb.stateChanged.connect(
+                            lambda _s, _k=key:
+                            self._on_suppression_box_changed(_k))
+                        grid.addWidget(cb, i, j)
+                        self._suppression_boxes[key] = cb
+            finally:
+                self._applying = False
+
+        def _on_suppression_box_changed(self, key):
+            if self._applying:
+                return
+            try:
+                cb = self._suppression_boxes.get(key)
+                if cb is None:
+                    return
+                if cb.isChecked():
+                    self._suppressed.discard(key)
+                else:
+                    self._suppressed.add(key)
+            except Exception:
+                return
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_suppression_toggled(self, _state=None):
+            if self._applying:
+                return
+            self._suppression_on = bool(
+                self.suppression_check.isChecked())
+            if not self._suppression_on:
+                self._suppressed = set()
+            self._rebuild_suppression_boxes()
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _update_f11_visibility(self):
+            """Show/hide the rectangular-only F11 rows and enable the
+            second-direction controls only when they can apply:
+            dir2 section + Symmetric only in rectangular mode; the
+            dir2 inputs only when the second direction is enabled
+            (and not Symmetric); the Occurrences binding edit is
+            disabled under Symmetric (the spin counts the total
+            while the property holds the per-side count)."""
+            rect = (self._mode == "rect")
+            try:
+                self.symmetric_check.setVisible(rect)
+            except Exception:
+                pass
+            try:
+                self.dir2_section.setVisible(rect)
+            except Exception:
+                pass
+            dir2_on = bool(rect and self._dir2_enabled
+                           and not self._symmetric)
+            for w in (self.direction2_btn, self.direction2_clear_btn,
+                      self.direction2_combo, self.type2_combo,
+                      self.size2_spin, self.occurrences2_spin,
+                      self.reversed2_check):
+                try:
+                    w.setEnabled(dir2_on)
+                except Exception:
+                    pass
+            try:
+                self._binding_fields["size2"]["edit"].setEnabled(
+                    dir2_on)
+                self._binding_fields["occurrences2"]["edit"].setEnabled(
+                    dir2_on)
+            except Exception:
+                pass
+            try:
+                self._binding_fields["occurrences"]["edit"].setEnabled(
+                    not self._symmetric)
+            except Exception:
+                pass
+
+        def _on_symmetric_changed(self, _state=None):
+            if self._applying:
+                return
+            want = bool(self.symmetric_check.isChecked())
+            if want:
+                # Symmetric + a bound Occurrences count cannot both
+                # hold: the spin counts the total while the property
+                # holds the per-side count, so the status would lie
+                # about the total. Refuse with the reason inline.
+                try:
+                    bound = self._field_binding("occurrences")
+                except Exception:
+                    bound = None
+                try:
+                    bound2 = self._field_binding("occurrences2")
+                except Exception:
+                    bound2 = None
+                if bound is not None or bound2 is not None:
+                    self._applying = True
+                    try:
+                        self.symmetric_check.setChecked(False)
+                    finally:
+                        self._applying = False
+                    self._f11_note = (
+                        "Symmetric needs an unbound Occurrences "
+                        "count — unbind it first (the spin counts "
+                        "the total under Symmetric, the property "
+                        "holds the per-side count).")
+                    self._refresh_status()
+                    return
+            self._symmetric = want
+            if want and self._dir2_enabled:
+                self._dir2_enabled = False
+                self._applying = True
+                try:
+                    self.dir2_enable_check.setChecked(False)
+                finally:
+                    self._applying = False
+            self._update_f11_visibility()
+            self._rebuild_suppression_boxes()
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_dir2_enable_changed(self, _state=None):
+            if self._applying:
+                return
+            self._dir2_enabled = bool(
+                self.dir2_enable_check.isChecked())
+            if self._dir2_enabled and self._symmetric:
+                self._symmetric = False
+                self._applying = True
+                try:
+                    self.symmetric_check.setChecked(False)
+                finally:
+                    self._applying = False
+            self._update_f11_visibility()
+            self._rebuild_suppression_boxes()
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _maybe_high_quantity_warning(self):
+            """F11: the high-quantity warning (video: Quantity 75
+            popped a modal warning with Optimized as the way through
+            — there is no stock Compute Type, C-SH14, so the dialog
+            offers Proceed / Cancel). Fires once per upward crossing
+            of 75 total instances; Cancel reverts the counts to the
+            previous values."""
+            if getattr(self, "_hq_reverting", False):
+                return
+            try:
+                total = self._total_instances()
+                occ = int(self.occurrences_spin.value())
+                occ2 = int(self.occurrences2_spin.value())
+            except Exception:
+                return
+            prev = getattr(self, "_hq_prev", None)
+            if prev is None:
+                self._hq_prev = (total, occ, occ2)
+                return
+            prev_total, prev_occ, prev_occ2 = prev
+            self._hq_prev = (total, occ, occ2)
+            if prev_total < 75 <= total:
+                try:
+                    ans = QtWidgets.QMessageBox.warning(
+                        self.form,
+                        "Large pattern",
+                        "This pattern will create %d instances, "
+                        "which can be difficult to calculate. "
+                        "Proceed anyway?" % total,
+                        QtWidgets.QMessageBox.Ok
+                        | QtWidgets.QMessageBox.Cancel,
+                        QtWidgets.QMessageBox.Cancel)
+                except Exception:
+                    return
+                if ans != QtWidgets.QMessageBox.Ok:
+                    self._hq_reverting = True
+                    try:
+                        self._applying = True
+                        try:
+                            self.occurrences_spin.setValue(prev_occ)
+                            self.occurrences2_spin.setValue(prev_occ2)
+                        finally:
+                            self._applying = False
+                    finally:
+                        self._hq_reverting = False
+                    self._hq_prev = (prev_total, prev_occ, prev_occ2)
+                    self._sync_feature()
+                    self._update_ok_button()
+                    self._refresh_status()
+
+        def _on_params_changed(self, _value=None):
+            # F11: high-quantity warning BEFORE the sync (a Cancel
+            # reverts the count, so the feature never recomputes
+            # with it), then the base sync; a count change rebuilds
+            # the suppression grid (a box click does not change the
+            # shape, so the grid is not rebuilt under the click).
+            if not self._applying:
+                self._maybe_high_quantity_warning()
+            super()._on_params_changed(_value)
+            try:
+                shape = self._suppression_grid_shape()
+                if shape != getattr(self, "_last_suppression_shape",
+                                    None):
+                    self._last_suppression_shape = shape
+                    self._rebuild_suppression_boxes()
+            except Exception:
+                pass
 
         def accept(self):
             """OK, with the refusal reason said inline — and the Tip
@@ -23647,6 +24892,19 @@ if Gui is not None and QtWidgets is not None:
                 feat = self.feature
                 if (feat is not None
                         and self.doc.getObject(feat.Name) is not None):
+                    # F11: scrub this feature from the timeline's
+                    # rollback set BEFORE deleting it — removeObject
+                    # does not clean Document-level link lists, and
+                    # a deleted object left in doc.RollbackExcluded
+                    # segfaults the next read (the mode-switch crash:
+                    # the set holds a post-Tip feature until the
+                    # poll's Tip-forward clears it).
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, feat)
+                    except Exception:
+                        pass
                     self.doc.removeObject(feat.Name)
                     try:
                         if self._base_obj is not None:
@@ -23669,6 +24927,23 @@ if Gui is not None and QtWidgets is not None:
                                  self._direction[1]]
             except Exception:
                 direction = None
+            try:
+                direction2 = None
+                if self._direction2 is not None:
+                    direction2 = [self._direction2[0].Name,
+                                  self._direction2[1]]
+            except Exception:
+                direction2 = None
+            try:
+                suppressed = []
+                for k in sorted(self._suppressed,
+                                key=lambda v: str(v)):
+                    if isinstance(k, tuple):
+                        suppressed.append([k[0], k[1]])
+                    else:
+                        suppressed.append(k)
+            except Exception:
+                suppressed = []
             return {
                 "mode": self._mode,
                 "size_mode": self._size_mode,
@@ -23678,6 +24953,17 @@ if Gui is not None and QtWidgets is not None:
                 "original": (self._original.Name
                              if self._original is not None else None),
                 "direction": direction,
+                "dir2_enabled": bool(self._dir2_enabled),
+                "direction2": direction2,
+                "size_mode2": self._size_mode2,
+                "size2": self.size2_spin.value(),
+                "occurrences2": self.occurrences2_spin.value(),
+                "reversed2": bool(self.reversed2_check.isChecked()),
+                "symmetric": bool(self._symmetric),
+                "transform_mode": (
+                    self.transform_combo.currentText()),
+                "suppression_on": bool(self._suppression_on),
+                "suppressed": suppressed,
             }
 
         def _restore_params(self, params):
@@ -23753,6 +25039,98 @@ if Gui is not None and QtWidgets is not None:
                 self._refresh_direction_combo()
             except Exception:
                 pass
+            # F11: second direction / Symmetric / TransformMode /
+            # suppression. The state vars are set directly (the
+            # checkbox handlers return early under _applying, so the
+            # widgets are set without a half-restored sync).
+            self._applying = True
+            try:
+                self._dir2_enabled = bool(
+                    params.get("dir2_enabled", False))
+                self.dir2_enable_check.setChecked(self._dir2_enabled)
+                self._symmetric = bool(params.get("symmetric", False))
+                self.symmetric_check.setChecked(self._symmetric)
+                try:
+                    size_mode2 = params.get("size_mode2", "Spacing")
+                    idx = self.type2_combo.findText(size_mode2)
+                    if idx >= 0:
+                        self.type2_combo.setCurrentIndex(idx)
+                        self._size_mode2 = size_mode2
+                except Exception:
+                    pass
+                try:
+                    self._update_size2_row()
+                except Exception:
+                    pass
+                try:
+                    self.size2_spin.setValue(
+                        float(params.get("size2", 10.0)))
+                except Exception:
+                    pass
+                try:
+                    self.occurrences2_spin.setValue(
+                        int(params.get("occurrences2", 2)))
+                except Exception:
+                    pass
+                try:
+                    self.reversed2_check.setChecked(
+                        bool(params.get("reversed2", False)))
+                except Exception:
+                    pass
+                try:
+                    direction2 = params.get("direction2")
+                    if direction2:
+                        obj = self.doc.getObject(direction2[0])
+                        self._direction2 = (
+                            (obj, direction2[1])
+                            if obj is not None else None)
+                    else:
+                        self._direction2 = None
+                except Exception:
+                    self._direction2 = None
+                try:
+                    idx = self.transform_combo.findText(
+                        params.get("transform_mode", "Features"))
+                    if idx >= 0:
+                        self.transform_combo.setCurrentIndex(idx)
+                except Exception:
+                    pass
+                try:
+                    self._suppression_on = bool(
+                        params.get("suppression_on", False))
+                    self.suppression_check.setChecked(
+                        self._suppression_on)
+                    sup = params.get("suppressed", []) or []
+                    restored = set()
+                    for k in sup:
+                        if isinstance(k, list):
+                            restored.add((int(k[0]), int(k[1])))
+                        else:
+                            restored.add(int(k))
+                    self._suppressed = restored
+                except Exception:
+                    self._suppressed = set()
+            finally:
+                self._applying = False
+            try:
+                self._refresh_direction2_combo()
+            except Exception:
+                pass
+            try:
+                self._update_f11_visibility()
+            except Exception:
+                pass
+            try:
+                self._rebuild_suppression_boxes()
+            except Exception:
+                pass
+            try:
+                self._hq_prev = (
+                    self._total_instances(),
+                    int(self.occurrences_spin.value()),
+                    int(self.occurrences2_spin.value()))
+            except Exception:
+                self._hq_prev = None
 
         def _incanvas_spec(self):
             """F6: the overlay edits Occurrences (a count). Size is
@@ -23925,6 +25303,8 @@ if Gui is not None and QtWidgets is not None:
             # the mirror plane ref (object, subname-string).
             self._original = None
             self._plane = None
+            # F11: TransformMode ("Features" / "Whole shape").
+            self._transform_mode = "Features"
             # Burst guard for the plane row (see _on_canvas_pick):
             # (target Name, subname, monotonic time) of the feature
             # pick that auto-armed the row, or None.
@@ -24253,6 +25633,24 @@ if Gui is not None and QtWidgets is not None:
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
             layout.addWidget(self.operation_label)
+
+            # F11: TransformMode row — Features (mirrors only the
+            # picked feature) vs Whole shape (mirrors the entire
+            # body). THE OFF-SWITCH (D8): "Features" restores the
+            # prior behaviour exactly.
+            tf_row = QtWidgets.QHBoxLayout()
+            tf_row.addWidget(QtWidgets.QLabel("Transform:"))
+            self.transform_combo = QtWidgets.QComboBox()
+            self.transform_combo.addItems(["Features", "Whole shape"])
+            self.transform_combo.setToolTip(
+                "Features mirrors only the picked feature; Whole "
+                "shape mirrors the entire body. In Whole shape the "
+                "original is not mirrored on its own — the whole "
+                "body is.")
+            self.transform_combo.currentIndexChanged.connect(
+                self._on_transform_changed)
+            tf_row.addWidget(self.transform_combo, 1)
+            layout.addLayout(tf_row)
 
             self.recompute_check = QtWidgets.QCheckBox(
                 "Recompute on change (live preview)")
@@ -24825,6 +26223,15 @@ if Gui is not None and QtWidgets is not None:
                 return None
             return mirror_delta_volume(self.feature, base)
 
+        def _on_transform_changed(self, _index=None):
+            if self._applying:
+                return
+            self._transform_mode = (
+                self.transform_combo.currentText())
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
         def _write_plane(self):
             """Write the mirror-plane link to the feature."""
             if self.feature is None:
@@ -24876,6 +26283,40 @@ if Gui is not None and QtWidgets is not None:
             self._apply_params()
             self._apply_preview_color()
             if self.recompute_check.isChecked():
+                # F11: roll the Tip forward to this panel's feature
+                # before the recompute. body.addObject does not
+                # advance the Tip for a Transformed feature, so the
+                # mirror sits post-Tip — and the timeline's rollback
+                # exclusion skips post-Tip solids on a plain
+                # recompute, while the poll only sees scalar edits,
+                # so a Mirror edit that changes only links
+                # (Originals, MirrorPlane) never triggers its
+                # Tip-forward: the feature stayed Touched with no
+                # shape and the status/OK read the stale state (the
+                # YZ-plane case). The move follows
+                # edit_feature_property's post-Tip branch — same
+                # transaction as the edit, exclusion set maintained
+                # from the new Tip — and runs once: after the first
+                # move the Tip is already on the feature. accept()
+                # sets the same Tip; reject() restores the cached
+                # base. Guarded: without the timeline the move is
+                # skipped and the panel keeps its old behaviour.
+                try:
+                    import ModernDisplayTimeline as _Timeline
+                except Exception:
+                    _Timeline = None
+                try:
+                    if (_Timeline is not None
+                            and self.body is not None
+                            and self.feature is not None
+                            and self.body.Tip is not self.feature):
+                        self.body.Tip = self.feature
+                        _Timeline._write_rollback_excluded(
+                            self.doc,
+                            _Timeline._post_tip_solids_for_doc(
+                                self.doc))
+                except Exception:
+                    pass
                 try:
                     self.doc.recompute()
                 except Exception:
@@ -24895,6 +26336,15 @@ if Gui is not None and QtWidgets is not None:
                 return
             self._write_plane()
             if self._apply_error is not None:
+                return
+            # F11: TransformMode (Features / Whole shape).
+            try:
+                self.feature.TransformMode = (
+                    self.transform_combo.currentText())
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the mirror TransformMode: %s"
+                    % exc)
                 return
 
         def _is_valid(self):
@@ -25023,6 +26473,21 @@ if Gui is not None and QtWidgets is not None:
                             "feature or plane to change it; the "
                             "preview updates as you pick."
                             % (self._plane_label(self._plane), change)]
+                    # F11: what is mirrored, said plainly. In
+                    # Features mode only the listed feature gets a
+                    # mirrored copy — a feature not listed is not
+                    # mirrored (the original stays in the timeline);
+                    # in Whole shape the whole body is mirrored.
+                    if (self.transform_combo.currentText()
+                            == "Whole shape"):
+                        msgs.append(
+                            "Whole shape mirrors the entire body — "
+                            "the mirrored copy is the whole body, "
+                            "not just the picked feature.")
+                    else:
+                        msgs.append(
+                            "Only the listed feature is mirrored — "
+                            "a feature not listed is not mirrored.")
             self.status_label.setText(" ".join(msgs))
             vol = pad_volume(self.feature) if self.feature is not None else None
             if base is None:
@@ -25146,6 +26611,19 @@ if Gui is not None and QtWidgets is not None:
                 feat = self.feature
                 if (feat is not None
                         and self.doc.getObject(feat.Name) is not None):
+                    # F11: scrub this feature from the timeline's
+                    # rollback set BEFORE deleting it — removeObject
+                    # does not clean Document-level link lists, and
+                    # a deleted object left in doc.RollbackExcluded
+                    # segfaults the next read (the mode-switch crash:
+                    # the set holds a post-Tip feature until the
+                    # poll's Tip-forward clears it).
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, feat)
+                    except Exception:
+                        pass
                     self.doc.removeObject(feat.Name)
                     try:
                         if self._base_obj is not None:
@@ -25172,6 +26650,8 @@ if Gui is not None and QtWidgets is not None:
                 "original": (self._original.Name
                              if self._original is not None else None),
                 "plane": plane,
+                "transform_mode": (
+                    self.transform_combo.currentText()),
             }
 
         def _restore_params(self, params):
@@ -25194,6 +26674,13 @@ if Gui is not None and QtWidgets is not None:
                 self._plane = None
             try:
                 self._refresh_plane_combo()
+            except Exception:
+                pass
+            try:
+                idx = self.transform_combo.findText(
+                    params.get("transform_mode", "Features"))
+                if idx >= 0:
+                    self.transform_combo.setCurrentIndex(idx)
             except Exception:
                 pass
 
@@ -25977,6 +27464,19 @@ if Gui is not None and QtWidgets is not None:
                 feat = self.feature
                 if (feat is not None
                         and self.doc.getObject(feat.Name) is not None):
+                    # F11: scrub this feature from the timeline's
+                    # rollback set BEFORE deleting it — removeObject
+                    # does not clean Document-level link lists, and
+                    # a deleted object left in doc.RollbackExcluded
+                    # segfaults the next read (the mode-switch crash:
+                    # the set holds a post-Tip feature until the
+                    # poll's Tip-forward clears it).
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, feat)
+                    except Exception:
+                        pass
                     self.doc.removeObject(feat.Name)
                     try:
                         if self._base_obj is not None:
@@ -27088,6 +28588,19 @@ if Gui is not None and QtWidgets is not None:
                 feat = self.feature
                 if (feat is not None
                         and self.doc.getObject(feat.Name) is not None):
+                    # F11: scrub this feature from the timeline's
+                    # rollback set BEFORE deleting it — removeObject
+                    # does not clean Document-level link lists, and
+                    # a deleted object left in doc.RollbackExcluded
+                    # segfaults the next read (the mode-switch crash:
+                    # the set holds a post-Tip feature until the
+                    # poll's Tip-forward clears it).
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, feat)
+                    except Exception:
+                        pass
                     self.doc.removeObject(feat.Name)
                     try:
                         if self._base_obj is not None:
@@ -27952,6 +29465,19 @@ if Gui is not None and QtWidgets is not None:
                 feat = self.feature
                 if (feat is not None
                         and self.doc.getObject(feat.Name) is not None):
+                    # F11: scrub this feature from the timeline's
+                    # rollback set BEFORE deleting it — removeObject
+                    # does not clean Document-level link lists, and
+                    # a deleted object left in doc.RollbackExcluded
+                    # segfaults the next read (the mode-switch crash:
+                    # the set holds a post-Tip feature until the
+                    # poll's Tip-forward clears it).
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, feat)
+                    except Exception:
+                        pass
                     self.doc.removeObject(feat.Name)
                     try:
                         if self._tip_obj is not None:
@@ -29308,6 +30834,19 @@ if Gui is not None and QtWidgets is not None:
                         base = feat.BaseFeature
                     except Exception:
                         base = None
+                    # F11: scrub this feature from the timeline's
+                    # rollback set BEFORE deleting it — removeObject
+                    # does not clean Document-level link lists, and
+                    # a deleted object left in doc.RollbackExcluded
+                    # segfaults the next read (the mode-switch crash:
+                    # the set holds a post-Tip feature until the
+                    # poll's Tip-forward clears it).
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, feat)
+                    except Exception:
+                        pass
                     self.doc.removeObject(feat.Name)
                     self._remove_profile_sketch()
                     try:
