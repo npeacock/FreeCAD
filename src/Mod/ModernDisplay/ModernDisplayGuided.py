@@ -207,8 +207,10 @@ preview from the first keystroke; a radius the fillet cannot be
 built with is reported inline ("too large for the selected
 edges — try a smaller radius") and greys OK instead of failing
 only in the Report view. There is no tangent-chain option in
-stock (no such property on 26.3) — a picked edge fillets just
-that edge; Tangent Chain stays a recorded Modern parity gap.
+stock (no such property on 26.3) — the clone emulates it at pick
+time instead (F10): with the box on, a picked edge expands to
+its tangent-connected edges and the expanded list is written to
+``Base``.
 
 Piece 7 (flow return / no-jump-back) closes the plan §1(c) close
 behaviour in the shared ``GuidedPanelBase``, so all six panels get
@@ -4175,6 +4177,268 @@ def shell_face_to_base(picked_face, base_shape, tol=1e-4):
     return fillet_face_to_base(picked_face, base_shape, tol)
 
 
+def _unit(vec):
+    """Unit vector in ``vec``'s direction, or None when it has no
+    direction (zero length or unmeasurable).
+
+    Uses ``*`` (which returns a new vector) — ``multiply()``
+    mutates in place.
+    """
+    try:
+        n = vec.Length
+    except Exception:
+        return None
+    if n is None or n <= 0.0:
+        return None
+    try:
+        return vec * (1.0 / n)
+    except Exception:
+        return None
+
+
+def _edge_tangent_at(edge, param):
+    """Unit tangent of ``edge`` at ``param``, or None when the
+    tangent cannot be read (degenerate edge)."""
+    try:
+        t = edge.tangentAt(param)
+    except Exception:
+        return None
+    return _unit(t)
+
+
+def tangent_chain_edges(shape, seed_sub, tol=1e-4, cos_tol=1e-4):
+    """Ordered tangent chain of edge subnames through ``seed_sub``
+    on ``shape`` — the F10 pick-time emulation (no stock property
+    exists for a tangent chain on 26.3, so the panels expand the
+    pick and write the full list to ``Base``; the real App
+    properties are C-SH2).
+
+    Two edges are tangent-connected when they meet at a vertex
+    and their tangents there are parallel (|dot| > 1 - cos_tol —
+    the sign does not matter, since one edge's parametrisation
+    may run the other way).  The chain is the seed's connected
+    component in that graph, ordered by walking from the seed in
+    both directions, so the returned list STARTS at the picked
+    edge: for a closed loop the pick point is start = end, the
+    way the reference behaviour defines it.  A single closed edge
+    (a cylinder rim) chains to itself — there is nothing to
+    expand.  A vertex where two continuations are both tangent
+    (a branch) is walked deterministically (lowest subname
+    first); the un-walked branch members are appended in subname
+    order, so nothing the component found is dropped.
+
+    Returns [] when the shape has no edges or the seed names no
+    edge.  Headless-importable: pure Part geometry, no GUI.
+    """
+    if shape is None:
+        return []
+    try:
+        edges = list(shape.Edges)
+    except Exception:
+        return []
+    if not edges:
+        return []
+    try:
+        seed_idx = int(str(seed_sub)[4:]) - 1
+    except Exception:
+        return []
+    if seed_idx < 0 or seed_idx >= len(edges):
+        return []
+    # Per-edge end points + unit tangents (None when unmeasurable
+    # — a degenerate edge simply never matches).
+    ends = []
+    for edge in edges:
+        try:
+            first = edge.FirstParameter
+            last = edge.LastParameter
+            sp = edge.valueAt(first)
+            ep = edge.valueAt(last)
+            st = _edge_tangent_at(edge, first)
+            et = _edge_tangent_at(edge, last)
+        except Exception:
+            sp = ep = st = et = None
+        ends.append((sp, ep, st, et))
+
+    def _meet_tangent(i, ei, j, ej):
+        """True when edge i's end ei and edge j's end ej coincide
+        and their tangents there are parallel."""
+        pi = ends[i][ei]
+        pj = ends[j][ej]
+        if pi is None or pj is None:
+            return False
+        try:
+            if (pi - pj).Length > tol:
+                return False
+        except Exception:
+            return False
+        ti = ends[i][2 + ei]
+        tj = ends[j][2 + ej]
+        if ti is None or tj is None:
+            return False
+        try:
+            return abs(ti.dot(tj)) > 1.0 - cos_tol
+        except Exception:
+            return False
+
+    adj = [set() for _ in edges]
+    for i in range(len(edges)):
+        for j in range(i + 1, len(edges)):
+            if (_meet_tangent(i, 0, j, 0) or _meet_tangent(i, 0, j, 1)
+                    or _meet_tangent(i, 1, j, 0)
+                    or _meet_tangent(i, 1, j, 1)):
+                adj[i].add(j)
+                adj[j].add(i)
+    comp = set()
+    stack = [seed_idx]
+    while stack:
+        cur = stack.pop()
+        if cur in comp:
+            continue
+        comp.add(cur)
+        stack.extend(adj[cur] - comp)
+    if len(comp) == 1:
+        return ["Edge%d" % (seed_idx + 1)]
+    visited = {seed_idx}
+
+    def _walk_from(start, start_end):
+        """Walk from ``start``'s ``start_end`` vertex (0 = start
+        point, 1 = end point) along unvisited tangent neighbours;
+        returns the walked edge indices in walk order."""
+        out = []
+        cur = start
+        cur_end = start_end
+        while True:
+            nxt = None
+            nxt_far = None
+            for nb in sorted(adj[cur]):
+                if nb in visited or nb not in comp:
+                    continue
+                for ej in (0, 1):
+                    if _meet_tangent(cur, cur_end, nb, ej):
+                        nxt = nb
+                        nxt_far = 1 - ej
+                        break
+                if nxt is not None:
+                    break
+            if nxt is None:
+                return out
+            out.append(nxt)
+            visited.add(nxt)
+            cur = nxt
+            cur_end = nxt_far
+
+    fwd = _walk_from(seed_idx, 1)
+    bwd = _walk_from(seed_idx, 0)
+    chain = list(reversed(bwd)) + [seed_idx] + fwd
+    rest = sorted(comp - set(chain))
+    chain.extend(rest)
+    return ["Edge%d" % (i + 1) for i in chain]
+
+
+def _face_normal_at(face, point):
+    """Unit outward normal of ``face`` at ``point`` (on the face),
+    or None.
+
+    ``Surface.parameter`` projects the point onto the surface and
+    the normal is read at those parameters — so it is the normal
+    AT the shared edge, not at the face centre (a cylinder's
+    normal at its rim differs from its normal at its centre).
+    """
+    try:
+        uv = face.Surface.parameter(point)
+        n = face.normalAt(uv[0], uv[1])
+    except Exception:
+        return None
+    return _unit(n)
+
+
+def tangent_chain_faces(shape, seed_sub, tol=1e-4, cos_tol=1e-4):
+    """Tangent-connected face subnames through ``seed_sub`` on
+    ``shape`` — the Shell half of the F10 pick-time emulation.
+
+    Two faces are tangent-connected when they share an edge and
+    their normals at that edge's midpoint are parallel (G1 along
+    the edge — a fillet cylinder is tangent to both the planes it
+    joins, so a filleted block's top, fillets and sides are one
+    component).  Returns the seed's connected component in BFS
+    order starting at the seed.  Returns [] when the shape has no
+    faces or the seed names no face.  Headless-importable: pure
+    Part geometry, no GUI.
+    """
+    if shape is None:
+        return []
+    try:
+        faces = list(shape.Faces)
+        edges = list(shape.Edges)
+    except Exception:
+        return []
+    if not faces:
+        return []
+    try:
+        seed_idx = int(str(seed_sub)[4:]) - 1
+    except Exception:
+        return []
+    if seed_idx < 0 or seed_idx >= len(faces):
+        return []
+    # Face -> edge indices, by shared TShape.
+    face_edge_idx = []
+    for face in faces:
+        idxs = set()
+        try:
+            fedges = list(face.Edges)
+        except Exception:
+            fedges = []
+        for fe in fedges:
+            for k, se in enumerate(edges):
+                try:
+                    if fe.isSame(se):
+                        idxs.add(k)
+                        break
+                except Exception:
+                    continue
+        face_edge_idx.append(idxs)
+    # Shared edge -> faces, with the tangency test at the edge
+    # midpoint.
+    edge_faces = {}
+    for fi, idxs in enumerate(face_edge_idx):
+        for ei in idxs:
+            edge_faces.setdefault(ei, []).append(fi)
+    adj = [set() for _ in faces]
+    for ei, flist in edge_faces.items():
+        if len(flist) < 2:
+            continue
+        edge = edges[ei]
+        try:
+            first = edge.FirstParameter
+            last = edge.LastParameter
+            mid = edge.valueAt((first + last) / 2.0)
+        except Exception:
+            continue
+        for a in range(len(flist)):
+            for b in range(a + 1, len(flist)):
+                na = _face_normal_at(faces[flist[a]], mid)
+                nb = _face_normal_at(faces[flist[b]], mid)
+                if na is None or nb is None:
+                    continue
+                try:
+                    if abs(na.dot(nb)) > 1.0 - cos_tol:
+                        adj[flist[a]].add(flist[b])
+                        adj[flist[b]].add(flist[a])
+                except Exception:
+                    continue
+    comp = [seed_idx]
+    seen = {seed_idx}
+    queue = [seed_idx]
+    while queue:
+        cur = queue.pop(0)
+        for nb in sorted(adj[cur]):
+            if nb not in seen:
+                seen.add(nb)
+                comp.append(nb)
+                queue.append(nb)
+    return ["Face%d" % (i + 1) for i in comp]
+
+
 def shell_removed_volume(body, base, subs, thickness, feature=None,
                          direction="Inside"):
     """Net material removed (base - shelled) in mm^3 for a Shell
@@ -7813,6 +8077,16 @@ if Gui is not None and QtWidgets is not None:
                                    and self._apply_error is None)
                 except Exception:
                     pass
+
+        def _chain_on(self):
+            """True when this panel's Tangent Chain checkbox is on
+            (F10).  Panels without the checkbox (everything but
+            Fillet / Chamfer / Shell) report False — the helper is
+            safe to call anywhere."""
+            try:
+                return bool(self.tangent_chain_check.isChecked())
+            except Exception:
+                return False
 
         def _report_apply_error(self, detail):
             """F4 (D6): a property write in the commit path failed —
@@ -17646,7 +17920,9 @@ if Gui is not None and QtWidgets is not None:
           fillets), Chord Length and Variable radius shown greyed
           (App work, C-SH3 / C-SH2).  Tangency Weight, shape and
           corner type are shown greyed (C-SH2); Tangent Chain is
-          checked but disabled — the expansion lands in F10.
+          a pick-time emulation (F10): the pick expands to the
+          tangent-connected edges, the panel labels it, and later
+          edits do not re-chain.
           Parameter binding is available on set 1 only in this
           piece.  Editing an existing feature owns exactly one
           set (no "+" — inserting a set mid-chain would need
@@ -17682,6 +17958,10 @@ if Gui is not None and QtWidgets is not None:
             self._edges = []
             self._faces = []
             self._extra_features = []  # Fillet objects, sets 2+
+            # F10: the last tangent-chain expansion, shown in the
+            # status line ("Edge4 expanded to 4 edges (pick-time
+            # ...)"); cleared when the selection is cleared.
+            self._chain_note = ""
             # Edit mode: the panel opened on a feature that already
             # has a Base — it owns exactly one set (inserting a set
             # mid-chain would need re-basing the later sets with
@@ -17991,16 +18271,19 @@ if Gui is not None and QtWidgets is not None:
 
             layout.addLayout(grid)
 
-            # F9: tangent chain — checked, but disabled with the
-            # reason: the chain expansion lands in the next piece
-            # (F10).
+            # F10: tangent chain — the pick-time emulation: with
+            # the box on, a pick expands to the tangent-connected
+            # edges and the expanded list is written to Base.
+            # The box is the off-switch (D8): off, picks add one
+            # edge exactly as before F10.
             self.tangent_chain_check = QtWidgets.QCheckBox(
-                "Tangent chain")
+                "Tangent chain (pick-time)")
             self.tangent_chain_check.setChecked(True)
-            self.tangent_chain_check.setEnabled(False)
             self.tangent_chain_check.setToolTip(
-                "Tangent-chain expansion lands in the next piece "
-                "(F10) — the chain is shown but not expanded yet.")
+                "Pick-time only: picking an edge also picks the "
+                "edges tangent to it. The chain is expanded when "
+                "you pick and written to the feature — later "
+                "edits do not re-chain.")
             layout.addWidget(self.tangent_chain_check)
 
             # F9: selection sets — one radius per group of edges.
@@ -18169,6 +18452,7 @@ if Gui is not None and QtWidgets is not None:
             cur["edges"] = []
             cur["faces"] = []
             cur["fullround_face"] = None
+            self._chain_note = ""
             self._sync_set_mirror()
             self._sync_feature()
             self._sync_region_selection()
@@ -18188,6 +18472,7 @@ if Gui is not None and QtWidgets is not None:
                 "radiustype": "Constant", "fullround_face": None,
             }]
             self._current_set = 0
+            self._chain_note = ""
             self._prune_extra_features()
             self._sync_set_mirror()
             try:
@@ -18519,7 +18804,12 @@ if Gui is not None and QtWidgets is not None:
         # -- picks --------------------------------------------------------
         def _add_edge(self, edge_sub):
             """Add one edge sub to the CURRENT set; True when the
-            selection changed."""
+            selection changed.  F10: with the Tangent Chain box on,
+            the pick expands to the tangent-connected edges on the
+            current base shape (a pick-time emulation — the
+            expanded list is written to Base, later edits do not
+            re-chain).  Chain members already covered by a picked
+            face are skipped, since the face rounds them."""
             cur = self._cur()
             if edge_sub in cur["edges"]:
                 return False
@@ -18532,8 +18822,30 @@ if Gui is not None and QtWidgets is not None:
                             "%s is already included in %s — the face "
                             "rounds it." % (edge_sub, face_sub))
                         return False
-            cur["edges"].append(edge_sub)
+            added = [edge_sub]
+            if self._chain_on() and shape is not None:
+                try:
+                    chain = tangent_chain_edges(shape, edge_sub)
+                except Exception:
+                    chain = []
+                if len(chain) > 1:
+                    covered = set()
+                    for face_sub in cur["faces"]:
+                        covered.update(face_edges(shape, face_sub))
+                    added = [e for e in chain
+                             if e not in cur["edges"]
+                             and e not in covered]
+                    if not added:
+                        added = [edge_sub]
+            for e in added:
+                if e not in cur["edges"]:
+                    cur["edges"].append(e)
             self._sync_set_mirror()
+            if len(added) > 1:
+                self._chain_note = (
+                    "Tangent chain: %s expanded to %d edges "
+                    "(pick-time — later edits do not re-chain)."
+                    % (edge_sub, len(added)))
             return True
 
         def _add_face(self, face_sub):
@@ -19075,6 +19387,9 @@ if Gui is not None and QtWidgets is not None:
             if len(self._sets) > 1:
                 msgs.append("%d sets — set %d is current."
                             % (len(self._sets), self._current_set + 1))
+            # F10: the last chain expansion, if any.
+            if getattr(self, "_chain_note", ""):
+                msgs.append(self._chain_note)
             self.status_label.setText(" ".join(msgs))
             # F9: the volume is the FINAL solid (the last set's
             # feature), not set 1's.
@@ -19397,7 +19712,9 @@ if Gui is not None and QtWidgets is not None:
           Angle (Size at the given angle), all stock; Flip
           direction swaps which adjacent face carries Size.  Corner
           Type is shown greyed (App work, C-SH2); Tangent Chain is
-          checked but disabled — the expansion lands in F10.
+          a pick-time emulation (F10): the pick expands to the
+          tangent-connected edges, the panel labels it, and later
+          edits do not re-chain.
         """
 
         def __init__(self, doc, body, feature):
@@ -19417,6 +19734,9 @@ if Gui is not None and QtWidgets is not None:
             # edges (stock accepts it directly — see face_edges).
             self._edges = []
             self._faces = []
+            # F10: the last tangent-chain expansion, shown in the
+            # status line; cleared when the selection is cleared.
+            self._chain_note = ""
             # The base solid, cached at open (see _base): setting
             # Base=None also clears BaseFeature (stock: it is
             # derived from the Base link — probe p6d_probe
@@ -19711,8 +20031,7 @@ if Gui is not None and QtWidgets is not None:
 
             # F9: flip direction — swaps which adjacent face carries
             # Size (measured in the F9 probe: the (y, z) spans swap
-            # in every mode).  Tangent chain is checked but disabled
-            # — the expansion lands in F10.
+            # in every mode).
             self.flip_check = QtWidgets.QCheckBox(
                 "Flip direction")
             self.flip_check.setChecked(False)
@@ -19722,13 +20041,19 @@ if Gui is not None and QtWidgets is not None:
             self.flip_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.flip_check)
+            # F10: tangent chain — the pick-time emulation: with
+            # the box on, a pick expands to the tangent-connected
+            # edges and the expanded list is written to Base.
+            # The box is the off-switch (D8): off, picks add one
+            # edge exactly as before F10.
             self.tangent_chain_check = QtWidgets.QCheckBox(
-                "Tangent chain")
+                "Tangent chain (pick-time)")
             self.tangent_chain_check.setChecked(True)
-            self.tangent_chain_check.setEnabled(False)
             self.tangent_chain_check.setToolTip(
-                "Tangent-chain expansion lands in the next piece "
-                "(F10) — the chain is shown but not expanded yet.")
+                "Pick-time only: picking an edge also picks the "
+                "edges tangent to it. The chain is expanded when "
+                "you pick and written to the feature — later "
+                "edits do not re-chain.")
             layout.addWidget(self.tangent_chain_check)
 
             self.recompute_check = QtWidgets.QCheckBox(
@@ -19864,6 +20189,7 @@ if Gui is not None and QtWidgets is not None:
                 return
             self._edges = []
             self._faces = []
+            self._chain_note = ""
             self._sync_feature()
             self._sync_region_selection()
             self._update_profile_button()
@@ -19877,6 +20203,7 @@ if Gui is not None and QtWidgets is not None:
             super()._clear_input_for_body_change()
             self._edges = []
             self._faces = []
+            self._chain_note = ""
             try:
                 self._update_ok_button()
             except Exception:
@@ -19884,7 +20211,13 @@ if Gui is not None and QtWidgets is not None:
 
         # -- picks --------------------------------------------------------
         def _add_edge(self, edge_sub):
-            """Add one edge sub; True when the selection changed."""
+            """Add one edge sub; True when the selection changed.
+            F10: with the Tangent Chain box on, the pick expands
+            to the tangent-connected edges on the base shape (a
+            pick-time emulation — the expanded list is written to
+            Base, later edits do not re-chain).  Chain members
+            already covered by a picked face are skipped, since
+            the face chamfers them."""
             if edge_sub in self._edges:
                 return False
             # Already covered by a picked face: the face chamfers it.
@@ -19896,7 +20229,29 @@ if Gui is not None and QtWidgets is not None:
                             "%s is already included in %s — the face "
                             "chamfers it." % (edge_sub, face_sub))
                         return False
-            self._edges.append(edge_sub)
+            added = [edge_sub]
+            if self._chain_on() and shape is not None:
+                try:
+                    chain = tangent_chain_edges(shape, edge_sub)
+                except Exception:
+                    chain = []
+                if len(chain) > 1:
+                    covered = set()
+                    for face_sub in self._faces:
+                        covered.update(face_edges(shape, face_sub))
+                    added = [e for e in chain
+                             if e not in self._edges
+                             and e not in covered]
+                    if not added:
+                        added = [edge_sub]
+            for e in added:
+                if e not in self._edges:
+                    self._edges.append(e)
+            if len(added) > 1:
+                self._chain_note = (
+                    "Tangent chain: %s expanded to %d edges "
+                    "(pick-time — later edits do not re-chain)."
+                    % (edge_sub, len(added)))
             return True
 
         def _add_face(self, face_sub):
@@ -20319,6 +20674,9 @@ if Gui is not None and QtWidgets is not None:
             if self.flip_check.isChecked():
                 msgs.append("Flipped — Size is on the other adjacent "
                             "face.")
+            # F10: the last chain expansion, if any.
+            if getattr(self, "_chain_note", ""):
+                msgs.append(self._chain_note)
             self.status_label.setText(" ".join(msgs))
             vol = pad_volume(self.feature) if self.feature is not None else None
             if base is None:
@@ -20588,7 +20946,9 @@ if Gui is not None and QtWidgets is not None:
           shows what the shell WOULD do (the enclosed hollow's
           wall, or the outward growth) and OK stays greyed — the
           stock feature does nothing with an empty Base.
-          Tangent Chain is checked but disabled — F10.
+          Tangent Chain is a pick-time emulation (F10): the pick
+          expands to the tangent-connected faces, the panel
+          labels it, and later edits do not re-chain.
         * Shared-base fix this panel relies on (found by the P6c
           gate): FreeCAD calls the pick observer's
           ``removeSelection`` with THREE arguments (doc, obj, sub)
@@ -20618,6 +20978,9 @@ if Gui is not None and QtWidgets is not None:
             # thickness (stock accepts the face sub directly — probe
             # p10a_probe: Base=(pad, ["Face6"]) at t=1 gives 424).
             self._faces = []
+            # F10: the last tangent-chain expansion, shown in the
+            # status line; cleared when the selection is cleared.
+            self._chain_note = ""
             # The base solid, cached at open (see _base): setting
             # Base=None also clears BaseFeature (stock: it is
             # derived from the Base link — probe p10a_probe, Dec 6),
@@ -20865,15 +21228,19 @@ if Gui is not None and QtWidgets is not None:
 
             layout.addLayout(grid)
 
-            # F9: tangent chain — checked but disabled; the
-            # expansion lands in F10.
+            # F10: tangent chain — the pick-time emulation: with
+            # the box on, a pick expands to the tangent-connected
+            # faces and the expanded list is written to Base.
+            # The box is the off-switch (D8): off, picks add one
+            # face exactly as before F10.
             self.tangent_chain_check = QtWidgets.QCheckBox(
-                "Tangent chain")
+                "Tangent chain (pick-time)")
             self.tangent_chain_check.setChecked(True)
-            self.tangent_chain_check.setEnabled(False)
             self.tangent_chain_check.setToolTip(
-                "Tangent-chain expansion lands in the next piece "
-                "(F10) — the chain is shown but not expanded yet.")
+                "Pick-time only: picking a face also picks the "
+                "faces tangent to it. The chain is expanded when "
+                "you pick and written to the feature — later "
+                "edits do not re-chain.")
             layout.addWidget(self.tangent_chain_check)
 
             self.recompute_check = QtWidgets.QCheckBox(
@@ -20983,6 +21350,7 @@ if Gui is not None and QtWidgets is not None:
             if not self._faces:
                 return
             self._faces = []
+            self._chain_note = ""
             self._sync_feature()
             self._sync_region_selection()
             self._update_profile_button()
@@ -20995,16 +21363,41 @@ if Gui is not None and QtWidgets is not None:
             re-syncs to an empty Base in _retarget_body)."""
             super()._clear_input_for_body_change()
             self._faces = []
+            self._chain_note = ""
             try:
                 self._update_ok_button()
             except Exception:
                 pass
 
         def _add_face(self, face_sub):
-            """Add one face sub; True when the selection changed."""
+            """Add one face sub; True when the selection changed.
+            F10: with the Tangent Chain box on, the pick expands
+            to the tangent-connected faces on the base shape (a
+            pick-time emulation — the expanded list is written to
+            Base, later edits do not re-chain)."""
             if face_sub in self._faces:
                 return False
-            self._faces.append(face_sub)
+            added = [face_sub]
+            if self._chain_on():
+                shape = self._base_shape()
+                if shape is not None:
+                    try:
+                        chain = tangent_chain_faces(shape, face_sub)
+                    except Exception:
+                        chain = []
+                    if len(chain) > 1:
+                        added = [f for f in chain
+                                 if f not in self._faces]
+                        if not added:
+                            added = [face_sub]
+            for f in added:
+                if f not in self._faces:
+                    self._faces.append(f)
+            if len(added) > 1:
+                self._chain_note = (
+                    "Tangent chain: %s expanded to %d faces "
+                    "(pick-time — later edits do not re-chain)."
+                    % (face_sub, len(added)))
             return True
 
         def _remove_face(self, face_sub):
@@ -21463,6 +21856,9 @@ if Gui is not None and QtWidgets is not None:
                                    self._selection_text()[
                                        len("Faces: "):],
                                    wall)]
+            # F10: the last chain expansion, if any.
+            if getattr(self, "_chain_note", ""):
+                msgs.append(self._chain_note)
             self.status_label.setText(" ".join(msgs))
             vol = pad_volume(self.feature) if self.feature is not None else None
             if base is None:
