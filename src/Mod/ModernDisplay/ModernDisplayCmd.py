@@ -2533,3 +2533,599 @@ class ToggleComboViewCommand:
 
     def IsActive(self):
         return True
+
+
+# --- F13: delete protection -------------------------------------------------
+# Pre-delete warnings are impossible without touching a stock command
+# (plan §5-option-A): the Python observer API has no before-delete veto,
+# and Std_Delete is stock C++. F13 is therefore a POST-delete repair
+# dialog, proven by probes on the 26.3 binary (see the F13 results doc):
+#   * signalDeletedObject fires BEFORE breakDependency clears the links
+#     (Document::_removeObject emits the signal, then re-routes the
+#     group, then breaks the links) — so obj.InList is still readable
+#     at signal time and names the direct dependents.
+#   * After the delete the link reads None (rev.ReferenceAxis is None),
+#     so no post-delete link walk can recover the dependent — the
+#     signal-time capture is the only path.
+#   * Std_Delete opens a "Delete" transaction and cascades contents
+#     first (Sketch, Pad, Origin features, then the Body, via
+#     ViewProviderBody::onDelete -> removeObjectsFromDocument), and
+#     doc.undo() after it restores everything (Body/Sketch/Pad back,
+#     Revolution valid, volume exact) — so Remove = undo.
+#   * The stock "Object Dependencies" dialog never appears for a Body
+#     delete: it only checks the SELECTED object's InList (empty for a
+#     Body — nothing links to the Body itself) and only fires when a
+#     ViewProvider's canDelete returns False (PartDesign never
+#     overrides it).
+# The dialog is shown with show(), never exec(): the G-DEL gate checks
+# the dialog is VISIBLE 1.0 s after runCommand returns, and exec()
+# would block runCommand until the dialog closed. Buttons: Remove
+# (default, Enter — undoes the delete, restores the parametric
+# history), Delete Anyway (keeps the deletion), Cancel (dismisses;
+# the deletion stands). Dismissing via reject()/Escape therefore
+# leaves the deletion in place — the gate's dlg.reject() path.
+# D6: an Invalid dependent's stale solid must not stay displayed, so
+# the guard hides Invalid dependents (and an Invalid Tip) the moment
+# the delete lands, before the dialog shows; Remove restores the
+# recorded visibility after the undo. Sketches/datums are never
+# hidden (their geometry is the user's input, not a stale solid).
+# Q-H5 carried default: Modern Display mode only (active workbench
+# must be ModernDisplayWorkbench). While a guided panel is active the
+# guard stays silent — a modal dialog offering doc.undo() during an
+# open panel transaction is a corruption risk; the tree still shows
+# the Invalid. D8: the Mod/ModernDisplay/DeleteGuard parameter
+# (default ON) + the strip "Delete guard" toggle; off restores the
+# stock silent delete exactly.
+# Timeline rule (F11): every feature delete must scrub the rollback
+# set — Std_Delete is not our delete, so the guard scrubs AFTER the
+# fact, cache-only (Timeline._ROLLBACK_WRITTEN + blind write, never
+# a live read of a possibly poisoned set).
+
+_DELETE_GUARD_OBSERVER = None
+_DELETE_DIALOG = None
+_DELETE_GUARD_RECORDS = {}
+_DELETE_GUARD_PENDING = False
+
+
+def delete_guard_enabled():
+    """Delete protection on/off (persisted user parameter, default ON).
+    The guard observer and the strip toggle read this; off restores the
+    stock silent delete exactly (no dialog, no hiding, no scrub)."""
+    try:
+        return _moderndisplay_param_group().GetBool("DeleteGuard", True)
+    except Exception:
+        return True
+
+
+def set_delete_guard(enabled):
+    """Set the Delete guard toggle and persist it. Disabling leaves the
+    observer installed but inert (it checks this flag on every delete)."""
+    _moderndisplay_param_group().SetBool("DeleteGuard", bool(enabled))
+    App.saveParameter()
+    if enabled:
+        install_delete_guard()
+    App.Console.PrintMessage(
+        "ModernDisplay: delete protection (Delete guard) %s.\n"
+        % ("ON" if enabled else "OFF")
+    )
+    return bool(enabled)
+
+
+def _body_name_of(doc, obj):
+    """Name of the GeoFeatureGroup (Body/Origin) containing obj, or
+    None. getParentGeoFeatureGroup is tried first; the fallback scans
+    the document's groups (the object may be mid-deletion, so the
+    parent link is read from the live group lists)."""
+    try:
+        parent = obj.getParentGeoFeatureGroup()
+        if parent is not None:
+            return parent.Name
+    except Exception:
+        pass
+    try:
+        for group in doc.Objects:
+            try:
+                members = group.Group
+            except Exception:
+                continue
+            for member in members:
+                try:
+                    if member is obj or member.Name == obj.Name:
+                        return group.Name
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return None
+
+
+def _is_external_dependent(dep_name, dep_body, via_bodies):
+    """True when a dependent is EXTERNAL to the deleted objects: its
+    containing Body differs from at least one deleted object's
+    containing Body, and it is not itself the parent Body of a deleted
+    object. Same-Body breaks are the owning Body's job (mid-chain
+    re-routing) or die with the cascade; a parent Body links to its
+    contents by containment, not by modelling."""
+    for via_body in via_bodies:
+        if dep_body != via_body and dep_name != via_body:
+            return True
+    return False
+
+
+def find_delete_dependents(doc, deleted_names):
+    """Headless dependency finder: objects outside `deleted_names`
+    whose direct OutList hits a deleted object, filtered to external
+    dependents (see _is_external_dependent). Returns a list of dicts
+    {name, label, type} in document order. App only — no Gui import.
+    The observer path uses InList at signal time instead (same filter);
+    this function is the headless-testable twin (SH-16)."""
+    doomed = set(deleted_names)
+    bodies = {}
+    for obj in doc.Objects:
+        try:
+            bodies[obj.Name] = _body_name_of(doc, obj)
+        except Exception:
+            bodies[obj.Name] = None
+    out = []
+    for obj in doc.Objects:
+        if obj.Name in doomed:
+            continue
+        try:
+            outs = [o for o in obj.OutList if o is not None]
+        except Exception:
+            outs = []
+        via = [o for o in outs if o.Name in doomed]
+        if not via:
+            continue
+        via_bodies = [bodies.get(o.Name) for o in via]
+        if _is_external_dependent(obj.Name, bodies.get(obj.Name),
+                                   via_bodies):
+            out.append({"name": obj.Name, "label": obj.Label,
+                        "type": obj.TypeId})
+    return out
+
+
+def delete_guard_should_show(dependents, mode_on, guard_on,
+                              panel_active, dialog_open):
+    """Pure decision: should the warning dialog appear? Returns
+    (show, reason). The reasons are logged, never shown raw."""
+    if not guard_on:
+        return (False, "guard off")
+    if not mode_on:
+        return (False, "stock mode")
+    if panel_active:
+        return (False, "guided panel active")
+    if dialog_open:
+        return (False, "dialog already open")
+    if not dependents:
+        return (False, "no external dependents")
+    return (True, "show")
+
+
+def _delete_guard_panel_active():
+    """True while a guided panel is open (the guard stays silent then
+    — a modal dialog offering doc.undo() during an open panel
+    transaction is a corruption risk)."""
+    try:
+        import ModernDisplayGuided as Guided
+
+        return getattr(Guided, "_active_panel", None) is not None
+    except Exception:
+        return False
+
+
+def _delete_guard_dialog_open():
+    try:
+        return _DELETE_DIALOG is not None and _DELETE_DIALOG.isVisible()
+    except Exception:
+        return False
+
+
+def _scrub_deleted_from_rollback(doc, deleted_names):
+    """Remove deleted objects from the timeline rollback set, cache
+    only (F11 rule, applied to a delete we did not perform). The
+    live property is NEVER read here: once the set holds a deleted
+    object the read segfaults (F11 micro-test 2). When the cache does
+    not know this document the scrub is skipped — the poll's reconcile
+    heals the set on its next tick (the accepted F11 residual window).
+    Returns True when it wrote."""
+    try:
+        import ModernDisplayTimeline as Timeline
+    except Exception:
+        return False
+    try:
+        uid = doc.Uid
+    except Exception:
+        return False
+    try:
+        known = Timeline._ROLLBACK_WRITTEN.get(uid)
+    except Exception:
+        known = None
+    if known is None:
+        return False
+    doomed = set(deleted_names)
+    kept = [n for n in known if n not in doomed]
+    if kept == known:
+        return False
+    try:
+        kept_objs = [doc.getObject(n) for n in kept]
+        kept_objs = [o for o in kept_objs if o is not None]
+        return Timeline._write_rollback_excluded(doc, kept_objs)
+    except Exception:
+        return False
+
+
+def _hide_stale_shapes(doc, dependents):
+    """Hide the stale solid of every Invalid dependent (and the Tip of
+    every affected Body, when the Tip itself is Invalid — a Tip built
+    on a broken chain is Invalid too, and the Body's displayed solid
+    is the Tip's stale shape). Sketches/datums are never hidden (no
+    solids in their Shape). Returns [(name, prior_visibility)] for
+    the Remove path to restore. ViewObject.Visibility is Gui-side and
+    NOT a transaction participant, so undo does not restore it — the
+    Remove slot restores it explicitly."""
+    hidden = []
+
+    def _has_solids(obj):
+        try:
+            return len(obj.Shape.Solids) > 0
+        except Exception:
+            return False
+
+    def _is_invalid(obj):
+        try:
+            return "Invalid" in list(obj.State)
+        except Exception:
+            return False
+
+    def _hide(obj):
+        try:
+            view = obj.ViewObject
+        except Exception:
+            return
+        if view is None:
+            return
+        try:
+            prior = bool(view.Visibility)
+        except Exception:
+            return
+        if not prior:
+            return
+        try:
+            view.Visibility = False
+        except Exception:
+            return
+        hidden.append((obj.Name, prior))
+
+    try:
+        import FreeCADGui as Gui  # noqa: F401  (Gui must exist)
+    except Exception:
+        return hidden
+    affected_bodies = set()
+    for dep in dependents:
+        try:
+            obj = doc.getObject(dep["name"])
+        except Exception:
+            obj = None
+        if obj is None:
+            continue
+        try:
+            body_name = _body_name_of(doc, obj)
+        except Exception:
+            body_name = None
+        if body_name:
+            affected_bodies.add(body_name)
+        if _is_invalid(obj) and _has_solids(obj):
+            _hide(obj)
+    for body_name in sorted(affected_bodies):
+        try:
+            body = doc.getObject(body_name)
+            tip = body.Tip if body is not None else None
+        except Exception:
+            tip = None
+        if tip is None:
+            continue
+        try:
+            if _is_invalid(tip) and _has_solids(body):
+                _hide(tip)
+        except Exception:
+            continue
+    return hidden
+
+
+def _restore_hidden(doc, hidden):
+    """Restore the visibilities _hide_stale_shapes recorded (Remove
+    path, after the undo). Resolves by name — the stored objects were
+    destroyed by the delete and re-created by the undo."""
+    for name, prior in hidden:
+        try:
+            obj = doc.getObject(name)
+            if obj is not None and obj.ViewObject is not None:
+                obj.ViewObject.Visibility = prior
+        except Exception:
+            continue
+
+
+def _make_delete_warning_dialog(doc, deleted, dependents, hidden):
+    """Build the Remove / Delete Anyway / Cancel dialog. Shown with
+    show(), never exec(): the G-DEL gate checks the dialog is VISIBLE
+    1.0 s after runCommand returns, and exec() would block runCommand
+    until the dialog closed. Returns the dialog (caller stores it in
+    _DELETE_DIALOG and shows it)."""
+    from PySide import QtWidgets
+    import FreeCADGui as Gui
+
+    class DeleteWarningDialog(QtWidgets.QDialog):
+        def __init__(self):
+            mw = Gui.getMainWindow()
+            super().__init__(mw)
+            self._doc = doc
+            self._deleted_names = [d["name"] for d in deleted]
+            self._dependents = list(dependents)
+            self._hidden = list(hidden)
+            self.setModal(True)
+            self.setWindowTitle("Delete protection")
+            deleted_label = ", ".join(
+                "%s (%s)" % (d["label"], d["name"]) for d in deleted
+            )
+            lines = [
+                "Deleting %s will break the following associated "
+                "features, which depend on it:" % deleted_label,
+            ]
+            for dep in dependents:
+                try:
+                    owner = doc.getObject(dep["name"])
+                    body = _body_name_of(doc, owner) if owner else None
+                except Exception:
+                    body = None
+                where = ("%s — " % body) if body else ""
+                lines.append("  %s%s (%s)" % (where, dep["label"],
+                                              dep["name"]))
+            lines.append(
+                "Remove undoes the delete and keeps the parametric "
+                "history. Delete Anyway keeps the deletion — the "
+                "broken features stay Invalid and their stale shapes "
+                "stay hidden."
+            )
+            self._label = QtWidgets.QLabel("\n".join(lines), self)
+            self._label.setWordWrap(True)
+            self._status = QtWidgets.QLabel("", self)
+            self._status.setWordWrap(True)
+            self._btn_remove = QtWidgets.QPushButton("Remove", self)
+            self._btn_remove.setDefault(True)
+            self._btn_anyway = QtWidgets.QPushButton("Delete Anyway",
+                                                     self)
+            self._btn_cancel = QtWidgets.QPushButton("Cancel", self)
+            self._btn_remove.clicked.connect(self._on_remove)
+            self._btn_anyway.clicked.connect(self.accept)
+            self._btn_cancel.clicked.connect(self.reject)
+            row = QtWidgets.QHBoxLayout()
+            row.addWidget(self._btn_remove)
+            row.addWidget(self._btn_anyway)
+            row.addWidget(self._btn_cancel)
+            layout = QtWidgets.QVBoxLayout(self)
+            layout.addWidget(self._label)
+            layout.addWidget(self._status)
+            layout.addLayout(row)
+
+        def _on_remove(self):
+            """Undo the Std_Delete transaction and restore the hidden
+            shapes. The undo restores the deleted objects (the "Delete"
+            transaction is on top — the dialog is modal, so nothing
+            else could have run). Visibility is NOT a transaction
+            participant, so it is restored explicitly."""
+            doc = self._doc
+            try:
+                doc.undo()
+                doc.recompute()
+            except Exception as exc:
+                self._status.setText(
+                    "Could not undo the delete (%s) — the deletion "
+                    "stands. Use Delete Anyway to keep it." % exc
+                )
+                return
+            missing = [n for n in self._deleted_names
+                       if doc.getObject(n) is None]
+            bad = []
+            for dep in self._dependents:
+                try:
+                    obj = doc.getObject(dep["name"])
+                except Exception:
+                    obj = None
+                if obj is None or "Invalid" in list(obj.State):
+                    bad.append(dep["name"])
+            if missing or bad:
+                self._status.setText(
+                    "Undo did not restore everything (missing: %s; "
+                    "still Invalid: %s) — the deletion stands. Use "
+                    "Delete Anyway to keep it."
+                    % (", ".join(missing) or "none",
+                       ", ".join(bad) or "none")
+                )
+                return
+            _restore_hidden(doc, self._hidden)
+            self.accept()
+
+    return DeleteWarningDialog()
+
+
+class _DeleteGuardObserver(object):
+    """App document observer: records every deletion's direct
+    dependents (InList at signal time — links are intact then;
+    breakDependency runs after the signal) and defers the warning to
+    the next event-loop idle, so the Std_Delete transaction is
+    committed before any undo is offered. One dialog per cascade
+    (coalesced by _DELETE_GUARD_PENDING); a second delete while a
+    dialog is open is hidden + logged, never stacked."""
+
+    def slotDeletedObject(self, obj):
+        try:
+            self._record_deleted(obj)
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: delete guard record failed (%s)\n" % exc
+            )
+
+    def slotDeletedDocument(self, doc):
+        try:
+            name = doc.Name if isinstance(doc, str) else doc.Name
+        except Exception:
+            return
+        _DELETE_GUARD_RECORDS.pop(name, None)
+
+    def _record_deleted(self, obj):
+        global _DELETE_GUARD_PENDING
+        try:
+            doc = obj.Document
+            doc_name = doc.Name
+        except Exception:
+            return
+        try:
+            body_name = _body_name_of(doc, obj)
+        except Exception:
+            body_name = None
+        record = _DELETE_GUARD_RECORDS.get(doc_name)
+        if record is None:
+            record = {"doc": doc, "deleted": {}, "dependents": {}}
+            _DELETE_GUARD_RECORDS[doc_name] = record
+        record["deleted"][obj.Name] = {
+            "label": obj.Label, "type": obj.TypeId, "body": body_name,
+        }
+        try:
+            in_list = list(obj.InList)
+        except Exception:
+            in_list = []
+        for dep in in_list:
+            try:
+                entry = record["dependents"].get(dep.Name)
+                if entry is None:
+                    entry = {"label": dep.Label, "type": dep.TypeId,
+                             "via_bodies": set()}
+                    record["dependents"][dep.Name] = entry
+                entry["via_bodies"].add(body_name)
+            except Exception:
+                continue
+        if not _DELETE_GUARD_PENDING:
+            _DELETE_GUARD_PENDING = True
+            try:
+                from PySide import QtCore
+
+                QtCore.QTimer.singleShot(0, _delete_guard_handle_all)
+            except Exception as exc:
+                _DELETE_GUARD_PENDING = False
+                App.Console.PrintWarning(
+                    "ModernDisplay: delete guard could not defer the "
+                    "warning (%s)\n" % exc
+                )
+
+
+def _delete_guard_handle_all():
+    """Deferred handler: drain every pending delete record (one dialog
+    per document at most). Runs after Std_Delete returned, so the
+    transaction is committed and doc.undo() is safe."""
+    global _DELETE_GUARD_PENDING
+    _DELETE_GUARD_PENDING = False
+    records = dict(_DELETE_GUARD_RECORDS)
+    _DELETE_GUARD_RECORDS.clear()
+    for doc_name, record in records.items():
+        try:
+            _delete_guard_handle_record(doc_name, record)
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: delete guard handling failed (%s)\n"
+                % exc
+            )
+
+
+def _delete_guard_handle_record(doc_name, record):
+    """One pending delete (one document): scrub the rollback set,
+    resolve the external dependents, hide stale shapes, show the
+    dialog when the decision says so."""
+    doc = record.get("doc")
+    try:
+        live = App.getDocument(doc_name) if doc is None else doc
+    except Exception:
+        live = None
+    if live is None:
+        return
+    doc = live
+    deleted_names = set(record["deleted"])
+    try:
+        mode_on = (_active_workbench_name() == "ModernDisplayWorkbench")
+    except Exception:
+        mode_on = False
+    guard_on = delete_guard_enabled()
+    if mode_on and guard_on:
+        _scrub_deleted_from_rollback(doc, deleted_names)
+    dependents = []
+    for name, entry in record["dependents"].items():
+        if name in deleted_names:
+            continue
+        try:
+            obj = doc.getObject(name)
+        except Exception:
+            obj = None
+        if obj is None:
+            continue
+        try:
+            dep_body = _body_name_of(doc, obj)
+        except Exception:
+            dep_body = None
+        if _is_external_dependent(name, dep_body,
+                                   entry.get("via_bodies") or set()):
+            dependents.append({"name": name, "label": entry["label"],
+                               "type": entry["type"]})
+    dependents.sort(key=lambda d: d["name"])
+    show, reason = delete_guard_should_show(
+        dependents, mode_on, guard_on,
+        _delete_guard_panel_active(), _delete_guard_dialog_open())
+    if not show:
+        App.Console.PrintMessage(
+            "ModernDisplay: delete guard skipped (%s).\n" % reason
+        )
+        return
+    hidden = _hide_stale_shapes(doc, dependents)
+    deleted = [{"name": n, "label": record["deleted"][n]["label"],
+                "type": record["deleted"][n]["type"]}
+               for n in sorted(deleted_names) if n in record["deleted"]]
+    global _DELETE_DIALOG
+    try:
+        _DELETE_DIALOG = _make_delete_warning_dialog(
+            doc, deleted, dependents, hidden)
+        _DELETE_DIALOG.finished.connect(_on_delete_dialog_closed)
+        _DELETE_DIALOG.show()
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "ModernDisplay: delete warning dialog failed (%s)\n" % exc
+        )
+        _DELETE_DIALOG = None
+
+
+def _on_delete_dialog_closed(_result=None):
+    global _DELETE_DIALOG
+    _DELETE_DIALOG = None
+
+
+_DELETE_GUARD_OBSERVER = None
+
+
+def install_delete_guard():
+    """Install the delete-guard document observer once per session
+    (GUI only). It stays installed for the session; the persisted
+    Mod/ModernDisplay/DeleteGuard parameter (default ON) and the
+    active workbench gate whether it acts. Returns True if newly
+    installed, False if already installed or no GUI is available."""
+    global _DELETE_GUARD_OBSERVER
+    if _DELETE_GUARD_OBSERVER is not None:
+        return False
+    try:
+        import FreeCADGui as Gui  # noqa: F401  (Gui must exist)
+    except Exception:
+        return False
+    _DELETE_GUARD_OBSERVER = _DeleteGuardObserver()
+    App.addDocumentObserver(_DELETE_GUARD_OBSERVER)
+    return True
+
+
+def delete_guard_installed():
+    return _DELETE_GUARD_OBSERVER is not None

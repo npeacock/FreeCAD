@@ -450,6 +450,28 @@ class TaskStrip:
         )
         row.addWidget(_toggle)
         self._instant3d_button = _toggle
+        # F13: Delete guard toggle (D8 off-switch, default ON,
+        # persisted as a user parameter). Checked means deleting a
+        # Body that other features depend on warns first (Remove /
+        # Delete Anyway / Cancel); unchecked restores the stock
+        # silent delete.
+        _guard = QtWidgets.QPushButton("Delete guard", self.widget)
+        _guard.setCheckable(True)
+        _guard.setObjectName("ModernStrip_DeleteGuard")
+        _guard.setToolTip(
+            "Delete protection: deleting a Body that other features "
+            "depend on warns first (Remove / Delete Anyway / Cancel). "
+            "Off restores the stock silent delete."
+        )
+        try:
+            _guard.setChecked(ModernDisplayCmd.delete_guard_enabled())
+        except Exception:
+            _guard.setChecked(True)
+        _guard.clicked.connect(
+            lambda _checked=False: self._on_delete_guard_clicked()
+        )
+        row.addWidget(_guard)
+        self._delete_guard_button = _guard
         row.addStretch(1)
         outer.addLayout(row)
 
@@ -474,6 +496,17 @@ class TaskStrip:
             )
         self._refresh_checked()
 
+    def _on_delete_guard_clicked(self):
+        try:
+            ModernDisplayCmd.set_delete_guard(
+                self._delete_guard_button.isChecked()
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: Delete guard toggle failed (%s)\n" % (exc,)
+            )
+        self._refresh_checked()
+
     def _refresh_checked(self):
         try:
             active = _active_workbench_name()
@@ -487,6 +520,15 @@ class TaskStrip:
             _btn = getattr(self, "_instant3d_button", None)
             if _btn is not None:
                 _btn.setChecked(ModernDisplayCmd.instant3d_enabled())
+        except Exception:
+            pass
+        # F13: keep the Delete guard toggle in sync with the
+        # persisted parameter (same pattern as Instant3D above).
+        try:
+            _guard = getattr(self, "_delete_guard_button", None)
+            if _guard is not None:
+                _guard.setChecked(
+                    ModernDisplayCmd.delete_guard_enabled())
         except Exception:
             pass
         if active == self._last_active:

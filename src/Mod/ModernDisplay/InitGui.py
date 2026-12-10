@@ -321,6 +321,13 @@ class ModernDisplayWorkbench(Gui.Workbench):
         # the session; the persisted Mod/ModernDisplay/Instant3D
         # parameter gates whether it acts (default ON).
         ModernDisplayCmd.install_drag_manager()
+        # F13 — delete protection: install the delete-guard document
+        # observer once, on first activation of this workbench. It
+        # stays installed for the session; the persisted
+        # Mod/ModernDisplay/DeleteGuard parameter gates whether it
+        # acts (default ON), and it only warns in Modern Display mode
+        # (Q-H5 carried default).
+        ModernDisplayCmd.install_delete_guard()
         # A1 — status-bar selection info: install the readout observer
         # (global, survives workbench switches; re-installed here on
         # every activation, so it survives a restart too).
