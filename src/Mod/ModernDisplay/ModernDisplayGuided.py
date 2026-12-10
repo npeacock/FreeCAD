@@ -2129,6 +2129,242 @@ def two_lengths_refusal(type_):
 
 
 # ---------------------------------------------------------------------------
+# F12: Loft / Sweep / Offset Plane / Split completion — headless helpers
+# ---------------------------------------------------------------------------
+# The stock facts behind them (probed Dec 9, 2026 on the 26.3
+# binary; probe files f12_probe1/2a/2a2/2b/2b2/2b3/2b4/2c/2h/2i):
+# - AdditiveLoft has Profile / Sections / Ruled / Closed and
+#   Operation ['Union'] only; SubtractiveLoft adds Operation
+#   ['Subtraction', 'Common'] — so Cut and Intersect both come
+#   from a SubtractiveLoft flip (the F8 flip pattern), and no App
+#   change is needed for the panel's Intersect (C-SH5 re-scoped:
+#   the Additive enum extension is not needed).
+# - Ruled changes nothing on a 2-profile loft (identical volume,
+#   areas and face degrees); with 3 profiles it is linear
+#   interpolation (vol 10742.86, mid-areas 358.6) against smooth's
+#   bulge (vol 11165.97, mid-areas 379.68) — the 3-profile
+#   fixture is the Ruled gate.
+# - No end-condition / Takeoff / guide-rail property exists on any
+#   Loft (C-SH4 stands); no Taper / Twist / Path Distance / Full
+#   Extents property exists on any Pipe (C-SH17 / C-SH18).
+# - Out-of-order parallel profiles do NOT fail loudly — stock
+#   folds them (1402.4 vs 25238.45 in-order), so the panel
+#   detects the order itself (projection-monotonicity).
+# - Sweep Orientation Perpendicular is stock Mode 'Frenet' (curved
+#   path 6168.5, the quarter-torus tube) and Parallel is 'Fixed'
+#   (3926.99, the straight-equivalent volume).
+# - A multi-edge spine with Transition 'Transformed' builds 0.0
+#   (fails at the corner, silently); 'Right corner' miters
+#   (17920.0 for the L, 21120.0 closed loop), 'Round corner'
+#   rounds it (17782.65).
+# - A same-plane profile + path stays Valid with volume exactly
+#   0.0 — the silent non-solve, refused by the panel (D6).
+# - FrenetNB + MapPathParameter is the plane-along-path mode
+#   (param 0/0.5/1 -> x=0/25/50 on a 50 mm path); a plane at an
+#   angle is FlatFace + a rotated AttachmentOffset.
+LOFT_CONDITION_UNAVAILABLE = (
+    "End condition “%s” needs the loft App piece (C-SH4) — only "
+    "“Connected” is available in this version.")
+LOFT_GUIDE_UNAVAILABLE = (
+    "Guide rails and centrelines need the loft App piece (C-SH4) "
+    "— profiles are lofted in pick order in this version.")
+SWEEP_TAPER_TWIST_UNAVAILABLE = (
+    "Taper and twist need the sweep App piece (C-SH17) — no "
+    "Taper Angle or Twist Angle property exists on the stock "
+    "sweep in this version.")
+SWEEP_PATH_DISTANCE_UNAVAILABLE = (
+    "Path Distance needs the sweep App piece (C-SH18) — no Path "
+    "Distance property exists on the stock sweep in this "
+    "version.")
+SWEEP_FULL_EXTENTS_UNAVAILABLE = (
+    "Full Extents needs the sweep App piece (C-SH18) — no Full "
+    "Extents property exists on the stock sweep in this "
+    "version.")
+
+
+def loft_condition_refusal(condition):
+    """The F12 (D6) refusal for a non-Connected loft end
+    condition: the user-facing reason, or None when the condition
+    is buildable. Shared by the panel's validation and commit
+    paths so the reason cannot drift — and by the SH-15 corpus
+    case, which asserts the refusal headlessly."""
+    if condition in (None, "", "Connected"):
+        return None
+    return LOFT_CONDITION_UNAVAILABLE % condition
+
+
+def sketch_plane_normal(sketch):
+    """Unit normal of a sketch's plane (its local +Z in global
+    coordinates), or None when the sketch has no placement."""
+    if sketch is None:
+        return None
+    try:
+        normal = sketch.Placement.Rotation.multVec(
+            App.Vector(0, 0, 1))
+        normal.normalize()
+        return normal
+    except Exception:
+        return None
+
+
+def loft_profiles_order_reason(profiles):
+    """The F12 order refusal for parallel-plane loft profiles, or
+    None when the order is fine (or cannot be judged).
+
+    Stock folds out-of-order parallel profiles instead of failing
+    (probe 2a2: [z0, z60, z30] builds Valid at 1402.4 against
+    25238.45 in-order), so the panel checks the order itself: the
+    profiles' plane offsets along the first profile's normal must
+    be monotonic (all increasing or all decreasing, 1e-6
+    tolerance). Non-parallel planes cannot be ordered this way —
+    the check returns None and the geometric delta is the
+    backstop."""
+    if profiles is None or len(profiles) < 2:
+        return None
+    try:
+        normals = [sketch_plane_normal(obj) for (obj, _s) in profiles]
+    except Exception:
+        return None
+    if any(n is None for n in normals):
+        return None
+    try:
+        axis = normals[0]
+        for n in normals[1:]:
+            if abs(axis.cross(n).Length) > 1e-6:
+                return None
+        offsets = []
+        for (obj, _s), _n in zip(profiles, normals):
+            offsets.append(float(
+                obj.Placement.Base.dot(axis)))
+    except Exception:
+        return None
+    tol = 1e-6
+    increasing = all(
+        offsets[i + 1] >= offsets[i] - tol
+        for i in range(len(offsets) - 1))
+    decreasing = all(
+        offsets[i + 1] <= offsets[i] + tol
+        for i in range(len(offsets) - 1))
+    if increasing or decreasing:
+        return None
+    return ("The profiles are out of order — the loft would fold "
+            "instead of blending (the profiles must run in one "
+            "direction along their normal). Reorder them with the "
+            "Up / Down buttons.")
+
+
+def sweep_same_plane_reason(profile_sketch, path_sketch):
+    """The F12 refusal when a sweep profile and a sketch path lie
+    on parallel planes, or None otherwise. Stock stays Valid with
+    volume exactly 0.0 for a same-plane sweep (probe 2b: vol 0.0,
+    Valid True — the silent non-solve), so the panel refuses with
+    the reason instead of letting OK commit a sweep that built
+    nothing (D6)."""
+    if profile_sketch is None or path_sketch is None:
+        return None
+    n1 = sketch_plane_normal(profile_sketch)
+    n2 = sketch_plane_normal(path_sketch)
+    if n1 is None or n2 is None:
+        return None
+    try:
+        if abs(n1.cross(n2).Length) <= 1e-6:
+            return ("The profile and the path lie on parallel "
+                    "planes — the sweep would build nothing. Pick a "
+                    "path on a plane perpendicular to the profile.")
+    except Exception:
+        return None
+    return None
+
+
+def chain_wire_for_edge(obj, sub):
+    """(obj, [subnames]) for the whole wire containing edge ``sub``
+    of solid ``obj``, or None when no wire can be found.
+
+    Chain Selection (the video's default): clicking one edge of a
+    solid selects the wire it belongs to — the outer wire of the
+    largest-area face containing the edge, in wire order — so a
+    click on one top edge of a block selects the whole 4-edge
+    closed loop (probe 2f: the closed-loop sweep builds 21120.0).
+    A single edge (Chain off) is the panel's prior behaviour."""
+    if obj is None or not sub:
+        return None
+    try:
+        shape = obj.Shape
+    except Exception:
+        return None
+    if shape is None or shape.isNull():
+        return None
+    try:
+        edge = shape.getElement(sub)
+    except Exception:
+        return None
+    if edge is None:
+        return None
+    try:
+        faces = [f for f in shape.Faces
+                 if any(e.isSame(edge) for e in f.Edges)]
+    except Exception:
+        faces = []
+    if not faces:
+        return None
+    try:
+        best = max(faces, key=lambda f: float(f.Area))
+        wire = best.OuterWire
+    except Exception:
+        return None
+    try:
+        subs = []
+        for w_edge in wire.Edges:
+            for i, s_edge in enumerate(shape.Edges):
+                if s_edge.isSame(w_edge):
+                    subs.append("Edge%d" % (i + 1))
+                    break
+        if not subs:
+            return None
+        return (obj, subs)
+    except Exception:
+        return None
+
+
+def sweep_edge_meets_profile_reason(profile_sketch, spine_obj,
+                                    spine_subs):
+    """None when any listed spine edge touches the profile
+    sketch's closed region, else the inline refusal reason — the
+    edge-path version of ``sweep_spine_meets_profile_reason``
+    (same rule: ``distToShape`` edge-to-profile-FACE, 1e-4 mm
+    tolerance, never the plane). Returns None (do not block) when
+    the geometry cannot be read — the volume-delta check is the
+    backstop then."""
+    if profile_sketch is None or spine_obj is None or not spine_subs:
+        return None
+    try:
+        faces = profile_faces(profile_sketch)
+    except Exception:
+        faces = []
+    if not faces:
+        return None
+    try:
+        shape = spine_obj.Shape
+    except Exception:
+        return None
+    if shape is None or shape.isNull():
+        return None
+    try:
+        for sub in spine_subs:
+            edge = shape.getElement(sub)
+            if edge is None:
+                continue
+            dist = float(edge.distToShape(faces[0])[0])
+            if dist <= 1e-4:
+                return None
+    except Exception:
+        return None
+    return ("The path does not meet the profile — the sweep would "
+            "start at the profile, not on the path. Pick a path "
+            "that touches the profile face.")
+
+
+# ---------------------------------------------------------------------------
 # F8: UpToFace / UpToFirst extent helpers — headless
 # ---------------------------------------------------------------------------
 # The stock "up to face" extent stops at the target face's PLANE
@@ -5562,10 +5798,16 @@ def create_split_profile(doc, body, tool, base_shape,
 
 
 def split_extend_reason(tool):
-    """Why the Extend Splitting Tool(s) checkbox is a no-op in v1
-    (architect condition 2): the checkbox is shown for Modern
-    parity but disabled, with this reason stated — never shown as a
-    working control when it is a no-op."""
+    """Why the Extend Splitting Tool(s) checkbox is a no-op for a
+    datum-plane tool (architect condition 2): the checkbox is shown
+    for Modern parity but disabled, with this reason stated — never
+    shown as a working control when it is a no-op. F12: for a FACE
+    tool the checkbox is enabled — the split already uses the
+    face's plane as-is (the stock Pocket UpToFace stops at the
+    target face's PLANE, probe Q2), so checking Extend changes
+    nothing; the reason says so. For a datum plane it stays
+    disabled: a plane's shape is already infinite, so there is
+    nothing to extend."""
     if tool is None:
         return ("Extend is a no-op for a datum plane — its shape is "
                 "already infinite, so there is nothing to extend.")
@@ -5573,8 +5815,8 @@ def split_extend_reason(tool):
         return ("Extend is a no-op for this datum plane — its shape "
                 "is already infinite, so there is nothing to "
                 "extend.")
-    return ("Extending a face tool is not implemented in this "
-            "version — the split uses the face's plane as-is.")
+    return ("Extend is available for this face — the split already "
+            "uses the face's plane, so checking it changes nothing.")
 
 
 def split_misses_reason():
@@ -26686,14 +26928,28 @@ if Gui is not None and QtWidgets is not None:
 
 
     class GuidedLoftPanel(GuidedPanelBase):
-        """Python TaskDialog driving PartDesign::AdditiveLoft (Piece 10d).
+        """Python TaskDialog driving PartDesign::AdditiveLoft /
+        SubtractiveLoft (Piece 10d, completed F12).
 
         The fourth of the Piece 10 second wave (Shell / Pattern /
         Mirror / Loft / Sweep, one per piece, same shell). ONE panel,
         no mode switch: a loft has no numeric parameters in v1 (only
-        Profile / Sections / Ruled / Closed, and Ruled and Closed are
-        pinned to their stock defaults — probes show Ruled changes
-        nothing on the measured cases).
+        Profile / Sections / Ruled / Closed).
+
+        F12 completion: Operation flip (Automatic / Join / Cut /
+        New Body / Intersect — Automatic auto-detects from the
+        loft solid built analytically from the profile wires, the
+        Extrude detector pattern; Cut and Intersect are a
+        SubtractiveLoft flip, Intersect via Operation 'Common' —
+        probed, no App change needed, C-SH5 re-scoped); Ruled and
+        Closed checkboxes (Ruled changes nothing on a 2-profile
+        loft — the 3-profile fixture is its gate); per-profile end
+        conditions (Connected only — any other condition is refused
+        inline naming C-SH4, the F4 pattern); profile reorder
+        (Up / Down / Remove — stock folds out-of-order parallel
+        profiles instead of failing, so the panel detects the order
+        itself); Guide Type (None only — Rails / Centreline are
+        disabled-with-reason naming C-SH4).
 
         Behaviour:
 
@@ -26776,6 +27032,18 @@ if Gui is not None and QtWidgets is not None:
             # Every entry is a whole sketch (sub "" — region subs are
             # not honored by stock, see the class docstring).
             self._profiles = []
+            # F12: one end condition per profile, parallel to
+            # _profiles: {"condition": "Connected", "weight": 1.0,
+            # "angle": 0.0}. Only Connected builds (C-SH4) — the
+            # other conditions are refused inline, and the Takeoff
+            # Weight / Angle fields are shown only for Direction
+            # (disabled-with-reason naming C-SH4).
+            self._conditions = []
+            # F12: the guide type ("None" | "Rails" | "Centreline").
+            # None is the prior behaviour (profiles lofted in pick
+            # order); the other two are disabled-with-reason naming
+            # C-SH4.
+            self._guide_type = "None"
             # The base solid, cached at open: the loft's BaseFeature
             # is already set at creation (``body.addObject`` advances
             # the Tip for an AdditiveLoft — probes §1/§6 — so the
@@ -26894,19 +27162,145 @@ if Gui is not None and QtWidgets is not None:
             self.selection_label.setWordWrap(True)
             layout.addWidget(self.selection_label)
 
-            # Operation row — a Loft is always a loft; the combo
-            # exists (disabled, single entry) so the shared snapshot
-            # code, which reads operation_combo, keeps working.
+            # F12: profile order — stock folds out-of-order parallel
+            # profiles instead of failing (probe 2a2), so the panel
+            # offers reorder here and detects the order itself (see
+            # loft_profiles_order_reason).
+            order_row = QtWidgets.QHBoxLayout()
+            order_row.addWidget(QtWidgets.QLabel("Reorder:"))
+            self.order_combo = QtWidgets.QComboBox()
+            self.order_combo.setToolTip(
+                "Pick the profile to move or remove.")
+            # The Up / Down / Remove buttons follow the reorder
+            # selection: without this connection a combo change
+            # leaves them in the stale state of the previous
+            # selection (Up dead after picking a later profile).
+            self.order_combo.currentIndexChanged.connect(
+                self._update_order_buttons)
+            order_row.addWidget(self.order_combo, 1)
+            self.order_up_btn = QtWidgets.QPushButton("Up")
+            self.order_up_btn.setToolTip(
+                "Move the picked profile one step earlier.")
+            self.order_up_btn.clicked.connect(self._on_order_up)
+            order_row.addWidget(self.order_up_btn)
+            self.order_down_btn = QtWidgets.QPushButton("Down")
+            self.order_down_btn.setToolTip(
+                "Move the picked profile one step later.")
+            self.order_down_btn.clicked.connect(self._on_order_down)
+            order_row.addWidget(self.order_down_btn)
+            self.order_remove_btn = QtWidgets.QPushButton("Remove")
+            self.order_remove_btn.setToolTip(
+                "Remove the picked profile from the loft.")
+            self.order_remove_btn.clicked.connect(
+                self._on_order_remove)
+            order_row.addWidget(self.order_remove_btn)
+            layout.addLayout(order_row)
+
+            # F12: per-profile end conditions — one row per profile,
+            # rebuilt when the profile list changes (see
+            # _rebuild_condition_rows). Only Connected builds
+            # (C-SH4); the other conditions are refused inline.
+            layout.addWidget(QtWidgets.QLabel(
+                "End conditions (per profile):"))
+            self.conditions_box = QtWidgets.QWidget()
+            self.conditions_layout = QtWidgets.QVBoxLayout(
+                self.conditions_box)
+            self.conditions_layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(self.conditions_box)
+
+            # F12: Guide Type — None is the prior behaviour
+            # (profiles lofted in pick order). Rails / Centreline
+            # need the loft App piece (C-SH4) and are
+            # disabled-with-reason.
+            guide_row = QtWidgets.QHBoxLayout()
+            guide_row.addWidget(QtWidgets.QLabel("Guide Type:"))
+            self.guide_combo = QtWidgets.QComboBox()
+            self.guide_combo.addItems(["None", "Rails", "Centreline"])
+            self.guide_combo.setToolTip(
+                "None lofts the profiles in pick order (the prior "
+                "behaviour). Rails and centrelines need the loft "
+                "App piece (C-SH4).")
+            self.guide_combo.currentIndexChanged.connect(
+                self._on_guide_type_changed)
+            guide_row.addWidget(self.guide_combo, 1)
+            layout.addLayout(guide_row)
+            self.guide_box = QtWidgets.QWidget()
+            guide_box_layout = QtWidgets.QVBoxLayout(self.guide_box)
+            guide_box_layout.setContentsMargins(0, 0, 0, 0)
+            self.guide_rails_btn = QtWidgets.QPushButton(
+                "Select rails")
+            self.guide_rails_btn.setEnabled(False)
+            self.guide_rails_btn.setToolTip(LOFT_GUIDE_UNAVAILABLE)
+            guide_box_layout.addWidget(self.guide_rails_btn)
+            self.guide_centreline_btn = QtWidgets.QPushButton(
+                "Select centreline")
+            self.guide_centreline_btn.setEnabled(False)
+            self.guide_centreline_btn.setToolTip(
+                LOFT_GUIDE_UNAVAILABLE)
+            guide_box_layout.addWidget(self.guide_centreline_btn)
+            self.guide_reason_label = QtWidgets.QLabel(
+                LOFT_GUIDE_UNAVAILABLE)
+            self.guide_reason_label.setWordWrap(True)
+            guide_box_layout.addWidget(self.guide_reason_label)
+            layout.addWidget(self.guide_box)
+            self.guide_box.setVisible(False)
+
+            # F12: Ruled / Closed checkboxes (stock defaults off —
+            # the prior behaviour). Ruled is straight sides between
+            # profiles; Closed closes the loft back onto the first
+            # profile.
+            ruled_row = QtWidgets.QHBoxLayout()
+            self.ruled_check = QtWidgets.QCheckBox("Ruled")
+            self.ruled_check.setToolTip(
+                "Straight sides between profiles (no bulge between "
+                "sections).")
+            self.ruled_check.stateChanged.connect(
+                self._on_params_changed)
+            ruled_row.addWidget(self.ruled_check)
+            self.closed_check = QtWidgets.QCheckBox("Closed")
+            self.closed_check.setToolTip(
+                "Close the loft back onto the first profile.")
+            self.closed_check.stateChanged.connect(
+                self._on_params_changed)
+            ruled_row.addWidget(self.closed_check)
+            layout.addLayout(ruled_row)
+
+            # F12: Operation flip — Automatic auto-detects (Join /
+            # Cut / New Body) from the loft solid built analytically
+            # from the profile wires (the Extrude detector pattern);
+            # Cut and Intersect are a SubtractiveLoft flip
+            # (Intersect via Operation 'Common'). Manual Join forces
+            # the additive loft — the prior behaviour.
             op_row = QtWidgets.QHBoxLayout()
             op_row.addWidget(QtWidgets.QLabel("Operation:"))
             self.operation_combo = QtWidgets.QComboBox()
-            self.operation_combo.addItems(["Loft"])
-            self.operation_combo.setEnabled(False)
+            self.operation_combo.addItems(
+                ["Automatic", "Join", "Cut", "New Body", "Intersect"])
+            self.operation_combo.setToolTip(
+                "Automatic detects Join / Cut / New Body from the "
+                "loft solid. Cut and Intersect build a subtractive "
+                "loft; Intersect keeps only the overlap.")
+            self.operation_combo.currentIndexChanged.connect(
+                self._on_params_changed)
             op_row.addWidget(self.operation_combo, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
             layout.addWidget(self.operation_label)
+            # Piece 7: New Body as a second Body object — offered
+            # only when the resolved operation is New Body (the
+            # Extrude/Revolve pattern). Without this the "New Body"
+            # choice would fuse the loft into this Body while the
+            # label promises a separate solid.
+            self.new_body_check = QtWidgets.QCheckBox(
+                "Create as a separate Body object")
+            self.new_body_check.setToolTip(
+                "When the new solid touches nothing, create it as a "
+                "second Body object (via ShapeBinders of the profile "
+                "sketches) instead of a second solid in this Body.")
+            self.new_body_check.setChecked(False)
+            self.new_body_check.setVisible(False)
+            layout.addWidget(self.new_body_check)
 
             self.recompute_check = QtWidgets.QCheckBox(
                 "Recompute on change (live preview)")
@@ -26924,6 +27318,10 @@ if Gui is not None and QtWidgets is not None:
             layout.addStretch(1)
 
             self.form = form
+            # F12: the reorder combo and condition rows start empty
+            # (no profiles yet) — built from the list, so they fill
+            # as profiles are picked.
+            self._refresh_profile_lists()
 
         # -- selection text / buttons -----------------------------------
         def _selection_text(self):
@@ -26961,6 +27359,398 @@ if Gui is not None and QtWidgets is not None:
                                       "s" if len(self._profiles) != 1
                                       else ""))
             self.profiles_clear_btn.setEnabled(bool(self._profiles))
+
+        # -- F12: reorder / conditions / guide type ----------------------
+        def _refresh_profile_lists(self):
+            """Rebuild the reorder combo and the per-profile
+            condition rows from the current profile list — called
+            only when the LIST changes (pick / clear / reorder /
+            remove / restore), never on a status refresh (rebuilding
+            would drop the user's combo selection and the Takeoff
+            focus)."""
+            self._rebuild_order_combo()
+            self._rebuild_condition_rows()
+
+        def _rebuild_order_combo(self):
+            """The reorder combo lists the profiles in order; the
+            selection follows the moved profile across a rebuild
+            (tracked by object Name)."""
+            try:
+                prev = None
+                try:
+                    prev = self.order_combo.currentData()
+                except Exception:
+                    prev = None
+                self.order_combo.blockSignals(True)
+                try:
+                    self.order_combo.clear()
+                    for i, (obj, _s) in enumerate(self._profiles):
+                        try:
+                            label = obj.Label
+                        except Exception:
+                            label = "?"
+                        self.order_combo.addItem(
+                            "%d. %s" % (i + 1, label), obj.Name)
+                finally:
+                    self.order_combo.blockSignals(False)
+                if prev is not None:
+                    idx = self.order_combo.findData(prev)
+                    if idx >= 0:
+                        self.order_combo.setCurrentIndex(idx)
+                self._update_order_buttons()
+            except Exception:
+                pass
+
+        def _update_order_buttons(self):
+            """Up / Down / Remove follow the reorder selection (Up
+            is dead on the first profile, Down on the last)."""
+            try:
+                n = len(self._profiles)
+                idx = self.order_combo.currentIndex()
+                self.order_up_btn.setEnabled(n > 1 and idx > 0)
+                self.order_down_btn.setEnabled(
+                    n > 1 and 0 <= idx < n - 1)
+                self.order_remove_btn.setEnabled(n > 0 and idx >= 0)
+            except Exception:
+                pass
+
+        def _rebuild_condition_rows(self):
+            """One row per profile: the end-condition combo + the
+            Takeoff Weight / Angle fields (shown only for
+            Direction, disabled-with-reason naming C-SH4 — no stock
+            property exists to write them to). The state lives in
+            ``self._conditions`` (parallel to ``self._profiles``);
+            the widgets are rebuilt from it, so a reorder keeps
+            each profile's condition."""
+            try:
+                self._rebuilding_conditions = True
+                try:
+                    while self.conditions_layout.count():
+                        item = self.conditions_layout.takeAt(0)
+                        widget = item.widget()
+                        if widget is not None:
+                            widget.deleteLater()
+                        sub = item.layout()
+                        if sub is not None:
+                            while sub.count():
+                                sub_item = sub.takeAt(0)
+                                sub_widget = sub_item.widget()
+                                if sub_widget is not None:
+                                    sub_widget.deleteLater()
+                except Exception:
+                    pass
+                self._condition_rows = []
+                # Keep the conditions list parallel to the profiles
+                # (a profile added without a condition gets
+                # Connected; a removed profile drops its condition).
+                while len(self._conditions) < len(self._profiles):
+                    self._conditions.append(
+                        {"condition": "Connected", "weight": 1.0,
+                         "angle": 0.0})
+                if len(self._conditions) > len(self._profiles):
+                    del self._conditions[len(self._profiles):]
+                for i, (obj, _s) in enumerate(self._profiles):
+                    cond = self._conditions[i]
+                    row = QtWidgets.QHBoxLayout()
+                    try:
+                        label = obj.Label
+                    except Exception:
+                        label = "?"
+                    row.addWidget(QtWidgets.QLabel(
+                        "%d. %s:" % (i + 1, label)))
+                    combo = QtWidgets.QComboBox()
+                    combo.addItems(["Connected", "Direction",
+                                    "Tangent (G1)", "Smooth (G2)",
+                                    "Point Tangent"])
+                    try:
+                        combo.setCurrentText(
+                            cond.get("condition") or "Connected")
+                    except Exception:
+                        pass
+                    combo.setToolTip(
+                        "End condition for this profile. Only "
+                        "Connected builds in this version — the "
+                        "others need the loft App piece (C-SH4).")
+                    combo.currentIndexChanged.connect(
+                        lambda _v, _i=i: self._on_condition_changed(_i))
+                    row.addWidget(combo, 1)
+                    weight_spin = QtWidgets.QDoubleSpinBox()
+                    weight_spin.setRange(0.01, 100.0)
+                    weight_spin.setDecimals(2)
+                    weight_spin.setSingleStep(0.1)
+                    try:
+                        weight_spin.setValue(
+                            float(cond.get("weight") or 1.0))
+                    except Exception:
+                        weight_spin.setValue(1.0)
+                    weight_spin.setToolTip(
+                        "Takeoff Weight — only for Direction, and "
+                        "unavailable in this version: no Takeoff "
+                        "property exists on the stock loft (C-SH4).")
+                    weight_spin.setEnabled(False)
+                    weight_spin.valueChanged.connect(
+                        lambda _v, _i=i: self._on_takeoff_changed(_i))
+                    row.addWidget(weight_spin)
+                    angle_spin = QtWidgets.QDoubleSpinBox()
+                    angle_spin.setRange(-90.0, 90.0)
+                    angle_spin.setDecimals(1)
+                    angle_spin.setSingleStep(5.0)
+                    angle_spin.setSuffix("°")
+                    try:
+                        angle_spin.setValue(
+                            float(cond.get("angle") or 0.0))
+                    except Exception:
+                        angle_spin.setValue(0.0)
+                    angle_spin.setToolTip(
+                        "Takeoff Angle — only for Direction, and "
+                        "unavailable in this version: no Takeoff "
+                        "property exists on the stock loft (C-SH4).")
+                    angle_spin.setEnabled(False)
+                    angle_spin.valueChanged.connect(
+                        lambda _v, _i=i: self._on_takeoff_changed(_i))
+                    row.addWidget(angle_spin)
+                    is_dir = (cond.get("condition") == "Direction")
+                    weight_spin.setVisible(is_dir)
+                    angle_spin.setVisible(is_dir)
+                    self.conditions_layout.addLayout(row)
+                    self._condition_rows.append(
+                        {"combo": combo, "weight": weight_spin,
+                         "angle": angle_spin})
+            finally:
+                self._rebuilding_conditions = False
+
+        def _on_condition_changed(self, idx):
+            """A profile's end condition changed — store it, show
+            or hide its Takeoff fields, and re-validate (a
+            non-Connected condition refuses inline naming C-SH4)."""
+            if getattr(self, "_rebuilding_conditions", False):
+                return
+            try:
+                row = self._condition_rows[idx]
+                self._conditions[idx]["condition"] = (
+                    row["combo"].currentText())
+                is_dir = (self._conditions[idx]["condition"]
+                          == "Direction")
+                row["weight"].setVisible(is_dir)
+                row["angle"].setVisible(is_dir)
+            except Exception:
+                pass
+            self._on_params_changed()
+
+        def _on_takeoff_changed(self, idx):
+            """A Takeoff Weight / Angle changed — store it (the
+            fields are disabled-with-reason, so this only fires
+            from a programmatic set; the values are kept for the
+            App piece)."""
+            if getattr(self, "_rebuilding_conditions", False):
+                return
+            try:
+                row = self._condition_rows[idx]
+                self._conditions[idx]["weight"] = float(
+                    row["weight"].value())
+                self._conditions[idx]["angle"] = float(
+                    row["angle"].value())
+            except Exception:
+                pass
+
+        def _on_guide_type_changed(self, _value=None):
+            """Guide Type changed — None hides the guide rows; Rails
+            / Centreline show them disabled-with-reason (C-SH4)."""
+            try:
+                self._guide_type = self.guide_combo.currentText()
+            except Exception:
+                self._guide_type = "None"
+            try:
+                self.guide_box.setVisible(
+                    self._guide_type != "None")
+            except Exception:
+                pass
+            self._on_params_changed()
+
+        def _on_order_up(self):
+            idx = self.order_combo.currentIndex()
+            if idx <= 0:
+                return
+            self._profiles[idx - 1], self._profiles[idx] = (
+                self._profiles[idx], self._profiles[idx - 1])
+            self._conditions[idx - 1], self._conditions[idx] = (
+                self._conditions[idx], self._conditions[idx - 1])
+            self._refresh_profile_lists()
+            try:
+                self.order_combo.setCurrentIndex(idx - 1)
+            except Exception:
+                pass
+            self._after_pick_change()
+
+        def _on_order_down(self):
+            idx = self.order_combo.currentIndex()
+            if idx < 0 or idx >= len(self._profiles) - 1:
+                return
+            self._profiles[idx], self._profiles[idx + 1] = (
+                self._profiles[idx + 1], self._profiles[idx])
+            self._conditions[idx], self._conditions[idx + 1] = (
+                self._conditions[idx + 1], self._conditions[idx])
+            self._refresh_profile_lists()
+            try:
+                self.order_combo.setCurrentIndex(idx + 1)
+            except Exception:
+                pass
+            self._after_pick_change()
+
+        def _on_order_remove(self):
+            idx = self.order_combo.currentIndex()
+            if idx < 0 or idx >= len(self._profiles):
+                return
+            del self._profiles[idx]
+            if idx < len(self._conditions):
+                del self._conditions[idx]
+            self._refresh_profile_lists()
+            self._after_pick_change()
+
+        def _condition_refusal(self):
+            """The first non-Connected end-condition refusal, or
+            None."""
+            for cond in self._conditions:
+                refusal = loft_condition_refusal(
+                    cond.get("condition"))
+                if refusal is not None:
+                    return refusal
+            return None
+
+        def _loft_tool_shape(self):
+            """The loft solid built analytically from the profile
+            wires (Part.makeLoft), for the operation
+            auto-detection — the Extrude detector pattern (the
+            detector needs the tool BEFORE the feature computes, so
+            the feature's own AddSubShape, which is stale until the
+            first recompute, cannot serve). None when fewer than two
+            profiles are picked or the analytic build fails (the
+            geometric check refuses then anyway)."""
+            if len(self._profiles) < 2:
+                return None
+            try:
+                wires = []
+                for obj, _sub in self._profiles:
+                    shape = obj.Shape
+                    if (shape is None or shape.isNull()
+                            or not shape.Wires):
+                        return None
+                    wires.append(shape.Wires[0])
+                import Part as _Part
+                ruled = False
+                try:
+                    ruled = bool(self.ruled_check.isChecked())
+                except Exception:
+                    ruled = False
+                # makeLoft(wires, solid, ruled, closed, maxDegree)
+                # — the 2nd positional is solid, NOT ruled (a call
+                # with (wires, ruled) builds an open shell when
+                # ruled is False).
+                tool = _Part.makeLoft(wires, True, ruled)
+                if tool is None or tool.isNull():
+                    return None
+                return tool
+            except Exception:
+                return None
+
+        def _resolved_operation(self):
+            """("Join" | "Cut" | "NewBody" | "Intersect", auto: bool).
+            Automatic auto-detects from the analytic loft solid
+            (the Extrude detector pattern); a manual choice is
+            returned as-is. When no tool can be built the current
+            kind is kept, so picking the first profile never flips
+            the feature."""
+            try:
+                choice = self.operation_combo.currentText()
+            except Exception:
+                choice = "Automatic"
+            if choice != "Automatic":
+                return ({"Join": "Join", "Cut": "Cut",
+                         "New Body": "NewBody",
+                         "Intersect": "Intersect"}[choice], False)
+            tool = self._loft_tool_shape()
+            if tool is None:
+                return ("Join"
+                        if self._feature_kind == "AdditiveLoft"
+                        else "Cut", True)
+            return (_detect_from_tool(self.body, tool, self.feature),
+                    True)
+
+        def _replace_feature(self, kind, body):
+            """Swap the loft feature for ``kind`` (AdditiveLoft /
+            SubtractiveLoft) inside the panel's transaction — the
+            F8 flip pattern. The old feature is scrubbed from the
+            timeline's rollback set BEFORE deleting it (F11:
+            removeObject does not clean Document-level link lists,
+            and a deleted object left in doc.RollbackExcluded
+            segfaults the next read). The new feature's Operation
+            is written by _apply_params from the resolved
+            operation."""
+            old = self.feature
+            try:
+                if old is not None:
+                    try:
+                        old.ViewObject.showPreview(False)
+                    except Exception:
+                        pass
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, old)
+                    except Exception:
+                        pass
+                    self.doc.removeObject(old.Name)
+            except Exception:
+                pass
+            feat = self.doc.addObject("PartDesign::%s" % kind, kind)
+            body.addObject(feat)
+            self._set_feature(feat)  # notifies listeners (SF-4)
+            self._feature_kind = kind
+            self._apply_params()
+            try:
+                feat.ViewObject.showPreview(True)
+            except Exception:
+                pass
+
+        def _clone_feature_to_body(self, new_body, binder):
+            """Clone this panel's loft into ``new_body`` (Piece 7
+            New-Body move): same params, ``binder`` as the first
+            profile, one fresh binder per further profile. Returns
+            None when the feature is not an AdditiveLoft (a Cut /
+            Intersect cannot be a New Body — Cut implies
+            intersection) or when there are fewer than two
+            profiles. A face profile binds through its edges
+            (``create_shape_binder`` converts the face sub to the
+            bounding wire, which lofts to the same solid)."""
+            if self._feature_kind != "AdditiveLoft":
+                return None
+            if len(self._profiles) < 2:
+                return None
+            try:
+                feat = self.doc.addObject("PartDesign::AdditiveLoft",
+                                          "AdditiveLoft")
+                new_body.addObject(feat)
+                feat.Profile = binder
+                sections = []
+                for obj, sub in self._profiles[1:]:
+                    try:
+                        b = create_shape_binder(
+                            self.doc, new_body, obj,
+                            [sub] if sub else None)
+                    except Exception:
+                        return None
+                    sections.append(b)
+                feat.Sections = sections
+                try:
+                    feat.Ruled = bool(
+                        self.ruled_check.isChecked())
+                    feat.Closed = bool(
+                        self.closed_check.isChecked())
+                except Exception:
+                    pass
+                return feat
+            except Exception:
+                return None
 
         def _same_obj(self, a, b):
             """True when ``a`` and ``b`` are the same document
@@ -27009,6 +27799,8 @@ if Gui is not None and QtWidgets is not None:
             if not self._profiles:
                 return
             self._profiles = []
+            self._conditions = []
+            self._refresh_profile_lists()
             self._sync_feature()
             self._sync_region_selection()
             self._update_profile_button()
@@ -27021,6 +27813,8 @@ if Gui is not None and QtWidgets is not None:
             empty in _retarget_body)."""
             super()._clear_input_for_body_change()
             self._profiles = []
+            self._conditions = []
+            self._refresh_profile_lists()
             try:
                 self._update_ok_button()
             except Exception:
@@ -27031,7 +27825,22 @@ if Gui is not None and QtWidgets is not None:
             """Sync + status after the selection changed. No param
             field takes focus here (a loft has no numeric params) —
             the counted flow is open, pick, pick, OK."""
+            # F12 Piece 7: the base keeps ``self.sketch`` as the
+            # panel's profile (preview colour, New Body offer and
+            # move all read it) — for a loft it is the first
+            # profile, whose binder the move clones from.
+            try:
+                if self._profiles:
+                    self.sketch = self._profiles[0][0]
+                    sub0 = self._profiles[0][1]
+                    self._subs = [sub0] if sub0 else []
+                else:
+                    self.sketch = None
+                    self._subs = []
+            except Exception:
+                pass
             self._sync_feature()
+            self._refresh_profile_lists()
             self._sync_region_selection()
             self._update_profile_button()
             self._update_ok_button()
@@ -27126,12 +27935,6 @@ if Gui is not None and QtWidgets is not None:
                 self._after_pick_change()
 
         # -- feature sync --------------------------------------------------
-        def _resolved_operation(self):
-            """("Loft", False) — a loft blends profiles into a solid;
-            it is not a Cut, so the preview is the solid colour,
-            not red (the Pattern/Mirror precedent)."""
-            return ("Loft", False)
-
         def _loft_delta(self):
             """Signed volume change (loft - base) in mm^3 for the
             current profiles, or the loft's own volume when there is
@@ -27145,19 +27948,21 @@ if Gui is not None and QtWidgets is not None:
             return loft_delta_volume(self.feature, self._base())
 
         def _sync_feature(self):
-            """Make the feature object match the panel's input.
+            """Make the feature object match the resolved operation.
 
-            Always an AdditiveLoft — the panel's picks ARE the
-            feature's params, so there is no feature replacement
-            here. With fewer than two profiles there is nothing to
-            compute: write the links and return WITHOUT recomputing,
-            so a loft with only a Profile does not go Invalid (probe
-            §2) and a cleared loft does not go Invalid with a stale
-            shape (probe2 §7/§8) — its last good shape stays
-            displayed until the next pick (the shared stale-preview
-            wart; the panel text is the source of truth). Only with
-            two or more profiles does the recompute run and the
-            preview show the loft solid.
+            Join / New Body -> PartDesign::AdditiveLoft; Cut /
+            Intersect -> PartDesign::SubtractiveLoft (Intersect via
+            Operation 'Common'). Switching deletes and recreates the
+            feature inside the panel's transaction (the F8 flip
+            pattern). With fewer than two profiles there is nothing
+            to compute: write the links and return WITHOUT
+            recomputing, so a loft with only a Profile does not go
+            Invalid (probe §2) and a cleared loft does not go
+            Invalid with a stale shape (probe2 §7/§8) — its last
+            good shape stays displayed until the next pick (the
+            shared stale-preview wart; the panel text is the source
+            of truth). Only with two or more profiles does the
+            recompute run and the preview show the loft solid.
             """
             if self.feature is None:
                 return
@@ -27173,27 +27978,45 @@ if Gui is not None and QtWidgets is not None:
                 self._report_apply_error(
                     "Could not restore the base solid link: %s" % exc)
             if len(self._profiles) < 2:
-                try:
-                    if self._profiles:
-                        obj, sub = self._profiles[0]
-                        self.feature.Profile = (obj, [sub])
-                    else:
-                        self.feature.Profile = None
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not set the loft profile: %s" % exc)
-                    return
-                try:
-                    self.feature.Sections = []
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not clear the loft sections: %s" % exc)
-                    return
+                self._apply_params()
                 self._apply_preview_color()
                 return
-            self._apply_params()
+            op, _auto = self._resolved_operation()
+            want_kind = ("SubtractiveLoft"
+                         if op in ("Cut", "Intersect")
+                         else "AdditiveLoft")
+            if self._feature_kind != want_kind:
+                self._replace_feature(want_kind, self.body)
+            else:
+                self._apply_params()
             self._apply_preview_color()
             if self.recompute_check.isChecked():
+                # F11 (the Mirror pattern): roll the Tip forward to
+                # this panel's feature before the recompute. A
+                # flipped feature sits post-Tip, and the timeline's
+                # rollback exclusion skips post-Tip solids on a
+                # plain recompute while the poll only sees scalar
+                # edits — so a link-only edit never triggers its
+                # Tip-forward and the feature stays Touched with no
+                # shape. Runs once: after the first move the Tip is
+                # already on the feature. accept() sets the same
+                # Tip; reject() restores the cached base.
+                try:
+                    import ModernDisplayTimeline as _Timeline
+                except Exception:
+                    _Timeline = None
+                try:
+                    if (_Timeline is not None
+                            and self.body is not None
+                            and self.feature is not None
+                            and self.body.Tip is not self.feature):
+                        self.body.Tip = self.feature
+                        _Timeline._write_rollback_excluded(
+                            self.doc,
+                            _Timeline._post_tip_solids_for_doc(
+                                self.doc))
+                except Exception:
+                    pass
                 try:
                     self.doc.recompute()
                 except Exception:
@@ -27204,8 +28027,11 @@ if Gui is not None and QtWidgets is not None:
                 return
             self._clear_apply_error()
             try:
-                obj, sub = self._profiles[0]
-                self.feature.Profile = (obj, [sub])
+                if self._profiles:
+                    obj, sub = self._profiles[0]
+                    self.feature.Profile = (obj, [sub])
+                else:
+                    self.feature.Profile = None
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not set the loft profile: %s" % exc)
@@ -27217,9 +28043,46 @@ if Gui is not None and QtWidgets is not None:
                 self._report_apply_error(
                     "Could not set the loft sections (%d): %s"
                     % (len(self._profiles) - 1, exc))
+            try:
+                self.feature.Ruled = bool(
+                    self.ruled_check.isChecked())
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the loft Ruled flag: %s" % exc)
+                return
+            try:
+                self.feature.Closed = bool(
+                    self.closed_check.isChecked())
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the loft Closed flag: %s" % exc)
+                return
+            # F12: the SubtractiveLoft operation — 'Subtraction'
+            # for Cut, 'Common' for Intersect (probed: both work;
+            # the Additive enum extension of C-SH5 is not needed).
+            # The operation is resolved here (not cached) so a flip
+            # and a param edit can never disagree.
+            try:
+                if self._feature_kind == "SubtractiveLoft":
+                    op, _auto = self._resolved_operation()
+                    self.feature.Operation = (
+                        "Common" if op == "Intersect"
+                        else "Subtraction")
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the loft operation: %s" % exc)
+                return
 
         def _is_valid(self):
             if len(self._profiles) < 2:
+                return False
+            # F12: the profile order (stock folds out-of-order
+            # parallel profiles instead of failing) and the end
+            # conditions (only Connected builds, C-SH4) are panel
+            # state — they hold with live preview off too.
+            if loft_profiles_order_reason(self._profiles) is not None:
+                return False
+            if self._condition_refusal() is not None:
                 return False
             # The headline check: the loft must build AND change the
             # volume. Read the GEOMETRIC result, never the feature's
@@ -27256,6 +28119,21 @@ if Gui is not None and QtWidgets is not None:
             inline when the loft did not build (or built to
             nothing) — the recompute-off backstop, where the
             live-preview check in ``_is_valid`` could not run."""
+            # F12: the order / condition refusals are panel state
+            # and more specific than the geometric check — they come
+            # first.
+            try:
+                order = loft_profiles_order_reason(self._profiles)
+            except Exception:
+                order = None
+            if order is not None:
+                return (False, order)
+            try:
+                cond = self._condition_refusal()
+            except Exception:
+                cond = None
+            if cond is not None:
+                return (False, cond)
             try:
                 if self.feature is None or not self.feature.isValid():
                     status = ""
@@ -27306,9 +28184,22 @@ if Gui is not None and QtWidgets is not None:
             # shows the failure instead of the stale normal status.
             if self._refresh_status_apply_error():
                 return
+            # F12: the operation label follows the resolved
+            # operation (Automatic shows the auto-detected one).
+            try:
+                op, auto = self._resolved_operation()
+            except Exception:
+                op, auto = "Join", False
+            op_text = {"Join": "Join (adds the loft to the solid)",
+                       "Cut": "Cut (removes the loft from the solid)",
+                       "NewBody": "New Body (a separate solid)",
+                       "Intersect": "Intersect (keeps only the "
+                                    "overlap)"}.get(
+                op, "Loft (blends the picked profiles into one "
+                    "solid)")
             self.operation_label.setText(
-                "Operation: Loft (blends the picked profiles into "
-                "one solid)")
+                "Operation: %s%s" % (
+                    op_text, " — auto-detected" if auto else ""))
             self.selection_label.setText(self._selection_text())
             n = len(self._profiles)
             if n == 0:
@@ -27318,6 +28209,10 @@ if Gui is not None and QtWidgets is not None:
             elif n == 1:
                 msgs = ["Pick a second profile — one more sketch "
                         "makes the loft."]
+            elif loft_profiles_order_reason(self._profiles) is not None:
+                msgs = [loft_profiles_order_reason(self._profiles)]
+            elif self._condition_refusal() is not None:
+                msgs = [self._condition_refusal()]
             elif not self.recompute_check.isChecked():
                 msgs = ["Live preview is off — the loft is not "
                         "checked until OK; the preview shows the "
@@ -27381,6 +28276,9 @@ if Gui is not None and QtWidgets is not None:
                         "profiles)")
             self._update_profile_button()
             self._update_ok_button()
+            # Piece 7: the "separate Body" checkbox is offered only
+            # while the resolved operation is New Body.
+            self._refresh_new_body_offer()
 
         def accept(self):
             """OK, with the refusal reason said inline — and the Tip
@@ -27496,7 +28394,14 @@ if Gui is not None and QtWidgets is not None:
         def _snapshot_params(self):
             try:
                 return {"profiles": [[o.Name, s]
-                                     for (o, s) in self._profiles]}
+                                     for (o, s) in self._profiles],
+                        "operation":
+                            self.operation_combo.currentText(),
+                        "ruled": bool(self.ruled_check.isChecked()),
+                        "closed": bool(self.closed_check.isChecked()),
+                        "conditions": [dict(c)
+                                       for c in self._conditions],
+                        "guide_type": self._guide_type}
             except Exception:
                 return {"profiles": []}
 
@@ -27511,17 +28416,72 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             self._profiles = profiles
+            try:
+                op = params.get("operation")
+                if op:
+                    idx = self.operation_combo.findText(op)
+                    if idx >= 0:
+                        self.operation_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            try:
+                self.ruled_check.setChecked(bool(params.get("ruled")))
+                self.closed_check.setChecked(
+                    bool(params.get("closed")))
+            except Exception:
+                pass
+            try:
+                conds = params.get("conditions") or []
+                self._conditions = [
+                    {"condition": c.get("condition") or "Connected",
+                     "weight": float(c.get("weight") or 1.0),
+                     "angle": float(c.get("angle") or 0.0)}
+                    for c in conds]
+            except Exception:
+                self._conditions = []
+            try:
+                guide = params.get("guide_type") or "None"
+                idx = self.guide_combo.findText(guide)
+                if idx >= 0:
+                    self.guide_combo.setCurrentIndex(idx)
+                    self._guide_type = guide
+            except Exception:
+                pass
+            self._refresh_profile_lists()
 
 
     class GuidedSweepPanel(GuidedPanelBase):
-        """Python TaskDialog driving PartDesign::AdditivePipe (Piece 10e).
+        """Python TaskDialog driving PartDesign::AdditivePipe /
+        SubtractivePipe (Piece 10e, completed F12).
 
         The fifth of the Piece 10 second wave (Shell / Pattern /
         Mirror / Loft / Sweep, one per piece, same shell). ONE panel,
         no mode switch: a sweep has no numeric parameters in v1 (only
-        Profile / Spine, and Mode / Transition are pinned to their
-        stock defaults 'Standard' / 'Transformed' — probes show both
-        build the same cylinder on the measured cases).
+        Profile / Spine / Sections, and Mode / Transition /
+        Transformation).
+
+        F12 completion: Operation flip (Automatic / Join / Cut /
+        New Body / Intersect — Automatic auto-detects from the
+        swept solid, the Extrude detector pattern; Cut and
+        Intersect are a SubtractivePipe flip, Intersect via
+        Operation 'Common' — probed, no App change needed, C-SH5
+        re-scoped); Sweep Type (Single Path / Path + Guide Rail —
+        the rail is an AuxiliarySpine sketch); Orientation
+        (Perpendicular = stock Mode 'Frenet', Parallel = 'Fixed' —
+        probed); Transition (Transformed / Right corner / Round
+        corner — a multi-edge spine with Transformed builds 0.0,
+        so the panel refuses that combination inline); Taper /
+        Twist rows (shown only for Perpendicular, disabled-with-
+        reason naming C-SH17 — no stock property); Path Distance /
+        Full Extents (disabled-with-reason naming C-SH18 — no stock
+        property); Sections + Transformation (Multisection uses the
+        sections — the other transformations ignore them, probed);
+        model-edge paths with Chain Selection (default on — a click
+        expands to the whole wire; off picks one edge; Ctrl-click
+        accumulates); Plane Along Path button (opens the Offset
+        Plane panel in its along-path method). A same-plane profile
+        + path is refused inline (stock stays Valid with volume
+        exactly 0.0 — the silent non-solve, D6).
 
         Behaviour:
 
@@ -27546,14 +28506,20 @@ if Gui is not None and QtWidgets is not None:
           the pipe'). Cross-Body sketches are refused inline (no
           ShapeBinder offer in v1 — recorded follow-up). Face
           profiles are NOT offered in v1 (recorded follow-up).
-        * Path rule (probe §11b): a Sweep path is ONE open edge.
-          A multi-edge path sketch is refused inline — stock sweeps
-          only the first leg of a 2-edge whole-sketch spine
-          (125.66 mm³, not 251.33), so the panel refuses rather
-          than silently building half a sweep. A closed loop is
-          refused (not a path in v1). A model edge as the path is
-          stock-proven (probe §8) but NOT offered in v1 — it needs
-          a pick-mode switch (recorded follow-up).
+        * Path rule (probe §11b): a Sweep path is ONE open edge
+          (a sketch) or a solid edge / wire. A multi-edge path
+          sketch is refused inline — stock sweeps only the first
+          leg of a 2-edge whole-sketch spine (125.66 mm³, not
+          251.33), so the panel refuses rather than silently
+          building half a sweep. A closed loop is refused as a
+          sketch path (not a path in v1). A model edge as the path
+          is stock-proven (probe §8) and offered in F12 with Chain
+          Selection: Chain on expands the click to the whole wire
+          of the largest-area face (a closed loop builds); Chain
+          off picks the single edge; Ctrl-click accumulates edges.
+          A multi-edge spine with Transition Transformed builds
+          0.0 (fails at the corner, silently — probe 2f), so the
+          panel refuses that combination inline.
         * The path must MEET the profile (probe2 §5 — the piece's
           central stock finding): stock re-anchors the sweep to the
           profile and ignores where the spine actually is — a path
@@ -27629,10 +28595,30 @@ if Gui is not None and QtWidgets is not None:
             self._edit_sketch = None  # no sketch edit from this panel
             # The profile: (sketch, subname-string), whole sketch
             # (sub "" — region subs are not honored by stock, see
-            # the class docstring). The path: (sketch, "Edge1") —
-            # the sketch's single open edge.
+            # the class docstring). The path: (obj, [subnames]) — a
+            # sketch path is (sketch, ["Edge1"]), a solid-edge path
+            # is (solid, ["EdgeN", ...]) in wire order.
             self._profile = None
             self._path = None
+            # F12: sweep type ("Single Path" | "Path + Guide
+            # Rail"), orientation ("Perpendicular" -> stock Mode
+            # 'Frenet', "Parallel" -> 'Fixed'), transition,
+            # transformation, sections (sketches, for Multisection
+            # only), guide rail (a sketch, "Edge1"), Chain
+            # Selection (default on), and the C-SH17/C-SH18 values
+            # (kept for the App pieces — never written, the fields
+            # are disabled-with-reason).
+            self._sweep_type = "Single Path"
+            self._orientation = "Perpendicular"
+            self._transition = "Transformed"
+            self._transformation = "Constant"
+            self._sections = []
+            self._guide_rail = None
+            self._chain = True
+            self._taper_angle = 0.0
+            self._twist_angle = 0.0
+            self._path_distance = 0.0
+            self._full_extents = False
             # The base solid, cached at open: the pipe's BaseFeature
             # is already set at creation (``body.addObject`` advances
             # the Tip for an AdditivePipe — probes §1/§2/§9 — so the
@@ -27643,12 +28629,17 @@ if Gui is not None and QtWidgets is not None:
                 self._base_obj = feature.BaseFeature
             except Exception:
                 self._base_obj = None
-            # Pick rows (architect SF-3): both rows pick ON sketches,
-            # so the solid stays HIDDEN for both (a solid face would
-            # win the pick over a sketch region / path line at the
-            # same screen point — measured Dec 5, P6b).
+            # Pick rows (architect SF-3): the profile row picks ON
+            # sketches, so the solid stays HIDDEN for it (a solid
+            # face would win the pick over a sketch region at the
+            # same screen point — measured Dec 5, P6b). The path row
+            # SHOWS the solid (F12): a solid edge is a path, and a
+            # hidden solid cannot be clicked. The guide-rail row
+            # picks a sketch only, so the solid stays hidden there.
             self._register_pick_row("profile", hide_solid=True)
-            self._register_pick_row("path", hide_solid=True)
+            self._register_pick_row("path", hide_solid=False)
+            self._register_pick_row("guide_rail", hide_solid=True)
+            self._register_pick_row("sections", hide_solid=True)
             self._build_form()
             self._set_pick_row("profile")
             self._update_ok_button()
@@ -27743,15 +28734,17 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn = self.profile_clear_btn
 
             # Path row — picked second, in the canvas (click the
-            # path line) or the tree. One open edge only.
+            # path line or a solid edge) or the tree. One open edge
+            # (a sketch) or a solid edge / wire.
             layout.addWidget(QtWidgets.QLabel("Path:"))
             path_row = QtWidgets.QHBoxLayout()
             self.path_btn = QtWidgets.QPushButton("Select")
             self.path_btn.setToolTip(
-                "Click the path line in the canvas — or click a "
-                "path sketch in the tree — to pick it as the sweep "
-                "path. The path is one open line or curve, and it "
-                "must touch the profile.")
+                "Click a path line or a solid edge in the canvas — "
+                "or click a path sketch in the tree — to pick it as "
+                "the sweep path. The path is one open line or curve, "
+                "or a solid edge / wire, and it must touch the "
+                "profile.")
             self.path_btn.clicked.connect(self._on_path_button)
             path_row.addWidget(self.path_btn, 1)
             self.path_clear_btn = QtWidgets.QPushButton("Clear")
@@ -27760,24 +28753,259 @@ if Gui is not None and QtWidgets is not None:
             path_row.addWidget(self.path_clear_btn)
             layout.addLayout(path_row)
 
+            # F12: Chain Selection — on, a click on a solid edge
+            # expands to the whole wire (the video's default); off,
+            # one edge is picked; Ctrl-click accumulates edges.
+            self.chain_check = QtWidgets.QCheckBox("Chain Selection")
+            self.chain_check.setChecked(True)
+            self.chain_check.setToolTip(
+                "On (default), clicking a solid edge selects the "
+                "whole wire it belongs to. Off, one edge is picked; "
+                "Ctrl-click adds another edge to the path.")
+            self.chain_check.stateChanged.connect(
+                self._on_chain_changed)
+            layout.addWidget(self.chain_check)
+
+            # F12: Sweep Type — Single Path (the prior behaviour)
+            # or Path + Guide Rail (the rail is an AuxiliarySpine
+            # sketch; the sweep follows it).
+            sweep_type_row = QtWidgets.QHBoxLayout()
+            sweep_type_row.addWidget(QtWidgets.QLabel("Sweep Type:"))
+            self.sweep_type_combo = QtWidgets.QComboBox()
+            self.sweep_type_combo.addItems(
+                ["Single Path", "Path + Guide Rail"])
+            self.sweep_type_combo.currentIndexChanged.connect(
+                self._on_sweep_type_changed)
+            sweep_type_row.addWidget(self.sweep_type_combo, 1)
+            layout.addLayout(sweep_type_row)
+
+            # F12: the guide-rail row — shown only for Path + Guide
+            # Rail. The rail is a sketch with a single open edge.
+            self.guide_rail_box = QtWidgets.QWidget()
+            guide_rail_layout = QtWidgets.QVBoxLayout(
+                self.guide_rail_box)
+            guide_rail_layout.setContentsMargins(0, 0, 0, 0)
+            guide_rail_layout.addWidget(QtWidgets.QLabel(
+                "Guide Rail:"))
+            guide_row = QtWidgets.QHBoxLayout()
+            self.guide_rail_btn = QtWidgets.QPushButton("Select")
+            self.guide_rail_btn.setToolTip(
+                "Click a rail sketch in the canvas — or click it in "
+                "the tree — to pick it as the guide rail. The rail "
+                "is one open line or curve.")
+            self.guide_rail_btn.clicked.connect(
+                self._on_guide_rail_button)
+            guide_row.addWidget(self.guide_rail_btn, 1)
+            self.guide_rail_clear_btn = QtWidgets.QPushButton(
+                "Clear")
+            self.guide_rail_clear_btn.setToolTip(
+                "Clear the guide rail.")
+            self.guide_rail_clear_btn.clicked.connect(
+                self._on_clear_guide_rail)
+            guide_row.addWidget(self.guide_rail_clear_btn)
+            guide_rail_layout.addLayout(guide_row)
+            # F12: Full Extents — stretches past the path ends in
+            # guide-rail mode. No stock property exists (C-SH18),
+            # so it is disabled-with-reason.
+            self.full_extents_check = QtWidgets.QCheckBox(
+                "Full Extents")
+            self.full_extents_check.setEnabled(False)
+            self.full_extents_check.setToolTip(
+                SWEEP_FULL_EXTENTS_UNAVAILABLE)
+            self.full_extents_check.stateChanged.connect(
+                self._on_params_changed)
+            guide_rail_layout.addWidget(self.full_extents_check)
+            layout.addWidget(self.guide_rail_box)
+            self.guide_rail_box.setVisible(False)
+
+            # F12: Orientation — Perpendicular is stock Mode
+            # 'Frenet' (the profile stays perpendicular to the
+            # path), Parallel is 'Fixed' (the profile keeps its
+            # orientation) — probed.
+            orient_row = QtWidgets.QHBoxLayout()
+            orient_row.addWidget(QtWidgets.QLabel("Orientation:"))
+            self.orientation_combo = QtWidgets.QComboBox()
+            self.orientation_combo.addItems(
+                ["Perpendicular", "Parallel"])
+            self.orientation_combo.setToolTip(
+                "Perpendicular keeps the profile perpendicular to "
+                "the path (stock Frenet); Parallel keeps the "
+                "profile's orientation (stock Fixed).")
+            self.orientation_combo.currentIndexChanged.connect(
+                self._on_orientation_changed)
+            orient_row.addWidget(self.orientation_combo, 1)
+            layout.addLayout(orient_row)
+
+            # F12: Taper / Twist — shown only for Perpendicular
+            # (the video shows them only there); both are disabled-
+            # with-reason naming C-SH17 (no stock property).
+            self.taper_twist_box = QtWidgets.QWidget()
+            taper_twist_layout = QtWidgets.QVBoxLayout(
+                self.taper_twist_box)
+            taper_twist_layout.setContentsMargins(0, 0, 0, 0)
+            taper_row = QtWidgets.QHBoxLayout()
+            taper_row.addWidget(QtWidgets.QLabel("Taper Angle:"))
+            self.taper_spin = QtWidgets.QDoubleSpinBox()
+            self.taper_spin.setRange(-45.0, 45.0)
+            self.taper_spin.setDecimals(1)
+            self.taper_spin.setSingleStep(1.0)
+            self.taper_spin.setSuffix("°")
+            self.taper_spin.setEnabled(False)
+            self.taper_spin.setToolTip(
+                SWEEP_TAPER_TWIST_UNAVAILABLE)
+            self.taper_spin.valueChanged.connect(
+                self._on_taper_twist_changed)
+            taper_row.addWidget(self.taper_spin, 1)
+            taper_twist_layout.addLayout(taper_row)
+            twist_row = QtWidgets.QHBoxLayout()
+            twist_row.addWidget(QtWidgets.QLabel("Twist Angle:"))
+            self.twist_spin = QtWidgets.QDoubleSpinBox()
+            self.twist_spin.setRange(-360.0, 360.0)
+            self.twist_spin.setDecimals(1)
+            self.twist_spin.setSingleStep(5.0)
+            self.twist_spin.setSuffix("°")
+            self.twist_spin.setEnabled(False)
+            self.twist_spin.setToolTip(
+                SWEEP_TAPER_TWIST_UNAVAILABLE)
+            self.twist_spin.valueChanged.connect(
+                self._on_taper_twist_changed)
+            twist_row.addWidget(self.twist_spin, 1)
+            taper_twist_layout.addLayout(twist_row)
+            layout.addWidget(self.taper_twist_box)
+
+            # F12: Transition — how a multi-edge spine turns its
+            # corners. Transformed fails at the corner (builds 0.0,
+            # silently — probe 2f), so the panel refuses that
+            # combination inline; Right corner miters, Round corner
+            # rounds it.
+            trans_row = QtWidgets.QHBoxLayout()
+            trans_row.addWidget(QtWidgets.QLabel("Transition:"))
+            self.transition_combo = QtWidgets.QComboBox()
+            self.transition_combo.addItems(
+                ["Transformed", "Right corner", "Round corner"])
+            self.transition_combo.currentIndexChanged.connect(
+                self._on_transition_changed)
+            trans_row.addWidget(self.transition_combo, 1)
+            layout.addLayout(trans_row)
+
+            # F12: Sections + Transformation — the sections are
+            # only used by Multisection (probed: Constant / Linear /
+            # S-shape / Interpolation ignore them).
+            layout.addWidget(QtWidgets.QLabel("Sections:"))
+            sections_row = QtWidgets.QHBoxLayout()
+            self.sections_list = QtWidgets.QListWidget()
+            self.sections_list.setMaximumHeight(64)
+            self.sections_list.setToolTip(
+                "Profile sketches the sweep morphs through — only "
+                "used when Transformation is Multisection.")
+            sections_row.addWidget(self.sections_list, 1)
+            sections_btns = QtWidgets.QVBoxLayout()
+            self.sections_add_btn = QtWidgets.QPushButton("Add")
+            self.sections_add_btn.setToolTip(
+                "Pick a sketch in the canvas to add it as a "
+                "section.")
+            self.sections_add_btn.clicked.connect(
+                self._on_sections_add_button)
+            sections_btns.addWidget(self.sections_add_btn)
+            self.sections_remove_btn = QtWidgets.QPushButton(
+                "Remove")
+            self.sections_remove_btn.setToolTip(
+                "Remove the selected section.")
+            self.sections_remove_btn.clicked.connect(
+                self._on_sections_remove)
+            sections_btns.addWidget(self.sections_remove_btn)
+            sections_row.addLayout(sections_btns)
+            layout.addLayout(sections_row)
+            transform_row = QtWidgets.QHBoxLayout()
+            transform_row.addWidget(
+                QtWidgets.QLabel("Transformation:"))
+            self.transformation_combo = QtWidgets.QComboBox()
+            self.transformation_combo.addItems(
+                ["Constant", "Multisection", "Linear", "S-shape",
+                 "Interpolation"])
+            self.transformation_combo.setToolTip(
+                "How the profile changes along the path. Only "
+                "Multisection uses the Sections list.")
+            self.transformation_combo.currentIndexChanged.connect(
+                self._on_transformation_changed)
+            transform_row.addWidget(self.transformation_combo, 1)
+            layout.addLayout(transform_row)
+
+            # F12: Path Distance — backs off the end of the path.
+            # No stock property exists (C-SH18), so it is
+            # disabled-with-reason.
+            path_dist_row = QtWidgets.QHBoxLayout()
+            path_dist_row.addWidget(
+                QtWidgets.QLabel("Path Distance:"))
+            self.path_distance_spin = QtWidgets.QDoubleSpinBox()
+            self.path_distance_spin.setRange(0.0, 1000.0)
+            self.path_distance_spin.setDecimals(2)
+            self.path_distance_spin.setSingleStep(1.0)
+            self.path_distance_spin.setSuffix(" mm")
+            self.path_distance_spin.setEnabled(False)
+            self.path_distance_spin.setToolTip(
+                SWEEP_PATH_DISTANCE_UNAVAILABLE)
+            self.path_distance_spin.valueChanged.connect(
+                self._on_path_distance_changed)
+            path_dist_row.addWidget(self.path_distance_spin, 1)
+            layout.addLayout(path_dist_row)
+
+            # F12: Plane Along Path — the profile-plane constructor
+            # the sweep flow depends on (the plane sits on the path
+            # at a parameter 0..1). Opens the Offset Plane panel in
+            # its along-path method; this panel closes (the user
+            # sketches on the new plane and re-opens Sweep).
+            self.plane_along_path_btn = QtWidgets.QPushButton(
+                "Plane Along Path…")
+            self.plane_along_path_btn.setToolTip(
+                "Create a datum plane on the sweep path (for the "
+                "next profile sketch) — opens the Offset Plane "
+                "panel in its Plane Along Path method.")
+            self.plane_along_path_btn.clicked.connect(
+                self._on_plane_along_path)
+            layout.addWidget(self.plane_along_path_btn)
+
             # Selection readout — what is picked.
             self.selection_label = QtWidgets.QLabel()
             self.selection_label.setWordWrap(True)
             layout.addWidget(self.selection_label)
 
-            # Operation row — a Sweep is always a sweep; the combo
-            # exists (disabled, single entry) so the shared snapshot
-            # code, which reads operation_combo, keeps working.
+            # F12: Operation flip — Automatic auto-detects (Join /
+            # Cut / New Body) from the swept solid; Cut and
+            # Intersect are a SubtractivePipe flip (Intersect via
+            # Operation 'Common'). Manual Join forces the additive
+            # pipe — the prior behaviour.
             op_row = QtWidgets.QHBoxLayout()
             op_row.addWidget(QtWidgets.QLabel("Operation:"))
             self.operation_combo = QtWidgets.QComboBox()
-            self.operation_combo.addItems(["Sweep"])
-            self.operation_combo.setEnabled(False)
+            self.operation_combo.addItems(
+                ["Automatic", "Join", "Cut", "New Body", "Intersect"])
+            self.operation_combo.setToolTip(
+                "Automatic detects Join / Cut / New Body from the "
+                "swept solid. Cut and Intersect build a subtractive "
+                "pipe; Intersect keeps only the overlap.")
+            self.operation_combo.currentIndexChanged.connect(
+                self._on_params_changed)
             op_row.addWidget(self.operation_combo, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
             layout.addWidget(self.operation_label)
+            # Piece 7: New Body as a second Body object — offered
+            # only when the resolved operation is New Body (the
+            # Extrude/Revolve pattern). Without this the "New Body"
+            # choice would fuse the sweep into this Body while the
+            # label promises a separate solid.
+            self.new_body_check = QtWidgets.QCheckBox(
+                "Create as a separate Body object")
+            self.new_body_check.setToolTip(
+                "When the new solid touches nothing, create it as a "
+                "second Body object (via ShapeBinders of the profile "
+                "and path sketches) instead of a second solid in "
+                "this Body.")
+            self.new_body_check.setChecked(False)
+            self.new_body_check.setVisible(False)
+            layout.addWidget(self.new_body_check)
 
             self.recompute_check = QtWidgets.QCheckBox(
                 "Recompute on change (live preview)")
@@ -27818,9 +29046,12 @@ if Gui is not None and QtWidgets is not None:
             else:
                 parts.append("Profile: —")
             if self._path is not None:
-                obj, _sub = self._path
+                obj, subs = self._path
                 try:
-                    length = obj.Shape.Edges[0].Length
+                    length = 0.0
+                    for sub in subs:
+                        length += float(
+                            obj.Shape.getElement(sub).Length)
                 except Exception:
                     length = None
                 try:
@@ -27828,12 +29059,25 @@ if Gui is not None and QtWidgets is not None:
                 except Exception:
                     label = "?"
                 if length is not None:
-                    parts.append("Path: %s (%.1f mm)"
-                                 % (label, length))
+                    if len(subs) > 1:
+                        parts.append("Path: %s (%d edges, %.1f mm)"
+                                     % (label, len(subs), length))
+                    else:
+                        parts.append("Path: %s (%.1f mm)"
+                                     % (label, length))
                 else:
                     parts.append("Path: %s" % label)
             else:
                 parts.append("Path: —")
+            # F12: the guide rail and the sections, when set.
+            if self._guide_rail is not None:
+                try:
+                    parts.append("Rail: %s"
+                                 % self._guide_rail[0].Label)
+                except Exception:
+                    parts.append("Rail: set")
+            if self._sections:
+                parts.append("Sections: %d" % len(self._sections))
             return " · ".join(parts)
 
         def _update_profile_button(self):
@@ -27941,6 +29185,57 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
 
+        def _on_guide_rail_button(self):
+            self._set_pick_row("guide_rail")
+            self.status_label.setText(
+                "Click a rail sketch in the canvas — or click it in "
+                "the tree — to pick it as the guide rail.")
+
+        def _on_clear_guide_rail(self):
+            if self._guide_rail is None:
+                return
+            self._guide_rail = None
+            self._set_pick_row("guide_rail")
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_sections_add_button(self):
+            self._set_pick_row("sections")
+            self.status_label.setText(
+                "Click a sketch in the canvas — or click it in the "
+                "tree — to add it as a sweep section.")
+
+        def _on_sections_remove(self):
+            row = self.sections_list.currentRow()
+            if row < 0 or row >= len(self._sections):
+                return
+            del self._sections[row]
+            self._refresh_sections_list()
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _refresh_sections_list(self):
+            """The Sections list follows ``self._sections`` (one row
+            per section sketch, in order)."""
+            try:
+                self.sections_list.clear()
+                for sk in self._sections:
+                    try:
+                        label = sk.Label
+                    except Exception:
+                        label = "?"
+                    self.sections_list.addItem(label)
+                self.sections_remove_btn.setEnabled(
+                    bool(self._sections))
+            except Exception:
+                pass
+
         def _clear_input_for_body_change(self):
             """Piece 8: the picked profile and path belonged to the
             old Body — drop them with the profile (the feature
@@ -27948,6 +29243,12 @@ if Gui is not None and QtWidgets is not None:
             super()._clear_input_for_body_change()
             self._profile = None
             self._path = None
+            self._guide_rail = None
+            self._sections = []
+            try:
+                self._refresh_sections_list()
+            except Exception:
+                pass
             try:
                 self._update_ok_button()
             except Exception:
@@ -27964,16 +29265,81 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
 
+        def _meet_reason_for(self, profile, path):
+            """The meet reason for a profile + a path of either kind
+            (a sketch path or a solid-edge path) — the shared rule
+            behind _meet_reason and the pick-time checks."""
+            if profile is None or path is None:
+                return None
+            obj, subs = path
+            try:
+                if obj.isDerivedFrom("Sketcher::SketchObject"):
+                    return sweep_spine_meets_profile_reason(
+                        profile, obj)
+            except Exception:
+                pass
+            return sweep_edge_meets_profile_reason(
+                profile, obj, subs)
+
         def _meet_reason(self):
             """The pick-time / validity reason the path does not meet
             the profile, or None when the two picks meet (or when
             fewer than two are picked — nothing to check yet). The
-            check reads the SKETCHES, not the feature, so it works
+            check reads the PICKS, not the feature, so it works
             with live preview off too."""
             if self._profile is None or self._path is None:
                 return None
-            return sweep_spine_meets_profile_reason(
-                self._profile[0], self._path[0])
+            return self._meet_reason_for(self._profile[0], self._path)
+
+        def _same_plane_reason(self):
+            """The F12 refusal when a sketch profile and a sketch
+            path lie on parallel planes (the silent non-solve: stock
+            stays Valid with volume exactly 0.0), or None. Only a
+            sketch path can be same-plane — a solid-edge path runs
+            through the solid, not on the profile's plane."""
+            if self._profile is None or self._path is None:
+                return None
+            obj, _subs = self._path
+            try:
+                if not obj.isDerivedFrom("Sketcher::SketchObject"):
+                    return None
+            except Exception:
+                return None
+            return sweep_same_plane_reason(
+                self._profile[0], obj)
+
+        def _transformed_corner_reason(self):
+            """The F12 refusal for a multi-edge spine with
+            Transition Transformed (stock builds 0.0 at the corner,
+            silently — probe 2f), or None."""
+            if self._path is None:
+                return None
+            try:
+                if self.transition_combo.currentText() != "Transformed":
+                    return None
+            except Exception:
+                return None
+            _obj, subs = self._path
+            if subs is not None and len(subs) > 1:
+                return ("A multi-edge path with Transition "
+                        "“Transformed” fails at the corner and builds "
+                        "nothing — pick “Right corner” (miter) or "
+                        "“Round corner” instead.")
+            return None
+
+        def _guide_rail_reason(self):
+            """The F12 refusal when Sweep Type is Path + Guide Rail
+            and no rail is picked, or None."""
+            try:
+                if self.sweep_type_combo.currentText() != (
+                        "Path + Guide Rail"):
+                    return None
+            except Exception:
+                return None
+            if self._guide_rail is None:
+                return ("Pick a guide rail — Sweep Type is “Path + "
+                        "Guide Rail” and no rail is picked.")
+            return None
 
         def _try_profile_pick(self, target, sub):
             """Apply a profile pick; True when the profile changed.
@@ -28002,8 +29368,7 @@ if Gui is not None and QtWidgets is not None:
                 self.status_label.setText(reason)
                 return False
             if self._path is not None:
-                meet = sweep_spine_meets_profile_reason(
-                    target, self._path[0])
+                meet = self._meet_reason_for(target, self._path)
                 if meet is not None:
                     self.status_label.setText(meet)
                     return False
@@ -28015,36 +29380,147 @@ if Gui is not None and QtWidgets is not None:
         def _try_path_pick(self, target, sub):
             """Apply a path pick; True when the path changed.
 
-            Any sketch in this Body with exactly one open
-            (non-construction) edge is a path — a canvas click on
-            the line (``Edge1`` / ``Vertex1``) or a tree click (sub
-            ``""``) both name the WHOLE sketch, and the stored sub
-            is always "Edge1" (the sketch's single edge — the form
-            the probes verify). A sketch already the path is a
-            no-op (and sets no message — a late burst echo of the
-            same click must not overwrite the status the real pick
-            set, P10b/P10c). A sketch failing the rule is refused
-            inline with the reason (``sweep_path_reason``). A
-            different sketch replaces the path. When a profile is
-            already picked, the new path must meet it, or the pick
-            is refused with the meet reason.
+            Two kinds of path (F12):
+            * A sketch in this Body with exactly one open
+              (non-construction) edge — a canvas click on the line
+              (``Edge1`` / ``Vertex1``) or a tree click (sub ``""``)
+              both name the WHOLE sketch, and the stored subs are
+              always ["Edge1"] (the sketch's single edge — the form
+              the probes verify).
+            * A solid edge — a canvas click on an edge of the
+              solid (the path row shows the solid for this). With
+              Chain Selection on, the click expands to the whole
+              wire the edge belongs to (``chain_wire_for_edge``);
+              with Chain off, the single edge is the path. A
+              Ctrl-click accumulates another edge onto the current
+              path (``_add_path_edge``).
+            A sketch already the path is a no-op (and sets no
+            message — a late burst echo of the same click must not
+            overwrite the status the real pick set, P10b/P10c). A
+            sketch failing the rule is refused inline with the
+            reason (``sweep_path_reason``). A different sketch
+            replaces the path. When a profile is already picked,
+            the new path must meet it, or the pick is refused with
+            the meet reason.
+            """
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                if (self._path is not None
+                        and self._same_obj(self._path[0], target)):
+                    return False  # already the path
+                reason = sweep_path_reason(self.body, target)
+                if reason is not None:
+                    self.status_label.setText(reason)
+                    return False
+                if self._profile is not None:
+                    meet = sweep_spine_meets_profile_reason(
+                        self._profile[0], target)
+                    if meet is not None:
+                        self.status_label.setText(meet)
+                        return False
+                self._path = (target, ["Edge1"])
+                return True
+            if sub.startswith("Edge"):
+                # A solid edge. Ctrl-click accumulates onto the
+                # current edge path; otherwise the click replaces
+                # the path (Chain on expands to the whole wire).
+                try:
+                    ctrl = bool(
+                        QtWidgets.QApplication.keyboardModifiers()
+                        & QtCore.Qt.ControlModifier)
+                except Exception:
+                    ctrl = False
+                if ctrl and self._path is not None:
+                    try:
+                        if self._same_obj(self._path[0], target):
+                            return self._add_path_edge(target, sub)
+                    except Exception:
+                        pass
+                if self._chain:
+                    chained = chain_wire_for_edge(target, sub)
+                    if chained is None:
+                        self.status_label.setText(
+                            "That edge belongs to no wire — pick "
+                            "another edge.")
+                        return False
+                    obj, subs = chained
+                else:
+                    obj, subs = target, [sub]
+                if self._profile is not None:
+                    meet = sweep_edge_meets_profile_reason(
+                        self._profile[0], obj, subs)
+                    if meet is not None:
+                        self.status_label.setText(meet)
+                        return False
+                self._path = (obj, list(subs))
+                return True
+            return False
+
+        def _add_path_edge(self, target, sub):
+            """Ctrl-click accumulation: add one more edge to the
+            current solid-edge path (Chain off). True when the path
+            changed. The edge must belong to the same solid and
+            must not already be in the path; the meet check runs
+            again over the extended path."""
+            if self._path is None:
+                return False
+            obj, subs = self._path
+            if not self._same_obj(obj, target):
+                return False
+            if sub in subs:
+                return False  # already in the path
+            new_subs = list(subs) + [sub]
+            if self._profile is not None:
+                meet = sweep_edge_meets_profile_reason(
+                    self._profile[0], obj, new_subs)
+                if meet is not None:
+                    self.status_label.setText(meet)
+                    return False
+            self._path = (obj, new_subs)
+            return True
+
+        def _try_guide_rail_pick(self, target, sub):
+            """Apply a guide-rail pick; True when the rail changed.
+
+            A sketch in this Body with exactly one open
+            (non-construction) edge (the same rule as a sketch
+            path — ``sweep_path_reason``), stored as
+            (sketch, "Edge1"). A sketch already the rail is a
+            no-op. The rail is not meet-checked against the profile
+            (it guides the sweep, it does not start it).
             """
             if not target.isDerivedFrom("Sketcher::SketchObject"):
                 return False
-            if (self._path is not None
-                    and self._same_obj(self._path[0], target)):
-                return False  # already the path
+            if (self._guide_rail is not None
+                    and self._same_obj(self._guide_rail[0], target)):
+                return False  # already the rail
             reason = sweep_path_reason(self.body, target)
             if reason is not None:
                 self.status_label.setText(reason)
                 return False
-            if self._profile is not None:
-                meet = sweep_spine_meets_profile_reason(
-                    self._profile[0], target)
-                if meet is not None:
-                    self.status_label.setText(meet)
-                    return False
-            self._path = (target, "Edge1")
+            self._guide_rail = (target, "Edge1")
+            return True
+
+        def _try_section_pick(self, target, sub):
+            """Apply a section pick; True when a section was added.
+
+            Any sketch in this Body with exactly one closed region
+            (the profile rule — ``sweep_profile_reason``) is a
+            section; a sketch already in the list is a no-op. The
+            sections are only used when Transformation is
+            Multisection (probed), but they are accepted in any
+            Transformation — the panel says so in the tooltip.
+            """
+            if not target.isDerivedFrom("Sketcher::SketchObject"):
+                return False
+            for sk in self._sections:
+                if self._same_obj(sk, target):
+                    return False  # already a section
+            reason = sweep_profile_reason(self.body, target)
+            if reason is not None:
+                self.status_label.setText(reason)
+                return False
+            self._sections.append(target)
+            self._refresh_sections_list()
             return True
 
         def _on_canvas_pick(self, target, sub):
@@ -28118,10 +29594,11 @@ if Gui is not None and QtWidgets is not None:
                         "axis.")
                     return
                 if sub.startswith("Edge"):
-                    self.status_label.setText(
-                        "Model edges are not in this panel yet — "
-                        "pick a path sketch (a model-edge path is "
-                        "stock-proven, recorded as a follow-up).")
+                    # F12: a solid edge is a path (Chain on expands
+                    # to the whole wire; Chain off picks the one
+                    # edge; Ctrl-click accumulates).
+                    if self._try_path_pick(target, sub):
+                        self._after_pick_change()
                     return
                 if sub.startswith("Face"):
                     self.status_label.setText(
@@ -28137,6 +29614,43 @@ if Gui is not None and QtWidgets is not None:
                 self.status_label.setText(
                     "Pick a path sketch in %s for the sweep."
                     % self.body.Label)
+                return
+            if self._current_pick_row == "guide_rail":
+                # Guide-rail row: a sketch with a single open edge.
+                # The profile-echo guard (see the path row above):
+                # the panel's own re-selection of the profile is
+                # delivered queued after the row switch.
+                if (sub == "" and self._profile is not None
+                        and self._same_obj(target, self._profile[0])):
+                    return
+                if target.isDerivedFrom("Sketcher::SketchObject"):
+                    if self._try_guide_rail_pick(target, sub):
+                        self._after_pick_change()
+                    return
+                self.status_label.setText(
+                    "Pick a rail sketch for the sweep — not a solid "
+                    "edge or a face.")
+                return
+            if self._current_pick_row == "sections":
+                # Sections row: a sketch with exactly one closed
+                # region (the profile-echo guard applies here too —
+                # an echo must not add the profile as a section).
+                if (sub == "" and self._profile is not None
+                        and self._same_obj(target, self._profile[0])):
+                    return
+                if target.isDerivedFrom("Sketcher::SketchObject"):
+                    if sub.startswith("Edge") or sub.startswith(
+                            "Vertex"):
+                        self.status_label.setText(
+                            "Click inside the sketch region — not on "
+                            "its edge — to add it as a sweep "
+                            "section.")
+                        return
+                    if self._try_section_pick(target, sub):
+                        self._after_pick_change()
+                    return
+                self.status_label.setText(
+                    "Pick a sketch for the sweep section.")
                 return
             # Profile row (also the default when no row is armed).
             if target.isDerivedFrom("Sketcher::SketchObject"):
@@ -28215,15 +29729,316 @@ if Gui is not None and QtWidgets is not None:
                     and self._same_obj(self._path[0], target)):
                 self._path = None
                 changed = True
+            # F12: a guide rail or a section un-picked in the canvas
+            # clears it too.
+            if (self._guide_rail is not None
+                    and self._same_obj(self._guide_rail[0], target)):
+                self._guide_rail = None
+                changed = True
+            if any(self._same_obj(sk, target)
+                   for sk in self._sections):
+                self._sections = [
+                    sk for sk in self._sections
+                    if not self._same_obj(sk, target)]
+                self._refresh_sections_list()
+                changed = True
             if changed:
                 self._after_pick_change()
 
+        # -- F12: option handlers ------------------------------------------
+        def _on_chain_changed(self, _value=None):
+            """Chain Selection toggled — the current path is kept
+            (a wire picked with Chain on stays a wire; a single
+            edge stays single until re-picked)."""
+            try:
+                self._chain = bool(self.chain_check.isChecked())
+            except Exception:
+                self._chain = True
+            self._on_params_changed()
+
+        def _on_sweep_type_changed(self, _value=None):
+            """Sweep Type changed — the guide-rail rows show only
+            for Path + Guide Rail."""
+            try:
+                self._sweep_type = (
+                    self.sweep_type_combo.currentText())
+            except Exception:
+                self._sweep_type = "Single Path"
+            try:
+                self.guide_rail_box.setVisible(
+                    self._sweep_type == "Path + Guide Rail")
+            except Exception:
+                pass
+            if self._sweep_type == "Path + Guide Rail":
+                # The next pick is the rail — arm its row, the same
+                # way a profile pick auto-arms the path row. Without
+                # this the rail pick lands on the (still armed) path
+                # row and is refused by the meet check.
+                try:
+                    self._set_pick_row("guide_rail")
+                except Exception:
+                    pass
+            self._on_params_changed()
+
+        def _on_orientation_changed(self, _value=None):
+            """Orientation changed — the Taper / Twist rows show
+            only for Perpendicular (the video shows them only
+            there)."""
+            try:
+                self._orientation = (
+                    self.orientation_combo.currentText())
+            except Exception:
+                self._orientation = "Perpendicular"
+            try:
+                self.taper_twist_box.setVisible(
+                    self._orientation == "Perpendicular")
+            except Exception:
+                pass
+            self._on_params_changed()
+
+        def _on_taper_twist_changed(self, _value=None):
+            """A Taper / Twist value changed — stored for the App
+            piece (the fields are disabled-with-reason, so this
+            only fires from a programmatic set)."""
+            try:
+                self._taper_angle = float(self.taper_spin.value())
+                self._twist_angle = float(self.twist_spin.value())
+            except Exception:
+                pass
+
+        def _on_path_distance_changed(self, _value=None):
+            """A Path Distance value changed — stored for the App
+            piece (the field is disabled-with-reason, so this only
+            fires from a programmatic set)."""
+            try:
+                self._path_distance = float(
+                    self.path_distance_spin.value())
+            except Exception:
+                pass
+
+        def _on_transition_changed(self, _value=None):
+            """Transition changed — store it, then sync (a
+            multi-edge spine with Transformed is refused inline)."""
+            try:
+                self._transition = (
+                    self.transition_combo.currentText())
+            except Exception:
+                self._transition = "Transformed"
+            self._on_params_changed()
+
+        def _on_transformation_changed(self, _value=None):
+            """Transformation changed — store it, then sync (only
+            Multisection uses the Sections list)."""
+            try:
+                self._transformation = (
+                    self.transformation_combo.currentText())
+            except Exception:
+                self._transformation = "Constant"
+            self._on_params_changed()
+
+        def _on_plane_along_path(self):
+            """Plane Along Path: open the Offset Plane panel in its
+            along-path method (the profile-plane constructor the
+            sweep flow depends on). This panel closes first (clean
+            Cancel — the transient pipe is removed), and the method
+            preset is recorded for the Offset Plane panel to
+            consume. There is no return leg: the user sketches on
+            the new plane and re-opens Sweep."""
+            global _OFFSET_PLANE_METHOD_PRESET
+            _OFFSET_PLANE_METHOD_PRESET = "along-path"
+            self.reject()
+            try:
+                Gui.Control.closeDialog()
+            except Exception:
+                pass
+            QtCore.QTimer.singleShot(
+                100, _launch_offset_plane_for_sweep)
+
         # -- feature sync --------------------------------------------------
         def _resolved_operation(self):
-            """("Sweep", False) — a sweep adds a solid along the path;
-            it is not a Cut, so the preview is the solid colour,
-            not red (the Pattern/Mirror/Loft precedent)."""
-            return ("Sweep", False)
+            """("Join" | "Cut" | "NewBody" | "Intersect", auto: bool).
+            Automatic auto-detects from the swept solid (the
+            Extrude detector pattern — the tool is built
+            analytically from the profile + path, since the
+            feature's own AddSubShape is stale until the first
+            recompute); a manual choice is returned as-is. When no
+            tool can be built the current kind is kept, so picking
+            the first input never flips the feature."""
+            try:
+                choice = self.operation_combo.currentText()
+            except Exception:
+                choice = "Automatic"
+            if choice != "Automatic":
+                return ({"Join": "Join", "Cut": "Cut",
+                         "New Body": "NewBody",
+                         "Intersect": "Intersect"}[choice], False)
+            tool = self._sweep_tool_shape()
+            if tool is None:
+                return ("Join"
+                        if self._feature_kind == "AdditivePipe"
+                        else "Cut", True)
+            detected = _detect_from_tool(self.body, tool,
+                                         self.feature)
+            if detected == "Cut":
+                # Sweep-only: a profile centred on its path
+                # straddles the base surface when the path lies on
+                # it, so the tube volumetrically intersects the
+                # base without being a cut — the shared detector
+                # (any volumetric overlap = Cut) misfires there.
+                # When the overlap is less than half the tube, the
+                # sweep mostly ADDS (a rail / rim on the surface)
+                # — Join. A tube mostly inside the base stays Cut.
+                try:
+                    base_shape = self._base_shape()
+                    if (base_shape is not None
+                            and not base_shape.isNull()
+                            and tool.Volume > 0):
+                        common = tool.common(base_shape)
+                        if (common is not None
+                                and not common.isNull()
+                                and common.Volume
+                                < 0.5 * tool.Volume):
+                            return ("Join", True)
+                except Exception:
+                    pass
+            return (detected, True)
+
+        def _sweep_tool_shape(self):
+            """The swept solid built analytically from the profile +
+            path (Part.makePipeShell), for the operation
+            auto-detection — the Extrude detector pattern. The
+            profile wire comes from the profile sketch; the spine
+            from the path sketch's edge or the listed solid edges.
+            None when either input is missing or the analytic build
+            fails (the geometric check refuses then anyway)."""
+            if self._profile is None or self._path is None:
+                return None
+            try:
+                profile_shape = self._profile[0].Shape
+                if (profile_shape is None or profile_shape.isNull()
+                        or not profile_shape.Wires):
+                    return None
+                wire = profile_shape.Wires[0]
+                obj, subs = self._path
+                spine_shape = obj.Shape
+                if spine_shape is None or spine_shape.isNull():
+                    return None
+                edges = []
+                for sub in subs:
+                    edge = spine_shape.getElement(sub)
+                    if edge is None:
+                        return None
+                    edges.append(edge)
+                import Part as _Part
+                spine = _Part.Wire(edges)
+                # Wire.makePipeShell([profiles], solid, frenet,
+                # transition) — frenet follows the Orientation
+                # (Perpendicular = Frenet, Parallel = Fixed); the
+                # guide rail has no analytic equivalent here (the
+                # rail changes the shape slightly, not whether it
+                # intersects the base — the detector's only
+                # question), so the rail is ignored for the tool.
+                # Transition follows the panel's Transition row
+                # (Transformed 0 / Right corner 1 / Round corner 2).
+                frenet = (self._orientation != "Parallel")
+                transition = {"Transformed": 0, "Right corner": 1,
+                              "Round corner": 2}.get(
+                    self._transition, 0)
+                tool = spine.makePipeShell([wire], True, frenet,
+                                           transition)
+                if tool is None or tool.isNull():
+                    return None
+                return tool
+            except Exception:
+                return None
+
+        def _replace_feature(self, kind, body):
+            """Swap the sweep feature for ``kind`` (AdditivePipe /
+            SubtractivePipe) inside the panel's transaction — the
+            F8 flip pattern. The old feature is scrubbed from the
+            timeline's rollback set BEFORE deleting it (F11:
+            removeObject does not clean Document-level link lists,
+            and a deleted object left in doc.RollbackExcluded
+            segfaults the next read). The new feature's Operation
+            is written by _apply_params from the resolved
+            operation."""
+            old = self.feature
+            try:
+                if old is not None:
+                    try:
+                        old.ViewObject.showPreview(False)
+                    except Exception:
+                        pass
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            self.doc, old)
+                    except Exception:
+                        pass
+                    self.doc.removeObject(old.Name)
+            except Exception:
+                pass
+            feat = self.doc.addObject("PartDesign::%s" % kind, kind)
+            body.addObject(feat)
+            self._set_feature(feat)  # notifies listeners (SF-4)
+            self._feature_kind = kind
+            self._apply_params()
+            try:
+                feat.ViewObject.showPreview(True)
+            except Exception:
+                pass
+
+        def _clone_feature_to_body(self, new_body, binder):
+            """Clone this panel's sweep into ``new_body`` (Piece 7
+            New-Body move): same params, ``binder`` as the profile,
+            one fresh binder for the path, each section and the
+            guide rail. Returns None when the feature is not an
+            AdditivePipe (a Cut / Intersect cannot be a New Body),
+            when profile or path is missing, or when the path is a
+            solid edge — a multi-edge spine has no single sketch
+            to bind (that case stays in this Body; recorded as a
+            follow-up)."""
+            if self._feature_kind != "AdditivePipe":
+                return None
+            if self._profile is None or self._path is None:
+                return None
+            path_obj, _path_subs = self._path
+            try:
+                if not path_obj.isDerivedFrom(
+                        "Sketcher::SketchObject"):
+                    return None
+            except Exception:
+                return None
+            try:
+                feat = self.doc.addObject("PartDesign::AdditivePipe",
+                                          "AdditivePipe")
+                new_body.addObject(feat)
+                feat.Profile = binder
+                path_binder = create_shape_binder(
+                    self.doc, new_body, path_obj, ["Edge1"])
+                feat.Spine = (path_binder, ["Edge1"])
+                if self._sweep_type == "Path + Guide Rail":
+                    feat.Mode = "Auxiliary"
+                elif self._orientation == "Parallel":
+                    feat.Mode = "Fixed"
+                else:
+                    feat.Mode = "Frenet"
+                feat.Transition = self._transition
+                if self._guide_rail is not None:
+                    rail_obj, _rail_sub = self._guide_rail
+                    rail_binder = create_shape_binder(
+                        self.doc, new_body, rail_obj, ["Edge1"])
+                    feat.AuxiliarySpine = (rail_binder, ["Edge1"])
+                sections = []
+                for sk in self._sections:
+                    b = create_shape_binder(
+                        self.doc, new_body, sk, None)
+                    sections.append((b, [""]))
+                feat.Sections = sections
+                feat.Transformation = self._transformation
+                return feat
+            except Exception:
+                return None
 
         def _sweep_delta(self):
             """Signed volume change (sweep - base) in mm^3 for the
@@ -28238,23 +30053,28 @@ if Gui is not None and QtWidgets is not None:
             return sweep_delta_volume(self.feature, self._base())
 
         def _sync_feature(self):
-            """Make the feature object match the panel's input.
+            """Make the feature object match the resolved operation.
 
-            Always an AdditivePipe — the panel's picks ARE the
-            feature's params, so there is no feature replacement
-            here. With fewer than both inputs there is nothing to
-            compute: write the links and return WITHOUT recomputing,
-            so a pipe with only a Profile does not go Invalid ('No
-            spine linked', probe §2) and a pipe with only a Spine
-            does not go Invalid (probe §3) — and a cleared pipe does
-            not go Invalid with a stale shape (probe §12 — the
-            shared stale-preview wart; the panel text is the source
-            of truth). The same no-recompute branch applies when
-            the path does not meet the profile: the re-anchored
-            tube stock would build is not what the user asked for,
-            so the panel shows no preview rather than a misleading
-            one. Only with both inputs set AND meeting does the
-            recompute run and the preview show the swept solid.
+            Join / New Body -> PartDesign::AdditivePipe; Cut /
+            Intersect -> PartDesign::SubtractivePipe (Intersect via
+            Operation 'Common'). Switching deletes and recreates the
+            feature inside the panel's transaction (the F8 flip
+            pattern). With fewer than both inputs there is nothing
+            to compute: write the links and return WITHOUT
+            recomputing, so a pipe with only a Profile does not go
+            Invalid ('No spine linked', probe §2) and a pipe with
+            only a Spine does not go Invalid (probe §3) — and a
+            cleared pipe does not go Invalid with a stale shape
+            (probe §12 — the shared stale-preview wart; the panel
+            text is the source of truth). The same no-recompute
+            branch applies when the path does not meet the profile,
+            when the profile and a sketch path are same-plane, when
+            a multi-edge spine meets Transformed, or when a guide
+            rail is missing: the re-anchored tube stock would build
+            is not what the user asked for, so the panel shows no
+            preview rather than a misleading one. Only with both
+            inputs set AND meeting does the recompute run and the
+            preview show the swept solid.
             """
             if self.feature is None:
                 return
@@ -28269,33 +30089,50 @@ if Gui is not None and QtWidgets is not None:
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not restore the base solid link: %s" % exc)
-            if self._profile is None or self._path is None \
-                    or self._meet_reason() is not None:
-                try:
-                    if self._profile is not None:
-                        obj, sub = self._profile
-                        self.feature.Profile = (obj, [sub])
-                    else:
-                        self.feature.Profile = None
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not set the sweep profile: %s" % exc)
-                    return
-                try:
-                    if self._path is not None:
-                        obj, sub = self._path
-                        self.feature.Spine = (obj, [sub])
-                    else:
-                        self.feature.Spine = None
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not set the sweep path: %s" % exc)
-                    return
+            if (self._profile is None or self._path is None
+                    or self._meet_reason() is not None
+                    or self._same_plane_reason() is not None
+                    or self._transformed_corner_reason() is not None
+                    or self._guide_rail_reason() is not None):
+                self._apply_params()
                 self._apply_preview_color()
                 return
-            self._apply_params()
+            op, _auto = self._resolved_operation()
+            want_kind = ("SubtractivePipe"
+                         if op in ("Cut", "Intersect")
+                         else "AdditivePipe")
+            if self._feature_kind != want_kind:
+                self._replace_feature(want_kind, self.body)
+            else:
+                self._apply_params()
             self._apply_preview_color()
             if self.recompute_check.isChecked():
+                # F11 (the Mirror pattern): roll the Tip forward to
+                # this panel's feature before the recompute. A
+                # flipped feature sits post-Tip, and the timeline's
+                # rollback exclusion skips post-Tip solids on a
+                # plain recompute while the poll only sees scalar
+                # edits — so a link-only edit never triggers its
+                # Tip-forward and the feature stays Touched with no
+                # shape. Runs once: after the first move the Tip is
+                # already on the feature. accept() sets the same
+                # Tip; reject() restores the cached base.
+                try:
+                    import ModernDisplayTimeline as _Timeline
+                except Exception:
+                    _Timeline = None
+                try:
+                    if (_Timeline is not None
+                            and self.body is not None
+                            and self.feature is not None
+                            and self.body.Tip is not self.feature):
+                        self.body.Tip = self.feature
+                        _Timeline._write_rollback_excluded(
+                            self.doc,
+                            _Timeline._post_tip_solids_for_doc(
+                                self.doc))
+                except Exception:
+                    pass
                 try:
                     self.doc.recompute()
                 except Exception:
@@ -28306,18 +30143,80 @@ if Gui is not None and QtWidgets is not None:
                 return
             self._clear_apply_error()
             try:
-                obj, sub = self._profile
-                self.feature.Profile = (obj, [sub])
+                if self._profile is not None:
+                    obj, sub = self._profile
+                    self.feature.Profile = (obj, [sub])
+                else:
+                    self.feature.Profile = None
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not set the sweep profile: %s" % exc)
                 return
             try:
-                obj, sub = self._path
-                self.feature.Spine = (obj, [sub])
+                if self._path is not None:
+                    obj, subs = self._path
+                    self.feature.Spine = (obj, list(subs))
+                else:
+                    self.feature.Spine = None
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not set the sweep path: %s" % exc)
+            # F12: Orientation -> Mode (Perpendicular = 'Frenet',
+            # Parallel = 'Fixed'; a guide rail forces 'Auxiliary').
+            try:
+                if self._sweep_type == "Path + Guide Rail":
+                    self.feature.Mode = "Auxiliary"
+                elif self._orientation == "Parallel":
+                    self.feature.Mode = "Fixed"
+                else:
+                    self.feature.Mode = "Frenet"
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the sweep orientation: %s" % exc)
+                return
+            try:
+                self.feature.Transition = self._transition
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the sweep transition: %s" % exc)
+                return
+            try:
+                if self._guide_rail is not None:
+                    obj, sub = self._guide_rail
+                    self.feature.AuxiliarySpine = (obj, [sub])
+                else:
+                    self.feature.AuxiliarySpine = None
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the sweep guide rail: %s" % exc)
+                return
+            try:
+                self.feature.Sections = [
+                    (sk, [""]) for sk in self._sections]
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the sweep sections: %s" % exc)
+                return
+            try:
+                self.feature.Transformation = self._transformation
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the sweep transformation: %s" % exc)
+                return
+            # F12: the SubtractivePipe operation — 'Subtraction'
+            # for Cut, 'Common' for Intersect (probed: both work).
+            # The operation is resolved here (not cached) so a flip
+            # and a param edit can never disagree.
+            try:
+                if self._feature_kind == "SubtractivePipe":
+                    op, _auto = self._resolved_operation()
+                    self.feature.Operation = (
+                        "Common" if op == "Intersect"
+                        else "Subtraction")
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the sweep operation: %s" % exc)
+                return
 
         def _is_valid(self):
             if self._profile is None or self._path is None:
@@ -28328,6 +30227,16 @@ if Gui is not None and QtWidgets is not None:
             # place. This check reads the sketches, so it holds
             # with live preview off too.
             if self._meet_reason() is not None:
+                return False
+            # F12: same-plane (the silent non-solve), a multi-edge
+            # spine with Transformed (builds 0.0 at the corner),
+            # and a missing guide rail are panel state — they hold
+            # with live preview off too.
+            if self._same_plane_reason() is not None:
+                return False
+            if self._transformed_corner_reason() is not None:
+                return False
+            if self._guide_rail_reason() is not None:
                 return False
             # The headline check: the sweep must build AND change the
             # volume. Read the GEOMETRIC result, never the feature's
@@ -28371,6 +30280,27 @@ if Gui is not None and QtWidgets is not None:
                 meet = None
             if meet is not None:
                 return (False, meet)
+            # F12: same-plane / Transformed-corner / missing-rail
+            # refusals are panel state and more specific than the
+            # geometric check — they come next.
+            try:
+                same_plane = self._same_plane_reason()
+            except Exception:
+                same_plane = None
+            if same_plane is not None:
+                return (False, same_plane)
+            try:
+                corner = self._transformed_corner_reason()
+            except Exception:
+                corner = None
+            if corner is not None:
+                return (False, corner)
+            try:
+                rail = self._guide_rail_reason()
+            except Exception:
+                rail = None
+            if rail is not None:
+                return (False, rail)
             try:
                 if self.feature is None or not self.feature.isValid():
                     status = ""
@@ -28420,9 +30350,22 @@ if Gui is not None and QtWidgets is not None:
             # shows the failure instead of the stale normal status.
             if self._refresh_status_apply_error():
                 return
+            # F12: the operation label follows the resolved
+            # operation (Automatic shows the auto-detected one).
+            try:
+                op, auto = self._resolved_operation()
+            except Exception:
+                op, auto = "Join", False
+            op_text = {"Join": "Join (adds the sweep to the solid)",
+                       "Cut": "Cut (removes the sweep from the "
+                              "solid)",
+                       "NewBody": "New Body (a separate solid)",
+                       "Intersect": "Intersect (keeps only the "
+                                    "overlap)"}.get(
+                op, "Sweep (sweeps the profile along the path)")
             self.operation_label.setText(
-                "Operation: Sweep (sweeps the profile along the "
-                "path)")
+                "Operation: %s%s" % (
+                    op_text, " — auto-detected" if auto else ""))
             self.selection_label.setText(self._selection_text())
             if self._profile is None:
                 msgs = ["Pick a profile in the canvas — a sketch "
@@ -28431,11 +30374,17 @@ if Gui is not None and QtWidgets is not None:
                         "tree."]
             elif self._path is None:
                 msgs = ["Pick a path — a sketch with a single open "
-                        "line or curve that touches the profile. "
-                        "Click the path line in the canvas, or click "
-                        "the sketch in the tree."]
+                        "line or curve that touches the profile, or "
+                        "a solid edge. Click the path line in the "
+                        "canvas, or click the sketch in the tree."]
             elif self._meet_reason() is not None:
                 msgs = [self._meet_reason()]
+            elif self._same_plane_reason() is not None:
+                msgs = [self._same_plane_reason()]
+            elif self._transformed_corner_reason() is not None:
+                msgs = [self._transformed_corner_reason()]
+            elif self._guide_rail_reason() is not None:
+                msgs = [self._guide_rail_reason()]
             elif not self.recompute_check.isChecked():
                 msgs = ["Live preview is off — the sweep is not "
                         "checked until OK; the preview shows the "
@@ -28502,6 +30451,29 @@ if Gui is not None and QtWidgets is not None:
                         "inputs)")
             self._update_profile_button()
             self._update_ok_button()
+            # Piece 7: the "separate Body" checkbox is offered only
+            # while the resolved operation is New Body — and only
+            # for a sketch path (a solid-edge path has no single
+            # sketch to bind, so the clone cannot move it).
+            self._refresh_new_body_offer()
+
+        def _refresh_new_body_offer(self):
+            """The base offer, plus the sweep rule: a solid-edge
+            path cannot be bound into the new Body, so the box
+            stays hidden while one is picked."""
+            super()._refresh_new_body_offer()
+            try:
+                box = getattr(self, "new_body_check", None)
+                if box is None or not box.isVisible():
+                    return
+                if self._path is not None:
+                    obj, _subs = self._path
+                    if not obj.isDerivedFrom(
+                            "Sketcher::SketchObject"):
+                        box.setVisible(False)
+                        box.setChecked(False)
+            except Exception:
+                pass
 
         def accept(self):
             """OK, with the refusal reason said inline — and the Tip
@@ -28622,8 +30594,25 @@ if Gui is not None and QtWidgets is not None:
                 return {"profile": [self._profile[0].Name,
                                     self._profile[1]]
                         if self._profile is not None else None,
-                        "path": [self._path[0].Name, self._path[1]]
-                        if self._path is not None else None}
+                        "path": [self._path[0].Name,
+                                 list(self._path[1])]
+                        if self._path is not None else None,
+                        "operation":
+                            self.operation_combo.currentText(),
+                        "sweep_type": self._sweep_type,
+                        "orientation": self._orientation,
+                        "transition": self._transition,
+                        "transformation": self._transformation,
+                        "sections": [sk.Name
+                                     for sk in self._sections],
+                        "guide_rail": [self._guide_rail[0].Name,
+                                       self._guide_rail[1]]
+                        if self._guide_rail is not None else None,
+                        "chain": bool(self._chain),
+                        "taper_angle": float(self._taper_angle),
+                        "twist_angle": float(self._twist_angle),
+                        "path_distance": float(self._path_distance),
+                        "full_extents": bool(self._full_extents)}
             except Exception:
                 return {"profile": None, "path": None}
 
@@ -28645,9 +30634,86 @@ if Gui is not None and QtWidgets is not None:
                 if path:
                     obj = self.doc.getObject(path[0])
                     if obj is not None:
-                        self._path = (
-                            obj, path[1]
-                            if isinstance(path[1], str) else "Edge1")
+                        subs = path[1]
+                        if isinstance(subs, str):
+                            subs = [subs]
+                        self._path = (obj, list(subs or ["Edge1"]))
+            except Exception:
+                pass
+            try:
+                op = params.get("operation")
+                if op:
+                    idx = self.operation_combo.findText(op)
+                    if idx >= 0:
+                        self.operation_combo.setCurrentIndex(idx)
+            except Exception:
+                pass
+            try:
+                sweep_type = params.get("sweep_type")
+                if sweep_type:
+                    idx = self.sweep_type_combo.findText(sweep_type)
+                    if idx >= 0:
+                        self.sweep_type_combo.setCurrentIndex(idx)
+                        self._sweep_type = sweep_type
+                orientation = params.get("orientation")
+                if orientation:
+                    idx = self.orientation_combo.findText(orientation)
+                    if idx >= 0:
+                        self.orientation_combo.setCurrentIndex(idx)
+                        self._orientation = orientation
+                transition = params.get("transition")
+                if transition:
+                    idx = self.transition_combo.findText(transition)
+                    if idx >= 0:
+                        self.transition_combo.setCurrentIndex(idx)
+                        self._transition = transition
+                transformation = params.get("transformation")
+                if transformation:
+                    idx = self.transformation_combo.findText(
+                        transformation)
+                    if idx >= 0:
+                        self.transformation_combo.setCurrentIndex(idx)
+                        self._transformation = transformation
+            except Exception:
+                pass
+            try:
+                self._sections = []
+                for name in params.get("sections") or []:
+                    obj = self.doc.getObject(name)
+                    if obj is not None:
+                        self._sections.append(obj)
+                self._refresh_sections_list()
+            except Exception:
+                pass
+            try:
+                rail = params.get("guide_rail")
+                if rail:
+                    obj = self.doc.getObject(rail[0])
+                    if obj is not None:
+                        self._guide_rail = (obj, rail[1])
+            except Exception:
+                pass
+            try:
+                self._chain = bool(params.get("chain", True))
+                self.chain_check.setChecked(self._chain)
+                self._taper_angle = float(
+                    params.get("taper_angle") or 0.0)
+                self.taper_spin.setValue(self._taper_angle)
+                self._twist_angle = float(
+                    params.get("twist_angle") or 0.0)
+                self.twist_spin.setValue(self._twist_angle)
+                self._path_distance = float(
+                    params.get("path_distance") or 0.0)
+                self.path_distance_spin.setValue(self._path_distance)
+                self._full_extents = bool(params.get("full_extents"))
+                self.full_extents_check.setChecked(self._full_extents)
+            except Exception:
+                pass
+            try:
+                self.guide_rail_box.setVisible(
+                    self._sweep_type == "Path + Guide Rail")
+                self.taper_twist_box.setVisible(
+                    self._orientation == "Perpendicular")
             except Exception:
                 pass
 
@@ -28843,6 +30909,15 @@ if Gui is not None and QtWidgets is not None:
             self._edit_sketch = None  # no sketch edit from this panel
             # The picked face: (object, subname-string), or None.
             self._face = None
+            # F12: the method ("Offset from face" | "Plane at Angle"
+            # | "Plane Along Path") and the method-specific state:
+            # the angle + axis for Plane at Angle, the path pick +
+            # parameter for Plane Along Path.
+            self._method = "Offset from face"
+            self._angle = 0.0
+            self._angle_axis = "X"
+            self._path = None  # (obj, [subnames]) — the along-path pick
+            self._path_parameter = 1.0
             # The solid under edit, cached at open: the datum plane
             # never becomes the Tip (probe §2), so the Tip at open
             # is the solid the face belongs to — and the Tip reject()
@@ -28854,9 +30929,30 @@ if Gui is not None and QtWidgets is not None:
             # The face pick needs the solid VISIBLE (hide_solid=
             # False — the opposite of the sketch panels, where a
             # solid face would win the pick over a sketch region).
+            # The along-path pick (F12) needs the solid visible too
+            # — a path can be a solid edge.
             self._register_pick_row("face", hide_solid=False)
+            self._register_pick_row("path", hide_solid=False)
             self._build_form()
             self._set_pick_row("face")
+            # F12: the Sweep panel's "Plane Along Path…" button sets
+            # _OFFSET_PLANE_METHOD_PRESET before opening this panel
+            # — consume it here (cleared on read) and open in the
+            # along-path method.
+            global _OFFSET_PLANE_METHOD_PRESET
+            try:
+                preset = _OFFSET_PLANE_METHOD_PRESET
+            except Exception:
+                preset = None
+            _OFFSET_PLANE_METHOD_PRESET = None
+            if preset == "along-path":
+                try:
+                    idx = self.method_combo.findText(
+                        "Plane Along Path")
+                    if idx >= 0:
+                        self.method_combo.setCurrentIndex(idx)
+                except Exception:
+                    pass
             self._update_ok_button()
             self._refresh_status()
             try:
@@ -28903,6 +30999,24 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 return None
 
+        def _plane_position(self):
+            """The plane's current Placement Base (x, y, z) in mm,
+            or None when nothing is picked yet (nothing placed).
+            Used by the Plane Along Path readout, where the plane
+            moves along the path rather than in z."""
+            if self.feature is None:
+                return None
+            if (self._method == "Plane Along Path"
+                    and self._path is None):
+                return None
+            if (self._method != "Plane Along Path"
+                    and self._face is None):
+                return None
+            try:
+                return self.feature.Placement.Base
+            except Exception:
+                return None
+
         # -- form -------------------------------------------------------
         def _build_form(self):
             form = QtWidgets.QWidget()
@@ -28925,9 +31039,33 @@ if Gui is not None and QtWidgets is not None:
             self.status_label.setWordWrap(True)
             layout.addWidget(self.status_label)
 
+            # F12: Method — one panel, three variants (each a
+            # different MapMode / attachment): Offset from face
+            # (the prior behaviour — FlatFace + offset), Plane at
+            # Angle (FlatFace + a rotated AttachmentOffset), Plane
+            # Along Path (FrenetNB + MapPathParameter — the
+            # profile-plane constructor the sweep flow depends on).
+            method_row = QtWidgets.QHBoxLayout()
+            method_row.addWidget(QtWidgets.QLabel("Method:"))
+            self.method_combo = QtWidgets.QComboBox()
+            self.method_combo.addItems(
+                ["Offset from face", "Plane at Angle",
+                 "Plane Along Path"])
+            self.method_combo.setToolTip(
+                "Offset from face offsets the plane from a flat "
+                "face. Plane at Angle tilts it. Plane Along Path "
+                "sits the plane on a path (for the next profile "
+                "sketch).")
+            self.method_combo.currentIndexChanged.connect(
+                self._on_method_changed)
+            method_row.addWidget(self.method_combo, 1)
+            layout.addLayout(method_row)
+
             # Plane row — Modern: "Select" until a planar face is
-            # picked in-canvas.
-            layout.addWidget(QtWidgets.QLabel("Plane:"))
+            # picked in-canvas (Offset / Angle) or a path is picked
+            # (Along Path — the label follows the method).
+            self.plane_row_label = QtWidgets.QLabel("Plane:")
+            layout.addWidget(self.plane_row_label)
             pick_row = QtWidgets.QHBoxLayout()
             self.plane_btn = QtWidgets.QPushButton("Select")
             self.plane_btn.setToolTip(
@@ -28950,6 +31088,11 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn = self.plane_clear_btn
             self.profile_btn = self.plane_btn
 
+            # F12: the Offset / Angle rows live in offset_box (the
+            # Distance + Flip rows) — hidden for Plane Along Path.
+            self.offset_box = QtWidgets.QWidget()
+            offset_layout = QtWidgets.QVBoxLayout(self.offset_box)
+            offset_layout.setContentsMargins(0, 0, 0, 0)
             # Distance row — inches in, mm stored (the P1/P2
             # convention). Default 0.00 in: the plane sits on the
             # picked face until a distance is typed.
@@ -28982,7 +31125,7 @@ if Gui is not None and QtWidgets is not None:
                     -float(inches) * 25.4
                     if not self.flip_check.isChecked()
                     else float(inches) * 25.4)))
-            layout.addLayout(dist_row)
+            offset_layout.addLayout(dist_row)
 
             # Flip — reverses the sign (out of the solid instead of
             # into it). The sign rule is in the class docstring.
@@ -28994,7 +31137,66 @@ if Gui is not None and QtWidgets is not None:
                 "goes out of the solid instead.")
             self.flip_check.stateChanged.connect(
                 self._on_params_changed)
-            layout.addWidget(self.flip_check)
+            offset_layout.addWidget(self.flip_check)
+            layout.addWidget(self.offset_box)
+
+            # F12: the Plane at Angle rows — Angle + Axis, shown
+            # only for that method. The angle is NOT bindable (the
+            # F7 engine binds plain numeric property paths; the
+            # rotation lives in AttachmentOffset.Rotation, not on
+            # such a path) — the field is typed directly.
+            self.angle_box = QtWidgets.QWidget()
+            angle_layout = QtWidgets.QVBoxLayout(self.angle_box)
+            angle_layout.setContentsMargins(0, 0, 0, 0)
+            angle_row = QtWidgets.QHBoxLayout()
+            angle_row.addWidget(QtWidgets.QLabel("Angle:"))
+            self.angle_spin = QtWidgets.QDoubleSpinBox()
+            self.angle_spin.setRange(0.0, 90.0)
+            self.angle_spin.setValue(0.0)
+            self.angle_spin.setDecimals(1)
+            self.angle_spin.setSingleStep(5.0)
+            self.angle_spin.setSuffix("°")
+            self.angle_spin.setToolTip(
+                "Tilt of the plane from the picked face, about the "
+                "axis below.")
+            self.angle_spin.valueChanged.connect(
+                self._on_angle_changed)
+            angle_row.addWidget(self.angle_spin, 1)
+            angle_row.addWidget(QtWidgets.QLabel("Axis:"))
+            self.angle_axis_combo = QtWidgets.QComboBox()
+            self.angle_axis_combo.addItems(["X", "Y"])
+            self.angle_axis_combo.setToolTip(
+                "The local axis the plane tilts about.")
+            self.angle_axis_combo.currentIndexChanged.connect(
+                self._on_angle_changed)
+            angle_row.addWidget(self.angle_axis_combo)
+            angle_layout.addLayout(angle_row)
+            layout.addWidget(self.angle_box)
+            self.angle_box.setVisible(False)
+
+            # F12: the Plane Along Path row — Parameter 0..1 along
+            # the path (0 = start, 1 = end), shown only for that
+            # method. The parameter is NOT bindable (the F7 engine's
+            # unit set is mm / deg / count; a unitless 0..1
+            # parameter has no unit in that set) — typed directly.
+            self.path_box = QtWidgets.QWidget()
+            path_layout = QtWidgets.QVBoxLayout(self.path_box)
+            path_layout.setContentsMargins(0, 0, 0, 0)
+            param_row = QtWidgets.QHBoxLayout()
+            param_row.addWidget(QtWidgets.QLabel("Parameter:"))
+            self.param_spin = QtWidgets.QDoubleSpinBox()
+            self.param_spin.setRange(0.0, 1.0)
+            self.param_spin.setValue(1.0)
+            self.param_spin.setDecimals(2)
+            self.param_spin.setSingleStep(0.05)
+            self.param_spin.setToolTip(
+                "Position along the path: 0 = start, 1 = end.")
+            self.param_spin.valueChanged.connect(
+                self._on_param_changed)
+            param_row.addWidget(self.param_spin, 1)
+            path_layout.addLayout(param_row)
+            layout.addWidget(self.path_box)
+            self.path_box.setVisible(False)
 
             # Selection readout — what is picked.
             self.selection_label = QtWidgets.QLabel()
@@ -29038,6 +31240,25 @@ if Gui is not None and QtWidgets is not None:
 
         # -- selection text / buttons -----------------------------------
         def _selection_text(self):
+            if self._method == "Plane Along Path":
+                if self._path is None:
+                    return "Path: —"
+                obj, subs = self._path
+                try:
+                    length = 0.0
+                    for sub in subs:
+                        length += float(
+                            obj.Shape.getElement(sub).Length)
+                except Exception:
+                    length = None
+                try:
+                    label = obj.Label
+                except Exception:
+                    label = "?"
+                if length is not None:
+                    return ("Path: %s (%s, %.1f mm)"
+                            % (label, ", ".join(subs), length))
+                return "Path: %s (%s)" % (label, ", ".join(subs))
             if self._face is None:
                 return "Plane: —"
             obj, sub = self._face
@@ -29060,6 +31281,19 @@ if Gui is not None and QtWidgets is not None:
             version is profile/sketch shaped, so this panel
             overrides it — no region list or gap section exists
             here)."""
+            if self._method == "Plane Along Path":
+                if self._path is None:
+                    self.plane_btn.setText("Select")
+                else:
+                    try:
+                        self.plane_btn.setText(
+                            "%s %s" % (self._path[0].Label,
+                                       ", ".join(self._path[1])))
+                    except Exception:
+                        self.plane_btn.setText("Path")
+                self.plane_clear_btn.setEnabled(
+                    self._path is not None)
+                return
             if self._face is None:
                 self.plane_btn.setText("Select")
             else:
@@ -29097,7 +31331,15 @@ if Gui is not None and QtWidgets is not None:
                     Gui.Selection.clearSelection()
                 except Exception:
                     pass
-                if self._face is not None:
+                if self._method == "Plane Along Path":
+                    if self._path is not None:
+                        try:
+                            for sub in self._path[1]:
+                                Gui.Selection.addSelection(
+                                    self._path[0], sub)
+                        except Exception:
+                            pass
+                elif self._face is not None:
                     try:
                         Gui.Selection.addSelection(
                             self._face[0], self._face[1])
@@ -29107,17 +31349,89 @@ if Gui is not None and QtWidgets is not None:
                 self._applying = False
 
         # -- pick-row buttons --------------------------------------------
+        def _on_method_changed(self, _value=None):
+            """Method changed — show the method's rows, clear the
+            pick (a face pick is not a path pick), re-arm the pick
+            row, and re-sync."""
+            try:
+                self._method = self.method_combo.currentText()
+            except Exception:
+                self._method = "Offset from face"
+            try:
+                self.offset_box.setVisible(
+                    self._method != "Plane Along Path")
+                self.angle_box.setVisible(
+                    self._method == "Plane at Angle")
+                self.path_box.setVisible(
+                    self._method == "Plane Along Path")
+                self.plane_row_label.setText(
+                    "Path:" if self._method == "Plane Along Path"
+                    else "Plane:")
+            except Exception:
+                pass
+            # The face pick survives an Offset <-> Angle switch
+            # (both methods offset from the same face); it is only
+            # cleared when switching TO Along Path (a face is not a
+            # path), and the path only when switching away from it.
+            # Clearing the face on every method change left the
+            # Angle method with no face to rotate about.
+            if self._method == "Plane Along Path":
+                self._face = None
+            else:
+                self._path = None
+            if self._method == "Plane Along Path":
+                self._set_pick_row("path")
+            else:
+                self._set_pick_row("face")
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_angle_changed(self, _value=None):
+            """An Angle / Axis value changed — store it, then sync."""
+            try:
+                self._angle = float(self.angle_spin.value())
+                self._angle_axis = (
+                    self.angle_axis_combo.currentText())
+            except Exception:
+                pass
+            self._on_params_changed()
+
+        def _on_param_changed(self, _value=None):
+            """A Path Parameter value changed — store it, then
+            sync."""
+            try:
+                self._path_parameter = float(
+                    self.param_spin.value())
+            except Exception:
+                pass
+            self._on_params_changed()
+
         def _on_plane_button(self):
-            self._set_pick_row("face")
-            self.status_label.setText(
-                "Click a flat face in the canvas to offset the "
-                "plane from it.")
+            if self._method == "Plane Along Path":
+                self._set_pick_row("path")
+                self.status_label.setText(
+                    "Click a path line or a solid edge in the "
+                    "canvas to sit the plane on it.")
+            else:
+                self._set_pick_row("face")
+                self.status_label.setText(
+                    "Click a flat face in the canvas to offset the "
+                    "plane from it.")
 
         def _on_clear_plane(self):
-            if self._face is None:
-                return
-            self._face = None
-            self._set_pick_row("face")
+            if self._method == "Plane Along Path":
+                if self._path is None:
+                    return
+                self._path = None
+                self._set_pick_row("path")
+            else:
+                if self._face is None:
+                    return
+                self._face = None
+                self._set_pick_row("face")
             self._sync_feature()
             self._sync_region_selection()
             self._update_profile_button()
@@ -29130,6 +31444,7 @@ if Gui is not None and QtWidgets is not None:
             _retarget_body)."""
             super()._clear_input_for_body_change()
             self._face = None
+            self._path = None
             try:
                 self._update_ok_button()
             except Exception:
@@ -29171,6 +31486,37 @@ if Gui is not None and QtWidgets is not None:
             self._face = (target, sub)
             return True
 
+        def _try_path_pick(self, target, sub):
+            """Apply an along-path pick; True when the path changed.
+
+            A sketch in this Body with exactly one open
+            (non-construction) edge (``sweep_path_reason``), stored
+            as (sketch, ["Edge1"]) — or a single solid edge,
+            stored as (solid, [sub]). A path already picked is a
+            no-op (and sets no message — a late burst echo of the
+            same click must not overwrite the status the real pick
+            set, P10b/P10c). A sketch failing the rule is refused
+            inline with the reason.
+            """
+            if target.isDerivedFrom("Sketcher::SketchObject"):
+                if (self._path is not None
+                        and self._same_obj(self._path[0], target)):
+                    return False  # already the path
+                reason = sweep_path_reason(self.body, target)
+                if reason is not None:
+                    self.status_label.setText(reason)
+                    return False
+                self._path = (target, ["Edge1"])
+                return True
+            if sub.startswith("Edge"):
+                if (self._path is not None
+                        and self._same_obj(self._path[0], target)
+                        and self._path[1] == [sub]):
+                    return False  # already the path
+                self._path = (target, [sub])
+                return True
+            return False
+
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
                 return
@@ -29181,6 +31527,24 @@ if Gui is not None and QtWidgets is not None:
             # land on it (the P10b burst) — it is not a face pick
             # and must not overwrite the status the real pick set.
             if self._same_obj(target, self.feature):
+                return
+            if self._method == "Plane Along Path":
+                # Path pick: a sketch line or a solid edge.
+                if target.isDerivedFrom("Sketcher::SketchObject"):
+                    if self._try_path_pick(target, sub):
+                        self._after_pick_change()
+                    return
+                if sub.startswith("Edge"):
+                    if self._try_path_pick(target, sub):
+                        self._after_pick_change()
+                    return
+                if sub.startswith("Face"):
+                    self.status_label.setText(
+                        "Pick a path for the plane — not a face.")
+                    return
+                self.status_label.setText(
+                    "Pick a path line or a solid edge for the "
+                    "plane.")
                 return
             if target.isDerivedFrom("Sketcher::SketchObject"):
                 self.status_label.setText(
@@ -29219,6 +31583,10 @@ if Gui is not None and QtWidgets is not None:
                     and self._same_obj(self._face[0], target)):
                 self._face = None
                 self._after_pick_change()
+            if (self._path is not None
+                    and self._same_obj(self._path[0], target)):
+                self._path = None
+                self._after_pick_change()
 
         # -- feature sync --------------------------------------------------
         def _resolved_operation(self):
@@ -29230,27 +31598,34 @@ if Gui is not None and QtWidgets is not None:
         def _sync_feature(self):
             """Make the feature object match the panel's input.
 
-            With a face picked: AttachmentSupport = the face,
-            MapMode = "FlatFace", AttachmentOffset.z = the signed
-            distance (negative into the solid — the scope §1.1 sign
-            rule), then recompute when live preview is on. The plane
-            itself moves per keystroke either way: the stock Attacher
-            updates its Placement synchronously on the property
-            write, with no recompute (measured, P11 probe) — the
-            recompute only updates dependent features, so "live
-            preview off" never leaves the plane stale, only its
-            dependents. With no face: clear the
-            support (MapMode "Deactivated", offset zero) and do NOT
-            recompute — the plane sits unattached at the origin,
-            valid, waiting (an unattached plane is Valid, probe §2,
-            so there is no error to surface). The Tip guard is
-            cheap insurance: stock never advances the Tip to a datum
-            plane (probe §2), but if it ever did, the solid Tip is
-            restored here.
+            Offset from face: AttachmentSupport = the face, MapMode
+            = "FlatFace", AttachmentOffset.z = the signed distance
+            (negative into the solid — the scope §1.1 sign rule).
+            Plane at Angle: the same, plus a rotated
+            AttachmentOffset (the angle about the chosen local
+            axis). Plane Along Path: AttachmentSupport = the path,
+            MapMode = "FrenetNB", MapPathParameter = the parameter
+            (0 = start, 1 = end — probed), AttachmentOffset
+            identity. The plane itself moves per keystroke either
+            way: the stock Attacher updates its Placement
+            synchronously on the property write, with no recompute
+            (measured, P11 probe) — the recompute only updates
+            dependent features, so "live preview off" never leaves
+            the plane stale, only its dependents. With no pick:
+            clear the support (MapMode "Deactivated", offset zero)
+            and do NOT recompute — the plane sits unattached at the
+            origin, valid, waiting (an unattached plane is Valid,
+            probe §2, so there is no error to surface). The Tip
+            guard is cheap insurance: stock never advances the Tip
+            to a datum plane (probe §2), but if it ever did, the
+            solid Tip is restored here.
             """
             if self.feature is None:
                 return
-            if self._face is None:
+            if ((self._method == "Plane Along Path"
+                 and self._path is None)
+                    or (self._method != "Plane Along Path"
+                        and self._face is None)):
                 self._clear_apply_error()
                 try:
                     self.feature.AttachmentSupport = []
@@ -29276,29 +31651,70 @@ if Gui is not None and QtWidgets is not None:
                 self._apply_preview_color()
                 return
             self._clear_apply_error()
-            try:
-                obj, sub = self._face
-                self.feature.AttachmentSupport = [(obj, [sub])]
-            except Exception as exc:  # noqa: BLE001 - loud (F4)
-                self._report_apply_error(
-                    "Could not attach the plane (%s): %s"
-                    % (self._face, exc))
-                return
-            try:
-                self.feature.MapMode = "FlatFace"
-            except Exception as exc:  # noqa: BLE001 - loud (F4)
-                self._report_apply_error(
-                    "Could not set the plane MapMode to FlatFace: %s"
-                    % exc)
-                return
-            try:
-                self.feature.AttachmentOffset = App.Placement(
-                    App.Vector(0, 0, self._signed_offset_mm()),
-                    App.Rotation())
-            except Exception as exc:  # noqa: BLE001 - loud (F4)
-                self._report_apply_error(
-                    "Could not set the plane offset: %s" % exc)
-                return
+            if self._method == "Plane Along Path":
+                try:
+                    obj, subs = self._path
+                    self.feature.AttachmentSupport = [
+                        (obj, list(subs))]
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not attach the plane (%s): %s"
+                        % (self._path, exc))
+                    return
+                try:
+                    self.feature.MapMode = "FrenetNB"
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the plane MapMode to "
+                        "FrenetNB: %s" % exc)
+                    return
+                try:
+                    self.feature.MapPathParameter = float(
+                        self._path_parameter)
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the plane path parameter: %s"
+                        % exc)
+                    return
+                try:
+                    self.feature.AttachmentOffset = App.Placement(
+                        App.Vector(0, 0, 0), App.Rotation())
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not reset the plane offset: %s" % exc)
+                    return
+            else:
+                try:
+                    obj, sub = self._face
+                    self.feature.AttachmentSupport = [(obj, [sub])]
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not attach the plane (%s): %s"
+                        % (self._face, exc))
+                    return
+                try:
+                    self.feature.MapMode = "FlatFace"
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the plane MapMode to FlatFace: %s"
+                        % exc)
+                    return
+                try:
+                    if self._method == "Plane at Angle":
+                        axis = (App.Vector(0, 1, 0)
+                                if self._angle_axis == "Y"
+                                else App.Vector(1, 0, 0))
+                        rotation = App.Rotation(
+                            axis, float(self._angle))
+                    else:
+                        rotation = App.Rotation()
+                    self.feature.AttachmentOffset = App.Placement(
+                        App.Vector(0, 0, self._signed_offset_mm()),
+                        rotation)
+                except Exception as exc:  # noqa: BLE001 - loud (F4)
+                    self._report_apply_error(
+                        "Could not set the plane offset: %s" % exc)
+                    return
             self._apply_preview_color()
             try:
                 if (self.body.Tip is not None
@@ -29318,18 +31734,30 @@ if Gui is not None and QtWidgets is not None:
 
         def _is_valid(self):
             # Any planar face + any distance builds a valid plane
-            # (distance 0 puts it on the face); the check is panel
-            # state only — an unattached plane is Valid too (probe
-            # §2), so feature validity cannot gate this panel.
+            # (distance 0 puts it on the face); any path + any
+            # parameter 0..1 builds a plane on the path. The check
+            # is panel state only — an unattached plane is Valid too
+            # (probe §2), so feature validity cannot gate this
+            # panel.
+            if self._method == "Plane Along Path":
+                return self._path is not None
             return self._face is not None
 
         def _build_failure_reason(self):
             """(builds, reason): the accept-time check. A face
             picked always builds (any planar face + any distance is
-            a valid plane); without a face the panel refuses with
-            the reason inline — the recompute-off backstop, where
-            the live-preview check in ``_is_valid`` could not run
-            (here it is panel state, so the backstop is trivial)."""
+            a valid plane); a path picked always builds (any path +
+            any parameter 0..1 sits a plane on it); without a pick
+            the panel refuses with the reason inline — the
+            recompute-off backstop, where the live-preview check in
+            ``_is_valid`` could not run (here it is panel state, so
+            the backstop is trivial)."""
+            if self._method == "Plane Along Path":
+                if self._path is None:
+                    return (False,
+                            "Select a path in the canvas — a sketch "
+                            "line or a solid edge.")
+                return (True, "")
             if self._face is None:
                 return (False, "Select a planar face in the canvas.")
             return (True, "")
@@ -29344,11 +31772,44 @@ if Gui is not None and QtWidgets is not None:
             # shows the failure instead of the stale normal status.
             if self._refresh_status_apply_error():
                 return
+            # F12: the operation label follows the method.
             self.operation_label.setText(
-                "Operation: Offset Plane (a datum plane offset from "
-                "a flat face)")
+                {"Offset from face":
+                    "Operation: Offset Plane (a datum plane offset "
+                    "from a flat face)",
+                 "Plane at Angle":
+                    "Operation: Plane at Angle (a datum plane "
+                    "tilted from a flat face)",
+                 "Plane Along Path":
+                    "Operation: Plane Along Path (a datum plane on "
+                    "a path, for the next profile sketch)"}.get(
+                    self._method,
+                    "Operation: Offset Plane (a datum plane offset "
+                    "from a flat face)"))
             self.selection_label.setText(self._selection_text())
-            if self._face is None:
+            if self._method == "Plane Along Path":
+                if self._path is None:
+                    msgs = ["Select a path in the canvas — a sketch "
+                            "line or a solid edge — to sit the plane "
+                            "on it."]
+                elif not self.recompute_check.isChecked():
+                    msgs = ["Live preview is off — the plane still "
+                            "follows the parameter (stock "
+                            "attachment), but dependent features do "
+                            "not update until OK."]
+                else:
+                    pos = self._plane_position()
+                    if pos is None:
+                        msgs = ["Plane on the path at parameter "
+                                "%.2f — type a parameter to move it "
+                                "live." % self._path_parameter]
+                    else:
+                        msgs = ["Plane on the path at parameter "
+                                "%.2f — at (%.1f, %.1f, %.1f) mm. "
+                                "Type a parameter to move it live."
+                                % (self._path_parameter,
+                                   pos.x, pos.y, pos.z)]
+            elif self._face is None:
                 msgs = ["Select a planar face in the canvas — the "
                         "plane is offset from that face."]
             elif not self.recompute_check.isChecked():
@@ -29378,7 +31839,23 @@ if Gui is not None and QtWidgets is not None:
                             % (dist, direction, z)]
             self.status_label.setText(" ".join(msgs))
             z = self._plane_z()
-            if self._face is None:
+            if self._method == "Plane Along Path":
+                pos = self._plane_position()
+                if self._path is None:
+                    self.volume_label.setText("Plane: —")
+                elif pos is None:
+                    self.volume_label.setText(
+                        "Plane: — (not placed yet)")
+                elif not self.recompute_check.isChecked():
+                    self.volume_label.setText(
+                        "Plane: at (%.1f, %.1f, %.1f) mm (live "
+                        "preview off — dependents stale)"
+                        % (pos.x, pos.y, pos.z))
+                else:
+                    self.volume_label.setText(
+                        "Plane: at (%.1f, %.1f, %.1f) mm"
+                        % (pos.x, pos.y, pos.z))
+            elif self._face is None:
                 self.volume_label.setText("Plane: —")
             elif z is None:
                 self.volume_label.setText(
@@ -29498,7 +31975,15 @@ if Gui is not None and QtWidgets is not None:
                         if self._face is not None else None,
                         "distance_in": float(
                             self.distance_spin.value()),
-                        "flip": bool(self.flip_check.isChecked())}
+                        "flip": bool(self.flip_check.isChecked()),
+                        "method": self._method,
+                        "angle": float(self._angle),
+                        "angle_axis": self._angle_axis,
+                        "path": [self._path[0].Name,
+                                 list(self._path[1])]
+                        if self._path is not None else None,
+                        "path_parameter": float(
+                            self._path_parameter)}
             except Exception:
                 return {"face": None, "distance_in": 0.0,
                         "flip": False}
@@ -29523,19 +32008,53 @@ if Gui is not None and QtWidgets is not None:
                 self.flip_check.setChecked(bool(params.get("flip", False)))
             except Exception:
                 pass
+            try:
+                method = params.get("method")
+                if method:
+                    idx = self.method_combo.findText(method)
+                    if idx >= 0:
+                        self.method_combo.setCurrentIndex(idx)
+                        self._method = method
+                self._angle = float(params.get("angle") or 0.0)
+                self.angle_spin.setValue(self._angle)
+                axis = params.get("angle_axis") or "X"
+                idx = self.angle_axis_combo.findText(axis)
+                if idx >= 0:
+                    self.angle_axis_combo.setCurrentIndex(idx)
+                    self._angle_axis = axis
+                path = params.get("path")
+                if path:
+                    obj = self.doc.getObject(path[0])
+                    if obj is not None:
+                        subs = path[1]
+                        if isinstance(subs, str):
+                            subs = [subs]
+                        self._path = (obj, list(subs or ["Edge1"]))
+                self._path_parameter = float(
+                    params.get("path_parameter") or 1.0)
+                self.param_spin.setValue(self._path_parameter)
+            except Exception:
+                pass
 
         def _incanvas_spec(self):
-            """F6: the overlay edits Distance (inches — the panel's
-            own unit; the commit parses inches from the raw text,
-            never the box's mm conversion)."""
+            """F6: the overlay edits the method's primary field —
+            Distance (inches) for Offset / Angle, Parameter
+            (unitless 0..1) for Plane Along Path. The commit parses
+            the raw text, never the box's conversion."""
+            if self._method == "Plane Along Path":
+                return (self.param_spin, "Parameter", "", "parameter")
             return (self.distance_spin, "Distance", "in", "distance")
 
         def _focus_param_field(self):
-            """Focus the Distance field (P1 QA SF-4: typing goes
-            straight there once the face is picked)."""
+            """Focus the method's primary field (P1 QA SF-4: typing
+            goes straight there once the pick is made)."""
             try:
-                self.distance_spin.setFocus()
-                self.distance_spin.selectAll()
+                if self._method == "Plane Along Path":
+                    self.param_spin.setFocus()
+                    self.param_spin.selectAll()
+                else:
+                    self.distance_spin.setFocus()
+                    self.distance_spin.selectAll()
             except Exception:
                 pass
 
@@ -29550,6 +32069,16 @@ if Gui is not None and QtWidgets is not None:
     _SPLIT_BODY_PRESET = None
     _SPLIT_BODY_RETURN = None
     _split_plane_watcher = None
+
+    # -- F12: Offset Plane method preset ---------------------------------
+    # Set by the Sweep panel's "Plane Along Path…" button before it
+    # closes: "along-path" opens the Offset Plane panel with its
+    # Method preset to Plane Along Path (the profile-plane
+    # constructor the sweep flow depends on). The Offset Plane
+    # panel consumes it in __init__ and clears the preset. Any
+    # other value (or None) opens the panel in its default
+    # "Offset from face" method.
+    _OFFSET_PLANE_METHOD_PRESET = None
 
     class GuidedSplitBodyPanel(GuidedPanelBase):
         """Python TaskDialog driving PartDesign::Pocket (Piece 12).
@@ -29600,11 +32129,15 @@ if Gui is not None and QtWidgets is not None:
           side is -normal. The profile sketch sits on a plane
           parallel to the tool plane beyond the Body's extreme
           extent on the cap side.
-        * Extend Splitting Tool(s): shown for Modern parity, but
+        * Extend Splitting Tool(s): shown for Modern parity. F12:
+          enabled for a face tool — the split already uses the
+          face's plane (the stock Pocket UpToFace stops at the
+          target face's PLANE), so checking it changes nothing and
+          the reason says so. For a datum-plane tool it stays
           DISABLED with the reason stated (architect condition 2):
-          for a datum-plane tool it is a no-op — the plane's shape
-          is already infinite, so there is nothing to extend. Never
-          shown as a working control when it is a no-op.
+          the plane's shape is already infinite, so there is
+          nothing to extend. Never shown as a working control when
+          it is a no-op.
         * Preview — blue = keep, red = split off (Q-P12a): the
           kept solid is the Pocket's own preview with PreviewColor
           blue; the split-off cap is a transient red transparent
@@ -29868,17 +32401,22 @@ if Gui is not None and QtWidgets is not None:
                 self._on_create_offset_plane)
             layout.addWidget(self.create_plane_btn)
 
-            # Extend Splitting Tool(s) — shown for Modern parity,
-            # DISABLED with the reason stated (architect condition
-            # 2): for a datum-plane tool it is a no-op, and v1 does
-            # not implement it for face tools either. Never shown
+            # Extend Splitting Tool(s) — shown for Modern parity.
+            # F12: enabled for a FACE tool (the split already uses
+            # the face's plane, so checking it changes nothing —
+            # the reason below says so) and disabled for a datum
+            # plane (architect condition 2: its shape is already
+            # infinite, so there is nothing to extend). The enabled
+            # state follows the tool in _refresh_status. Never shown
             # as a working control when it is a no-op.
             self.extend_check = QtWidgets.QCheckBox(
                 "Extend Splitting Tool(s)")
             self.extend_check.setEnabled(False)
             self.extend_check.setToolTip(
-                "Shown for Modern parity. In this version Extend "
-                "is a no-op — see the reason below.")
+                "For a face tool, the split already uses the face's "
+                "plane, so Extend changes nothing. For a datum "
+                "plane it is a no-op — the plane is already "
+                "infinite.")
             layout.addWidget(self.extend_check)
             self.extend_reason_label = QtWidgets.QLabel()
             self.extend_reason_label.setWordWrap(True)
@@ -30699,6 +33237,18 @@ if Gui is not None and QtWidgets is not None:
             try:
                 self.extend_reason_label.setText(
                     split_extend_reason(self._tool))
+                # F12: Extend is enabled for a face tool (the split
+                # already uses the face's plane) and disabled for a
+                # datum plane or no tool (a plane's shape is already
+                # infinite). A disabled checkbox is unchecked — a
+                # stale checked state must not survive a tool
+                # change.
+                is_face_tool = (
+                    self._tool is not None
+                    and self._tool[0] != "plane")
+                self.extend_check.setEnabled(is_face_tool)
+                if not is_face_tool:
+                    self.extend_check.setChecked(False)
             except Exception:
                 pass
             try:
@@ -30872,7 +33422,9 @@ if Gui is not None and QtWidgets is not None:
                 else:
                     tool = ["face", self._tool[1][0].Name,
                             self._tool[1][1]]
-                return {"body": self.body.Name, "tool": tool}
+                return {"body": self.body.Name, "tool": tool,
+                        "extend": bool(
+                            self.extend_check.isChecked())}
             except Exception:
                 return {"body": None, "tool": None}
 
@@ -30887,6 +33439,11 @@ if Gui is not None and QtWidgets is not None:
                     obj = self.doc.getObject(tool[1])
                     if obj is not None:
                         self._tool = ("face", (obj, tool[2]))
+            except Exception:
+                pass
+            try:
+                self.extend_check.setChecked(
+                    bool(params.get("extend", False)))
             except Exception:
                 pass
 
@@ -31099,6 +33656,37 @@ if Gui is not None and QtWidgets is not None:
         else:
             App.Console.PrintWarning(
                 "Modern_SplitBody: could not open the offset plane "
+                "panel\n")
+
+    def _launch_offset_plane_for_sweep(attempt=0):
+        """Open the Offset Plane panel from the Sweep panel's
+        "Plane Along Path…" button (F12). The Sweep dialog closes
+        asynchronously after reject(), so the first attempts can
+        hit the re-entry guard ("a guided panel is already open")
+        — retry for up to ~5 s before giving up with a warning.
+        There is no return leg: the user sketches on the new plane
+        and re-opens Sweep. The method preset
+        (_OFFSET_PLANE_METHOD_PRESET = "along-path") is consumed by
+        the Offset Plane panel in __init__."""
+        try:
+            Gui.runCommand("Modern_OffsetPlane")
+        except Exception:
+            pass
+        try:
+            opened = (Gui.Control.activeTaskDialog() is not None
+                      and _active_panel is not None
+                      and type(_active_panel).__name__
+                      == "GuidedOffsetPlanePanel"
+                      and not _active_panel._closed)
+        except Exception:
+            opened = False
+        if not opened and attempt < 10:
+            QtCore.QTimer.singleShot(
+                500,
+                lambda: _launch_offset_plane_for_sweep(attempt + 1))
+        elif not opened:
+            App.Console.PrintWarning(
+                "Modern_Sweep: could not open the offset plane "
                 "panel\n")
 
     def _reopen_split_body_after_offset_plane():
