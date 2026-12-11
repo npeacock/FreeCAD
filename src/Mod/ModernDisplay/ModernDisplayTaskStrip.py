@@ -77,6 +77,7 @@ COMMAND_SECTIONS = (
     ("Sketch", (("New sketch", "Sketcher_NewSketch"),)),
     ("Construct", (("Offset plane", "Modern_OffsetPlane"),)),
     ("Modify", (("Split Body", "Modern_SplitBody"),)),
+    ("History", (("Versions", "Modern_Versions"),)),
 )
 
 # Commands whose owning workbench must be loaded before they can run
@@ -375,7 +376,8 @@ class TaskStrip:
 
     def _build_command_row(self, outer):
         """Piece 8: the guided-command sections under the task row
-        (Solid / Sketch / Construct / Modify).  Solid runs the six
+        (Solid / Sketch / Construct / Modify / History).  Solid runs
+        the six
         guided commands; Sketch starts a new sketch; Construct
         runs the offset plane (P11); Modify runs the split
         body (P12).  Command buttons run their command
@@ -386,8 +388,11 @@ class TaskStrip:
 
         row = QtWidgets.QHBoxLayout()
         self._command_buttons = {}
+        self._section_labels = {}
         for section, commands in COMMAND_SECTIONS:
-            row.addWidget(QtWidgets.QLabel(section + ":", self.widget))
+            _label = QtWidgets.QLabel(section + ":", self.widget)
+            row.addWidget(_label)
+            self._section_labels[section] = _label
             for label, command in commands:
                 # S14b: label + icon from the command the button
                 # runs (menu name minus the trailing ellipsis); the
@@ -495,6 +500,27 @@ class TaskStrip:
         )
         row.addWidget(_tdc)
         self._tree_double_click_button = _tdc
+        # F15: Versions panel toggle (D8 off-switch, default ON,
+        # persisted as a user parameter). Checked means the History
+        # section's Versions button is shown; unchecked hides it and
+        # closes the Versions dock, restoring the pre-F15 strip.
+        _ver = QtWidgets.QPushButton("Versions", self.widget)
+        _ver.setCheckable(True)
+        _ver.setObjectName("ModernStrip_VersionsPanel")
+        _ver.setToolTip(
+            "Versions panel: local version history of the open "
+            "document, from git. Off hides the Versions button and "
+            "closes the panel."
+        )
+        try:
+            _ver.setChecked(ModernDisplayCmd.versions_enabled())
+        except Exception:
+            _ver.setChecked(True)
+        _ver.clicked.connect(
+            lambda _checked=False: self._on_versions_panel_clicked()
+        )
+        row.addWidget(_ver)
+        self._versions_panel_button = _ver
         row.addStretch(1)
         outer.addLayout(row)
 
@@ -542,6 +568,18 @@ class TaskStrip:
             )
         self._refresh_checked()
 
+    def _on_versions_panel_clicked(self):
+        try:
+            ModernDisplayCmd.set_versions_panel(
+                self._versions_panel_button.isChecked()
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: Versions panel toggle failed (%s)\n"
+                % (exc,)
+            )
+        self._refresh_checked()
+
     def _refresh_checked(self):
         try:
             active = _active_workbench_name()
@@ -574,6 +612,21 @@ class TaskStrip:
                 _tdc.setChecked(
                     ModernDisplayCmd
                     .tree_double_click_guided_edit_enabled())
+        except Exception:
+            pass
+        # F15: keep the Versions toggle in sync, and hide the History
+        # section (button + label) when the panel is off (D8).
+        try:
+            _on = ModernDisplayCmd.versions_enabled()
+            _vbtn = getattr(self, "_versions_panel_button", None)
+            if _vbtn is not None:
+                _vbtn.setChecked(_on)
+            _cmd_btn = self._command_buttons.get("Modern_Versions")
+            if _cmd_btn is not None:
+                _cmd_btn.setVisible(_on)
+            _lbl = getattr(self, "_section_labels", {}).get("History")
+            if _lbl is not None:
+                _lbl.setVisible(_on)
         except Exception:
             pass
         if active == self._last_active:

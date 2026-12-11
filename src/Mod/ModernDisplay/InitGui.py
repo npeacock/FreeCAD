@@ -56,6 +56,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
         import ModernDisplayCmd
         import ModernDisplayGuided
         import ModernDisplaySketch
+        import ModernDisplayVersions
 
         Gui.addCommand(
             "ModernDisplay_ApplyPack", ModernDisplayCmd.ApplyPackCommand()
@@ -303,6 +304,11 @@ class ModernDisplayWorkbench(Gui.Workbench):
         Gui.addCommand(
             "Modern_SketchCleanup",
             ModernDisplaySketch.SketchCleanupCommand(),
+        )
+        # F15: local version history (Versions panel over local git).
+        Gui.addCommand(
+            "Modern_Versions",
+            ModernDisplayVersions.VersionsCommand(),
         )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the

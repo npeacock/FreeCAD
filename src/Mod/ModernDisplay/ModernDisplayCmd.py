@@ -2636,6 +2636,33 @@ def set_tree_double_click_guided_edit(enabled):
     return bool(enabled)
 
 
+def versions_enabled():
+    """F15: is the Versions panel on? (D8 off-switch, default ON)."""
+    try:
+        return _moderndisplay_param_group().GetBool("VersionsPanel", True)
+    except Exception:
+        return True
+
+
+def set_versions_panel(enabled):
+    """Set the Versions panel toggle and persist it (D8). Off hides
+    the strip Versions button and closes the Versions dock, restoring
+    the pre-F15 strip exactly."""
+    _moderndisplay_param_group().SetBool("VersionsPanel", bool(enabled))
+    App.saveParameter()
+    if not enabled:
+        try:
+            import ModernDisplayVersions as Versions
+            Versions.hide_versions_dock()
+        except Exception:
+            pass
+    App.Console.PrintMessage(
+        "ModernDisplay: versions panel %s.\n"
+        % ("ON" if enabled else "OFF")
+    )
+    return bool(enabled)
+
+
 def _body_name_of(doc, obj):
     """Name of the GeoFeatureGroup (Body/Origin) containing obj, or
     None. getParentGeoFeatureGroup is tried first; the fallback scans
