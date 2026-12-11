@@ -1,0 +1,228 @@
+"""External runner for the Modern Display GUI gates.
+
+Runs each verifier in its own FreeCAD GUI process (xvfb, fresh
+HOME), then checks the result marker AND the recorded check names
+against check_manifest.json.  A script that crashes, times out,
+produces no marker, or executes fewer/more checks than the
+manifest is a loud failure here even if its own PASS count looks
+fine -- that is the R-1 gate-trust contract.
+
+Usage:
+  python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
+      [--suite f0|walkthrough|sketch|sketch-all|all] [--only NAME] \
+      [--repeat N] [--timeout SECONDS] [--log-dir DIR]
+
+Exit code 0 only when every selected script is green and
+manifest-exact on every repeat.
+"""
+
+import argparse
+import collections
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+SUITES = {
+    "f0": [("verify_f0_gui", "verify_f0_gui.py", "f0_gui")],
+    "walkthrough": [("verify_final_walk", "verify_final_walk.py",
+                     "walkthrough")],
+}
+
+
+def load_manifest():
+    with open(os.path.join(HERE, "check_manifest.json"),
+              encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def sketch_scripts(manifest, trusted_only=True):
+    out = []
+    for name, spec in sorted(manifest.get("sketch", {})
+                             .get("scripts", {}).items()):
+        if trusted_only and not spec.get("trusted"):
+            continue
+        out.append((name, os.path.join("sketch", spec["file"]),
+                    "sketch:" + name))
+    return out
+
+
+def sketch_spec(manifest, section):
+    if section.startswith("sketch:"):
+        return manifest["sketch"]["scripts"][section.split(":", 1)[1]]
+    return {}
+
+
+def expected_names(manifest, section):
+    if section.startswith("sketch:"):
+        spec = manifest["sketch"]["scripts"][section.split(":", 1)[1]]
+        return list(spec.get("checks", []))
+    names = []
+    for gate in manifest[section]["gates"].values():
+        names.extend(gate)
+    return names
+
+
+def parse_results(text):
+    checks = []
+    failing = []
+    marker = None
+    for line in text.splitlines():
+        m = re.match(r"CHECK (PASS|FAIL) (\S+)", line)
+        if m and not m.group(2).startswith("manifest_"):
+            checks.append(m.group(2))
+            if m.group(1) == "FAIL":
+                failing.append(m.group(2))
+        m = re.search(r"(VERIFY_\S+_RESULT|VERIFY_\S+_DONE|"
+                      r"S\w+_RESULT|SKH1_\S+)\b.*PASS=(\d+).*FAIL=(\d+)",
+                      line)
+        if m:
+            marker = (m.group(1), int(m.group(2)), int(m.group(3)))
+        m = re.search(r"\b(\d+)/(\d+) PASS\b", line)
+        if m and marker is None:
+            marker = ("count", int(m.group(1)),
+                      int(m.group(2)) - int(m.group(1)))
+    return checks, failing, marker
+
+
+def run_one(freecad, name, relpath, section, manifest, timeout,
+            log_dir, repeat_idx):
+    spec = sketch_spec(manifest, section)
+    known = spec.get("known_failing")
+    if known and known.get("timeout"):
+        timeout = min(timeout, known["timeout"])
+    script = os.path.join(HERE, relpath)
+    home = tempfile.mkdtemp(prefix="modern-gate-home-")
+    results = os.path.join(
+        log_dir, "%s.r%d.results" % (name, repeat_idx))
+    log_path = os.path.join(
+        log_dir, "%s.r%d.log" % (name, repeat_idx))
+    env = dict(os.environ)
+    env["HOME"] = home
+    env["MODERN_GATE_RESULTS"] = results
+    cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24",
+           freecad, script]
+    started = time.time()
+    timed_out = False
+    with open(log_path, "w", encoding="utf-8") as log_fh:
+        try:
+            proc = subprocess.run(cmd, stdout=log_fh,
+                                  stderr=subprocess.STDOUT,
+                                  env=env, timeout=timeout)
+            exit_code = proc.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            exit_code = None
+    elapsed = time.time() - started
+    # Results file is authoritative; the log duplicates CHECK
+    # lines via console echo, so parsing both double-counts.
+    text = ""
+    for path in (results, log_path):
+        if os.path.exists(path) and os.path.getsize(path):
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            break
+    checks, failing, marker = parse_results(text)
+    want = expected_names(manifest, section)
+    problems = []
+    if known:
+        # Known-failing preserved gate: the exact recorded failure
+        # state is required.  Any change -- better or worse -- is a
+        # loud failure here until triage updates the manifest.
+        if known.get("timeout"):
+            if not timed_out:
+                problems.append("expected known hang, completed")
+        elif timed_out:
+            problems.append("timeout after %ds" % timeout)
+        if known.get("pass") is None:
+            if marker is not None:
+                problems.append("expected no marker, got %s" % (marker,))
+        elif marker is None:
+            problems.append("no result marker")
+        elif (marker[1], marker[2]) != (known["pass"], known["fail"]):
+            problems.append("known-failing counts changed "
+                            "expected PASS=%d FAIL=%d got %s"
+                            % (known["pass"], known["fail"], marker))
+        if sorted(failing) != sorted(known.get("failing", [])):
+            problems.append("known-failing checks changed "
+                            "expected=%s got=%s"
+                            % (known.get("failing", []), sorted(failing)))
+    else:
+        if timed_out:
+            problems.append("timeout after %ds" % timeout)
+        if marker is None:
+            problems.append("no result marker")
+        elif marker[2] != 0:
+            problems.append("FAIL=%d" % marker[2])
+    if want:
+        if collections.Counter(checks) != collections.Counter(want):
+            missing = sorted((collections.Counter(want)
+                              - collections.Counter(checks)).elements())
+            extra = sorted((collections.Counter(checks)
+                            - collections.Counter(want)).elements())
+            problems.append("manifest mismatch expected=%d got=%d "
+                            "missing=%s extra=%s"
+                            % (len(want), len(checks), missing, extra))
+    elif not checks:
+        problems.append("no checks recorded and no manifest entry")
+    status = ("KNOWN-FAIL" if known and not problems
+              else "PASS" if not problems else "FAIL")
+    print("%s %s repeat=%d checks=%d marker=%s elapsed=%.1fs %s"
+          % (status, name, repeat_idx, len(checks), marker, elapsed,
+             "; ".join(problems)), flush=True)
+    shutil.rmtree(home, ignore_errors=True)
+    return not problems
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--freecad", required=True,
+                    help="path to the FreeCAD GUI binary")
+    ap.add_argument("--suite", default="all",
+                    choices=["f0", "walkthrough", "sketch", "sketch-all",
+                         "all"])
+    ap.add_argument("--only", default=None,
+                    help="run only the named script")
+    ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--timeout", type=int, default=2400)
+    ap.add_argument("--log-dir", default="/tmp/modern-display-gates")
+    args = ap.parse_args(argv)
+
+    manifest = load_manifest()
+    selected = []
+    if args.suite in ("f0", "all"):
+        selected += SUITES["f0"]
+    if args.suite in ("walkthrough", "all"):
+        selected += SUITES["walkthrough"]
+    if args.suite in ("sketch", "all"):
+        selected += sketch_scripts(manifest, trusted_only=True)
+    if args.suite == "sketch-all":
+        selected += sketch_scripts(manifest, trusted_only=False)
+    if args.only:
+        pool = (SUITES["f0"] + SUITES["walkthrough"]
+                + sketch_scripts(manifest, trusted_only=False))
+        selected = [s for s in pool if s[0] == args.only]
+    if not selected:
+        print("FAIL no scripts selected")
+        return 2
+    os.makedirs(args.log_dir, exist_ok=True)
+    ok = True
+    for repeat_idx in range(1, args.repeat + 1):
+        for name, relpath, section in selected:
+            if not run_one(args.freecad, name, relpath, section,
+                           manifest, args.timeout, args.log_dir,
+                           repeat_idx):
+                ok = False
+    print("MODERN_GUI_GATES %s scripts=%d repeat=%d"
+          % ("PASS" if ok else "FAIL", len(selected), args.repeat))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

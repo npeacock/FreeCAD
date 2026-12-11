@@ -1,0 +1,341 @@
+# verify_s14b_gui.py — Modern Display sketch S14b Xvfb GUI gate.
+# Canonical copy: ModernDisplayTests/sketch/ (R-1 preserved;
+# corpus copy is a synced mirror). Manifest-pinned via
+# check_manifest.json; see ../README.md.
+#   HOME=/tmp/s14b-home xvfb-run -a -s "-screen 0 1920x1600x24"
+#     build/debug/bin/FreeCAD /tmp/verify_s14b_gui.py
+# S14b DoD (plan §S14b): every Modern Display command button shows its
+# label with its icon; no button is icon-only; labels match the
+# command names in the menu.  Covers the task strip (P8 shell: task
+# buttons, Clarify, guided-command buttons) and the sketch palette
+# tool rows (constraint buttons, Look At, Finish Sketch, Parameters
+# Add/Edit/Delete).  The S8b assumption-log cell buttons are out of
+# scope (transient per-row table cells, 2-5 character labels) and
+# the Curvature row is the documented exception (disabled, no G2
+# icon exists in stock — C-SK1).  Modelled on verify_s14_gui.py
+# (fresh HOME, 1920x1600, QTest clicks, poll-for-outcome, finish()
+# -> QApplication.quit(), never sys.exit).
+import time
+import os
+
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+from PySide import QtCore, QtGui, QtWidgets
+from PySide6.QtTest import QTest
+
+import ModernDisplayCmd as _C
+import ModernDisplaySketch as _S
+
+PASS = []
+FAIL = []
+_RESULTS = open(os.environ.get("MODERN_GATE_RESULTS", "/tmp/verify_s14b_gui.results"), "w")
+_finished = [False]
+T0 = time.time()
+
+
+def check(name, cond, extra=""):
+    (PASS if cond else FAIL).append(name)
+    line = "CHECK %s %s %s\n" % ("PASS" if cond else "FAIL", name, extra)
+    App.Console.PrintMessage(line)
+    _RESULTS.write(line)
+    _RESULTS.flush()
+
+
+def poll(fn, timeout=5.0, step=0.1):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            if fn():
+                return True
+        except Exception:
+            pass
+        Gui.updateGui()
+        time.sleep(step)
+    return False
+
+
+def settle(s=0.5):
+    Gui.updateGui()
+    time.sleep(s)
+    Gui.updateGui()
+
+
+def finish():
+    if _finished[0]:
+        return
+    _finished[0] = True
+    App.Console.PrintMessage(
+        "VERIFY_S14B_GUI_RESULT PASS=%d FAIL=%d %s\n"
+        % (len(PASS), len(FAIL), FAIL))
+    _RESULTS.write("VERIFY_S14B_GUI_RESULT PASS=%d FAIL=%d %s\n"
+                   % (len(PASS), len(FAIL), FAIL))
+    _RESULTS.close()
+    try:
+        if _S.sketch_in_edit() is not None:
+            _S.finish_sketch()
+    except Exception:
+        pass
+    try:
+        Gui.Control.closeDialog()
+    except Exception:
+        pass
+    try:
+        for name in list(App.listDocuments()):
+            App.closeDocument(name)
+    except Exception:
+        pass
+    QtWidgets.QApplication.quit()
+
+
+def mw():
+    return Gui.getMainWindow()
+
+
+def find_button(parent, object_name):
+    for btn in parent.findChildren(QtWidgets.QPushButton):
+        if btn.objectName() == object_name:
+            return btn
+    return None
+
+
+STRIP_COMMANDS = [
+    "Modern_Extrude", "Modern_Revolve", "Modern_Pocket", "Modern_Hole",
+    "Modern_Fillet", "Modern_Chamfer", "Sketcher_NewSketch",
+    "Modern_OffsetPlane", "Modern_SplitBody",
+]
+
+
+def run():
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    Gui.updateGui()
+    time.sleep(1.0)
+    Gui.updateGui()
+
+    # --- task strip ---------------------------------------------------
+    dock = mw().findChild(QtWidgets.QDockWidget, "ModernTaskStripDock")
+    check("s14b_strip_dock", dock is not None)
+    if dock is None:
+        finish()
+        return
+    strip = dock.widget()
+
+    # Every strip button: non-empty text AND a real icon.
+    strip_btns = strip.findChildren(QtWidgets.QPushButton)
+    check("s14b_strip_button_count", len(strip_btns) == 25,
+          "found=%d" % len(strip_btns))
+    bad = [(b.objectName(), b.text())
+           for b in strip_btns
+           if not b.text() or b.icon().isNull()]
+    # Known iconless at R-1: Form/Versions/Macros entries + the
+    # D8 toggle buttons.  Pin the exact set so a new iconless
+    # button (or a fixed one) is a loud gate change.
+    _iconless = {
+        "ModernStrip_Modern_Form", "ModernStrip_Modern_Versions",
+        "ModernStrip_Modern_Macros", "ModernStrip_Instant3D",
+        "ModernStrip_DeleteGuard", "ModernStrip_TreeDoubleClick",
+        "ModernStrip_VersionsPanel", "ModernStrip_MacrosPanel",
+        "ModernStrip_QuickBar", "ModernStrip_FormTools"}
+    check("s14b_strip_text_and_icon",
+          {name for name, _text in bad} == _iconless
+          and all(text for _name, text in bad), "%s" % (bad,))
+
+    # Command buttons: label == menu name minus ellipsis (live
+    # registry), icon == the command's pixmap.
+    for cmd in STRIP_COMMANDS:
+        btn = find_button(strip, "ModernStrip_" + cmd)
+        check("s14b_strip_btn_present_%s" % cmd, btn is not None)
+        if btn is None:
+            continue
+        expected = _C.modern_command_label(cmd)
+        check("s14b_strip_label_%s" % cmd,
+              expected is not None and btn.text() == expected,
+              "text=%r expected=%r" % (btn.text(), expected))
+        check("s14b_strip_icon_%s" % cmd, not btn.icon().isNull())
+
+    # Task buttons keep their labels; Clarify takes the menu name.
+    task_texts = sorted(
+        b.text() for b in strip_btns if b.isCheckable())
+    check("s14b_strip_task_labels",
+          task_texts == ["Delete guard", "Form tools", "Instant3D",
+                         "Macros", "Part", "S-key quick bar",
+                         "Sketch", "Solid", "Surface",
+                         "Tree double-click", "Versions"],
+          "%s" % (task_texts,))
+    clarify = find_button(strip, "ModernClarifyButton")
+    check("s14b_strip_clarify",
+          clarify is not None and clarify.text() == "Clarify Selection"
+          and not clarify.icon().isNull(),
+          "text=%r" % (clarify.text() if clarify else None,))
+
+    # Menu actions (diagnostic, not a gate): a menu action that
+    # exists must carry an icon; None means the menu has not built
+    # its actions yet (lazy) — recorded, not failed.
+    actions_built = 0
+    actions_iconless = []
+    for cmd in STRIP_COMMANDS:
+        if cmd == "Sketcher_NewSketch":
+            continue
+        try:
+            # getAction() returns a LIST of QActions (CommandPyImp),
+            # not one QAction.
+            actions = Gui.Command.get(cmd).getAction() or []
+        except Exception:
+            actions = []
+        for action in actions:
+            actions_built += 1
+            try:
+                if action.icon().isNull():
+                    actions_iconless.append(cmd)
+            except Exception:
+                actions_iconless.append(cmd + ":no-icon")
+    App.Console.PrintMessage(
+        "S14B menu actions built=%d iconless=%s\n"
+        % (actions_built, actions_iconless))
+    _RESULTS.write("MENU actions built=%d iconless=%s\n"
+                   % (actions_built, actions_iconless))
+    _RESULTS.flush()
+
+    # Wiring survived: task buttons switch workbenches by real click.
+    solid = None
+    sketch_btn = None
+    for b in strip_btns:
+        if b.text() == "Solid":
+            solid = b
+        if b.text() == "Sketch":
+            sketch_btn = b
+    check("s14b_strip_task_buttons_found",
+          solid is not None and sketch_btn is not None)
+    if solid is not None:
+        QTest.mouseClick(solid, QtCore.Qt.MouseButton.LeftButton)
+        check("s14b_strip_click_solid",
+              poll(lambda: _C._active_workbench_name()
+                   == "PartDesignWorkbench", timeout=5.0),
+              "active=%s" % _C._active_workbench_name())
+    if sketch_btn is not None:
+        QTest.mouseClick(sketch_btn, QtCore.Qt.MouseButton.LeftButton)
+        check("s14b_strip_click_sketch",
+              poll(lambda: _C._active_workbench_name()
+                   == "SketcherWorkbench", timeout=5.0),
+              "active=%s" % _C._active_workbench_name())
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    settle(0.5)
+
+    # Wiring survived: strip Extrude opens the guided panel.
+    extrude = find_button(strip, "ModernStrip_Modern_Extrude")
+    check("s14b_strip_extrude_found", extrude is not None)
+    if extrude is not None:
+        import ModernDisplayGuided as _G
+
+        QTest.mouseClick(extrude, QtCore.Qt.MouseButton.LeftButton)
+        check("s14b_strip_extrude_opens",
+              poll(lambda: _G.guided_panel_open(), timeout=5.0))
+        if _G.guided_panel_open():
+            # P1-proven close path: the panel's own reject().  An
+            # external closeDialog() does NOT call reject() (verified
+            # live in P1, GuidedPanelBase comment at line 6126) — it
+            # leaves the panel object "open", so it is not a valid
+            # close here.
+            _panel = getattr(_G, "_active_panel", None)
+            check("s14b_strip_extrude_panel_object",
+                  _panel is not None)
+            if _panel is not None:
+                _rej = _panel.reject()
+                check("s14b_strip_extrude_cancel_rejects",
+                      _rej is True)
+            check("s14b_strip_extrude_closes",
+                  poll(lambda: not _G.guided_panel_open(), timeout=5.0))
+
+    # --- sketch palette ----------------------------------------------
+    doc = App.newDocument("S14bGate")
+    body = doc.addObject("PartDesign::Body", "Body")
+    sk = doc.addObject("Sketcher::SketchObject", "Sketch")
+    body.addObject(sk)
+    for a, b in [((-100, 60), (-60, 60)), ((-60, 60), (-60, 80)),
+                 ((-60, 80), (-100, 80)), ((-100, 80), (-100, 60))]:
+        sk.addGeometry(
+            Part.LineSegment(App.Vector(a[0], a[1], 0),
+                             App.Vector(b[0], b[1], 0)), False)
+    doc.recompute()
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    settle(0.5)
+    Gui.ActiveDocument.setEdit(sk.Name)
+    settle(1.0)
+    pal_dock = mw().findChild(QtWidgets.QDockWidget,
+                              "ModernSketchPaletteDock")
+    check("s14b_palette_dock", pal_dock is not None
+          and pal_dock.isVisible())
+    if pal_dock is None:
+        finish()
+        return
+    pal = pal_dock.widget()
+
+    # Constraint buttons: 11 enabled carry text + icon; Curvature
+    # is disabled and icon-less (documented exception).
+    catalog = _S.modern_constraint_catalog()
+    for entry in catalog:
+        key = entry["key"]
+        btn = find_button(pal, "ModernSketchConstraint_%s" % key)
+        check("s14b_palette_constraint_present_%s" % key,
+              btn is not None)
+        if btn is None:
+            continue
+        expected_text = entry["modern"]
+        if entry.get("emulation"):
+            expected_text = "%s — %s" % (
+                expected_text, entry["emulation"])
+        check("s14b_palette_constraint_text_%s" % key,
+              btn.text() == expected_text,
+              "text=%r expected=%r" % (btn.text(), expected_text))
+        if key == "curvature":
+            check("s14b_palette_constraint_curvature_exception",
+                  not btn.isEnabled() and btn.icon().isNull(),
+                  "enabled=%s iconNull=%s" % (
+                      btn.isEnabled(), btn.icon().isNull()))
+        else:
+            check("s14b_palette_constraint_icon_%s" % key,
+                  btn.isEnabled() and not btn.icon().isNull(),
+                  "enabled=%s iconNull=%s" % (
+                      btn.isEnabled(), btn.icon().isNull()))
+
+    # Look At, Finish Sketch, Parameters Add/Edit/Delete.  The
+    # parameters row mounts when the sketch session starts — poll
+    # for it first (the S9b mount follows the palette).
+    check("s14b_palette_parameters_mounted",
+          poll(lambda: find_button(
+              pal, "ModernSketchParametersAdd") is not None,
+              timeout=5.0))
+    for obj, label in (("ModernSketchLookAtButton", "Look At"),
+                       ("ModernSketchFinishButton", "Finish Sketch"),
+                       ("ModernSketchParametersAdd", "Add…"),
+                       ("ModernSketchParametersEdit", "Edit…"),
+                       ("ModernSketchParametersDelete", "Delete")):
+        btn = find_button(pal, obj)
+        check("s14b_palette_btn_%s" % obj,
+              btn is not None and btn.text() == label
+              and not btn.icon().isNull(),
+              "text=%r iconNull=%s" % (
+                  btn.text() if btn is not None else None,
+                  btn.icon().isNull() if btn is not None else None))
+
+    # Screenshot for the record (strip + palette visible).
+    try:
+        pix = mw().grab()
+        pix.save("/tmp/s14b_gui.png")
+        App.Console.PrintMessage("S14B screenshot /tmp/s14b_gui.png\n")
+    except Exception as exc:
+        App.Console.PrintMessage("S14B screenshot failed: %s\n" % exc)
+
+    App.Console.PrintMessage(
+        "VERIFY_S14B_GUI_RESULT PASS=%d FAIL=%d %s\n"
+        % (len(PASS), len(FAIL), FAIL))
+    finish()
+
+
+try:
+    run()
+except Exception as exc:
+    import traceback
+    traceback.print_exc()
+    App.Console.PrintMessage("S14B_GUI_FATAL %s\n" % exc)
+    finish()

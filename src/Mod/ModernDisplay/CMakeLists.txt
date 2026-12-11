@@ -30,9 +30,48 @@ SET(ModernDisplay_Data_SRCS
     RevertToStockDefaults.FCMacro
 )
 
+# GUI gate package (R-1): canonical home of the Modern Display GUI
+# verifiers + check manifest. Copied to the build tree so the
+# runner and the corpus mirrors execute identical files; product
+# code never imports it (Gui-layer tests only, no new dependency).
+SET(ModernDisplay_Test_SRCS
+    ModernDisplayTests/__init__.py
+    ModernDisplayTests/gate_harness.py
+    ModernDisplayTests/check_manifest.json
+    ModernDisplayTests/verify_f0_gui.py
+    ModernDisplayTests/verify_final_walk.py
+    ModernDisplayTests/run_gui_gates.py
+    ModernDisplayTests/update_manifest.py
+    ModernDisplayTests/README.md
+)
+
+SET(ModernDisplay_TestSketch_SRCS
+    ModernDisplayTests/sketch/s8b_core.py
+    ModernDisplayTests/sketch/skh1_core.py
+    ModernDisplayTests/sketch/verify_s10_gui.py
+    ModernDisplayTests/sketch/verify_s11_gui.py
+    ModernDisplayTests/sketch/verify_s12_gui.py
+    ModernDisplayTests/sketch/verify_s13_gui.py
+    ModernDisplayTests/sketch/verify_s14_gui.py
+    ModernDisplayTests/sketch/verify_s14b_gui.py
+    ModernDisplayTests/sketch/verify_s1_gui.py
+    ModernDisplayTests/sketch/verify_s2_gui.py
+    ModernDisplayTests/sketch/verify_s3_gui.py
+    ModernDisplayTests/sketch/verify_s4_gui.py
+    ModernDisplayTests/sketch/verify_s5_gui.py
+    ModernDisplayTests/sketch/verify_s6_gui.py
+    ModernDisplayTests/sketch/verify_s7_gui.py
+    ModernDisplayTests/sketch/verify_s8_gui.py
+    ModernDisplayTests/sketch/verify_s8b_gui.py
+    ModernDisplayTests/sketch/verify_s9_gui.py
+    ModernDisplayTests/sketch/verify_s9b_gui.py
+    ModernDisplayTests/sketch/verify_skh1_gui.py
+)
+
 SET(ModernDisplay_All_SRCS
     ${ModernDisplay_SRCS}
     ${ModernDisplay_Data_SRCS}
+    ${ModernDisplay_Test_SRCS}
 )
 
 ADD_CUSTOM_TARGET(ModernDisplay ALL
@@ -66,4 +105,16 @@ INSTALL(
         LICENSE
         RevertToStockDefaults.FCMacro
     DESTINATION Mod/ModernDisplay
+)
+
+INSTALL(
+    FILES
+        ${ModernDisplay_Test_SRCS}
+    DESTINATION Mod/ModernDisplay/ModernDisplayTests
+)
+
+INSTALL(
+    FILES
+        
+    DESTINATION Mod/ModernDisplay/ModernDisplayTests/sketch
 )

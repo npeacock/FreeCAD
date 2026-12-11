@@ -1,0 +1,66 @@
+# Modern Display GUI gates — canonical home
+
+This package is the canonical home of the Modern Display GUI gate
+scripts (2026-12-11 review, R-1). Corpus copies under
+`shapes-corpus/gui/` and `sketch-corpus/gui/` in the code-study
+workspace are synced mirrors for the existing gate scripts; when
+they differ, this package wins and the mirror is re-synced
+(md5-checked).
+
+## Contents
+
+- `gate_harness.py` — shared recorder (per-gate check recording,
+  loud SKIP, manifest comparison in `finish()`), frozen layout,
+  and `click_at_until` predicate canvas clicks with clear-between
+  attempts, jitter, fresh projection, and pick diagnostics.
+- `check_manifest.json` — the exact expected check names per gate
+  (F0 suite, walkthrough) and per preserved sketch script. A run
+  that executes fewer or more checks than the manifest FAILS,
+  even if every executed check passes. This is what makes
+  "green means green": a panel that stops opening now *increases*
+  the FAIL count (loud SKIP + manifest mismatch) instead of
+  shrinking the denominator.
+- `verify_f0_gui.py` — shapes-phase GUI suite (21 gates).
+- `verify_final_walk.py` — walkthrough W1–W7.
+- `sketch/verify_s*_gui.py` — preserved sketch-phase GUI gates
+  (18 scripts). Ten are trusted (584 checks, `--suite sketch`);
+  eight are preserved known-failing with their exact recorded
+  failure state pinned in the manifest (`--suite sketch-all`
+  requires that exact state, so any change is loud) pending
+  gate-vs-product triage. `sketch/skh1_core.py` and
+  `sketch/s8b_core.py` are the headless core checks.
+- `run_gui_gates.py` — external runner: one fresh-HOME xvfb
+  process per script, marker + manifest verification, `--repeat`
+  for flake proof.
+- `update_manifest.py` — regenerate the manifest from an
+  inspected clean run. The manifest diff is the review surface
+  for "checks changed" in later pieces; never regenerate from a
+  run you have not read.
+
+## Running
+
+```sh
+python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD --suite all
+python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
+    --suite f0 --repeat 2
+python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
+    --suite sketch          # trusted sketch gates
+python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
+    --suite sketch-all      # + known-failing, exact state
+```
+
+Headless corpora (shapes/sketch/TNP/rollback cases) stay in the
+code-study workspace; this package owns the GUI verifiers and the
+manifest that pins them.
+
+## Rules
+
+- SKIP is a FAIL. A section that cannot run records
+  `skip_<where>` FAIL plus a manifest mismatch for every check it
+  never reached.
+- Canvas edge picks use `click_at_until` with a panel-state
+  predicate and the panel's Clear path; aim just outside the
+  silhouette where the edge is the boundary. Face-centre clicks
+  may use the default non-empty-selection predicate.
+- New gates/checks land with a manifest update in the same
+  commit; the manifest diff shows exactly what was added.
