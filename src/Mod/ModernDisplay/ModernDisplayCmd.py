@@ -2704,6 +2704,29 @@ def quick_bar_enabled():
         return True
 
 
+def form_tools_enabled():
+    """F19: are the Form tools on? (D8 off-switch, default ON).
+    The canonical state lives in ModernDisplayForm; this is the
+    strip-facing wrapper, same pattern as the toggles above."""
+    try:
+        import ModernDisplayForm as Form
+
+        return Form.form_tools_enabled()
+    except Exception:
+        return True
+
+
+def set_form_tools(enabled):
+    """Set the Form tools toggle and persist it (D8). Off removes
+    the strip Form entry, closes the guided Form panel, and drops
+    the Form commands from the palette — Modern Display mode looks
+    exactly as before F19; the Forms workbench stays reachable
+    from the stock workbench menu."""
+    import ModernDisplayForm as Form
+
+    return Form.set_form_tools(enabled)
+
+
 def set_quick_bar(enabled):
     """Set the S-key quick bar toggle and persist it (D8). Off hides
     the bar and the confirmation check and leaves S and D exactly

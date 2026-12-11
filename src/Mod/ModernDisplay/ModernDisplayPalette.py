@@ -45,8 +45,21 @@ def _entries():
     across workbench activations."""
     import FreeCADGui as Gui
 
+    # F19: the Form commands are their own palette section, and
+    # the Form tools toggle (D8, default ON) removes them from the
+    # palette entirely when off — no Form entry appears anywhere in
+    # Modern Display mode.  The Forms workbench menu is untouched.
+    try:
+        _form_on = App.ParamGet(
+            "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+        ).GetBool("FormTools", True)
+    except Exception:
+        _form_on = True
     out = []
     for name in Gui.Command.listAll():
+        _is_form = name == "Modern_Form" or name.startswith("Forms_")
+        if _is_form and not _form_on:
+            continue
         try:
             cmd = Gui.Command.get(name)
             if cmd is None:
@@ -55,6 +68,7 @@ def _entries():
         except Exception:
             continue
         out.append({
+            "section": "Form" if _is_form else "",
             "name": name,
             "title": (info.get("menuText") or name),
             "shortcut": (info.get("shortcut") or ""),

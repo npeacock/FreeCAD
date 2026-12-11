@@ -58,6 +58,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
         import ModernDisplaySketch
         import ModernDisplayVersions
         import ModernDisplayMacros
+        import ModernDisplayForm
 
         Gui.addCommand(
             "ModernDisplay_ApplyPack", ModernDisplayCmd.ApplyPackCommand()
@@ -316,6 +317,13 @@ class ModernDisplayWorkbench(Gui.Workbench):
             "Modern_Macros",
             ModernDisplayMacros.MacrosCommand(),
         )
+        # F19: Form tools surfaced in the modern mode (guided panel
+        # over the vendored Forms workbench; strip "Form tools"
+        # toggle is the D8 off-switch).
+        Gui.addCommand(
+            "Modern_Form",
+            ModernDisplayForm.FormCommand(),
+        )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the
         # state before installing the observer.
@@ -423,6 +431,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "Modern_Sweep",
                 "Modern_OffsetPlane",
                 "Modern_SplitBody",
+                "Modern_Form",
                 "Modern_CreateSketch",
                 "Modern_Dimension",
                 "Modern_ToggleDimensionDriving",

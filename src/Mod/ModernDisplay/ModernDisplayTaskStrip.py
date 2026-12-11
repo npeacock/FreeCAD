@@ -77,6 +77,7 @@ COMMAND_SECTIONS = (
     ("Sketch", (("New sketch", "Sketcher_NewSketch"),)),
     ("Construct", (("Offset plane", "Modern_OffsetPlane"),)),
     ("Modify", (("Split Body", "Modern_SplitBody"),)),
+    ("Form", (("Form", "Modern_Form"),)),
     ("History", (("Versions", "Modern_Versions"),)),
     ("Automation", (("Macros", "Modern_Macros"),)),
 )
@@ -577,6 +578,30 @@ class TaskStrip:
         )
         row.addWidget(_qb)
         self._quick_bar_button = _qb
+        # F19: Form tools toggle (D8 off-switch, default ON,
+        # persisted as a user parameter). Checked means the Form
+        # section above is shown and the guided Form panel opens
+        # from it; unchecked hides the section, closes the panel,
+        # and drops the Form commands from the palette, restoring
+        # the pre-F19 strip exactly.
+        _form = QtWidgets.QPushButton("Form tools", self.widget)
+        _form.setCheckable(True)
+        _form.setObjectName("ModernStrip_FormTools")
+        _form.setToolTip(
+            "Form tools: sculpt a smooth form from the strip "
+            "(primitive cage, subdivide, push/pull, convert to a "
+            "solid). Off hides the Form entry and panel; the Forms "
+            "workbench stays in the stock workbench menu."
+        )
+        try:
+            _form.setChecked(ModernDisplayCmd.form_tools_enabled())
+        except Exception:
+            _form.setChecked(True)
+        _form.clicked.connect(
+            lambda _checked=False: self._on_form_tools_clicked()
+        )
+        row.addWidget(_form)
+        self._form_tools_button = _form
         row.addStretch(1)
         outer.addLayout(row)
 
@@ -660,6 +685,17 @@ class TaskStrip:
             )
         self._refresh_checked()
 
+    def _on_form_tools_clicked(self):
+        try:
+            ModernDisplayCmd.set_form_tools(
+                self._form_tools_button.isChecked()
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: Form tools toggle failed (%s)\n" % (exc,)
+            )
+        self._refresh_checked()
+
     def _refresh_checked(self):
         try:
             active = _active_workbench_name()
@@ -730,6 +766,21 @@ class TaskStrip:
             _qbtn = getattr(self, "_quick_bar_button", None)
             if _qbtn is not None:
                 _qbtn.setChecked(ModernDisplayCmd.quick_bar_enabled())
+        except Exception:
+            pass
+        # F19: keep the Form tools toggle in sync, and hide the Form
+        # section (button + label) when the tools are off (D8).
+        try:
+            _on = ModernDisplayCmd.form_tools_enabled()
+            _fbtn = getattr(self, "_form_tools_button", None)
+            if _fbtn is not None:
+                _fbtn.setChecked(_on)
+            _cmd_btn = self._command_buttons.get("Modern_Form")
+            if _cmd_btn is not None:
+                _cmd_btn.setVisible(_on)
+            _lbl = getattr(self, "_section_labels", {}).get("Form")
+            if _lbl is not None:
+                _lbl.setVisible(_on)
         except Exception:
             pass
         if active == self._last_active:
