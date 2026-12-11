@@ -2663,6 +2663,35 @@ def set_versions_panel(enabled):
     return bool(enabled)
 
 
+def macros_enabled():
+    """F16: is the Macros panel on? (D8 off-switch, default ON)."""
+    try:
+        return _moderndisplay_param_group().GetBool("MacrosPanel", True)
+    except Exception:
+        return True
+
+
+def set_macros_panel(enabled):
+    """Set the Macros panel toggle and persist it (D8). Off hides
+    the strip Macros button and closes the Macros dock, and stops
+    any active recording (discarded, not saved) — restoring the
+    pre-F16 strip exactly, which is no recording at all."""
+    _moderndisplay_param_group().SetBool("MacrosPanel", bool(enabled))
+    App.saveParameter()
+    if not enabled:
+        try:
+            import ModernDisplayMacros as Macros
+            Macros.cancel_recording()
+            Macros.hide_macros_dock()
+        except Exception:
+            pass
+    App.Console.PrintMessage(
+        "ModernDisplay: macros panel %s.\n"
+        % ("ON" if enabled else "OFF")
+    )
+    return bool(enabled)
+
+
 def _body_name_of(doc, obj):
     """Name of the GeoFeatureGroup (Body/Origin) containing obj, or
     None. getParentGeoFeatureGroup is tried first; the fallback scans

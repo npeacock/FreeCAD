@@ -13,6 +13,7 @@ SET(ModernDisplay_SRCS
     ModernDisplayGuided.py
     ModernDisplaySketch.py
     ModernDisplayVersions.py
+    ModernDisplayMacros.py
 )
 
 SET(ModernDisplay_Data_SRCS

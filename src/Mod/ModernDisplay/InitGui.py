@@ -57,6 +57,7 @@ class ModernDisplayWorkbench(Gui.Workbench):
         import ModernDisplayGuided
         import ModernDisplaySketch
         import ModernDisplayVersions
+        import ModernDisplayMacros
 
         Gui.addCommand(
             "ModernDisplay_ApplyPack", ModernDisplayCmd.ApplyPackCommand()
@@ -309,6 +310,11 @@ class ModernDisplayWorkbench(Gui.Workbench):
         Gui.addCommand(
             "Modern_Versions",
             ModernDisplayVersions.VersionsCommand(),
+        )
+        # F16: Macros & automation (record guided-panel steps, replay).
+        Gui.addCommand(
+            "Modern_Macros",
+            ModernDisplayMacros.MacrosCommand(),
         )
         # A0b — persisted-toggle trap: a stale False in a reused profile
         # must not silently gate the switch off.  Repair (and log) the

@@ -8003,6 +8003,32 @@ if Gui is not None and QtWidgets is not None:
                         "Modern guided panel: feature listener failed "
                         "(%s)\n" % exc)
 
+        def _recorded_features(self):
+            """F16: the features this OK commits, for the Macros
+            recorder. One feature for every panel except the
+            multi-set Fillet panel, which overrides this to return
+            one feature per set."""
+            if getattr(self, "feature", None) is None:
+                return []
+            return [self.feature]
+
+        def _record_macro_action(self):
+            """F16: hand the just-committed feature(s) to the Macros
+            recorder (create path only). Recording must never block
+            OK — a failure warns and marks the session incomplete,
+            and the feature still commits."""
+            if getattr(self, "_is_edit", False):
+                return
+            try:
+                import ModernDisplayMacros as _Macros
+                _Macros.record_panel_accept(self)
+            except Exception as exc:  # noqa: BLE001 - never block OK
+                try:
+                    App.Console.PrintWarning(
+                        "Modern macros: recording failed (%s)\n" % exc)
+                except Exception:
+                    pass
+
         def _commit_feature_transaction(self):
             """Commit the panel's feature transaction (mid-panel sketch
             creation).  Returns False — and logs a warning — when
@@ -11526,6 +11552,12 @@ if Gui is not None and QtWidgets is not None:
                 if self.feature is None or not self.feature.isValid():
                     self._refresh_status()
                     return False
+            # F16: record the committed feature for the Macros
+            # recorder (create path only — an edit re-applies params
+            # to an existing feature and must not record a create).
+            # Recording never blocks OK: a failure warns and marks
+            # the session incomplete (see _record_macro_action).
+            self._record_macro_action()
             if self._txn_open:
                 try:
                     self.doc.commitTransaction()
@@ -18959,6 +18991,22 @@ if Gui is not None and QtWidgets is not None:
                 return self._extra_features[index - 1]
             except Exception:
                 return None
+
+        def _recorded_features(self):
+            """F16: one feature per set — the base feature plus the
+            extra features, in set order. Recording only
+            ``self.feature`` would drop every set after the first
+            (a silent wrong macro, D6)."""
+            features = []
+            if getattr(self, "feature", None) is not None:
+                features.append(self.feature)
+            try:
+                for extra in list(getattr(self, "_extra_features", [])):
+                    if extra is not None:
+                        features.append(extra)
+            except Exception:
+                pass
+            return features
 
         def _base_feature_for_set(self, index):
             """The feature whose edges/faces set ``index`` names:

@@ -78,6 +78,7 @@ COMMAND_SECTIONS = (
     ("Construct", (("Offset plane", "Modern_OffsetPlane"),)),
     ("Modify", (("Split Body", "Modern_SplitBody"),)),
     ("History", (("Versions", "Modern_Versions"),)),
+    ("Automation", (("Macros", "Modern_Macros"),)),
 )
 
 # Commands whose owning workbench must be loaded before they can run
@@ -521,6 +522,27 @@ class TaskStrip:
         )
         row.addWidget(_ver)
         self._versions_panel_button = _ver
+        # F16: Macros panel toggle (D8 off-switch, default ON,
+        # persisted as a user parameter). Checked means the Automation
+        # section's Macros button is shown; unchecked hides it and
+        # closes the Macros dock, restoring the pre-F16 strip.
+        _mac = QtWidgets.QPushButton("Macros", self.widget)
+        _mac.setCheckable(True)
+        _mac.setObjectName("ModernStrip_MacrosPanel")
+        _mac.setToolTip(
+            "Macros panel: record guided-panel steps as a named "
+            "macro and replay them. Off hides the Macros button and "
+            "closes the panel (and stops any recording)."
+        )
+        try:
+            _mac.setChecked(ModernDisplayCmd.macros_enabled())
+        except Exception:
+            _mac.setChecked(True)
+        _mac.clicked.connect(
+            lambda _checked=False: self._on_macros_panel_clicked()
+        )
+        row.addWidget(_mac)
+        self._macros_panel_button = _mac
         row.addStretch(1)
         outer.addLayout(row)
 
@@ -580,6 +602,18 @@ class TaskStrip:
             )
         self._refresh_checked()
 
+    def _on_macros_panel_clicked(self):
+        try:
+            ModernDisplayCmd.set_macros_panel(
+                self._macros_panel_button.isChecked()
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: Macros panel toggle failed (%s)\n"
+                % (exc,)
+            )
+        self._refresh_checked()
+
     def _refresh_checked(self):
         try:
             active = _active_workbench_name()
@@ -625,6 +659,21 @@ class TaskStrip:
             if _cmd_btn is not None:
                 _cmd_btn.setVisible(_on)
             _lbl = getattr(self, "_section_labels", {}).get("History")
+            if _lbl is not None:
+                _lbl.setVisible(_on)
+        except Exception:
+            pass
+        # F16: keep the Macros toggle in sync, and hide the Automation
+        # section (button + label) when the panel is off (D8).
+        try:
+            _on = ModernDisplayCmd.macros_enabled()
+            _mbtn = getattr(self, "_macros_panel_button", None)
+            if _mbtn is not None:
+                _mbtn.setChecked(_on)
+            _cmd_btn = self._command_buttons.get("Modern_Macros")
+            if _cmd_btn is not None:
+                _cmd_btn.setVisible(_on)
+            _lbl = getattr(self, "_section_labels", {}).get("Automation")
             if _lbl is not None:
                 _lbl.setVisible(_on)
         except Exception:
