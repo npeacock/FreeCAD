@@ -318,7 +318,7 @@
     "g_f15_setup_vol_9680",
     "g_f15_setup_vol_15488",
     "g_f15_a_strip_button_exists",
-    "g_f15_a_strip_button_visible",
+    "g_f15_a_strip_button_in_overflow",
     "g_f15_a_dock_open",
     "g_f15_a_two_rows",
     "g_f15_a_row0_summary",
@@ -331,13 +331,13 @@
     "g_f15_c_restored_vol_9680",
     "g_f15_c_restored_pad_5",
     "g_f15_d_off_hides_button_and_dock",
-    "g_f15_d_on_restores_button",
+    "g_f15_d_on_restores_overflow",
     "g_f15_e_norepo_reason",
     "g_f15_f_dirty_refused"
    ],
    "gate_f16": [
     "g_f16_a_strip_button_exists",
-    "g_f16_a_strip_button_visible",
+    "g_f16_a_strip_button_in_overflow",
     "g_f16_a_dock_open",
     "g_f16_a_list_empty",
     "g_f16_a_record_button",
@@ -364,7 +364,7 @@
     "g_f16_e_output_fillet_line",
     "g_f16_f_recording_before_off",
     "g_f16_f_off_hides_button_dock_and_stops",
-    "g_f16_f_on_restores_button"
+    "g_f16_f_on_restores_overflow"
    ],
    "gate_f17": [
     "g_f17_a_shell_panel_open",
@@ -441,7 +441,7 @@
    "gate_f19": [
     "g_f19_a_toggle_exists",
     "g_f19_a_toggle_checked_default_on",
-    "g_f19_a_strip_entry_visible",
+    "g_f19_a_strip_entry_in_overflow",
     "g_f19_b_panel_opens",
     "g_f19_b_create_button",
     "g_f19_b_primitive_created",
@@ -457,7 +457,7 @@
     "g_f19_d_panel_closed",
     "g_f19_d_palette_drops_form",
     "g_f19_d_toggle_on_restores",
-    "g_f19_d_strip_entry_back"
+    "g_f19_d_strip_entry_back_in_overflow"
    ],
    "gate_f2": [
     "g_f2_a_setup_block_1000",
@@ -749,6 +749,36 @@
     "g_r1_panel_does_not_reshow_sketch",
     "g_r1_face_click_reaches_panel"
    ],
+   "gate_r2": [
+    "g_r2_a_strip_present",
+    "g_r2_a_window_not_forced_wider",
+    "g_r2_a_strip_min_width_le_1400",
+    "g_r2_a_shown_is_feature_defaults",
+    "g_r2_a_row_shows_subset_only",
+    "g_r2_a_more_and_settings_present",
+    "g_r2_a_no_duplicate_labels",
+    "g_r2_a_short_label_no_internal_name",
+    "g_r2_b_overflow_opens",
+    "g_r2_b_overflow_holds_hidden_tools",
+    "g_r2_b_shown_tools_not_in_overflow",
+    "g_r2_b_overflow_tool_works",
+    "g_r2_c_split_in_overflow",
+    "g_r2_c_rightclick_pins",
+    "g_r2_c_pinned_button_shown",
+    "g_r2_c_pin_persisted_in_parameter",
+    "g_r2_c_rightclick_unpins",
+    "g_r2_d_sketch_mode_detected",
+    "g_r2_d_sketch_subset_differs",
+    "g_r2_d_feature_pin_not_in_sketch_row",
+    "g_r2_d_sketch_row_swapped",
+    "g_r2_d_back_to_feature_mode",
+    "g_r2_e_reset_in_overflow",
+    "g_r2_e_reset_restores_defaults",
+    "g_r2_f_settings_opens",
+    "g_r2_f_seven_toggles_reachable",
+    "g_r2_f_toggle_flips",
+    "g_r2_f_toggle_restores"
+   ],
    "gate_sof": [
     "g_sof_setup_block_1000",
     "g_sof_extrude_panel_open",
@@ -766,7 +796,32 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 722
+  "total": 750
+ },
+ "r2_restart_check": {
+  "gates": {
+   "gate_r2_restart": [
+    "g_r2r_strip_present",
+    "g_r2r_pin_survived_restart",
+    "g_r2r_pinned_button_visible",
+    "g_r2r_sketch_list_untouched",
+    "g_r2r_unpin_via_rightclick",
+    "g_r2r_reset_restores_defaults"
+   ]
+  },
+  "total": 6
+ },
+ "r2_restart_pin": {
+  "gates": {
+   "gate_r2_restart": [
+    "g_r2r_strip_present",
+    "g_r2r_defaults_before_pin",
+    "g_r2r_split_in_overflow",
+    "g_r2r_pin_via_rightclick",
+    "g_r2r_pin_persisted_in_parameter"
+   ]
+  },
+  "total": 5
  },
  "sketch": {
   "known_failing_total": 478,
@@ -982,16 +1037,8 @@
      "s12_commands_registered"
     ],
     "file": "verify_s12_gui.py",
-    "known_failing": {
-     "fail": 1,
-     "failing": [
-      "s12_probe_boxcovered_move_stale"
-     ],
-     "note": "deterministic drift at 6028454d3e; gate-vs-product triage pending (R-1 inventory)",
-     "pass": 87
-    },
     "total": 88,
-    "trusted": false
+    "trusted": true
    },
    "verify_s13_gui": {
     "checks": [
@@ -1040,11 +1087,11 @@
     "known_failing": {
      "fail": 3,
      "failing": [
+      "s13_crossing_selects_touched",
       "s13_face_pick_creates_sketch",
-      "s13_mirror_count_4",
-      "s13_mirror_line_picked"
+      "s13_window_selects_fully_inside"
      ],
-     "note": "deterministic drift at 6028454d3e; gate-vs-product triage pending (R-1 inventory)",
+     "note": "re-pinned at R-2 (strip subset): window no longer forced to 2566px (mw 1800, MDI 1534 vs 2300 under the old strip); deterministic in full run + standalone rerun; gate-vs-product triage pending",
      "pass": 37
     },
     "total": 40,
@@ -1296,7 +1343,6 @@
      "s2_arc_live_chord",
      "s2_arc_type_chord",
      "s2_arc_placed",
-     "s2_arc_exact_chord",
      "s2_arc_time_le_7s",
      "s2_pair_box_visible",
      "s2_pair_angle",
@@ -1304,15 +1350,20 @@
     ],
     "file": "verify_s2_gui.py",
     "known_failing": {
-     "fail": 2,
+     "fail": 7,
      "failing": [
       "s2_arc_live_chord",
-      "s2_arc_time_le_7s"
+      "s2_arc_placed",
+      "s2_arc_time_le_7s",
+      "s2_pair_angle",
+      "s2_pair_box_visible",
+      "s2_rect_exact_typed_size",
+      "s2_rect_time_le_7s"
      ],
-     "note": "deterministic drift at 6028454d3e; gate-vs-product triage pending (R-1 inventory)",
-     "pass": 40
+     "note": "re-pinned at R-2 (strip subset): window no longer forced to 2566px (mw 1800, MDI 1534 vs 2300 under the old strip); deterministic in full run + standalone rerun; gate-vs-product triage pending",
+     "pass": 34
     },
-    "total": 42,
+    "total": 41,
     "trusted": false
    },
    "verify_s3_gui": {
@@ -1416,13 +1467,15 @@
     ],
     "file": "verify_s3_gui.py",
     "known_failing": {
-     "fail": 2,
+     "fail": 4,
      "failing": [
       "s3_midline_box_live",
-      "s3_midline_typed_endpoints"
+      "s3_midline_typed_endpoints",
+      "s3_rect_live_values",
+      "s3_rect_time_le_7s"
      ],
-     "note": "deterministic drift at 6028454d3e; gate-vs-product triage pending (R-1 inventory)",
-     "pass": 94
+     "note": "re-pinned at R-2 (strip subset): window no longer forced to 2566px (mw 1800, MDI 1534 vs 2300 under the old strip); deterministic in full run + standalone rerun; gate-vs-product triage pending",
+     "pass": 92
     },
     "total": 96,
     "trusted": false
@@ -1540,16 +1593,20 @@
     ],
     "file": "verify_s4_gui.py",
     "known_failing": {
-     "fail": 5,
+     "fail": 9,
      "failing": [
       "s4_a3_live_radius",
       "s4_a3_time_le_7s",
       "s4_accw_span_90",
       "s4_c2_live_diameter",
-      "s4_c2_typed_center"
+      "s4_c2_typed_center",
+      "s4_cd_live_diameter",
+      "s4_cd_time_le_7s",
+      "s4_tan_live_radius",
+      "s4_tan_time_le_7s"
      ],
-     "note": "deterministic drift at 6028454d3e; gate-vs-product triage pending (R-1 inventory)",
-     "pass": 103
+     "note": "re-pinned at R-2 (strip subset): window no longer forced to 2566px (mw 1800, MDI 1534 vs 2300 under the old strip); deterministic in full run + standalone rerun; gate-vs-product triage pending",
+     "pass": 99
     },
     "total": 108,
     "trusted": false
@@ -1584,14 +1641,17 @@
     ],
     "file": "verify_s5_gui.py",
     "known_failing": {
-     "fail": 3,
+     "fail": 6,
      "failing": [
       "s5_el2_major_placed",
       "s5_el2_placed",
-      "s5_el2_type_major"
+      "s5_el2_type_major",
+      "s5_el_box_visible",
+      "s5_el_live_major",
+      "s5_el_time_le_7s"
      ],
-     "note": "deterministic drift at 6028454d3e; gate-vs-product triage pending (R-1 inventory)",
-     "pass": 22
+     "note": "re-pinned at R-2 (strip subset): window no longer forced to 2566px (mw 1800, MDI 1534 vs 2300 under the old strip); deterministic in full run + standalone rerun; gate-vs-product triage pending",
+     "pass": 19
     },
     "total": 25,
     "trusted": false

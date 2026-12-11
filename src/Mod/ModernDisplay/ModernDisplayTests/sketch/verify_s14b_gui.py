@@ -122,7 +122,9 @@ def run():
 
     # Every strip button: non-empty text AND a real icon.
     strip_btns = strip.findChildren(QtWidgets.QPushButton)
-    check("s14b_strip_button_count", len(strip_btns) == 25,
+    # R-2: + More + Settings buttons (toggles moved into the
+    # Settings popup, still strip children).
+    check("s14b_strip_button_count", len(strip_btns) == 27,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -135,19 +137,27 @@ def run():
         "ModernStrip_Modern_Macros", "ModernStrip_Instant3D",
         "ModernStrip_DeleteGuard", "ModernStrip_TreeDoubleClick",
         "ModernStrip_VersionsPanel", "ModernStrip_MacrosPanel",
-        "ModernStrip_QuickBar", "ModernStrip_FormTools"}
+        "ModernStrip_QuickBar", "ModernStrip_FormTools",
+        "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
           and all(text for _name, text in bad), "%s" % (bad,))
 
-    # Command buttons: label == menu name minus ellipsis (live
-    # registry), icon == the command's pixmap.
+    # Command buttons: short label (R-2: "Extrude", not the
+    # menu name "Modern Extrude"), icon == the command's pixmap.
+    _short_labels = {
+        "Modern_Extrude": "Extrude", "Modern_Revolve": "Revolve",
+        "Modern_Pocket": "Pocket", "Modern_Hole": "Hole",
+        "Modern_Fillet": "Fillet", "Modern_Chamfer": "Chamfer",
+        "Sketcher_NewSketch": "New sketch",
+        "Modern_OffsetPlane": "Offset plane",
+        "Modern_SplitBody": "Split Body"}
     for cmd in STRIP_COMMANDS:
         btn = find_button(strip, "ModernStrip_" + cmd)
         check("s14b_strip_btn_present_%s" % cmd, btn is not None)
         if btn is None:
             continue
-        expected = _C.modern_command_label(cmd)
+        expected = _short_labels[cmd]
         check("s14b_strip_label_%s" % cmd,
               expected is not None and btn.text() == expected,
               "text=%r expected=%r" % (btn.text(), expected))
@@ -157,10 +167,11 @@ def run():
     task_texts = sorted(
         b.text() for b in strip_btns if b.isCheckable())
     check("s14b_strip_task_labels",
-          task_texts == ["Delete guard", "Form tools", "Instant3D",
-                         "Macros", "Part", "S-key quick bar",
-                         "Sketch", "Solid", "Surface",
-                         "Tree double-click", "Versions"],
+          task_texts == ["Delete guard", "Double-click edit",
+                         "Form tools", "Instant3D", "Part",
+                         "S-key quick bar", "Show Macros",
+                         "Show Versions", "Sketch", "Solid",
+                         "Surface"],
           "%s" % (task_texts,))
     clarify = find_button(strip, "ModernClarifyButton")
     check("s14b_strip_clarify",

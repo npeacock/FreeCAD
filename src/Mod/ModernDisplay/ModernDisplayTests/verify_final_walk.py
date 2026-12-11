@@ -262,6 +262,32 @@ def click_strip(command, expect_panel=False):
     btn = strip_button(command)
     if btn is None:
         return False
+    if not btn.isVisible():
+        # R-2: not in the shown subset — reach it through the
+        # More overflow, the user's path.
+        mw = Gui.getMainWindow()
+        more = mw.findChild(QtWidgets.QPushButton,
+                            "ModernStrip_More")
+        if more is None:
+            return False
+        QTest.mouseClick(more, QtCore.Qt.LeftButton)
+        Gui.updateGui()
+        QTest.qWait(400)
+        Gui.updateGui()
+        menu = mw.findChild(QtWidgets.QMenu,
+                            "ModernStrip_MoreMenu")
+        action = None
+        if menu is not None:
+            for candidate in menu.actions():
+                if candidate.data() == command:
+                    action = candidate
+                    break
+        if action is None:
+            return False
+        action.trigger()
+        Gui.updateGui()
+        time.sleep(0.4)
+        return True
     QTest.mouseClick(btn, QtCore.Qt.LeftButton)
     Gui.updateGui()
     time.sleep(0.4)

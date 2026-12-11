@@ -308,12 +308,107 @@ def strip_button(command):
     return None
 
 
+
+
+def strip_more_menu():
+    mw = Gui.getMainWindow()
+    return mw.findChild(QtWidgets.QMenu, "ModernStrip_MoreMenu")
+
+
+def open_overflow():
+    """Open the strip More menu (R-2 shown-subset model) and
+    return it.  Hidden tools are reached through here, the same
+    path a user takes."""
+    mw = Gui.getMainWindow()
+    more = mw.findChild(QtWidgets.QPushButton, "ModernStrip_More")
+    if more is None:
+        return None
+    menu = strip_more_menu()
+    if menu is not None and menu.isVisible():
+        return menu
+    QTest.mouseClick(more, QtCore.Qt.LeftButton)
+    Gui.updateGui()
+    QTest.qWait(400)
+    Gui.updateGui()
+    return strip_more_menu()
+
+
+def overflow_action(command):
+    menu = open_overflow()
+    if menu is None:
+        return None
+    for action in menu.actions():
+        if action.data() == command:
+            return action
+    return None
+
+
+def overflow_commands_now():
+    menu = open_overflow()
+    if menu is None:
+        return []
+    return [a.data() for a in menu.actions() if a.data()]
+
+
+def click_overflow(command):
+    action = overflow_action(command)
+    if action is None:
+        return False
+    action.trigger()
+    Gui.updateGui()
+    time.sleep(0.4)
+    Gui.updateGui()
+    return True
+
+
+def open_settings():
+    """Open the strip Settings popup (the seven D8 toggles live
+    there since R-2) and return its menu."""
+    mw = Gui.getMainWindow()
+    button = mw.findChild(QtWidgets.QPushButton,
+                          "ModernStrip_Settings")
+    if button is None:
+        return None
+    menu = mw.findChild(QtWidgets.QMenu,
+                        "ModernStrip_SettingsMenu")
+    if menu is not None and menu.isVisible():
+        return menu
+    QTest.mouseClick(button, QtCore.Qt.LeftButton)
+    Gui.updateGui()
+    QTest.qWait(400)
+    Gui.updateGui()
+    return mw.findChild(QtWidgets.QMenu,
+                        "ModernStrip_SettingsMenu")
+
+
+def click_settings_toggle(object_name):
+    """Click a D8 toggle in the Settings popup, then close the
+    popup.  Returns True when the toggle was clicked."""
+    mw = Gui.getMainWindow()
+    menu = open_settings()
+    toggle = mw.findChild(QtWidgets.QPushButton, object_name)
+    if toggle is None or not toggle.isVisible():
+        return False
+    QTest.mouseClick(toggle, QtCore.Qt.LeftButton)
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    if menu is not None:
+        menu.hide()
+    Gui.updateGui()
+    return True
+
+
 def click_strip(command):
     QTest.qWait(300)
     Gui.updateGui()
     btn = strip_button(command)
     if btn is None:
         return False
+    if not btn.isVisible():
+        # R-2: the tool is not in the shown subset — reach it
+        # through the More overflow, the user's path.
+        return click_overflow(command)
     QTest.mouseClick(btn, QtCore.Qt.LeftButton)
     Gui.updateGui()
     time.sleep(0.4)
@@ -2679,7 +2774,7 @@ def gate_f6b():
     btn = strip_button("Instant3D")
     check("g_f6b_toggle_found", btn is not None)
     if btn is not None:
-        QTest.mouseClick(btn, QtCore.Qt.LeftButton)
+        click_settings_toggle("ModernStrip_Instant3D")
         Gui.updateGui()
         time.sleep(0.6)
         check("g_f6b_toggle_off", not _F.instant3d_enabled())
@@ -2690,7 +2785,7 @@ def gate_f6b():
         check("g_f6b_face_selected_off", len(sel) > 0,
               "sel=%s" % (sel,))
         check("g_f6b_no_overlay_when_off", overlay_field() is None)
-        QTest.mouseClick(btn, QtCore.Qt.LeftButton)
+        click_settings_toggle("ModernStrip_Instant3D")
         Gui.updateGui()
         time.sleep(0.6)
         check("g_f6b_toggle_on", _F.instant3d_enabled())
@@ -5859,11 +5954,12 @@ def gate_f15():
         if btn is None:
             skip('g-f15', 'no strip Versions button')
             return
-        check("g_f15_a_strip_button_visible", btn.isVisible())
-        try:
-            QTest.mouseClick(btn, QtCore.Qt.LeftButton)
-        except Exception as exc:
-            log("g_f15_a strip click failed: %r" % (exc,))
+        # R-2: Versions is an overflow tool by default (not in
+        # the shown subset); open it through More, the user path.
+        check("g_f15_a_strip_button_in_overflow",
+              not btn.isVisible()
+              and "Modern_Versions" in overflow_commands_now())
+        if not click_overflow("Modern_Versions"):
             Gui.runCommand("Modern_Versions")
         Gui.updateGui()
         opened = poll(
@@ -5959,9 +6055,14 @@ def gate_f15():
             F.set_versions_panel(True)
         except Exception as exc:
             log("g_f15_d toggle on failed: %r" % (exc,))
-        on_ok = poll(lambda: _strip_button() is not None
-                     and _strip_button().isVisible(), timeout=5.0)
-        check("g_f15_d_on_restores_button", on_ok)
+        on_ok = poll(
+            lambda: "Modern_Versions" in overflow_commands_now(),
+            timeout=5.0)
+        check("g_f15_d_on_restores_overflow", on_ok)
+        _menu = strip_more_menu()
+        if _menu is not None:
+            _menu.hide()
+        Gui.updateGui()
         # -- E: no-repo doc -> panel shows the reason string --
         Gui.runCommand("Std_New")
         Gui.updateGui()
@@ -5969,12 +6070,9 @@ def gate_f15():
         other = App.ActiveDocument
         other_path = _os.path.join(norepo_dir, "norepo.FCStd")
         other.saveAs(other_path)
-        btn2 = _strip_button()
-        if btn2 is not None and _versions_dock() is not None \
+        if _versions_dock() is not None \
                 and not _versions_dock().isVisible():
-            try:
-                QTest.mouseClick(btn2, QtCore.Qt.LeftButton)
-            except Exception:
+            if not click_overflow("Modern_Versions"):
                 Gui.runCommand("Modern_Versions")
         Gui.updateGui()
         try:
@@ -6103,11 +6201,11 @@ def gate_f16():
     if btn is None:
         skip('g-f16', 'no strip Macros button')
         return
-    check("g_f16_a_strip_button_visible", btn.isVisible())
-    try:
-        QTest.mouseClick(btn, QtCore.Qt.LeftButton)
-    except Exception as exc:
-        log("g_f16_a strip click failed: %r" % (exc,))
+    # R-2: Macros is an overflow tool by default.
+    check("g_f16_a_strip_button_in_overflow",
+          not btn.isVisible()
+          and "Modern_Macros" in overflow_commands_now())
+    if not click_overflow("Modern_Macros"):
         Gui.runCommand("Modern_Macros")
     Gui.updateGui()
     opened = poll(lambda: _macros_dock() is not None
@@ -6261,9 +6359,14 @@ def gate_f16():
         F.set_macros_panel(True)
     except Exception as exc:
         log("g_f16_f toggle on failed: %r" % (exc,))
-    on_ok = poll(lambda: _strip_button() is not None
-                 and _strip_button().isVisible(), timeout=5.0)
-    check("g_f16_f_on_restores_button", on_ok)
+    on_ok = poll(
+        lambda: "Modern_Macros" in overflow_commands_now(),
+        timeout=5.0)
+    check("g_f16_f_on_restores_overflow", on_ok)
+    _menu = strip_more_menu()
+    if _menu is not None:
+        _menu.hide()
+    Gui.updateGui()
     close_any_dialog()
     time.sleep(0.5)
 
@@ -6651,8 +6754,7 @@ def gate_f18():
     Gui.updateGui()
 
     # -- F: D8 off (strip toggle) + Ctrl+K unchanged ------------------
-    QTest.mouseClick(_toggle(), QtCore.Qt.LeftButton)
-    Gui.updateGui()
+    click_settings_toggle("ModernStrip_QuickBar")
     off = poll(lambda: not F.quick_bar_enabled()
                and not _toggle().isChecked(), timeout=5.0)
     check("g_f18_f_toggle_off", off)
@@ -6685,8 +6787,7 @@ def gate_f18():
         dlg.close()
         Gui.updateGui()
         time.sleep(0.3)
-    QTest.mouseClick(_toggle(), QtCore.Qt.LeftButton)
-    Gui.updateGui()
+    click_settings_toggle("ModernStrip_QuickBar")
     on = poll(lambda: F.quick_bar_enabled() and _toggle().isChecked(),
               timeout=5.0)
     check("g_f18_f_toggle_on_restores", on)
@@ -6753,14 +6854,15 @@ def gate_f19():
     check("g_f19_a_toggle_checked_default_on",
           poll(lambda: _toggle().isChecked(), timeout=3.0))
     entry = strip_button("Modern_Form")
-    check("g_f19_a_strip_entry_visible",
-          entry is not None and entry.isVisible())
+    # R-2: Form is an overflow tool by default.
+    check("g_f19_a_strip_entry_in_overflow",
+          entry is not None and not entry.isVisible()
+          and "Modern_Form" in overflow_commands_now())
 
     # -- B: guided flow through the panel ----------------------------
-    if entry is not None:
-        QTest.mouseClick(entry, QtCore.Qt.LeftButton)
-        Gui.updateGui()
-        time.sleep(0.5)
+    click_overflow("Modern_Form")
+    Gui.updateGui()
+    time.sleep(0.5)
     check("g_f19_b_panel_opens",
           poll(lambda: _dock() is not None and _dock().isVisible(),
                timeout=5.0))
@@ -6834,8 +6936,7 @@ def gate_f19():
         log("g-f19: Forms workbench activation failed: %r" % exc)
     check("g_f19_d_forms_commands_registered",
           "Forms_CreateBox" in Gui.listCommands())
-    QTest.mouseClick(_toggle(), QtCore.Qt.LeftButton)
-    Gui.updateGui()
+    click_settings_toggle("ModernStrip_FormTools")
     off = poll(lambda: not F.form_tools_enabled()
                and not _toggle().isChecked(), timeout=5.0)
     check("g_f19_d_toggle_off", off)
@@ -6852,19 +6953,272 @@ def gate_f19():
           "Modern_Form" not in names
           and not any(n.startswith("Forms_") for n in names),
           "names=%s" % names)
-    QTest.mouseClick(_toggle(), QtCore.Qt.LeftButton)
-    Gui.updateGui()
+    click_settings_toggle("ModernStrip_FormTools")
     on = poll(lambda: F.form_tools_enabled() and _toggle().isChecked(),
               timeout=5.0)
     check("g_f19_d_toggle_on_restores", on)
     time.sleep(0.6)
     Gui.updateGui()
     entry = strip_button("Modern_Form")
-    check("g_f19_d_strip_entry_back",
-          entry is not None and entry.isVisible())
+    check("g_f19_d_strip_entry_back_in_overflow",
+          entry is not None
+          and "Modern_Form" in overflow_commands_now())
+    _menu = strip_more_menu()
+    if _menu is not None:
+        _menu.hide()
+    Gui.updateGui()
     close_any_dialog()
     time.sleep(0.5)
 
+
+
+def gate_r2():
+    """R-2: strip shown-subset model (Neal 2026-12-11).
+    A defaults fit a laptop: at 1400x800 the window is not forced
+    wider, strip minimum width <= 1400, shown = feature defaults,
+    More + Settings present, no duplicate labels, no internal
+    names in tooltips; B overflow reveals hidden tools and one
+    works (Versions dock opens from More); C right-click in the
+    overflow pins Split Body into the shown list (persisted
+    parameter), right-click on the strip removes it; D per-mode
+    lists: a feature pin does not leak into the sketch subset,
+    entering sketch edit swaps the row; E Reset in the overflow
+    restores the feature defaults; F Settings popup holds all
+    seven toggles, reachable at 1400 wide, and one flips."""
+    global doc
+    import ModernDisplayTaskStrip as T
+    from PySide import QtGui
+
+    mw = Gui.getMainWindow()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    Gui.updateGui()
+    close_any_dialog()
+    T.reset_shown("feature")
+    T.reset_shown("sketch")
+    F.set_versions_panel(True)
+    F.set_macros_panel(True)
+    F.set_form_tools(True)
+    F.set_instant3d(True)
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    Gui.updateGui()
+    time.sleep(0.8)
+    Gui.updateGui()
+
+    dock = mw.findChild(QtWidgets.QDockWidget,
+                        "ModernTaskStripDock")
+    strip = dock.widget() if dock is not None else None
+    check("g_r2_a_strip_present", strip is not None)
+    if strip is None:
+        skip('g-r2', 'no task strip dock')
+        return
+    mw.resize(1400, 800)
+    Gui.updateGui()
+    QTest.qWait(600)
+    Gui.updateGui()
+    check("g_r2_a_window_not_forced_wider", mw.width() <= 1400,
+          "mw=%d" % mw.width())
+    check("g_r2_a_strip_min_width_le_1400",
+          strip.minimumSizeHint().width() <= 1400,
+          "min=%d" % strip.minimumSizeHint().width())
+    check("g_r2_a_shown_is_feature_defaults",
+          poll(lambda: T.shown_commands("feature")
+               == list(T.DEFAULT_SHOWN["feature"]), timeout=5.0),
+          "shown=%s" % (T.shown_commands("feature"),))
+    visible_cmds = [b.objectName()[len("ModernStrip_"):]
+                    for b in strip.findChildren(
+                        QtWidgets.QPushButton)
+                    if b.isVisible()
+                    and b.objectName().startswith("ModernStrip_")
+                    and b.objectName() not in (
+                        "ModernStrip_More", "ModernStrip_Settings")]
+    check("g_r2_a_row_shows_subset_only",
+          sorted(visible_cmds)
+          == sorted(T.DEFAULT_SHOWN["feature"]),
+          "visible=%s" % (visible_cmds,))
+    more = mw.findChild(QtWidgets.QPushButton, "ModernStrip_More")
+    settings = mw.findChild(QtWidgets.QPushButton,
+                            "ModernStrip_Settings")
+    check("g_r2_a_more_and_settings_present",
+          more is not None and more.isVisible()
+          and settings is not None and settings.isVisible())
+    texts = [b.text() for b in strip.findChildren(
+        QtWidgets.QPushButton) if b.text()]
+    check("g_r2_a_no_duplicate_labels",
+          len(texts) == len(set(texts)), "texts=%s" % (texts,))
+    extrude = strip_button("Modern_Extrude")
+    check("g_r2_a_short_label_no_internal_name",
+          extrude is not None and extrude.text() == "Extrude"
+          and "Modern_" not in extrude.toolTip(),
+          "text=%r tip=%r" % (
+              extrude.text() if extrude else None,
+              extrude.toolTip() if extrude else None))
+
+    # -- B: overflow reveals hidden tools, one works ---------------
+    menu = open_overflow()
+    check("g_r2_b_overflow_opens",
+          menu is not None and menu.isVisible())
+    overflow = [a.data() for a in menu.actions() if a.data()] \
+        if menu is not None else []
+    check("g_r2_b_overflow_holds_hidden_tools",
+          sorted(overflow) == sorted(
+              ["Modern_OffsetPlane", "Modern_SplitBody",
+               "Modern_Form", "Modern_Versions",
+               "Modern_Macros"]),
+          "overflow=%s" % (overflow,))
+    check("g_r2_b_shown_tools_not_in_overflow",
+          "Modern_Extrude" not in overflow)
+    versions_action = overflow_action("Modern_Versions")
+    if versions_action is not None:
+        versions_action.trigger()
+    Gui.updateGui()
+    versions_dock = mw.findChild(QtWidgets.QDockWidget,
+                                 "ModernVersionsDock")
+    check("g_r2_b_overflow_tool_works",
+          poll(lambda: versions_dock is not None
+               and versions_dock.isVisible(), timeout=8.0))
+    if versions_dock is not None:
+        versions_dock.hide()
+    Gui.updateGui()
+
+    # -- C: right-click pin / unpin ---------------------------------
+    menu = open_overflow()
+    split_action = overflow_action("Modern_SplitBody")
+    check("g_r2_c_split_in_overflow", split_action is not None)
+    if split_action is not None and menu is not None:
+        action_rect = menu.actionGeometry(split_action)
+        QTest.mouseClick(menu, QtCore.Qt.RightButton,
+                         QtCore.Qt.NoModifier,
+                         action_rect.center())
+        Gui.updateGui()
+        QTest.qWait(400)
+        Gui.updateGui()
+    check("g_r2_c_rightclick_pins",
+          "Modern_SplitBody" in T.shown_commands("feature"))
+    split_btn = strip_button("Modern_SplitBody")
+    check("g_r2_c_pinned_button_shown",
+          split_btn is not None and split_btn.isVisible())
+    param = App.ParamGet(T._SHOWN_PARAM_GROUP).GetString(
+        T._SHOWN_KEYS["feature"], "")
+    check("g_r2_c_pin_persisted_in_parameter",
+          "Modern_SplitBody" in param, "param=%r" % param)
+    if menu is not None:
+        menu.hide()
+    Gui.updateGui()
+    if split_btn is not None:
+        QtWidgets.QApplication.sendEvent(
+            split_btn,
+            QtGui.QContextMenuEvent(
+                QtGui.QContextMenuEvent.Mouse,
+                QtCore.QPoint(5, 5)))
+        Gui.updateGui()
+        QTest.qWait(400)
+        Gui.updateGui()
+    check("g_r2_c_rightclick_unpins",
+          "Modern_SplitBody" not in T.shown_commands("feature")
+          and split_btn is not None
+          and not split_btn.isVisible())
+
+    # -- D: per-mode shown lists ------------------------------------
+    T.pin_command("feature", "Modern_SplitBody")
+    Gui.updateGui()
+    QTest.qWait(700)
+    Gui.updateGui()
+    Gui.runCommand("Std_New")
+    Gui.updateGui()
+    time.sleep(0.5)
+    doc = App.ActiveDocument
+    body = doc.addObject("PartDesign::Body", "Body")
+    doc.recompute()
+    sk = body.newObject("Sketcher::SketchObject", "Sketch")
+    _attach_sketch(sk, _origin_plane(body, "XY_Plane"))
+    rect(sk, 0, 0, 10, 10)
+    doc.recompute()
+    Gui.updateGui()
+    Gui.ActiveDocument.getObject(sk.Name).doubleClicked()
+    Gui.updateGui()
+    time.sleep(0.8)
+    check("g_r2_d_sketch_mode_detected",
+          poll(lambda: T.current_strip_mode() == "sketch",
+               timeout=5.0),
+          "mode=%s" % T.current_strip_mode())
+    check("g_r2_d_sketch_subset_differs",
+          T.shown_commands("sketch")
+          == list(T.DEFAULT_SHOWN["sketch"])
+          and T.shown_commands("sketch")
+          != T.shown_commands("feature"))
+    check("g_r2_d_feature_pin_not_in_sketch_row",
+          poll(lambda: split_btn is not None
+               and not split_btn.isVisible(), timeout=5.0))
+    offset_btn = strip_button("Modern_OffsetPlane")
+    check("g_r2_d_sketch_row_swapped",
+          poll(lambda: offset_btn is not None
+               and offset_btn.isVisible(), timeout=5.0))
+    close_any_dialog()
+    Gui.updateGui()
+    time.sleep(0.8)
+    check("g_r2_d_back_to_feature_mode",
+          poll(lambda: T.current_strip_mode() == "feature"
+               and split_btn is not None
+               and split_btn.isVisible(), timeout=5.0),
+          "mode=%s" % T.current_strip_mode())
+
+    # -- E: Reset restores defaults ---------------------------------
+    menu = open_overflow()
+    reset_action = None
+    if menu is not None:
+        for action in menu.actions():
+            if action.objectName() == "ModernStrip_OverflowReset":
+                reset_action = action
+    check("g_r2_e_reset_in_overflow", reset_action is not None)
+    if reset_action is not None:
+        reset_action.trigger()
+    Gui.updateGui()
+    QTest.qWait(400)
+    Gui.updateGui()
+    check("g_r2_e_reset_restores_defaults",
+          T.shown_commands("feature")
+          == list(T.DEFAULT_SHOWN["feature"])
+          and split_btn is not None
+          and not split_btn.isVisible())
+
+    # -- F: Settings popup, seven toggles reachable ------------------
+    smenu = open_settings()
+    check("g_r2_f_settings_opens",
+          smenu is not None and smenu.isVisible())
+    toggle_names = ("ModernStrip_Instant3D",
+                    "ModernStrip_DeleteGuard",
+                    "ModernStrip_TreeDoubleClick",
+                    "ModernStrip_VersionsPanel",
+                    "ModernStrip_MacrosPanel",
+                    "ModernStrip_QuickBar",
+                    "ModernStrip_FormTools")
+    toggles = [mw.findChild(QtWidgets.QPushButton, name)
+               for name in toggle_names]
+    check("g_r2_f_seven_toggles_reachable",
+          all(t is not None and t.isVisible() for t in toggles),
+          "toggles=%s" % ([(t.text(), t.isVisible())
+                           if t else None for t in toggles],))
+    instant = toggles[0]
+    if instant is not None:
+        QTest.mouseClick(instant, QtCore.Qt.LeftButton)
+        Gui.updateGui()
+        QTest.qWait(300)
+    check("g_r2_f_toggle_flips",
+          not F.instant3d_enabled())
+    if instant is not None:
+        QTest.mouseClick(instant, QtCore.Qt.LeftButton)
+        Gui.updateGui()
+        QTest.qWait(300)
+    check("g_r2_f_toggle_restores", F.instant3d_enabled())
+    if smenu is not None:
+        smenu.hide()
+    mw.resize(1920, 1080)
+    Gui.updateGui()
+    T.reset_shown("feature")
+    T.reset_shown("sketch")
+    close_any_dialog()
+    time.sleep(0.5)
 
 
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the
@@ -6886,7 +7240,7 @@ F.set_selection_switching(False)
 for _gate in (gate_r1, gate_del, gate_f13, gate_2l, gate_inc, gate_pb,
               gate_sof, gate_f2, gate_f5, gate_f6b, gate_f8, gate_f9,
               gate_f10, gate_f11, gate_f12, gate_f14, gate_f15, gate_f16,
-              gate_f17, gate_f18, gate_f19):
+              gate_f17, gate_f18, gate_f19, gate_r2):
     _rec.begin_gate(_gate.__name__)
     try:
         _gate()

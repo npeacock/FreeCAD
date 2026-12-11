@@ -33,6 +33,12 @@ SUITES = {
     "f0": [("verify_f0_gui", "verify_f0_gui.py", "f0_gui")],
     "walkthrough": [("verify_final_walk", "verify_final_walk.py",
                      "walkthrough")],
+    # R-2 cross-restart: same script twice against one shared
+    # HOME (pin in process 1, verify in process 2).
+    "r2": [("verify_r2_restart_pin", "verify_r2_restart.py",
+            "r2_restart_pin"),
+           ("verify_r2_restart_check", "verify_r2_restart.py",
+            "r2_restart_check")],
 }
 
 
@@ -92,13 +98,15 @@ def parse_results(text):
 
 
 def run_one(freecad, name, relpath, section, manifest, timeout,
-            log_dir, repeat_idx):
+            log_dir, repeat_idx, home=None, extra_env=None):
     spec = sketch_spec(manifest, section)
     known = spec.get("known_failing")
     if known and known.get("timeout"):
         timeout = min(timeout, known["timeout"])
     script = os.path.join(HERE, relpath)
-    home = tempfile.mkdtemp(prefix="modern-gate-home-")
+    own_home = home is None
+    if own_home:
+        home = tempfile.mkdtemp(prefix="modern-gate-home-")
     results = os.path.join(
         log_dir, "%s.r%d.results" % (name, repeat_idx))
     log_path = os.path.join(
@@ -106,6 +114,8 @@ def run_one(freecad, name, relpath, section, manifest, timeout,
     env = dict(os.environ)
     env["HOME"] = home
     env["MODERN_GATE_RESULTS"] = results
+    if extra_env:
+        env.update(extra_env)
     cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24",
            freecad, script]
     started = time.time()
@@ -176,7 +186,8 @@ def run_one(freecad, name, relpath, section, manifest, timeout,
     print("%s %s repeat=%d checks=%d marker=%s elapsed=%.1fs %s"
           % (status, name, repeat_idx, len(checks), marker, elapsed,
              "; ".join(problems)), flush=True)
-    shutil.rmtree(home, ignore_errors=True)
+    if own_home:
+        shutil.rmtree(home, ignore_errors=True)
     return not problems
 
 
@@ -186,7 +197,7 @@ def main(argv=None):
                     help="path to the FreeCAD GUI binary")
     ap.add_argument("--suite", default="all",
                     choices=["f0", "walkthrough", "sketch", "sketch-all",
-                         "all"])
+                         "r2", "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -204,8 +215,11 @@ def main(argv=None):
         selected += sketch_scripts(manifest, trusted_only=True)
     if args.suite == "sketch-all":
         selected += sketch_scripts(manifest, trusted_only=False)
+    if args.suite in ("r2", "all"):
+        selected += SUITES["r2"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
+                + SUITES["r2"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:
@@ -214,11 +228,33 @@ def main(argv=None):
     os.makedirs(args.log_dir, exist_ok=True)
     ok = True
     for repeat_idx in range(1, args.repeat + 1):
-        for name, relpath, section in selected:
-            if not run_one(args.freecad, name, relpath, section,
-                           manifest, args.timeout, args.log_dir,
-                           repeat_idx):
-                ok = False
+        # The r2 phases share one HOME per repeat: pin in the
+        # first process, verify after a real restart in the
+        # second.  Everything else gets a fresh HOME.
+        r2_home = None
+        if any(section.startswith("r2_restart")
+               for _n, _r, section in selected):
+            r2_home = tempfile.mkdtemp(
+                prefix="modern-gate-r2-home-")
+        try:
+            for name, relpath, section in selected:
+                if section.startswith("r2_restart"):
+                    phase = section.rsplit("_", 1)[1]
+                    passed = run_one(
+                        args.freecad, name, relpath, section,
+                        manifest, args.timeout, args.log_dir,
+                        repeat_idx, home=r2_home,
+                        extra_env={"MODERN_R2_PHASE": phase})
+                else:
+                    passed = run_one(
+                        args.freecad, name, relpath, section,
+                        manifest, args.timeout, args.log_dir,
+                        repeat_idx)
+                if not passed:
+                    ok = False
+        finally:
+            if r2_home is not None:
+                shutil.rmtree(r2_home, ignore_errors=True)
     print("MODERN_GUI_GATES %s scripts=%d repeat=%d"
           % ("PASS" if ok else "FAIL", len(selected), args.repeat))
     return 0 if ok else 1

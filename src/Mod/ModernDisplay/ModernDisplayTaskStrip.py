@@ -41,6 +41,16 @@ core model loop runs from the strip with no workbench menu at all.
 Construct (offset plane) is live since P11;
 Modify (split body) is live since P12 — no
 reservations remain in the guided set.  The strip is still a strip, not true tabs (Q5).
+
+R-2 (shown-subset model, Neal 2026-12-11): each view shows a
+subset of its tools.  The command row shows only the current
+mode's shown list (feature / sketch, persisted per mode); the
+More button reveals every other strip tool, right-click pins a
+tool into the shown list or removes it, Reset restores the
+default subset.  The seven D8 toggles live in one labelled
+Settings popup.  The strip fits a laptop because it is a subset,
+not because it wraps everything (the pre-R-2 row forced a
+2566 px window).
 """
 
 import time
@@ -93,6 +103,160 @@ _WORKBENCH_FOR_COMMAND = {
 def strip_commands():
     """The Piece 8 command sections (see COMMAND_SECTIONS)."""
     return COMMAND_SECTIONS
+
+# --- R-2 shown-subset model -----------------------------------------------
+# Every strip tool, in section order.  The row shows a per-mode
+# subset; the rest live behind More.  Pattern/Mirror/Loft/Sweep
+# join this list in R-3 (registry) — R-2 works over the current
+# tool set.
+ALL_STRIP_COMMANDS = tuple(
+    command for _section, commands in COMMAND_SECTIONS
+    for _label, command in commands if command is not None)
+_STRIP_COMMAND_SET = frozenset(ALL_STRIP_COMMANDS)
+
+# Default subsets: the common tools per view.  Feature = the core
+# model loop; sketch = the exit-to-solid tools (sketch create /
+# modify tools join the strip in later pieces).
+DEFAULT_SHOWN = {
+    "feature": (
+        "Sketcher_NewSketch",
+        "Modern_Extrude",
+        "Modern_Revolve",
+        "Modern_Pocket",
+        "Modern_Hole",
+        "Modern_Fillet",
+        "Modern_Chamfer",
+        "Modern_Shell",
+    ),
+    "sketch": (
+        "Sketcher_NewSketch",
+        "Modern_Extrude",
+        "Modern_Revolve",
+        "Modern_Pocket",
+        "Modern_OffsetPlane",
+    ),
+}
+_SHOWN_KEYS = {
+    "feature": "StripShownFeature",
+    "sketch": "StripShownSketch",
+}
+_SHOWN_PARAM_GROUP = (
+    "User parameter:BaseApp/Preferences/Mod/ModernDisplay")
+# Persisted form of an empty shown list (empty text means
+# "nothing saved yet" and falls back to the defaults).
+_SHOWN_EMPTY = "-"
+
+
+def _check_strip_mode(mode):
+    if mode not in DEFAULT_SHOWN:
+        raise ValueError("unknown strip mode: %r" % (mode,))
+    return mode
+
+
+def parse_shown_list(text, mode):
+    """Persisted comma list -> clean shown list for ``mode``.
+    Unknown commands and duplicates drop, order is kept; empty or
+    unusable text falls back to the mode's default subset; the
+    ``-`` sentinel is a deliberately empty list."""
+    _check_strip_mode(mode)
+    if (text or "").strip() == _SHOWN_EMPTY:
+        return []
+    out = []
+    for item in (text or "").split(","):
+        name = item.strip()
+        if name in _STRIP_COMMAND_SET and name not in out:
+            out.append(name)
+    return out or list(DEFAULT_SHOWN[mode])
+
+
+def format_shown_list(commands):
+    return ",".join(commands) if commands else _SHOWN_EMPTY
+
+
+def shown_commands(mode):
+    """The user's shown list for ``mode``, defaults when nothing
+    usable is persisted.  Persists across restarts (user
+    parameter, saved on every change)."""
+    _check_strip_mode(mode)
+    try:
+        text = App.ParamGet(_SHOWN_PARAM_GROUP).GetString(
+            _SHOWN_KEYS[mode], "")
+    except Exception:
+        text = ""
+    return parse_shown_list(text, mode)
+
+
+def set_shown_commands(mode, commands):
+    """Persist ``commands`` as ``mode``'s shown list (cleaned the
+    same way the reader cleans, except that an empty list stays
+    empty).  Returns the stored list."""
+    _check_strip_mode(mode)
+    cleaned = []
+    for name in commands:
+        if name in _STRIP_COMMAND_SET and name not in cleaned:
+            cleaned.append(name)
+    App.ParamGet(_SHOWN_PARAM_GROUP).SetString(
+        _SHOWN_KEYS[mode], format_shown_list(cleaned))
+    App.saveParameter()
+    return cleaned
+
+
+def pin_command(mode, command):
+    """Add ``command`` to ``mode``'s shown list.  True when it
+    was added, False when already shown or not a strip tool."""
+    _check_strip_mode(mode)
+    if command not in _STRIP_COMMAND_SET:
+        return False
+    shown = shown_commands(mode)
+    if command in shown:
+        return False
+    set_shown_commands(mode, shown + [command])
+    return True
+
+
+def unpin_command(mode, command):
+    """Remove ``command`` from ``mode``'s shown list.  True when
+    something was removed; the tool stays reachable under More."""
+    _check_strip_mode(mode)
+    shown = shown_commands(mode)
+    if command not in shown:
+        return False
+    shown.remove(command)
+    set_shown_commands(mode, shown)
+    return True
+
+
+def reset_shown(mode):
+    """Restore ``mode``'s default subset.  Returns the defaults."""
+    _check_strip_mode(mode)
+    return set_shown_commands(mode, list(DEFAULT_SHOWN[mode]))
+
+
+def overflow_commands(mode):
+    """Strip tools not in ``mode``'s shown list, section order
+    (D8 availability is a UI-layer filter on top of this)."""
+    shown = shown_commands(mode)
+    return [command for command in ALL_STRIP_COMMANDS
+            if command not in shown]
+
+
+def current_strip_mode():
+    """ "sketch" while a sketch is in edit, else "feature" — the
+    same in-edit read the quick bar uses (sketch edit switches
+    the workbench away, so the workbench name cannot say it)."""
+    try:
+        import FreeCADGui as Gui
+
+        gui_doc = Gui.ActiveDocument
+        in_edit = gui_doc.getInEdit() if gui_doc is not None else None
+        obj = getattr(in_edit, "Object", None) if in_edit else None
+        if obj is not None and obj.isDerivedFrom(
+                "Sketcher::SketchObject"):
+            return "sketch"
+    except Exception:
+        pass
+    return "feature"
+
 
 
 def _run_strip_command(command):
@@ -300,6 +464,36 @@ def measure_switch_cost(target_workbench):
 
 # --- widget / dock (Qt; only constructed from the GUI) ----------------------
 
+class _OverflowRightClickFilter:
+    """Event filter on the More menu: a right-click on a tool
+    pins it into the shown list instead of running it, and the
+    menu stays open.  Subclassed from QObject in __init__ via a
+    helper so the class stays importable without Qt at module
+    load (same pattern as _HoverTracker)."""
+
+    def __init__(self, on_pin):
+        from PySide import QtCore
+
+        class _Filter(QtCore.QObject):
+            def eventFilter(self, obj, event):
+                if (event.type()
+                        == QtCore.QEvent.MouseButtonPress
+                        and event.button()
+                        == QtCore.Qt.RightButton):
+                    action = obj.actionAt(event.pos())
+                    command = (action.data()
+                               if action is not None else None)
+                    if command:
+                        on_pin(command)
+                        return True
+                return False
+
+        self._filter = _Filter()
+
+    def qobject(self):
+        return self._filter
+
+
 class TaskStrip:
     """The strip widget + its 500 ms active-task poll.  Buttons are
     checkable; the checked one is the active workbench's task."""
@@ -328,10 +522,9 @@ class TaskStrip:
             if _wicon is not None:
                 button.setIcon(_wicon)
             button.setToolTip(
-                "Switch to the %s task (activates the %s workbench; "
-                "the ribbon tab follows).  This strip switches "
+                "Switch to the %s task.  This strip switches "
                 "workbenches — it is not a true tab bar."
-                % (task_label, workbench_for_task(task_label))
+                % task_label
             )
             # Default-arg binding: the loop variable must not leak.
             button.clicked.connect(
@@ -364,8 +557,7 @@ class TaskStrip:
         layout.addWidget(clarify)
         self._clarify_button = clarify
         note = QtWidgets.QLabel(
-            "Task strip, not true tabs — each button activates a "
-            "workbench.", self.widget,
+            "Task strip, not true tabs.", self.widget,
         )
         layout.addWidget(note)
         self._build_command_row(outer)
@@ -377,233 +569,332 @@ class TaskStrip:
         self._refresh_checked()
 
     def _build_command_row(self, outer):
-        """Piece 8: the guided-command sections under the task row
-        (Solid / Sketch / Construct / Modify / History).  Solid runs
-        the six
-        guided commands; Sketch starts a new sketch; Construct
-        runs the offset plane (P11); Modify runs the split
-        body (P12).  Command buttons run their command
-        directly — no workbench menu is involved in the core loop."""
+        """R-2 shown-subset model: the row shows only the current
+        mode's shown list (persisted, per mode); every other strip
+        tool lives behind the More button, right-click pins a tool
+        from More into the row and right-click on a shown tool
+        removes it.  The seven D8 toggles live in one labelled
+        Settings popup instead of wearing command labels in the
+        row.  The row fits a laptop because it is a subset, not
+        because it wraps everything."""
+        from PySide import QtCore, QtWidgets
+
+        import ModernDisplayCmd
+
+        self._mode = current_strip_mode()
+        self._shown_signature = None
+        self._command_buttons = {}
+        self._command_labels = {}
+        self._command_sections = {}
+        for section, commands in COMMAND_SECTIONS:
+            for label, command in commands:
+                if command is None:
+                    continue
+                # R-2 short labels: the section label ("Extrude"),
+                # not the menu name ("Modern Extrude") — the
+                # prefix is internal naming and costs ~50 px a
+                # button.  Icon still comes from the command.
+                _text = label
+                button = QtWidgets.QPushButton(_text, self.widget)
+                button.setObjectName("ModernStrip_" + command)
+                _cicon = ModernDisplayCmd.modern_command_icon(command)
+                if _cicon is not None:
+                    button.setIcon(_cicon)
+                button.setToolTip(
+                    "%s. Right-click to remove it from the shown "
+                    "tools." % _text)
+                # Default-arg binding: the loop variable must not
+                # leak (same pattern as the task buttons).
+                button.clicked.connect(
+                    lambda _checked=False, cmd=command:
+                        _run_strip_command(cmd)
+                )
+                # R-2: right-click a shown tool to unpin it.
+                button.setContextMenuPolicy(
+                    QtCore.Qt.CustomContextMenu)
+                button.customContextMenuRequested.connect(
+                    lambda _pos, cmd=command: self._on_unpin(cmd))
+                # F18: the button is also a drag source — drag
+                # it onto the S-key quick bar to add the command
+                # to the bar's set. A plain click still runs it.
+                try:
+                    import ModernDisplayQuickBar as _QuickBar
+
+                    _QuickBar.install_strip_drag(button, command)
+                except Exception:
+                    pass
+                button.hide()
+                self._command_buttons[command] = button
+                self._command_labels[command] = _text
+                self._command_sections[command] = section
+
+        # Overflow ("More"): every strip tool not currently shown.
+        self._more_button = QtWidgets.QPushButton(
+            "More ▾", self.widget)
+        self._more_button.setObjectName("ModernStrip_More")
+        self._more_button.setToolTip(
+            "All other tools for this view. Click one to run it; "
+            "right-click one to pin it into the shown tools.")
+        self._overflow_menu = QtWidgets.QMenu(self.widget)
+        self._overflow_menu.setObjectName("ModernStrip_MoreMenu")
+        self._overflow_menu.aboutToShow.connect(
+            self._rebuild_overflow_menu)
+        self._overflow_filter = _OverflowRightClickFilter(
+            self._on_overflow_right_click)
+        self._overflow_menu.installEventFilter(
+            self._overflow_filter.qobject())
+        self._more_button.setMenu(self._overflow_menu)
+
+        # Settings: the seven D8 toggles in one labelled popup.
+        self._settings_button = QtWidgets.QPushButton(
+            "Settings", self.widget)
+        self._settings_button.setObjectName("ModernStrip_Settings")
+        self._settings_button.setToolTip(
+            "Modern Display settings: what the guided tools do "
+            "automatically. Each switch restores the earlier "
+            "behaviour when off.")
+        self._settings_menu = QtWidgets.QMenu(self.widget)
+        self._settings_menu.setObjectName("ModernStrip_SettingsMenu")
+        self._build_settings_popup()
+        self._settings_button.setMenu(self._settings_menu)
+
+        self._command_row = QtWidgets.QHBoxLayout()
+        outer.addLayout(self._command_row)
+        self._apply_shown(force=True)
+
+    def _make_toggle(self, label, object_name, tooltip, getter,
+                     handler):
+        """One checkable D8 toggle button for the Settings popup.
+        Checked state is kept in sync by the poll; the handler
+        reads the button after the click flips it."""
+        from PySide import QtWidgets
+
+        button = QtWidgets.QPushButton(label, self.widget)
+        button.setCheckable(True)
+        button.setObjectName(object_name)
+        button.setToolTip(tooltip)
+        try:
+            button.setChecked(bool(getter()))
+        except Exception:
+            button.setChecked(True)
+        button.clicked.connect(lambda _checked=False: handler())
+        return button
+
+    def _build_settings_popup(self):
+        """The seven D8 toggles, labelled as settings (R-2: they
+        used to sit unlabelled in the command row, with Versions
+        and Macros each appearing twice — the command and the
+        toggle that hides it, identical labels)."""
         from PySide import QtWidgets
 
         import ModernDisplayCmd
 
-        row = QtWidgets.QHBoxLayout()
-        self._command_buttons = {}
-        self._section_labels = {}
-        for section, commands in COMMAND_SECTIONS:
-            _label = QtWidgets.QLabel(section + ":", self.widget)
-            row.addWidget(_label)
-            self._section_labels[section] = _label
-            for label, command in commands:
-                # S14b: label + icon from the command the button
-                # runs (menu name minus the trailing ellipsis); the
-                # hardcoded label is the fallback when the command
-                # is not registered yet.
-                _text = (ModernDisplayCmd.modern_command_label(command)
-                         if command is not None else None) or label
-                button = QtWidgets.QPushButton(_text, self.widget)
-                if command is None:
-                    button.setEnabled(False)
-                    button.setObjectName(
-                        "ModernStrip_Reserved_" + label.replace(" ", "")
-                        .replace("(", "").replace(")", ""))
-                    piece = "P11" if "P11" in label else "P12"
-                    button.setToolTip(
-                        "Reserved for Piece %s — not built yet."
-                        % piece[1:])
-                else:
-                    button.setObjectName("ModernStrip_" + command)
-                    # S14b: icon from the command the button runs.
-                    _cicon = ModernDisplayCmd.modern_command_icon(command)
-                    if _cicon is not None:
-                        button.setIcon(_cicon)
-                    if command.startswith("Modern_"):
-                        button.setToolTip(
-                            "Run %s — the guided panel (no workbench "
-                            "menu)." % command)
-                    else:
-                        button.setToolTip(
-                            "Start a new sketch (stock Sketcher "
-                            "new-sketch flow).")
-                    # Default-arg binding: the loop variable must not
-                    # leak (same pattern as the task buttons).
-                    button.clicked.connect(
-                        lambda _checked=False, cmd=command:
-                            _run_strip_command(cmd)
-                    )
-                    # F18: the button is also a drag source — drag
-                    # it onto the S-key quick bar to add the command
-                    # to the bar's set. A plain click still runs it.
-                    try:
-                        import ModernDisplayQuickBar as _QuickBar
-
-                        _QuickBar.install_strip_drag(button, command)
-                    except Exception:
-                        pass
-                row.addWidget(button)
-                self._command_buttons[command or label] = button
-        # F6b: Instant3D drag-face editing toggle (D8 off-switch,
-        # default ON, persisted as a user parameter). Checked means
-        # dragging a committed feature's face resizes it live;
-        # unchecked restores panel-only editing (a face click then
-        # selects only).
-        _toggle = QtWidgets.QPushButton("Instant3D", self.widget)
-        _toggle.setCheckable(True)
-        _toggle.setObjectName("ModernStrip_Instant3D")
-        _toggle.setToolTip(
-            "Drag-face editing: dragging a committed feature's face "
-            "resizes it live (1 mm snap); dragging past zero flips "
-            "it between extrude and cut. Off restores panel-only "
-            "editing."
-        )
-        try:
-            _toggle.setChecked(ModernDisplayCmd.instant3d_enabled())
-        except Exception:
-            _toggle.setChecked(True)
-        _toggle.clicked.connect(
-            lambda _checked=False: self._on_instant3d_clicked()
-        )
-        row.addWidget(_toggle)
-        self._instant3d_button = _toggle
-        # F13: Delete guard toggle (D8 off-switch, default ON,
-        # persisted as a user parameter). Checked means deleting a
-        # Body that other features depend on warns first (Remove /
-        # Delete Anyway / Cancel); unchecked restores the stock
-        # silent delete.
-        _guard = QtWidgets.QPushButton("Delete guard", self.widget)
-        _guard.setCheckable(True)
-        _guard.setObjectName("ModernStrip_DeleteGuard")
-        _guard.setToolTip(
-            "Delete protection: deleting a Body that other features "
-            "depend on warns first (Remove / Delete Anyway / Cancel). "
-            "Off restores the stock silent delete."
-        )
-        try:
-            _guard.setChecked(ModernDisplayCmd.delete_guard_enabled())
-        except Exception:
-            _guard.setChecked(True)
-        _guard.clicked.connect(
-            lambda _checked=False: self._on_delete_guard_clicked()
-        )
-        row.addWidget(_guard)
-        self._delete_guard_button = _guard
-        # F14: tree double-click routing toggle (D8 off-switch, default
-        # ON, persisted as a user parameter). Checked means double-
-        # clicking a guidable feature in the tree opens its guided edit
-        # panel; unchecked restores the stock dialog.
-        _tdc = QtWidgets.QPushButton("Tree double-click", self.widget)
-        _tdc.setCheckable(True)
-        _tdc.setObjectName("ModernStrip_TreeDoubleClick")
-        _tdc.setToolTip(
-            "Tree double-click: double-clicking a feature in the tree "
-            "opens its guided edit panel. "
-            "Off restores the stock dialog."
-        )
-        try:
-            _tdc.setChecked(
-                ModernDisplayCmd.tree_double_click_guided_edit_enabled()
-            )
-        except Exception:
-            _tdc.setChecked(True)
-        _tdc.clicked.connect(
-            lambda _checked=False: self._on_tree_double_click_clicked()
-        )
-        row.addWidget(_tdc)
-        self._tree_double_click_button = _tdc
-        # F15: Versions panel toggle (D8 off-switch, default ON,
-        # persisted as a user parameter). Checked means the History
-        # section's Versions button is shown; unchecked hides it and
-        # closes the Versions dock, restoring the pre-F15 strip.
-        _ver = QtWidgets.QPushButton("Versions", self.widget)
-        _ver.setCheckable(True)
-        _ver.setObjectName("ModernStrip_VersionsPanel")
-        _ver.setToolTip(
+        panel = QtWidgets.QWidget(self.widget)
+        panel.setObjectName("ModernStrip_SettingsPanel")
+        layout = QtWidgets.QVBoxLayout(panel)
+        layout.setContentsMargins(8, 6, 8, 6)
+        heading = QtWidgets.QLabel("Settings", panel)
+        layout.addWidget(heading)
+        self._instant3d_button = self._make_toggle(
+            "Instant3D", "ModernStrip_Instant3D",
+            "Drag-face editing: dragging a committed feature's "
+            "face resizes it live (1 mm snap); dragging past zero "
+            "flips it between extrude and cut. Off restores "
+            "panel-only editing.",
+            ModernDisplayCmd.instant3d_enabled,
+            self._on_instant3d_clicked)
+        self._delete_guard_button = self._make_toggle(
+            "Delete guard", "ModernStrip_DeleteGuard",
+            "Delete protection: deleting a Body that other "
+            "features depend on warns first (Remove / Delete "
+            "Anyway / Cancel). Off restores the silent delete.",
+            ModernDisplayCmd.delete_guard_enabled,
+            self._on_delete_guard_clicked)
+        self._tree_double_click_button = self._make_toggle(
+            "Double-click edit", "ModernStrip_TreeDoubleClick",
+            "Tree double-click: double-clicking a feature in the "
+            "tree opens its guided edit panel. Off restores the "
+            "plain dialog.",
+            ModernDisplayCmd.tree_double_click_guided_edit_enabled,
+            self._on_tree_double_click_clicked)
+        self._versions_panel_button = self._make_toggle(
+            "Show Versions", "ModernStrip_VersionsPanel",
             "Versions panel: local version history of the open "
-            "document, from git. Off hides the Versions button and "
-            "closes the panel."
-        )
-        try:
-            _ver.setChecked(ModernDisplayCmd.versions_enabled())
-        except Exception:
-            _ver.setChecked(True)
-        _ver.clicked.connect(
-            lambda _checked=False: self._on_versions_panel_clicked()
-        )
-        row.addWidget(_ver)
-        self._versions_panel_button = _ver
-        # F16: Macros panel toggle (D8 off-switch, default ON,
-        # persisted as a user parameter). Checked means the Automation
-        # section's Macros button is shown; unchecked hides it and
-        # closes the Macros dock, restoring the pre-F16 strip.
-        _mac = QtWidgets.QPushButton("Macros", self.widget)
-        _mac.setCheckable(True)
-        _mac.setObjectName("ModernStrip_MacrosPanel")
-        _mac.setToolTip(
+            "document. Off hides the Versions tool and closes "
+            "the panel.",
+            ModernDisplayCmd.versions_enabled,
+            self._on_versions_panel_clicked)
+        self._macros_panel_button = self._make_toggle(
+            "Show Macros", "ModernStrip_MacrosPanel",
             "Macros panel: record guided-panel steps as a named "
-            "macro and replay them. Off hides the Macros button and "
-            "closes the panel (and stops any recording)."
-        )
-        try:
-            _mac.setChecked(ModernDisplayCmd.macros_enabled())
-        except Exception:
-            _mac.setChecked(True)
-        _mac.clicked.connect(
-            lambda _checked=False: self._on_macros_panel_clicked()
-        )
-        row.addWidget(_mac)
-        self._macros_panel_button = _mac
-        # F18: S-key quick bar toggle (D8 off-switch, default ON,
-        # persisted as a user parameter). Checked means S pops the
-        # quick command bar at the cursor (feature set, or the
-        # sketch set while a sketch is in edit) and D raises the
-        # confirmation check; unchecked restores S and D exactly
-        # as they were before F18.
-        _qb = QtWidgets.QPushButton("S-key quick bar", self.widget)
-        _qb.setCheckable(True)
-        _qb.setObjectName("ModernStrip_QuickBar")
-        _qb.setToolTip(
+            "macro and replay them. Off hides the Macros tool "
+            "and closes the panel (and stops any recording).",
+            ModernDisplayCmd.macros_enabled,
+            self._on_macros_panel_clicked)
+        self._quick_bar_button = self._make_toggle(
+            "S-key quick bar", "ModernStrip_QuickBar",
             "S-key quick bar: press S for a small bar of your "
-            "commands at the cursor (drag strip buttons onto it to "
-            "customise; a different set shows while sketching), "
-            "and D for the confirmation check at the cursor. "
-            "Off restores S and D exactly as before."
-        )
+            "commands at the cursor (drag strip buttons onto it "
+            "to customise; a different set shows while "
+            "sketching), and D for the confirmation check at "
+            "the cursor. Off restores S and D exactly as before.",
+            ModernDisplayCmd.quick_bar_enabled,
+            self._on_quick_bar_clicked)
+        self._form_tools_button = self._make_toggle(
+            "Form tools", "ModernStrip_FormTools",
+            "Form tools: sculpt a smooth form (primitive cage, "
+            "subdivide, push/pull, convert to a solid). Off "
+            "hides the Form tool and panel; the Forms workbench "
+            "stays in the workbench menu.",
+            ModernDisplayCmd.form_tools_enabled,
+            self._on_form_tools_clicked)
+        for button in (self._instant3d_button,
+                       self._delete_guard_button,
+                       self._tree_double_click_button,
+                       self._versions_panel_button,
+                       self._macros_panel_button,
+                       self._quick_bar_button,
+                       self._form_tools_button):
+            layout.addWidget(button)
+        action = QtWidgets.QWidgetAction(self._settings_menu)
+        action.setDefaultWidget(panel)
+        self._settings_menu.addAction(action)
+        self._settings_panel = panel
+
+    def _command_available(self, command):
+        """False when the tool's own D8 toggle is off (Versions /
+        Macros / Form): an off tool is neither shown nor in the
+        overflow — Settings is where it comes back."""
         try:
-            _qb.setChecked(ModernDisplayCmd.quick_bar_enabled())
+            if command == "Modern_Versions":
+                return ModernDisplayCmd.versions_enabled()
+            if command == "Modern_Macros":
+                return ModernDisplayCmd.macros_enabled()
+            if command == "Modern_Form":
+                return ModernDisplayCmd.form_tools_enabled()
         except Exception:
-            _qb.setChecked(True)
-        _qb.clicked.connect(
-            lambda _checked=False: self._on_quick_bar_clicked()
-        )
-        row.addWidget(_qb)
-        self._quick_bar_button = _qb
-        # F19: Form tools toggle (D8 off-switch, default ON,
-        # persisted as a user parameter). Checked means the Form
-        # section above is shown and the guided Form panel opens
-        # from it; unchecked hides the section, closes the panel,
-        # and drops the Form commands from the palette, restoring
-        # the pre-F19 strip exactly.
-        _form = QtWidgets.QPushButton("Form tools", self.widget)
-        _form.setCheckable(True)
-        _form.setObjectName("ModernStrip_FormTools")
-        _form.setToolTip(
-            "Form tools: sculpt a smooth form from the strip "
-            "(primitive cage, subdivide, push/pull, convert to a "
-            "solid). Off hides the Form entry and panel; the Forms "
-            "workbench stays in the stock workbench menu."
-        )
-        try:
-            _form.setChecked(ModernDisplayCmd.form_tools_enabled())
-        except Exception:
-            _form.setChecked(True)
-        _form.clicked.connect(
-            lambda _checked=False: self._on_form_tools_clicked()
-        )
-        row.addWidget(_form)
-        self._form_tools_button = _form
+            pass
+        return True
+
+    def _apply_shown(self, force=False):
+        """Lay out the row from the current mode's shown list.
+        Hidden tools leave the layout entirely, so they do not
+        count toward the strip's minimum width.  Rebuilds only
+        when the signature (mode, shown list, D8 availability)
+        changes, so the 500 ms poll never moves a button under
+        the cursor."""
+        shown = shown_commands(self._mode)
+        signature = (
+            self._mode, tuple(shown),
+            tuple(cmd for cmd in ALL_STRIP_COMMANDS
+                  if self._command_available(cmd)))
+        if not force and signature == self._shown_signature:
+            return
+        self._shown_signature = signature
+        row = self._command_row
+        while row.count():
+            row.takeAt(0)
+        for command in shown:
+            button = self._command_buttons.get(command)
+            if button is None:
+                continue
+            if self._command_available(command):
+                button.show()
+                row.addWidget(button)
+            else:
+                button.hide()
+        for command, button in self._command_buttons.items():
+            if command not in shown:
+                button.hide()
+        row.addWidget(self._more_button)
+        row.addWidget(self._settings_button)
         row.addStretch(1)
-        outer.addLayout(row)
+        self.widget.updateGeometry()
+
+    def _rebuild_overflow_menu(self):
+        """The More menu: every available strip tool not shown,
+        grouped by section, plus Reset.  Left-click runs the
+        tool; right-click pins it (event filter)."""
+        from PySide import QtGui
+
+        menu = self._overflow_menu
+        menu.clear()
+        hint = menu.addAction(
+            "Right-click a tool to pin it to the shown tools")
+        hint.setEnabled(False)
+        shown = shown_commands(self._mode)
+        for section, commands in COMMAND_SECTIONS:
+            hidden = [command for _label, command in commands
+                      if command is not None
+                      and command not in shown
+                      and self._command_available(command)]
+            if not hidden:
+                continue
+            menu.addSection(section)
+            for command in hidden:
+                label = self._command_labels.get(command, command)
+                action = menu.addAction(label)
+                action.setObjectName(
+                    "ModernStripOverflow_" + command)
+                action.setData(command)
+                button = self._command_buttons.get(command)
+                if button is not None and not button.icon().isNull():
+                    action.setIcon(button.icon())
+                action.setToolTip(
+                    "%s. Right-click to pin it to the shown "
+                    "tools." % label)
+                action.triggered.connect(
+                    lambda _checked=False, cmd=command:
+                        _run_strip_command(cmd))
+        menu.addSeparator()
+        reset = menu.addAction("Reset shown tools")
+        reset.setObjectName("ModernStrip_OverflowReset")
+        reset.setToolTip(
+            "Restore this view's default shown tools.")
+        reset.triggered.connect(
+            lambda _checked=False: self._on_reset_shown())
+
+    def _on_overflow_right_click(self, command):
+        """Pin an overflow tool into the shown list; the menu
+        stays open with the tool moved out of it."""
+        if pin_command(self._mode, command):
+            App.Console.PrintMessage(
+                "ModernDisplay: pinned %s to the %s shown "
+                "tools.\n"
+                % (self._command_labels.get(command, command),
+                   self._mode))
+        self._apply_shown()
+        self._rebuild_overflow_menu()
+
+    def _on_unpin(self, command):
+        """Right-click on a shown tool removes it from the
+        shown list (it stays reachable under More)."""
+        if unpin_command(self._mode, command):
+            App.Console.PrintMessage(
+                "ModernDisplay: removed %s from the %s shown "
+                "tools (still under More).\n"
+                % (self._command_labels.get(command, command),
+                   self._mode))
+        self._apply_shown()
+
+    def _on_reset_shown(self):
+        reset_shown(self._mode)
+        self._apply_shown()
+        App.Console.PrintMessage(
+            "ModernDisplay: %s shown tools reset to defaults.\n"
+            % self._mode)
+
+    def shown_tool_commands(self):
+        """Commands currently laid out in the row (gate probe)."""
+        return [command for command in shown_commands(self._mode)
+                if self._command_available(command)]
+
+    def overflow_tool_commands(self):
+        """Available commands behind More right now (gate probe)."""
+        shown = shown_commands(self._mode)
+        return [command for command in ALL_STRIP_COMMANDS
+                if command not in shown
+                and self._command_available(command)]
 
     def _on_task_clicked(self, label):
         try:
@@ -697,99 +988,52 @@ class TaskStrip:
         self._refresh_checked()
 
     def _refresh_checked(self):
+        # Keep the Settings toggles in sync with their persisted
+        # parameters (they can change without a strip click — e.g.
+        # a probe toggling one).  Runs on every tick, before the
+        # workbench early-return below.
+        for attr, getter in (
+                ("_instant3d_button",
+                 ModernDisplayCmd.instant3d_enabled),
+                ("_delete_guard_button",
+                 ModernDisplayCmd.delete_guard_enabled),
+                ("_tree_double_click_button",
+                 ModernDisplayCmd
+                 .tree_double_click_guided_edit_enabled),
+                ("_versions_panel_button",
+                 ModernDisplayCmd.versions_enabled),
+                ("_macros_panel_button",
+                 ModernDisplayCmd.macros_enabled),
+                ("_quick_bar_button",
+                 ModernDisplayCmd.quick_bar_enabled),
+                ("_form_tools_button",
+                 ModernDisplayCmd.form_tools_enabled)):
+            try:
+                button = getattr(self, attr, None)
+                if button is not None:
+                    button.setChecked(bool(getter()))
+            except Exception:
+                pass
+        # R-2: the shown list is per mode; entering/leaving sketch
+        # edit swaps the row.  _apply_shown is signature-guarded,
+        # so this is free when nothing changed.
+        try:
+            mode = current_strip_mode()
+            if mode != self._mode:
+                self._mode = mode
+            self._apply_shown()
+        except Exception:
+            pass
         try:
             active = _active_workbench_name()
         except Exception:
             return
-        # F6b: keep the Instant3D toggle in sync with the
-        # persisted parameter (it can change without a strip click —
-        # e.g. a probe toggling it). Runs on every tick, before the
-        # workbench early-return below.
-        try:
-            _btn = getattr(self, "_instant3d_button", None)
-            if _btn is not None:
-                _btn.setChecked(ModernDisplayCmd.instant3d_enabled())
-        except Exception:
-            pass
-        # F13: keep the Delete guard toggle in sync with the
-        # persisted parameter (same pattern as Instant3D above).
-        try:
-            _guard = getattr(self, "_delete_guard_button", None)
-            if _guard is not None:
-                _guard.setChecked(
-                    ModernDisplayCmd.delete_guard_enabled())
-        except Exception:
-            pass
-        # F14: keep the tree double-click toggle in sync with the
-        # persisted parameter (same pattern as the delete guard above).
-        try:
-            _tdc = getattr(self, "_tree_double_click_button", None)
-            if _tdc is not None:
-                _tdc.setChecked(
-                    ModernDisplayCmd
-                    .tree_double_click_guided_edit_enabled())
-        except Exception:
-            pass
-        # F15: keep the Versions toggle in sync, and hide the History
-        # section (button + label) when the panel is off (D8).
-        try:
-            _on = ModernDisplayCmd.versions_enabled()
-            _vbtn = getattr(self, "_versions_panel_button", None)
-            if _vbtn is not None:
-                _vbtn.setChecked(_on)
-            _cmd_btn = self._command_buttons.get("Modern_Versions")
-            if _cmd_btn is not None:
-                _cmd_btn.setVisible(_on)
-            _lbl = getattr(self, "_section_labels", {}).get("History")
-            if _lbl is not None:
-                _lbl.setVisible(_on)
-        except Exception:
-            pass
-        # F16: keep the Macros toggle in sync, and hide the Automation
-        # section (button + label) when the panel is off (D8).
-        try:
-            _on = ModernDisplayCmd.macros_enabled()
-            _mbtn = getattr(self, "_macros_panel_button", None)
-            if _mbtn is not None:
-                _mbtn.setChecked(_on)
-            _cmd_btn = self._command_buttons.get("Modern_Macros")
-            if _cmd_btn is not None:
-                _cmd_btn.setVisible(_on)
-            _lbl = getattr(self, "_section_labels", {}).get("Automation")
-            if _lbl is not None:
-                _lbl.setVisible(_on)
-        except Exception:
-            pass
-        # F18: keep the S-key quick bar toggle in sync with the
-        # persisted parameter (same pattern as the toggles above).
-        try:
-            _qbtn = getattr(self, "_quick_bar_button", None)
-            if _qbtn is not None:
-                _qbtn.setChecked(ModernDisplayCmd.quick_bar_enabled())
-        except Exception:
-            pass
-        # F19: keep the Form tools toggle in sync, and hide the Form
-        # section (button + label) when the tools are off (D8).
-        try:
-            _on = ModernDisplayCmd.form_tools_enabled()
-            _fbtn = getattr(self, "_form_tools_button", None)
-            if _fbtn is not None:
-                _fbtn.setChecked(_on)
-            _cmd_btn = self._command_buttons.get("Modern_Form")
-            if _cmd_btn is not None:
-                _cmd_btn.setVisible(_on)
-            _lbl = getattr(self, "_section_labels", {}).get("Form")
-            if _lbl is not None:
-                _lbl.setVisible(_on)
-        except Exception:
-            pass
         if active == self._last_active:
             return
         self._last_active = active
         current_task = task_for_workbench(active)
         for label, button in self._buttons.items():
             button.setChecked(label == current_task)
-
 
 def ensure_task_strip_dock():
     """Re-create (if needed) and place the task strip dock at the top
