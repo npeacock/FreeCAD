@@ -32,6 +32,8 @@ has none — it does not invent one.
 
 import FreeCAD as App
 
+import ModernDisplayRegistry as _Registry
+
 PALETTE_HOTKEY = "Ctrl+K"
 PALETTE_COMMAND_NAME = "ModernDisplay_CommandPalette"
 
@@ -50,14 +52,16 @@ def _entries():
     # palette entirely when off — no Form entry appears anywhere in
     # Modern Display mode.  The Forms workbench menu is untouched.
     try:
-        _form_on = App.ParamGet(
-            "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
-        ).GetBool("FormTools", True)
+        _form_on = App.ParamGet(_Registry.PARAM_GROUP).GetBool(
+            _Registry.toggle("form_tools")["param"], True)
     except Exception:
         _form_on = True
     out = []
     for name in Gui.Command.listAll():
-        _is_form = name == "Modern_Form" or name.startswith("Forms_")
+        _entry = _Registry.command(name)
+        _is_form = ((_entry is not None
+                     and _entry["toggle"] == "form_tools")
+                    or name.startswith("Forms_"))
         if _is_form and not _form_on:
             continue
         try:

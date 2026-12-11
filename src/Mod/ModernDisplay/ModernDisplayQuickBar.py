@@ -37,34 +37,19 @@ import re
 
 import FreeCAD as App
 
-PARAM_GROUP = "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
-ENABLED_KEY = "QuickBar"
+import ModernDisplayRegistry as _Registry
+
+PARAM_GROUP = _Registry.PARAM_GROUP
+ENABLED_KEY = _Registry.toggle("quick_bar")["param"]
 FEATURE_KEY = "QuickBarFeatureCommands"
 SKETCH_KEY = "QuickBarSketchCommands"
 MIME_TYPE = "application/x-modern-display-command"
 MAX_COMMANDS = 16
 
-DEFAULT_FEATURE_COMMANDS = (
-    "Modern_Extrude",
-    "Modern_Revolve",
-    "Modern_Pocket",
-    "Modern_Hole",
-    "Modern_Fillet",
-    "Modern_Chamfer",
-    "Modern_Shell",
-    "Modern_CreateSketch",
-)
-
-DEFAULT_SKETCH_COMMANDS = (
-    "Modern_Line",
-    "Modern_Rectangle",
-    "Modern_Circle",
-    "Modern_Arc",
-    "Modern_Dimension",
-    "Modern_Trim",
-    "Modern_Offset",
-    "Modern_SketchMirror",
-)
+# R-3: default sets derive from the registry (membership + order
+# stated once per command there).
+DEFAULT_FEATURE_COMMANDS = _Registry.quickbar_defaults("feature")
+DEFAULT_SKETCH_COMMANDS = _Registry.quickbar_defaults("sketch")
 
 _DEFAULTS = {
     "feature": DEFAULT_FEATURE_COMMANDS,

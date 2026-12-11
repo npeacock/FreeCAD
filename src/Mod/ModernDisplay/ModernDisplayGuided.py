@@ -559,6 +559,8 @@ import time
 import FreeCAD as App
 import Part
 
+import ModernDisplayRegistry as _Registry
+
 try:
     import Sketcher
 except Exception:  # noqa: BLE001 - Sketcher is App-level; guard anyway
@@ -695,26 +697,10 @@ def feature_parent_body(feature):
 # the transaction, restoring the original values AND the original
 # feature object after a Pad<->Pocket / Revolution<->Groove flip;
 # verified headless, probe3, Dec 5).
-_GUIDED_EDIT_KIND = {
-    "PartDesign::Pad": "extrude",
-    "PartDesign::Pocket": "pocket",
-    "PartDesign::Revolution": "revolve",
-    "PartDesign::Groove": "revolve",
-    "PartDesign::Hole": "hole",
-    "PartDesign::Fillet": "fillet",
-    "PartDesign::Chamfer": "chamfer",
-    # F9: a Thickness re-opens in the guided Shell panel.
-    "PartDesign::Thickness": "shell",
-}
-_GUIDED_EDIT_COMMAND = {
-    "extrude": "Modern Extrude",
-    "revolve": "Modern Revolve",
-    "pocket": "Modern Pocket",
-    "hole": "Modern Hole",
-    "fillet": "Modern Fillet",
-    "chamfer": "Modern Chamfer",
-    "shell": "Modern Shell",
-}
+# R-3: both maps derive from the leaf registry (panel kind,
+# edit TypeIds, and label stated once per panel there).
+_GUIDED_EDIT_KIND = _Registry.guided_edit_kind()
+_GUIDED_EDIT_COMMAND = _Registry.guided_edit_command_label()
 
 
 def _binder_profile_parts(binder):
@@ -13316,19 +13302,10 @@ if Gui is not None and QtWidgets is not None:
         on (``_edit_original_feature_name``) for the SF-4 guard.
         """
         kind = snapshot.get("panel")
-        panel_cls = {"extrude": GuidedExtrudePanel,
-                     "revolve": GuidedRevolvePanel,
-                     "pocket": GuidedPocketPanel,
-                     "hole": GuidedHolePanel,
-                     "fillet": GuidedFilletPanel,
-                     "chamfer": GuidedChamferPanel,
-                     "shell": GuidedShellPanel,
-                     "pattern": GuidedPatternPanel,
-                     "mirror": GuidedMirrorPanel,
-                     "loft": GuidedLoftPanel,
-                     "sweep": GuidedSweepPanel,
-                     "offsetplane": GuidedOffsetPlanePanel,
-                     "splitbody": GuidedSplitBodyPanel}.get(kind)
+        # R-3: kind -> panel class derives from the registry;
+        # class names resolve against this module's globals.
+        panel_cls = globals().get(
+            _Registry.reopen_panel_classes().get(kind, ""))
         if panel_cls is None:
             App.Console.PrintWarning(
                 "Modern guided panel: unknown panel kind %r — cannot "

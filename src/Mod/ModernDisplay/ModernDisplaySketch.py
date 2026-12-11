@@ -82,6 +82,8 @@ import time
 
 import FreeCAD as App
 
+import ModernDisplayRegistry as _Registry
+
 try:
     import FreeCADGui as Gui
 except Exception:  # noqa: BLE001 - FreeCADCmd has no Gui
@@ -1530,7 +1532,7 @@ def toggle_dimension_driving(sketch, index):
 
 _SK_H1_MAX_PASSES = 10
 _SK_H1_UNUSED_REF = -2000  # Sketcher's "no geometry" sentinel for refs
-_SKETCH_HEALTH_PARAM_KEY = "SketchHealthEnabled"
+_SKETCH_HEALTH_PARAM_KEY = _Registry.toggle("sketch_health")["param"]
 
 
 def sketch_health_enabled():

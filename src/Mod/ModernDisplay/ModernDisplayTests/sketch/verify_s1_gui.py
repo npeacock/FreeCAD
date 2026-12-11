@@ -448,8 +448,8 @@ def main():
     # The panel's own "New sketch" (plane combo defaults to XY).
     # NOTE (fixed 2026-12-07, probes s1_s7–s7d): a blind findChildren
     # search for a "New sketch" button finds the TASK STRIP's button
-    # FIRST (ModernStrip_Sketcher_NewSketch) — clicking it runs the
-    # stock Skercher_NewSketch while the panel is open, and its
+    # FIRST (ModernStrip_Modern_CreateSketch) — clicking it runs
+    # the guided create flow while the panel is open, and its
     # setEdit blocks indefinitely (the P5-documented failure mode).
     # Click the panel's own button (GuidedPanelBase.new_sketch_btn).
     new_sketch_btn = (G._active_panel.new_sketch_btn

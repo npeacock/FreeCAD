@@ -57,6 +57,7 @@ import time
 
 import FreeCAD as App
 import ModernDisplayCmd
+import ModernDisplayRegistry as _Registry
 
 STRIP_DOCK_OBJECT_NAME = "ModernTaskStripDock"
 STRIP_DOCK_TITLE = "Modern Task Strip — task strip, not true tabs"
@@ -71,33 +72,13 @@ TASKS = (
     ("Surface", "SurfaceWorkbench"),
 )
 
-# Piece 8: the guided commands in Modern sections.  (section label,
-# ((button label, command or None), ...)) — None is a RESERVED
-# (disabled) slot for a later piece, shown, not faked.  Order is the
-# Modern first-hour order inside Solid; Sketch holds the one sketch
-# action the loop needs; Construct / Modify are P11/P12.
-COMMAND_SECTIONS = (
-    ("Solid", (("Extrude", "Modern_Extrude"),
-               ("Revolve", "Modern_Revolve"),
-               ("Pocket", "Modern_Pocket"),
-               ("Hole", "Modern_Hole"),
-               ("Fillet", "Modern_Fillet"),
-               ("Chamfer", "Modern_Chamfer"),
-               ("Shell", "Modern_Shell"))),
-    ("Sketch", (("New sketch", "Sketcher_NewSketch"),)),
-    ("Construct", (("Offset plane", "Modern_OffsetPlane"),)),
-    ("Modify", (("Split Body", "Modern_SplitBody"),)),
-    ("Form", (("Form", "Modern_Form"),)),
-    ("History", (("Versions", "Modern_Versions"),)),
-    ("Automation", (("Macros", "Modern_Macros"),)),
-)
-
-# Commands whose owning workbench must be loaded before they can run
-# (stock commands register on workbench activation; the Modern_*
-# commands are registered by this workbench itself).
-_WORKBENCH_FOR_COMMAND = {
-    "Sketcher_NewSketch": "SketcherWorkbench",
-}
+# R-3: strip sections derive from the leaf registry (section,
+# label, and order stated once per tool there).  Pattern / Mirror /
+# Loft / Sweep are in the Solid section now -- behind More until
+# pinned (Neal's shown-subset model), not hidden.  The Sketch
+# section's New sketch runs the guided create flow, the same flow
+# the menu and quick bar run (H-S5).
+COMMAND_SECTIONS = _Registry.strip_sections()
 
 
 def strip_commands():
@@ -106,9 +87,7 @@ def strip_commands():
 
 # --- R-2 shown-subset model -----------------------------------------------
 # Every strip tool, in section order.  The row shows a per-mode
-# subset; the rest live behind More.  Pattern/Mirror/Loft/Sweep
-# join this list in R-3 (registry) — R-2 works over the current
-# tool set.
+# subset; the rest live behind More.
 ALL_STRIP_COMMANDS = tuple(
     command for _section, commands in COMMAND_SECTIONS
     for _label, command in commands if command is not None)
@@ -117,31 +96,15 @@ _STRIP_COMMAND_SET = frozenset(ALL_STRIP_COMMANDS)
 # Default subsets: the common tools per view.  Feature = the core
 # model loop; sketch = the exit-to-solid tools (sketch create /
 # modify tools join the strip in later pieces).
-DEFAULT_SHOWN = {
-    "feature": (
-        "Sketcher_NewSketch",
-        "Modern_Extrude",
-        "Modern_Revolve",
-        "Modern_Pocket",
-        "Modern_Hole",
-        "Modern_Fillet",
-        "Modern_Chamfer",
-        "Modern_Shell",
-    ),
-    "sketch": (
-        "Sketcher_NewSketch",
-        "Modern_Extrude",
-        "Modern_Revolve",
-        "Modern_Pocket",
-        "Modern_OffsetPlane",
-    ),
-}
+# R-3: default subsets derive from the registry.
+DEFAULT_SHOWN = dict(
+    (mode, _Registry.strip_default_shown(mode))
+    for mode in _Registry.MODES)
 _SHOWN_KEYS = {
     "feature": "StripShownFeature",
     "sketch": "StripShownSketch",
 }
-_SHOWN_PARAM_GROUP = (
-    "User parameter:BaseApp/Preferences/Mod/ModernDisplay")
+_SHOWN_PARAM_GROUP = _Registry.PARAM_GROUP
 # Persisted form of an empty shown list (empty text means
 # "nothing saved yet" and falls back to the defaults).
 _SHOWN_EMPTY = "-"
@@ -163,7 +126,9 @@ def parse_shown_list(text, mode):
         return []
     out = []
     for item in (text or "").split(","):
-        name = item.strip()
+        # R-3: a pre-R-3 persisted list names the stock sketch
+        # command; it maps to the guided flow (H-S5).
+        name = _Registry.SHOWN_ALIASES.get(item.strip(), item.strip())
         if name in _STRIP_COMMAND_SET and name not in out:
             out.append(name)
     return out or list(DEFAULT_SHOWN[mode])
@@ -260,18 +225,14 @@ def current_strip_mode():
 
 
 def _run_strip_command(command):
-    """Run a strip command button's command (Piece 8).  A command
-    that is not registered yet (a stock command whose workbench
-    never loaded) loads its workbench first, then runs.  A guided
-    command that refuses because a panel is already open just
-    warns — the strip never stacks a second panel."""
+    """Run a strip command button's command (Piece 8).  Every
+    strip tool is registered by this workbench (R-3 registry), so
+    no stock-workbench loading is needed first.  A guided command
+    that refuses because a panel is already open just warns — the
+    strip never stacks a second panel."""
     try:
         import FreeCADGui as Gui
 
-        if command not in Gui.listCommands():
-            wb = _WORKBENCH_FOR_COMMAND.get(command)
-            if wb is not None:
-                Gui.activateWorkbench(wb)
         Gui.runCommand(command)
     except Exception as exc:
         App.Console.PrintWarning(
@@ -681,13 +642,12 @@ class TaskStrip:
         return button
 
     def _build_settings_popup(self):
-        """The seven D8 toggles, labelled as settings (R-2: they
-        used to sit unlabelled in the command row, with Versions
-        and Macros each appearing twice — the command and the
-        toggle that hides it, identical labels)."""
+        """The D8 toggles, labelled as settings (R-2: they used to
+        sit unlabelled in the command row, with Versions and Macros
+        each appearing twice).  R-3: the toggle list -- label,
+        object name, tooltip, getter, setter -- derives from the
+        registry; nothing is restated here."""
         from PySide import QtWidgets
-
-        import ModernDisplayCmd
 
         panel = QtWidgets.QWidget(self.widget)
         panel.setObjectName("ModernStrip_SettingsPanel")
@@ -695,86 +655,52 @@ class TaskStrip:
         layout.setContentsMargins(8, 6, 8, 6)
         heading = QtWidgets.QLabel("Settings", panel)
         layout.addWidget(heading)
-        self._instant3d_button = self._make_toggle(
-            "Instant3D", "ModernStrip_Instant3D",
-            "Drag-face editing: dragging a committed feature's "
-            "face resizes it live (1 mm snap); dragging past zero "
-            "flips it between extrude and cut. Off restores "
-            "panel-only editing.",
-            ModernDisplayCmd.instant3d_enabled,
-            self._on_instant3d_clicked)
-        self._delete_guard_button = self._make_toggle(
-            "Delete guard", "ModernStrip_DeleteGuard",
-            "Delete protection: deleting a Body that other "
-            "features depend on warns first (Remove / Delete "
-            "Anyway / Cancel). Off restores the silent delete.",
-            ModernDisplayCmd.delete_guard_enabled,
-            self._on_delete_guard_clicked)
-        self._tree_double_click_button = self._make_toggle(
-            "Double-click edit", "ModernStrip_TreeDoubleClick",
-            "Tree double-click: double-clicking a feature in the "
-            "tree opens its guided edit panel. Off restores the "
-            "plain dialog.",
-            ModernDisplayCmd.tree_double_click_guided_edit_enabled,
-            self._on_tree_double_click_clicked)
-        self._versions_panel_button = self._make_toggle(
-            "Show Versions", "ModernStrip_VersionsPanel",
-            "Versions panel: local version history of the open "
-            "document. Off hides the Versions tool and closes "
-            "the panel.",
-            ModernDisplayCmd.versions_enabled,
-            self._on_versions_panel_clicked)
-        self._macros_panel_button = self._make_toggle(
-            "Show Macros", "ModernStrip_MacrosPanel",
-            "Macros panel: record guided-panel steps as a named "
-            "macro and replay them. Off hides the Macros tool "
-            "and closes the panel (and stops any recording).",
-            ModernDisplayCmd.macros_enabled,
-            self._on_macros_panel_clicked)
-        self._quick_bar_button = self._make_toggle(
-            "S-key quick bar", "ModernStrip_QuickBar",
-            "S-key quick bar: press S for a small bar of your "
-            "commands at the cursor (drag strip buttons onto it "
-            "to customise; a different set shows while "
-            "sketching), and D for the confirmation check at "
-            "the cursor. Off restores S and D exactly as before.",
-            ModernDisplayCmd.quick_bar_enabled,
-            self._on_quick_bar_clicked)
-        self._form_tools_button = self._make_toggle(
-            "Form tools", "ModernStrip_FormTools",
-            "Form tools: sculpt a smooth form (primitive cage, "
-            "subdivide, push/pull, convert to a solid). Off "
-            "hides the Form tool and panel; the Forms workbench "
-            "stays in the workbench menu.",
-            ModernDisplayCmd.form_tools_enabled,
-            self._on_form_tools_clicked)
-        for button in (self._instant3d_button,
-                       self._delete_guard_button,
-                       self._tree_double_click_button,
-                       self._versions_panel_button,
-                       self._macros_panel_button,
-                       self._quick_bar_button,
-                       self._form_tools_button):
+        self._toggle_buttons = {}
+        for toggle in _Registry.strip_toggles():
+            button = self._make_toggle(
+                toggle["label"], toggle["object_name"],
+                toggle["tooltip"],
+                self._toggle_fn(toggle, "getter"),
+                lambda tid=toggle["id"]: self._on_toggle_clicked(tid))
+            self._toggle_buttons[toggle["id"]] = button
             layout.addWidget(button)
         action = QtWidgets.QWidgetAction(self._settings_menu)
         action.setDefaultWidget(panel)
         self._settings_menu.addAction(action)
         self._settings_panel = panel
 
+    @staticmethod
+    def _toggle_fn(toggle, which):
+        """Resolve a registry toggle's getter/setter by name."""
+        import importlib
+
+        module, fn = toggle[which]
+        return getattr(importlib.import_module(module), fn)
+
+    def _on_toggle_clicked(self, toggle_id):
+        toggle = _Registry.toggle(toggle_id)
+        try:
+            self._toggle_fn(toggle, "setter")(
+                self._toggle_buttons[toggle_id].isChecked())
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: %s toggle failed (%s)\n"
+                % (toggle["label"], exc)
+            )
+        self._refresh_checked()
+
     def _command_available(self, command):
         """False when the tool's own D8 toggle is off (Versions /
         Macros / Form): an off tool is neither shown nor in the
-        overflow — Settings is where it comes back."""
+        overflow — Settings is where it comes back.  R-3: which
+        toggle gates which tool derives from the registry."""
+        toggle = _Registry.toggle_for_command(command)
+        if toggle is None:
+            return True
         try:
-            if command == "Modern_Versions":
-                return ModernDisplayCmd.versions_enabled()
-            if command == "Modern_Macros":
-                return ModernDisplayCmd.macros_enabled()
-            if command == "Modern_Form":
-                return ModernDisplayCmd.form_tools_enabled()
+            return bool(self._toggle_fn(toggle, "getter")())
         except Exception:
-            pass
-        return True
+            return True
 
     def _apply_shown(self, force=False):
         """Lay out the row from the current mode's shown list.
@@ -906,112 +832,17 @@ class TaskStrip:
             )
         self._refresh_checked()
 
-    def _on_instant3d_clicked(self):
-        try:
-            ModernDisplayCmd.set_instant3d(
-                self._instant3d_button.isChecked()
-            )
-        except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: Instant3D toggle failed (%s)\n" % (exc,)
-            )
-        self._refresh_checked()
-
-    def _on_delete_guard_clicked(self):
-        try:
-            ModernDisplayCmd.set_delete_guard(
-                self._delete_guard_button.isChecked()
-            )
-        except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: Delete guard toggle failed (%s)\n" % (exc,)
-            )
-        self._refresh_checked()
-
-    def _on_tree_double_click_clicked(self):
-        try:
-            ModernDisplayCmd.set_tree_double_click_guided_edit(
-                self._tree_double_click_button.isChecked()
-            )
-        except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: Tree double-click toggle failed (%s)\n"
-                % (exc,)
-            )
-        self._refresh_checked()
-
-    def _on_versions_panel_clicked(self):
-        try:
-            ModernDisplayCmd.set_versions_panel(
-                self._versions_panel_button.isChecked()
-            )
-        except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: Versions panel toggle failed (%s)\n"
-                % (exc,)
-            )
-        self._refresh_checked()
-
-    def _on_macros_panel_clicked(self):
-        try:
-            ModernDisplayCmd.set_macros_panel(
-                self._macros_panel_button.isChecked()
-            )
-        except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: Macros panel toggle failed (%s)\n"
-                % (exc,)
-            )
-        self._refresh_checked()
-
-    def _on_quick_bar_clicked(self):
-        try:
-            ModernDisplayCmd.set_quick_bar(
-                self._quick_bar_button.isChecked()
-            )
-        except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: S-key quick bar toggle failed (%s)\n"
-                % (exc,)
-            )
-        self._refresh_checked()
-
-    def _on_form_tools_clicked(self):
-        try:
-            ModernDisplayCmd.set_form_tools(
-                self._form_tools_button.isChecked()
-            )
-        except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: Form tools toggle failed (%s)\n" % (exc,)
-            )
-        self._refresh_checked()
-
     def _refresh_checked(self):
         # Keep the Settings toggles in sync with their persisted
         # parameters (they can change without a strip click — e.g.
         # a probe toggling one).  Runs on every tick, before the
         # workbench early-return below.
-        for attr, getter in (
-                ("_instant3d_button",
-                 ModernDisplayCmd.instant3d_enabled),
-                ("_delete_guard_button",
-                 ModernDisplayCmd.delete_guard_enabled),
-                ("_tree_double_click_button",
-                 ModernDisplayCmd
-                 .tree_double_click_guided_edit_enabled),
-                ("_versions_panel_button",
-                 ModernDisplayCmd.versions_enabled),
-                ("_macros_panel_button",
-                 ModernDisplayCmd.macros_enabled),
-                ("_quick_bar_button",
-                 ModernDisplayCmd.quick_bar_enabled),
-                ("_form_tools_button",
-                 ModernDisplayCmd.form_tools_enabled)):
+        for toggle in _Registry.strip_toggles():
             try:
-                button = getattr(self, attr, None)
+                button = self._toggle_buttons.get(toggle["id"])
                 if button is not None:
-                    button.setChecked(bool(getter()))
+                    button.setChecked(
+                        bool(self._toggle_fn(toggle, "getter")()))
             except Exception:
                 pass
         # R-2: the shown list is per mode; entering/leaving sketch

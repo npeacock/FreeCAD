@@ -38,13 +38,15 @@ case can import this module under FreeCADCmd.
 
 import FreeCAD as App
 
+import ModernDisplayRegistry as _Registry
+
 try:
     import FreeCADGui as Gui
 except Exception:
     Gui = None
 
-PARAM_GROUP = "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
-ENABLED_KEY = "FormTools"
+PARAM_GROUP = _Registry.PARAM_GROUP
+ENABLED_KEY = _Registry.toggle("form_tools")["param"]
 
 # (panel label, Forms factory attribute).  Pipe is deliberately not
 # offered: it needs a selected path object, which is a pick flow this

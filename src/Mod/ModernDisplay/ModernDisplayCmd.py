@@ -32,6 +32,8 @@ import xml.etree.ElementTree as ET
 
 import FreeCAD as App
 
+import ModernDisplayRegistry as _Registry
+
 PACK_NAME = "ModernDisplay"
 
 # Selection styles, Gui::SelectionSingleton::SelectionStyle.
@@ -909,9 +911,7 @@ def selection_switch_target(obj):
 
 
 def _moderndisplay_param_group():
-    return App.ParamGet(
-        "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
-    )
+    return App.ParamGet(_Registry.PARAM_GROUP)
 
 
 def selection_switching_explicit():
@@ -939,7 +939,7 @@ def selection_switching_enabled():
             return True
         return bool(
             _moderndisplay_param_group().GetBool(
-                "SelectionSwitching", True
+                _Registry.toggle("selection_switching")["param"], True
             )
         )
     except Exception:
@@ -958,14 +958,14 @@ def ensure_selection_switching_default():
         try:
             stored = bool(
                 _moderndisplay_param_group().GetBool(
-                    "SelectionSwitching", True
+                    _Registry.toggle("selection_switching")["param"], True
                 )
             )
         except Exception:
             pass
         if stored is False:
             _moderndisplay_param_group().SetBool(
-                "SelectionSwitching", True
+                _Registry.toggle("selection_switching")["param"], True
             )
             App.saveParameter()
             App.Console.PrintMessage(
@@ -990,7 +990,7 @@ def ensure_selection_switching_default():
 
 def set_selection_switching(enabled):
     _moderndisplay_param_group().SetBool(
-        "SelectionSwitching", bool(enabled)
+        _Registry.toggle("selection_switching")["param"], bool(enabled)
     )
     # An explicit toggle through this function IS the user setting it.
     _moderndisplay_param_group().SetBool(
@@ -1012,7 +1012,7 @@ def instant3d_enabled():
     toggle read this; the parameter group + key are the shared
     contract with ModernDisplayGuided.drag_face_enabled."""
     try:
-        return _moderndisplay_param_group().GetBool("Instant3D", True)
+        return _moderndisplay_param_group().GetBool(_Registry.toggle("instant3d")["param"], True)
     except Exception:
         return True
 
@@ -1021,7 +1021,7 @@ def set_instant3d(enabled):
     """Set the Instant3D toggle and persist it. Enabling (re)installs
     the drag manager; disabling leaves it installed but inert (the
     manager checks this flag on every selection and drag)."""
-    _moderndisplay_param_group().SetBool("Instant3D", bool(enabled))
+    _moderndisplay_param_group().SetBool(_Registry.toggle("instant3d")["param"], bool(enabled))
     App.saveParameter()
     if enabled:
         install_drag_manager()
@@ -1071,52 +1071,7 @@ def _active_workbench_name():
 # Pocket-UpToFace under the hood, but Pocket already owns that
 # icon on the same strip), so it takes PartDesign_Boolean — the
 # cut visual, not the implementation.
-MODERN_COMMAND_ICONS = {
-    "Modern_Extrude": "PartDesign_Pad",
-    "Modern_Revolve": "PartDesign_Revolution",
-    "Modern_Pocket": "PartDesign_Pocket",
-    "Modern_Hole": "PartDesign_Hole",
-    "Modern_Fillet": "PartDesign_Fillet",
-    "Modern_Chamfer": "PartDesign_Chamfer",
-    "Modern_Shell": "PartDesign_Thickness",
-    "Modern_Pattern": "PartDesign_LinearPattern",
-    "Modern_Mirror": "PartDesign_Mirrored",
-    "Modern_Loft": "PartDesign_AdditiveLoft",
-    "Modern_Sweep": "PartDesign_AdditivePipe",
-    "Modern_OffsetPlane": "PartDesign_Plane",
-    "Modern_SplitBody": "PartDesign_Boolean",
-    "Modern_CreateSketch": "Sketcher_NewSketch",
-    "Modern_Dimension": "Constraint_Distance",
-    "Modern_ToggleDimensionDriving": "Sketcher_ToggleConstraint",
-    "Modern_Line": "Sketcher_CreateLine",
-    "Modern_Rectangle": "Sketcher_CreateRectangle",
-    "Modern_Point": "Sketcher_CreatePoint",
-    "Modern_MidpointLine": "Sketcher_CreateLine",
-    "Modern_Circle": "Sketcher_CreateCircle",
-    "Modern_Arc": "Sketcher_CreateArc",
-    "Modern_Ellipse": "Sketcher_CreateEllipseByCenter",
-    "Modern_Slot": "Sketcher_CreateSlot",
-    "Modern_Polygon": "Sketcher_CreateRegularPolygon",
-    "Modern_Text": "Sketcher_CreateText",
-    "Modern_Spline": "Sketcher_CreateBSpline",
-    "Modern_Trim": "Sketcher_Trimming",
-    "Modern_Extend": "Sketcher_Extend",
-    "Modern_Break": "Sketcher_Split",
-    "Modern_Offset": "Sketcher_Offset",
-    "Modern_SketchFillet": "Sketcher_CreateFillet",
-    "Modern_SketchChamfer": "Sketcher_CreateChamfer",
-    "Modern_SketchMirror": "Sketcher_MirrorSketch",
-    "Modern_SketchRectPattern": "Sketcher_RectangularArray",
-    "Modern_SketchCircPattern": "Sketcher_PolarArray",
-    "Modern_SketchMove": "Sketcher_Move",
-    "Modern_SketchScale": "Sketcher_Scale",
-    "Modern_SketchCopy": "Sketcher_Copy",
-    "Modern_SketchProject": "Sketcher_Projection",
-    "Modern_SketchCentreline": "Sketcher_CreateLine_Constr",
-    # Stock commands the strip also runs.
-    "Sketcher_NewSketch": "Sketcher_NewSketch",
-    "Std_ClarifySelection": "tree-pre-sel",
-}
+MODERN_COMMAND_ICONS = _Registry.icon_table()
 
 
 def _menu_text_without_ellipsis(menu_text):
@@ -2592,7 +2547,7 @@ def delete_guard_enabled():
     The guard observer and the strip toggle read this; off restores the
     stock silent delete exactly (no dialog, no hiding, no scrub)."""
     try:
-        return _moderndisplay_param_group().GetBool("DeleteGuard", True)
+        return _moderndisplay_param_group().GetBool(_Registry.toggle("delete_guard")["param"], True)
     except Exception:
         return True
 
@@ -2600,7 +2555,7 @@ def delete_guard_enabled():
 def set_delete_guard(enabled):
     """Set the Delete guard toggle and persist it. Disabling leaves the
     observer installed but inert (it checks this flag on every delete)."""
-    _moderndisplay_param_group().SetBool("DeleteGuard", bool(enabled))
+    _moderndisplay_param_group().SetBool(_Registry.toggle("delete_guard")["param"], bool(enabled))
     App.saveParameter()
     if enabled:
         install_delete_guard()
@@ -2615,7 +2570,7 @@ def tree_double_click_guided_edit_enabled():
     """F14: is the tree double-click -> guided edit routing on? (D8)"""
     try:
         return _moderndisplay_param_group().GetBool(
-            "TreeDoubleClickGuidedEdit", True
+            _Registry.toggle("tree_double_click")["param"], True
         )
     except Exception:
         return True
@@ -2626,7 +2581,7 @@ def set_tree_double_click_guided_edit(enabled):
     Off restores the stock tree double-click exactly (the C++ hook in
     PartDesignGui reads this parameter live on every double-click)."""
     _moderndisplay_param_group().SetBool(
-        "TreeDoubleClickGuidedEdit", bool(enabled)
+        _Registry.toggle("tree_double_click")["param"], bool(enabled)
     )
     App.saveParameter()
     App.Console.PrintMessage(
@@ -2639,7 +2594,7 @@ def set_tree_double_click_guided_edit(enabled):
 def versions_enabled():
     """F15: is the Versions panel on? (D8 off-switch, default ON)."""
     try:
-        return _moderndisplay_param_group().GetBool("VersionsPanel", True)
+        return _moderndisplay_param_group().GetBool(_Registry.toggle("versions")["param"], True)
     except Exception:
         return True
 
@@ -2648,7 +2603,7 @@ def set_versions_panel(enabled):
     """Set the Versions panel toggle and persist it (D8). Off hides
     the strip Versions button and closes the Versions dock, restoring
     the pre-F15 strip exactly."""
-    _moderndisplay_param_group().SetBool("VersionsPanel", bool(enabled))
+    _moderndisplay_param_group().SetBool(_Registry.toggle("versions")["param"], bool(enabled))
     App.saveParameter()
     if not enabled:
         try:
@@ -2666,7 +2621,7 @@ def set_versions_panel(enabled):
 def macros_enabled():
     """F16: is the Macros panel on? (D8 off-switch, default ON)."""
     try:
-        return _moderndisplay_param_group().GetBool("MacrosPanel", True)
+        return _moderndisplay_param_group().GetBool(_Registry.toggle("macros")["param"], True)
     except Exception:
         return True
 
@@ -2676,7 +2631,7 @@ def set_macros_panel(enabled):
     the strip Macros button and closes the Macros dock, and stops
     any active recording (discarded, not saved) — restoring the
     pre-F16 strip exactly, which is no recording at all."""
-    _moderndisplay_param_group().SetBool("MacrosPanel", bool(enabled))
+    _moderndisplay_param_group().SetBool(_Registry.toggle("macros")["param"], bool(enabled))
     App.saveParameter()
     if not enabled:
         try:

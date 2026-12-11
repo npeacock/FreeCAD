@@ -779,6 +779,37 @@
     "g_r2_f_toggle_flips",
     "g_r2_f_toggle_restores"
    ],
+   "gate_r3": [
+    "g_r3_a_coverage_clean",
+    "g_r3_a_all_registered",
+    "g_r3_a_menu_has_versions_macros_cleanup",
+    "g_r3_a_strip_sections_from_registry",
+    "g_r3_a_quickbar_defaults_from_registry",
+    "g_r3_a_icon_table_from_registry",
+    "g_r3_a_edit_reopen_maps_from_registry",
+    "g_r3_a_toggles_from_registry",
+    "g_r3_a_alias_migrates",
+    "g_r3_b_pattern_mirror_loft_sweep_in_overflow",
+    "g_r3_b_not_in_default_shown",
+    "g_r3_c_strip_sketch_is_guided_command",
+    "g_r3_d_open_Modern_Extrude",
+    "g_r3_d_open_Modern_Revolve",
+    "g_r3_d_open_Modern_Pocket",
+    "g_r3_d_open_Modern_Hole",
+    "g_r3_d_open_Modern_Fillet",
+    "g_r3_d_open_Modern_Chamfer",
+    "g_r3_d_open_Modern_Shell",
+    "g_r3_d_open_Modern_Pattern",
+    "g_r3_d_open_Modern_Mirror",
+    "g_r3_d_open_Modern_Loft",
+    "g_r3_d_open_Modern_Sweep",
+    "g_r3_d_open_Modern_CreateSketch",
+    "g_r3_d_open_Modern_OffsetPlane",
+    "g_r3_d_open_Modern_SplitBody",
+    "g_r3_d_open_Modern_Form",
+    "g_r3_d_open_Modern_Versions",
+    "g_r3_d_open_Modern_Macros"
+   ],
    "gate_sof": [
     "g_sof_setup_block_1000",
     "g_sof_extrude_panel_open",
@@ -796,7 +827,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 750
+  "total": 779
  },
  "r2_restart_check": {
   "gates": {
@@ -1197,15 +1228,27 @@
      "s14b_strip_btn_present_Modern_Chamfer",
      "s14b_strip_label_Modern_Chamfer",
      "s14b_strip_icon_Modern_Chamfer",
-     "s14b_strip_btn_present_Sketcher_NewSketch",
-     "s14b_strip_label_Sketcher_NewSketch",
-     "s14b_strip_icon_Sketcher_NewSketch",
+     "s14b_strip_btn_present_Modern_CreateSketch",
+     "s14b_strip_label_Modern_CreateSketch",
+     "s14b_strip_icon_Modern_CreateSketch",
      "s14b_strip_btn_present_Modern_OffsetPlane",
      "s14b_strip_label_Modern_OffsetPlane",
      "s14b_strip_icon_Modern_OffsetPlane",
      "s14b_strip_btn_present_Modern_SplitBody",
      "s14b_strip_label_Modern_SplitBody",
      "s14b_strip_icon_Modern_SplitBody",
+     "s14b_strip_btn_present_Modern_Pattern",
+     "s14b_strip_label_Modern_Pattern",
+     "s14b_strip_icon_Modern_Pattern",
+     "s14b_strip_btn_present_Modern_Mirror",
+     "s14b_strip_label_Modern_Mirror",
+     "s14b_strip_icon_Modern_Mirror",
+     "s14b_strip_btn_present_Modern_Loft",
+     "s14b_strip_label_Modern_Loft",
+     "s14b_strip_icon_Modern_Loft",
+     "s14b_strip_btn_present_Modern_Sweep",
+     "s14b_strip_label_Modern_Sweep",
+     "s14b_strip_icon_Modern_Sweep",
      "s14b_strip_task_labels",
      "s14b_strip_clarify",
      "s14b_strip_task_buttons_found",
@@ -1261,7 +1304,7 @@
      "s14b_palette_btn_ModernSketchParametersDelete"
     ],
     "file": "verify_s14b_gui.py",
-    "total": 83,
+    "total": 95,
     "trusted": true
    },
    "verify_s1_gui": {

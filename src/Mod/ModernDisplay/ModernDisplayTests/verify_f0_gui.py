@@ -4391,14 +4391,12 @@ def _f11_click_hq_button(label):
 
 
 def _f11_open_panel(command):
-    """Open a guided panel by command name (the toolbar/menu
-    route). Pattern / Mirror / Loft / Sweep have NO strip button
-    — COMMAND_SECTIONS in ModernDisplayTaskStrip.py lists only
-    Extrude/Revolve/Pocket/Hole/Fillet/Chamfer/Shell + Offset
-    plane + Split Body — so click_strip finds no button for them
-    and returns False without opening anything (found by the
-    G-F11 run 1: g_f11_a_pattern_panel_open)."""
-    Gui.runCommand(command)
+    """Open a guided panel through the task strip (shown subset
+    or the More overflow -- the user's path).  R-3 put Pattern /
+    Mirror / Loft / Sweep into the registry + strip overflow, so
+    click_strip reaches them; before R-3 this helper had to use
+    runCommand, which is why no gate caught them being hidden."""
+    click_strip(command)
     Gui.updateGui()
     time.sleep(0.4)
     return G._active_panel
@@ -7068,9 +7066,10 @@ def gate_r2():
         if menu is not None else []
     check("g_r2_b_overflow_holds_hidden_tools",
           sorted(overflow) == sorted(
-              ["Modern_OffsetPlane", "Modern_SplitBody",
-               "Modern_Form", "Modern_Versions",
-               "Modern_Macros"]),
+              ["Modern_Pattern", "Modern_Mirror", "Modern_Loft",
+               "Modern_Sweep", "Modern_OffsetPlane",
+               "Modern_SplitBody", "Modern_Form",
+               "Modern_Versions", "Modern_Macros"]),
           "overflow=%s" % (overflow,))
     check("g_r2_b_shown_tools_not_in_overflow",
           "Modern_Extrude" not in overflow)
@@ -7227,6 +7226,141 @@ def gate_r2():
     time.sleep(0.5)
 
 
+def gate_r3():
+    """R-3: panel/command/toggle registry.  A coverage: the
+    registry is coherent, every registered command is live, the
+    menu carries Versions/Macros/Clean-up, and strip / quick-bar
+    defaults / icons / edit+reopen maps / Settings toggles all
+    derive from it; a pre-R-3 persisted shown list naming the
+    stock sketch command migrates to the guided flow.  B
+    Pattern/Mirror/Loft/Sweep sit in the strip overflow, not the
+    default shown subset.  C the strip Sketch button is the
+    guided create command.  D every registered panel opens by
+    clicking through the strip (shown or More) -- never
+    runCommand."""
+    global doc
+    import ModernDisplayRegistry as R
+    import ModernDisplayTaskStrip as T
+    import ModernDisplayQuickBar as Q
+
+    mw = Gui.getMainWindow()
+    close_any_dialog()
+    T.reset_shown("feature")
+    T.reset_shown("sketch")
+    F.set_versions_panel(True)
+    F.set_macros_panel(True)
+    F.set_form_tools(True)
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    Gui.updateGui()
+    time.sleep(0.8)
+    Gui.updateGui()
+
+    check("g_r3_a_coverage_clean", R.coverage_errors() == [],
+          "errors=%s" % (R.coverage_errors(),))
+    live = set(Gui.listCommands())
+    check("g_r3_a_all_registered",
+          all(name in live for name in R.command_names()),
+          "missing=%s" % ([n for n in R.command_names()
+                            if n not in live],))
+    menu_texts = []
+    for menu in mw.findChildren(QtWidgets.QMenu):
+        if menu.title() == "Modern Display":
+            menu_texts = [a.text() for a in menu.actions()]
+    check("g_r3_a_menu_has_versions_macros_cleanup",
+          all(t in menu_texts
+              for t in ("Versions", "Macros", "Clean up sketch")),
+          "menu=%s" % (menu_texts,))
+    check("g_r3_a_strip_sections_from_registry",
+          T.COMMAND_SECTIONS == R.strip_sections())
+    check("g_r3_a_quickbar_defaults_from_registry",
+          Q.DEFAULT_FEATURE_COMMANDS == R.quickbar_defaults("feature")
+          and Q.DEFAULT_SKETCH_COMMANDS
+          == R.quickbar_defaults("sketch"))
+    check("g_r3_a_icon_table_from_registry",
+          F.MODERN_COMMAND_ICONS == R.icon_table())
+    check("g_r3_a_edit_reopen_maps_from_registry",
+          G._GUIDED_EDIT_KIND == R.guided_edit_kind()
+          and G._GUIDED_EDIT_COMMAND == R.guided_edit_command_label()
+          and all(hasattr(G, cls)
+                  for cls in R.reopen_panel_classes().values()))
+    settings = open_settings()
+    toggle_names = [t["object_name"] for t in R.strip_toggles()]
+    check("g_r3_a_toggles_from_registry",
+          settings is not None and all(
+              mw.findChild(QtWidgets.QPushButton, name) is not None
+              for name in toggle_names),
+          "toggles=%s" % (toggle_names,))
+    if settings is not None:
+        settings.hide()
+    check("g_r3_a_alias_migrates",
+          T.parse_shown_list("Sketcher_NewSketch,Modern_Extrude",
+                             "feature")
+          == ["Modern_CreateSketch", "Modern_Extrude"])
+
+    overflow = T.overflow_commands("feature")
+    check("g_r3_b_pattern_mirror_loft_sweep_in_overflow",
+          all(cmd in overflow for cmd in
+              ("Modern_Pattern", "Modern_Mirror", "Modern_Loft",
+               "Modern_Sweep")),
+          "overflow=%s" % (overflow,))
+    check("g_r3_b_not_in_default_shown",
+          all(cmd not in T.DEFAULT_SHOWN["feature"] for cmd in
+              ("Modern_Pattern", "Modern_Mirror", "Modern_Loft",
+               "Modern_Sweep")))
+    check("g_r3_c_strip_sketch_is_guided_command",
+          strip_button("Modern_CreateSketch") is not None
+          and strip_button("Sketcher_NewSketch") is None)
+
+    doc, body, pad, pocket = _f11_block(40, 40, 1, 1)
+    Gui.updateGui()
+    dock_for = {"Modern_Form": "ModernFormDock",
+                "Modern_Versions": "ModernVersionsDock",
+                "Modern_Macros": "ModernMacrosDock"}
+    for command in R.panel_commands():
+        route = click_strip(command)
+        if not route:
+            # One retry: the More menu occasionally eats the first
+            # click while the previous panel's teardown settles.
+            menu = strip_more_menu()
+            if menu is not None:
+                menu.hide()
+            Gui.updateGui()
+            time.sleep(0.5)
+            route = click_strip(command)
+        panel = G._active_panel
+        entry = R.command(command)
+        if entry["panel"]:
+            opened = (panel is not None
+                      and type(panel).__name__ == entry["panel_cls"])
+        elif command in dock_for:
+            dock = mw.findChild(QtWidgets.QDockWidget,
+                                dock_for[command])
+            opened = dock is not None and dock.isVisible()
+        else:  # Modern_CreateSketch: the guided plane-pick dialog
+            opened = Gui.Control.activeTaskDialog() is not None
+        check("g_r3_d_open_%s" % command, bool(route) and opened,
+              "route=%s panel=%s" % (
+                  route,
+                  type(panel).__name__ if panel else None))
+        try:
+            if G._active_panel is not None:
+                G._active_panel.reject()
+        except Exception:
+            pass
+        close_any_dialog()
+        for dock_name in dock_for.values():
+            dock = mw.findChild(QtWidgets.QDockWidget, dock_name)
+            if dock is not None:
+                dock.hide()
+        Gui.updateGui()
+        time.sleep(0.3)
+        Gui.updateGui()
+    T.reset_shown("feature")
+    T.reset_shown("sketch")
+    close_any_dialog()
+    time.sleep(0.5)
+
+
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the
 # verifier has 13 gates now and no longer fits in 10 minutes);
 # finish() closed the documents while gate_f12 was mid-flight and
@@ -7246,7 +7380,7 @@ F.set_selection_switching(False)
 for _gate in (gate_r1, gate_del, gate_f13, gate_2l, gate_inc, gate_pb,
               gate_sof, gate_f2, gate_f5, gate_f6b, gate_f8, gate_f9,
               gate_f10, gate_f11, gate_f12, gate_f14, gate_f15, gate_f16,
-              gate_f17, gate_f18, gate_f19, gate_r2):
+              gate_f17, gate_f18, gate_f19, gate_r2, gate_r3):
     _rec.begin_gate(_gate.__name__)
     try:
         _gate()

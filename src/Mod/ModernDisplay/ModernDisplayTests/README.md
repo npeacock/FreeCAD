@@ -20,13 +20,13 @@ they differ, this package wins and the mirror is re-synced
   "green means green": a panel that stops opening now *increases*
   the FAIL count (loud SKIP + manifest mismatch) instead of
   shrinking the denominator.
-- `verify_f0_gui.py` — shapes-phase GUI suite (22 gates).
+- `verify_f0_gui.py` — shapes-phase GUI suite (23 gates).
 - `verify_final_walk.py` — walkthrough W1–W7.
 - `verify_r2_restart.py` — R-2 cross-restart shown-list gate
   (pin in one process, verify in a second, shared HOME;
   `--suite r2`).
 - `sketch/verify_s*_gui.py` — preserved sketch-phase GUI gates
-  (18 scripts). All eighteen are trusted (1211 checks,
+  (18 scripts). All eighteen are trusted (1223 checks,
   `--suite sketch`); the sketch-gate triage (2026-12-11) fixed
   the product bugs (portrait-GL projection, constraint grey-out
   dead end, drag recorded-cursor) and the gate artifacts behind

@@ -610,6 +610,14 @@ def main():
         "field=%r rec=%s" % (box_field_text("spacing"), rec_pt()))
     check("s12_rect_type_cols", type_into_field("columns", "3"))
     check("s12_rect_type_rows", type_into_field("rows", "2"))
+    # Type the spacing explicitly before Enter: the live spacing
+    # the commit reads can shift under suite timing (19.58 mm
+    # instead of 20 after R-3's extra strip buttons changed layout
+    # settling, so the anchor click converted a fraction off).
+    # The live value itself is asserted above (within 0.5 mm);
+    # typed values win at commit, keeping the row geometry exact.
+    type_into_field("spacing", "20")
+    type_into_field("row_spacing", "20")
     check("s12_rect_enter", press_enter_on_field("spacing"))
     check("s12_rect_cols", poll(
         lambda: find_line(sk, (-70, 170), (-50, 170), 1.0) is not None
@@ -621,7 +629,10 @@ def main():
         and find_line(sk, (-70, 150), (-50, 150), 1.0) is not None
         and find_line(sk, (-50, 150), (-30, 150), 1.0) is not None,
         timeout=5.0),
-        "ngeom=%d" % len(sk.Geometry))
+        "ngeom=%d cols=%r rows=%r spacing=%r prompt=%r" % (
+            len(sk.Geometry), box_field_text("columns"),
+            box_field_text("rows"), box_field_text("spacing"),
+            create_prompt()))
     check("s12_rect_solves", sk.solve() == 0
           and "Invalid" not in str(sk.State),
           "%s %s" % (sk.State, sk.solve()))

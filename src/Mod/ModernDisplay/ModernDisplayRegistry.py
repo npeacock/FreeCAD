@@ -1,0 +1,550 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""ModernDisplay panel / command / toggle registry (R-3).
+
+Leaf module: pure data + pure derivations, no imports at all, so
+nothing here can create a dependency cycle.  It must never import
+the panels or commands it describes -- consumers resolve the
+module/class *names* recorded here at runtime.
+
+Before R-3 the fact "panel X exists, with this command, label,
+section, edit kind, icon, toggle" was hand-restated in InitGui
+(62 addCommand calls + a second menu list), the strip sections
+and default subsets, the quick-bar defaults, the guided-edit
+kind map, the reopen map, the icon fallback table, and the
+strip Settings toggles -- and the copies had drifted (Pattern /
+Mirror / Loft / Sweep had no strip button; Versions / Macros /
+Clean-up were missing from the menu; the strip Sketch button ran
+a different flow from the menu).  Now each fact is stated once,
+here, and InitGui / menu / strip / quick bar / reopen / icons /
+Settings derive from it.  The gate asserts coverage: every
+registered panel is strip-reachable, and every derived list
+names only registered commands.
+
+Entry fields (see ``_c``): command name, owning module + class
+names, short label, fallback icon, strip section + order, menu
+group + order, guided panel kind + panel class name, feature
+TypeIds that re-open in the panel, the D8 toggle that gates the
+tool's visibility, and the default shown-subset / quick-bar
+membership per mode (Neal's shown-subset model: the strip and
+the quick bar show a subset, the overflow / picker reveal the
+rest, right-click pins).
+"""
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+def _c(name, module, cls, label, icon="", section=None, strip_order=0,
+       menu=None, panel=None, panel_cls=None, edit_types=(),
+       toggle=None, shown=(), quick=()):
+    return {
+        "name": name,
+        "module": module,
+        "cls": cls,
+        "label": label,
+        "icon": icon,
+        "section": section,
+        "strip_order": strip_order,
+        "menu": menu,              # (group, order) or None
+        "panel": panel,            # guided panel kind or None
+        "panel_cls": panel_cls,    # class name in ModernDisplayGuided
+        "edit_types": tuple(edit_types),
+        "toggle": toggle,          # toggle id gating visibility
+        "shown": tuple(shown),     # ((mode, order), ...) strip defaults
+        "quick": tuple(quick),     # ((mode, order), ...) quick-bar defaults
+    }
+
+
+_G = "ModernDisplayGuided"
+_S = "ModernDisplaySketch"
+_C = "ModernDisplayCmd"
+
+COMMANDS = (
+    # -- guided solid panels (strip "Solid" section) -------------------------
+    _c("Modern_Extrude", _G, "ModernExtrudeCommand", "Extrude",
+       "PartDesign_Pad", "Solid", 0, menu=(0, 0), panel="extrude",
+       panel_cls="GuidedExtrudePanel",
+       edit_types=("PartDesign::Pad",),
+       shown=(("feature", 1), ("sketch", 1)), quick=(("feature", 0),)),
+    _c("Modern_Revolve", _G, "ModernRevolveCommand", "Revolve",
+       "PartDesign_Revolution", "Solid", 1, menu=(0, 1), panel="revolve",
+       panel_cls="GuidedRevolvePanel",
+       edit_types=("PartDesign::Revolution", "PartDesign::Groove"),
+       shown=(("feature", 2), ("sketch", 2)), quick=(("feature", 1),)),
+    _c("Modern_Pocket", _G, "ModernPocketCommand", "Pocket",
+       "PartDesign_Pocket", "Solid", 2, menu=(0, 2), panel="pocket",
+       panel_cls="GuidedPocketPanel",
+       edit_types=("PartDesign::Pocket",),
+       shown=(("feature", 3), ("sketch", 3)), quick=(("feature", 2),)),
+    _c("Modern_Hole", _G, "ModernHoleCommand", "Hole",
+       "PartDesign_Hole", "Solid", 3, menu=(0, 3), panel="hole",
+       panel_cls="GuidedHolePanel",
+       edit_types=("PartDesign::Hole",),
+       shown=(("feature", 4),), quick=(("feature", 3),)),
+    _c("Modern_Fillet", _G, "ModernFilletCommand", "Fillet",
+       "PartDesign_Fillet", "Solid", 4, menu=(0, 4), panel="fillet",
+       panel_cls="GuidedFilletPanel",
+       edit_types=("PartDesign::Fillet",),
+       shown=(("feature", 5),), quick=(("feature", 4),)),
+    _c("Modern_Chamfer", _G, "ModernChamferCommand", "Chamfer",
+       "PartDesign_Chamfer", "Solid", 5, menu=(0, 5), panel="chamfer",
+       panel_cls="GuidedChamferPanel",
+       edit_types=("PartDesign::Chamfer",),
+       shown=(("feature", 6),), quick=(("feature", 5),)),
+    _c("Modern_Shell", _G, "ModernShellCommand", "Shell",
+       "PartDesign_Thickness", "Solid", 6, menu=(0, 6), panel="shell",
+       panel_cls="GuidedShellPanel",
+       edit_types=("PartDesign::Thickness",),
+       shown=(("feature", 7),), quick=(("feature", 6),)),
+    # R-3: Pattern / Mirror / Loft / Sweep join the strip overflow
+    # (not the default shown subset -- Neal's shown-subset model).
+    _c("Modern_Pattern", _G, "ModernPatternCommand", "Pattern",
+       "PartDesign_LinearPattern", "Solid", 7, menu=(0, 7),
+       panel="pattern", panel_cls="GuidedPatternPanel"),
+    _c("Modern_Mirror", _G, "ModernMirrorCommand", "Mirror",
+       "PartDesign_Mirrored", "Solid", 8, menu=(0, 8),
+       panel="mirror", panel_cls="GuidedMirrorPanel"),
+    _c("Modern_Loft", _G, "ModernLoftCommand", "Loft",
+       "PartDesign_AdditiveLoft", "Solid", 9, menu=(0, 9),
+       panel="loft", panel_cls="GuidedLoftPanel"),
+    _c("Modern_Sweep", _G, "ModernSweepCommand", "Sweep",
+       "PartDesign_AdditivePipe", "Solid", 10, menu=(0, 10),
+       panel="sweep", panel_cls="GuidedSweepPanel"),
+    _c("Modern_OffsetPlane", _G, "ModernOffsetPlaneCommand",
+       "Offset plane", "PartDesign_Plane", "Construct", 0,
+       menu=(0, 11), panel="offsetplane",
+       panel_cls="GuidedOffsetPlanePanel",
+       shown=(("sketch", 4),)),
+    _c("Modern_SplitBody", _G, "ModernSplitBodyCommand", "Split Body",
+       "PartDesign_Boolean", "Modify", 0, menu=(0, 12),
+       panel="splitbody", panel_cls="GuidedSplitBodyPanel"),
+    _c("Modern_Form", "ModernDisplayForm", "FormCommand", "Form",
+       section="Form", strip_order=0, menu=(0, 13), toggle="form_tools"),
+    # R-3: Versions / Macros join the menu (were strip/palette only).
+    _c("Modern_Versions", "ModernDisplayVersions", "VersionsCommand",
+       "Versions", section="History", strip_order=0, menu=(0, 14),
+       toggle="versions"),
+    _c("Modern_Macros", "ModernDisplayMacros", "MacrosCommand",
+       "Macros", section="Automation", strip_order=0, menu=(0, 15),
+       toggle="macros"),
+
+    # -- sketch ---------------------------------------------------------------
+    # R-3: the strip Sketch button runs this guided flow (the same
+    # one the menu and quick bar run), not the stock attachment
+    # dialog (H-S5: two new-sketch flows).
+    _c("Modern_CreateSketch", _S, "ModernCreateSketchCommand",
+       "New sketch", "Sketcher_NewSketch", "Sketch", 0, menu=(1, 0),
+       shown=(("feature", 0), ("sketch", 0)), quick=(("feature", 7),)),
+    _c("Modern_Dimension", _S, "ModernDimensionCommand", "Dimension",
+       "Constraint_Distance", menu=(1, 1), quick=(("sketch", 4),)),
+    _c("Modern_ToggleDimensionDriving", _S,
+       "ModernToggleDimensionDrivingCommand", "Toggle Dimension Driving",
+       "Sketcher_ToggleConstraint", menu=(1, 2)),
+    _c("Modern_Line", _S, "ModernLineCommand", "Line",
+       "Sketcher_CreateLine", menu=(1, 3), quick=(("sketch", 0),)),
+    _c("Modern_Rectangle", _S, "ModernRectangleCommand", "Rectangle",
+       "Sketcher_CreateRectangle", menu=(1, 4), quick=(("sketch", 1),)),
+    _c("Modern_Point", _S, "ModernPointCommand", "Point",
+       "Sketcher_CreatePoint", menu=(1, 5)),
+    _c("Modern_MidpointLine", _S, "ModernMidpointLineCommand",
+       "Midpoint Line", "Sketcher_CreateLine", menu=(1, 6)),
+    _c("Modern_Circle", _S, "ModernCircleCommand", "Circle",
+       "Sketcher_CreateCircle", menu=(1, 7), quick=(("sketch", 2),)),
+    _c("Modern_Arc", _S, "ModernArcCommand", "Arc",
+       "Sketcher_CreateArc", menu=(1, 8), quick=(("sketch", 3),)),
+    _c("Modern_Ellipse", _S, "ModernEllipseCommand", "Ellipse",
+       "Sketcher_CreateEllipseByCenter", menu=(1, 9)),
+    _c("Modern_Slot", _S, "ModernSlotCommand", "Slot",
+       "Sketcher_CreateSlot", menu=(1, 10)),
+    _c("Modern_Polygon", _S, "ModernPolygonCommand", "Polygon",
+       "Sketcher_CreateRegularPolygon", menu=(1, 11)),
+    _c("Modern_Text", _S, "ModernTextCommand", "Text",
+       "Sketcher_CreateText", menu=(1, 12)),
+    _c("Modern_Spline", _S, "ModernSplineCommand", "Spline",
+       "Sketcher_CreateBSpline", menu=(1, 13)),
+    _c("Modern_Trim", _S, "ModernTrimCommand", "Trim",
+       "Sketcher_Trimming", menu=(1, 14), quick=(("sketch", 5),)),
+    _c("Modern_Extend", _S, "ModernExtendCommand", "Extend",
+       "Sketcher_Extend", menu=(1, 15)),
+    _c("Modern_Break", _S, "ModernBreakCommand", "Break",
+       "Sketcher_Split", menu=(1, 16)),
+    _c("Modern_Offset", _S, "ModernOffsetCommand", "Offset",
+       "Sketcher_Offset", menu=(1, 17), quick=(("sketch", 6),)),
+    # Sketch Fillet/Chamfer/Mirror/Pattern register under the
+    # Modern_Sketch* prefix -- the guided solid tools own the bare
+    # names (S11/S12 precedent).
+    _c("Modern_SketchFillet", _S, "ModernFilletCommand", "Sketch Fillet",
+       "Sketcher_CreateFillet", menu=(1, 18)),
+    _c("Modern_SketchChamfer", _S, "ModernChamferCommand",
+       "Sketch Chamfer", "Sketcher_CreateChamfer", menu=(1, 19)),
+    _c("Modern_SketchMirror", _S, "ModernSketchMirrorCommand",
+       "Sketch Mirror", "Sketcher_MirrorSketch", menu=(1, 20),
+       quick=(("sketch", 7),)),
+    _c("Modern_SketchRectPattern", _S, "ModernSketchRectPatternCommand",
+       "Sketch Rectangular Pattern", "Sketcher_RectangularArray",
+       menu=(1, 21)),
+    _c("Modern_SketchCircPattern", _S, "ModernSketchCircPatternCommand",
+       "Sketch Circular Pattern", "Sketcher_PolarArray", menu=(1, 22)),
+    _c("Modern_SketchMove", _S, "ModernSketchMoveCommand", "Sketch Move",
+       "Sketcher_Move", menu=(1, 23)),
+    _c("Modern_SketchScale", _S, "ModernSketchScaleCommand",
+       "Sketch Scale", "Sketcher_Scale", menu=(1, 24)),
+    _c("Modern_SketchCopy", _S, "ModernSketchCopyCommand", "Sketch Copy",
+       "Sketcher_Copy", menu=(1, 25)),
+    _c("Modern_SketchProject", _S, "ModernSketchProjectCommand",
+       "Sketch Project", "Sketcher_Projection", menu=(1, 26)),
+    _c("Modern_SketchCentreline", _S, "ModernCentrelineCommand",
+       "Sketch Centreline", "Sketcher_CreateLine_Constr", menu=(1, 27)),
+    # R-3: Clean-up joins the menu (was palette/strip only).
+    _c("Modern_SketchCleanup", _S, "SketchCleanupCommand",
+       "Clean up sketch", menu=(1, 28), toggle="sketch_health"),
+
+    # -- preferences / setup --------------------------------------------------
+    _c("ModernDisplay_ApplyPack", _C, "ApplyPackCommand",
+       "Apply Modern Display preferences", menu=(2, 0)),
+    _c("ModernDisplay_ApplyAlternativeNav", _C,
+       "ApplyAlternativeNavCommand",
+       "Switch to alternative navigation (middle-mouse pan)",
+       menu=(2, 1)),
+    _c("ModernDisplay_RevertToStock", _C, "RevertToStockCommand",
+       "Revert to stock defaults", menu=(2, 2)),
+    _c("ModernDisplay_ApplyRibbonLayout", _C, "ApplyRibbonLayoutCommand",
+       "Apply Modern Ribbon Layout", menu=(3, 0)),
+    _c("ModernDisplay_RevertRibbonLayout", _C,
+       "RevertRibbonLayoutCommand", "Revert Modern Ribbon Layout",
+       menu=(3, 1)),
+    _c("ModernDisplay_ApplyPieMenuPresets", _C,
+       "ApplyPieMenuPresetsCommand", "Apply PieMenu Modern presets",
+       menu=(4, 0)),
+    _c("ModernDisplay_RevertPieMenuPresets", _C,
+       "RevertPieMenuPresetsCommand", "Revert PieMenu Modern presets",
+       menu=(4, 1)),
+    _c("ModernDisplay_ApplySearchBarDefaults", _C,
+       "ApplySearchBarDefaultsCommand", "Apply SearchBar Modern defaults",
+       menu=(4, 2)),
+    _c("ModernDisplay_RevertSearchBarDefaults", _C,
+       "RevertSearchBarDefaultsCommand",
+       "Revert SearchBar Modern defaults", menu=(4, 3)),
+    _c("ModernDisplay_WarmSearchBarCache", _C, "WarmSearchBarCacheCommand",
+       "Warm SearchBar cache (activate all workbenches once)",
+       menu=(4, 4)),
+    _c("ModernDisplay_CommandPalette", _C, "CommandPaletteCommand",
+       "Command palette (Ctrl+K)", menu=(5, 0)),
+    _c("ModernDisplay_ToggleSelectionSwitching", _C,
+       "ToggleSelectionSwitchingCommand",
+       "Selection-driven ribbon switching", menu=(6, 0),
+       toggle="selection_switching"),
+    _c("ModernDisplay_ShowTaskStrip", _C, "ShowTaskStripCommand",
+       "Show task strip", menu=(7, 0)),
+    _c("ModernDisplay_HideTaskStrip", _C, "HideTaskStripCommand",
+       "Hide task strip", menu=(7, 1)),
+    _c("ModernDisplay_ShowTimelineStrip", _C, "ShowTimelineStripCommand",
+       "Show timeline strip", menu=(7, 2)),
+    _c("ModernDisplay_HideTimelineStrip", _C, "HideTimelineStripCommand",
+       "Hide timeline strip", menu=(7, 3)),
+    _c("ModernDisplay_ToggleComboView", _C, "ToggleComboViewCommand",
+       "Toggle Model panel (ComboView)", menu=(7, 4)),
+)
+
+_BY_NAME = dict((entry["name"], entry) for entry in COMMANDS)
+
+# Stock commands the strip / buttons also run (not registered by
+# this workbench; the icon fallback still names them).
+STOCK_ICONS = {
+    "Sketcher_NewSketch": "Sketcher_NewSketch",
+    "Std_ClarifySelection": "tree-pre-sel",
+}
+
+# Persisted shown lists from before R-3 name the stock sketch
+# command; it now maps to the guided flow (H-S5).
+SHOWN_ALIASES = {"Sketcher_NewSketch": "Modern_CreateSketch"}
+
+# Strip section order (overflow grouping + button creation order).
+STRIP_SECTIONS = ("Solid", "Sketch", "Construct", "Modify", "Form",
+                  "History", "Automation")
+
+MODES = ("feature", "sketch")
+
+# ---------------------------------------------------------------------------
+# Toggles (D8 off-switches)
+# ---------------------------------------------------------------------------
+
+def _t(tid, label, object_name, tooltip, param, getter, setter,
+       strip_setting=False, controls=None):
+    return {
+        "id": tid,
+        "label": label,
+        "object_name": object_name,
+        "tooltip": tooltip,
+        "param": param,            # Mod/ModernDisplay parameter name
+        "default": True,
+        "getter": getter,          # (module, function) names
+        "setter": setter,
+        "strip_setting": strip_setting,
+        "controls": controls,      # command hidden while off
+    }
+
+
+TOGGLES = (
+    _t("instant3d", "Instant3D", "ModernStrip_Instant3D",
+       "Drag-face editing: dragging a committed feature's "
+       "face resizes it live (1 mm snap); dragging past zero "
+       "flips it between extrude and cut. Off restores "
+       "panel-only editing.",
+       "Instant3D",
+       ("ModernDisplayCmd", "instant3d_enabled"),
+       ("ModernDisplayCmd", "set_instant3d"), strip_setting=True),
+    _t("delete_guard", "Delete guard", "ModernStrip_DeleteGuard",
+       "Delete protection: deleting a Body that other "
+       "features depend on warns first (Remove / Delete "
+       "Anyway / Cancel). Off restores the silent delete.",
+       "DeleteGuard",
+       ("ModernDisplayCmd", "delete_guard_enabled"),
+       ("ModernDisplayCmd", "set_delete_guard"), strip_setting=True),
+    _t("tree_double_click", "Double-click edit",
+       "ModernStrip_TreeDoubleClick",
+       "Tree double-click: double-clicking a feature in the "
+       "tree opens its guided edit panel. Off restores the "
+       "plain dialog.",
+       "TreeDoubleClickGuidedEdit",
+       ("ModernDisplayCmd", "tree_double_click_guided_edit_enabled"),
+       ("ModernDisplayCmd", "set_tree_double_click_guided_edit"),
+       strip_setting=True),
+    _t("versions", "Show Versions", "ModernStrip_VersionsPanel",
+       "Versions panel: local version history of the open "
+       "document. Off hides the Versions tool and closes "
+       "the panel.",
+       "VersionsPanel",
+       ("ModernDisplayCmd", "versions_enabled"),
+       ("ModernDisplayCmd", "set_versions_panel"),
+       strip_setting=True, controls="Modern_Versions"),
+    _t("macros", "Show Macros", "ModernStrip_MacrosPanel",
+       "Macros panel: record guided-panel steps as a named "
+       "macro and replay them. Off hides the Macros tool "
+       "and closes the panel (and stops any recording).",
+       "MacrosPanel",
+       ("ModernDisplayCmd", "macros_enabled"),
+       ("ModernDisplayCmd", "set_macros_panel"),
+       strip_setting=True, controls="Modern_Macros"),
+    _t("quick_bar", "S-key quick bar", "ModernStrip_QuickBar",
+       "S-key quick bar: press S for a small bar of your "
+       "commands at the cursor (drag strip buttons onto it "
+       "to customise; a different set shows while "
+       "sketching), and D for the confirmation check at "
+       "the cursor. Off restores S and D exactly as before.",
+       "QuickBar",
+       ("ModernDisplayCmd", "quick_bar_enabled"),
+       ("ModernDisplayCmd", "set_quick_bar"), strip_setting=True),
+    _t("form_tools", "Form tools", "ModernStrip_FormTools",
+       "Form tools: sculpt a smooth form (primitive cage, "
+       "subdivide, push/pull, convert to a solid). Off "
+       "hides the Form tool and panel; the Forms workbench "
+       "stays in the workbench menu.",
+       "FormTools",
+       ("ModernDisplayCmd", "form_tools_enabled"),
+       ("ModernDisplayCmd", "set_form_tools"),
+       strip_setting=True, controls="Modern_Form"),
+    _t("selection_switching", "Selection-driven ribbon switching",
+       "ModernStrip_SelectionSwitching",
+       "Selection-driven switching: selecting an object "
+       "activates the workbench owning its tools. Off leaves "
+       "the active workbench alone.",
+       "SelectionSwitching",
+       ("ModernDisplayCmd", "selection_switching_enabled"),
+       ("ModernDisplayCmd", "set_selection_switching")),
+    _t("sketch_health", "Sketch health", "ModernStrip_SketchHealth",
+       "Sketch health: the one-click cleanup of extra "
+       "constraints in the sketch palette. Off hides it.",
+       "SketchHealthEnabled",
+       ("ModernDisplaySketch", "sketch_health_enabled"),
+       ("ModernDisplaySketch", "set_sketch_health_enabled"),
+       controls="Modern_SketchCleanup"),
+)
+
+_TOGGLE_BY_ID = dict((t["id"], t) for t in TOGGLES)
+
+PARAM_GROUP = "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+
+# ---------------------------------------------------------------------------
+# Derivations (pure)
+# ---------------------------------------------------------------------------
+
+def command(name):
+    """Registry entry for ``name``, or None."""
+    return _BY_NAME.get(name)
+
+
+def command_names():
+    return tuple(entry["name"] for entry in COMMANDS)
+
+
+def registrations():
+    """(command, module, class) for every command InitGui registers."""
+    return tuple((e["name"], e["module"], e["cls"]) for e in COMMANDS)
+
+
+def menu_commands():
+    """The workbench menu list, separators between groups."""
+    entries = [e for e in COMMANDS if e["menu"] is not None]
+    entries.sort(key=lambda e: e["menu"])
+    out = []
+    group = None
+    for entry in entries:
+        if group is not None and entry["menu"][0] != group:
+            out.append("Separator")
+        group = entry["menu"][0]
+        out.append(entry["name"])
+    return out
+
+
+def strip_sections():
+    """((section, ((label, command), ...)), ...) in strip order."""
+    out = []
+    for section in STRIP_SECTIONS:
+        tools = [e for e in COMMANDS if e["section"] == section]
+        tools.sort(key=lambda e: e["strip_order"])
+        out.append((section,
+                    tuple((e["label"], e["name"]) for e in tools)))
+    return tuple(out)
+
+
+def strip_commands():
+    """Every strip tool command, section order (shown + overflow)."""
+    return tuple(name for _section, tools in strip_sections()
+                 for _label, name in tools)
+
+
+def panel_commands():
+    """Strip tools that open a panel/dock/dialog -- the gate clicks
+    every one of these through the strip (shown or More)."""
+    return strip_commands()
+
+
+def _mode_defaults(mode, field):
+    pairs = []
+    for entry in COMMANDS:
+        for entry_mode, order in entry[field]:
+            if entry_mode == mode:
+                pairs.append((order, entry["name"]))
+    pairs.sort()
+    return tuple(name for _order, name in pairs)
+
+
+def strip_default_shown(mode):
+    """Default shown subset for ``mode`` (feature / sketch)."""
+    if mode not in MODES:
+        raise ValueError("unknown strip mode: %r" % (mode,))
+    return _mode_defaults(mode, "shown")
+
+
+def quickbar_defaults(mode):
+    """Default S-key quick-bar set for ``mode``."""
+    if mode not in MODES:
+        raise ValueError("unknown quick bar mode: %r" % (mode,))
+    return _mode_defaults(mode, "quick")
+
+
+def icon_table():
+    """Fallback icon per command (the command's own GetResources
+    Pixmap wins when registered; this covers buttons built before
+    registration)."""
+    table = dict(STOCK_ICONS)
+    for entry in COMMANDS:
+        if entry["icon"]:
+            table[entry["name"]] = entry["icon"]
+    return table
+
+
+def guided_edit_kind():
+    """Feature TypeId -> guided panel kind (timeline/tree Edit)."""
+    out = {}
+    for entry in COMMANDS:
+        for type_id in entry["edit_types"]:
+            out[type_id] = entry["panel"]
+    return out
+
+
+def guided_edit_command_label():
+    """Panel kind -> snapshot command label ("Modern Extrude")."""
+    return dict((e["panel"], "Modern " + e["label"])
+                for e in COMMANDS if e["panel"] and e["edit_types"])
+
+
+def reopen_panel_classes():
+    """Panel kind -> panel class name in ModernDisplayGuided."""
+    return dict((e["panel"], e["panel_cls"])
+                for e in COMMANDS if e["panel"] and e["panel_cls"])
+
+
+def toggle(toggle_id):
+    return _TOGGLE_BY_ID.get(toggle_id)
+
+
+def strip_toggles():
+    """The Settings-popup toggles, in display order."""
+    return tuple(t for t in TOGGLES if t["strip_setting"])
+
+
+def toggle_for_command(name):
+    """Toggle entry gating ``name``'s visibility, or None."""
+    entry = _BY_NAME.get(name)
+    if entry is None or not entry["toggle"]:
+        return None
+    return _TOGGLE_BY_ID.get(entry["toggle"])
+
+
+def coverage_errors():
+    """Registry self-check (pure): a list of problems, empty when
+    the registry is coherent.  The gate asserts this is empty, so
+    a future panel added to one list but not the registry -- the
+    drift that hid Pattern/Mirror/Loft/Sweep -- fails loudly."""
+    errors = []
+    names = [e["name"] for e in COMMANDS]
+    if len(names) != len(set(names)):
+        errors.append("duplicate command names")
+    known = set(names)
+    for entry in COMMANDS:
+        if entry["section"] is not None \
+                and entry["section"] not in STRIP_SECTIONS:
+            errors.append("%s: unknown strip section %r"
+                          % (entry["name"], entry["section"]))
+        if entry["panel"] and not entry["panel_cls"]:
+            errors.append("%s: panel without panel class"
+                          % entry["name"])
+        if entry["panel"] and entry["section"] is None:
+            errors.append("%s: panel not strip-reachable"
+                          % entry["name"])
+        if entry["toggle"] and entry["toggle"] not in _TOGGLE_BY_ID:
+            errors.append("%s: unknown toggle %r"
+                          % (entry["name"], entry["toggle"]))
+        for field in ("shown", "quick"):
+            for mode, _order in entry[field]:
+                if mode not in MODES:
+                    errors.append("%s: unknown %s mode %r"
+                                  % (entry["name"], field, mode))
+                if field == "shown" and entry["section"] is None:
+                    errors.append("%s: shown by default but not a "
+                                  "strip tool" % entry["name"])
+    for name in menu_commands():
+        if name != "Separator" and name not in known:
+            errors.append("menu names unregistered %s" % name)
+    for mode in MODES:
+        for name in strip_default_shown(mode):
+            if name not in known:
+                errors.append("strip %s default unregistered %s"
+                              % (mode, name))
+        for name in quickbar_defaults(mode):
+            if name not in known:
+                errors.append("quick bar %s default unregistered %s"
+                              % (mode, name))
+    toggle_ids = [t["id"] for t in TOGGLES]
+    if len(toggle_ids) != len(set(toggle_ids)):
+        errors.append("duplicate toggle ids")
+    for t in TOGGLES:
+        if t["controls"] and t["controls"] not in known:
+            errors.append("toggle %s controls unregistered %s"
+                          % (t["id"], t["controls"]))
+    kinds = [e["panel"] for e in COMMANDS if e["panel"]]
+    if len(kinds) != len(set(kinds)):
+        errors.append("duplicate panel kinds")
+    return errors

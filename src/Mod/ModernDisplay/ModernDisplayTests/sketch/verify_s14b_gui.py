@@ -101,8 +101,10 @@ def find_button(parent, object_name):
 
 STRIP_COMMANDS = [
     "Modern_Extrude", "Modern_Revolve", "Modern_Pocket", "Modern_Hole",
-    "Modern_Fillet", "Modern_Chamfer", "Sketcher_NewSketch",
+    "Modern_Fillet", "Modern_Chamfer", "Modern_CreateSketch",
     "Modern_OffsetPlane", "Modern_SplitBody",
+    # R-3: Pattern/Mirror/Loft/Sweep joined the strip (overflow).
+    "Modern_Pattern", "Modern_Mirror", "Modern_Loft", "Modern_Sweep",
 ]
 
 
@@ -124,7 +126,7 @@ def run():
     strip_btns = strip.findChildren(QtWidgets.QPushButton)
     # R-2: + More + Settings buttons (toggles moved into the
     # Settings popup, still strip children).
-    check("s14b_strip_button_count", len(strip_btns) == 27,
+    check("s14b_strip_button_count", len(strip_btns) == 31,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -149,7 +151,9 @@ def run():
         "Modern_Extrude": "Extrude", "Modern_Revolve": "Revolve",
         "Modern_Pocket": "Pocket", "Modern_Hole": "Hole",
         "Modern_Fillet": "Fillet", "Modern_Chamfer": "Chamfer",
-        "Sketcher_NewSketch": "New sketch",
+        "Modern_CreateSketch": "New sketch",
+        "Modern_Pattern": "Pattern", "Modern_Mirror": "Mirror",
+        "Modern_Loft": "Loft", "Modern_Sweep": "Sweep",
         "Modern_OffsetPlane": "Offset plane",
         "Modern_SplitBody": "Split Body"}
     for cmd in STRIP_COMMANDS:
@@ -185,8 +189,6 @@ def run():
     actions_built = 0
     actions_iconless = []
     for cmd in STRIP_COMMANDS:
-        if cmd == "Sketcher_NewSketch":
-            continue
         try:
             # getAction() returns a LIST of QActions (CommandPyImp),
             # not one QAction.
