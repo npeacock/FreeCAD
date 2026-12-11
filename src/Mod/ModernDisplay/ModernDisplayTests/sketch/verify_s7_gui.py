@@ -17,7 +17,7 @@ import time
 
 import FreeCAD as App
 import FreeCADGui as Gui
-from PySide import QtCore, QtWidgets
+from PySide import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 PASS = []
@@ -123,6 +123,13 @@ def to_gl_local(v3d):
         dpr = gl.devicePixelRatio() or 1.0
     except Exception:
         dpr = 1.0
+    # Portrait GL: getPointOnViewport overstates offsets from the
+    # centre by height/width; the renderer scales by the smaller
+    # dimension.  Correct so aim lands where the point draws.
+    if gl.width() < gl.height():
+        k = gl.width() / float(gl.height())
+        x = gl.width() * dpr / 2.0 + (x - gl.width() * dpr / 2.0) * k
+        y = gl.height() * dpr / 2.0 + (y - gl.height() * dpr / 2.0) * k
     return QtCore.QPoint(int(round(x / dpr)),
                          int(round(gl.height() - y / dpr - 1)))
 
@@ -133,8 +140,29 @@ def click_at(v3d):
     settle(0.3)
 
 
+
+def send_mouse_move(gl, pos, buttons=QtCore.Qt.NoButton):
+    """Deliver a MouseMove straight to the GL widget.
+
+    QTest.mouseMove drives the system cursor, so in the sketch
+    layout (main window taller than the screen, floating Tasks
+    dock over the GL) moves to covered or offscreen targets
+    never reach the GL and the recorded cursor goes stale --
+    live boxes then read zero/stale values that look like
+    product bugs.  Clicks already deliver synthetically to the
+    widget; moves now do the same (S13 ep-4 precedent).  Do
+    NOT also QCursor.setPos: offscreen targets clamp to the
+    screen edge and the queued X motion event then overwrites
+    the recorded position with the clamped one.
+    """
+    ev = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, pos,
+                           QtCore.Qt.NoButton, buttons,
+                           QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(gl, ev)
+
+
 def move_to(v3d):
-    QTest.mouseMove(gl_widget(), to_gl_local(v3d))
+    send_mouse_move(gl_widget(), to_gl_local(v3d))
     settle(0.3)
 
 
@@ -448,6 +476,10 @@ def main():
     esc_tool()
 
     # --- (9) Coincident: two endpoints --------------------------------------
+    # Snap off: the endpoints are 2.8 mm apart, inside snap
+    # tolerance at this zoom, so with snap on (S8) drawing line 2
+    # already infers the Coincident and the episode is vacuous.
+    S.set_snap(False)
     t0 = time.time()
     run_line(App.Vector(0, 70, 0), App.Vector(30, 70, 0))
     run_line(App.Vector(32, 72, 0), App.Vector(50, 80, 0))
@@ -465,6 +497,7 @@ def main():
     check("s7_coinc_time_le_7s", time.time() - t0 <= 7.0,
           "%.2fs" % (time.time() - t0))
     esc_tool()
+    S.set_snap(True)
 
     # --- (10) Symmetry: two points + line -----------------------------------
     t0 = time.time()
@@ -495,6 +528,10 @@ def main():
     # The 7 s bar times the Parallel application only (from the
     # Parallel button click): the HorVer setup is two already-gated
     # applications, timed in episode (8).
+    # Snap off: grid snap pulls the -157/-147 ends onto the
+    # -160/-150 grid lines at this zoom, making both lines
+    # Horizontal before HorVer ever runs (S8 snap, by design).
+    S.set_snap(False)
     run_line(App.Vector(0, -160, 0), App.Vector(30, -157, 0))
     run_line(App.Vector(0, -150, 0), App.Vector(30, -147, 0))
     esc_tool()
@@ -524,6 +561,7 @@ def main():
           "%.2fs" % (time.time() - t0))
     esc_tool()
     check("s7_red_disarmed", mgr._constraint is None)
+    S.set_snap(True)
 
     App.Console.PrintMessage(
         "VERIFY_S7_GUI_RESULT PASS=%d FAIL=%d %s\n"
@@ -548,4 +586,14 @@ def main():
     QtWidgets.QApplication.quit()
 
 
-main()
+
+try:
+    main()
+except Exception:
+    import traceback as _tb
+    try:
+        check("s7_gate_exception", False,
+              _tb.format_exc())
+    except Exception:
+        pass
+    finish()

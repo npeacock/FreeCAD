@@ -1350,7 +1350,13 @@ def projected(point3d):
         x, y = int(px[0]), int(px[1])
     except Exception:
         x, y = int(px.x), int(px.y)
-    h = gl_widget().height() if gl_widget() is not None else 1080
+    gl = gl_widget()
+    h = gl.height() if gl is not None else 1080
+    w = gl.width() if gl is not None else 1920
+    if w < h:
+        k = w / float(h)
+        x = w / 2.0 + (x - w / 2.0) * k
+        y = h / 2.0 + (y - h / 2.0) * k
     return (x, h - y)
 
 

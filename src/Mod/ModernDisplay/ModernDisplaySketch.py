@@ -3287,12 +3287,23 @@ def apply_rect_exact_dims(sketch, first_pt, second_pt, width, height):
     be None when that extent is already exact or unconstrainable).
     """
     out = [None, None]
+    # The placed corners can sit a few mm from the drag corners
+    # (snap, solver drift); a fixed 1 mm search silently gave up
+    # and left the typed size unpinned.  Scale the search with
+    # the typed size and say so when it still fails.
+    tol = max(2.0, 0.3 * max(abs(width), abs(height)))
     try:
-        ref_a = nearest_point_ref(sketch, first_pt, tolerance=1.0)
-        ref_b = nearest_point_ref(sketch, second_pt, tolerance=1.0)
+        ref_a = nearest_point_ref(sketch, first_pt, tolerance=tol)
+        ref_b = nearest_point_ref(sketch, second_pt, tolerance=tol)
     except Exception:
-        return out
+        ref_a = ref_b = None
     if ref_a is None or ref_b is None or ref_a == ref_b:
+        try:
+            App.Console.PrintWarning(
+                "Modern rect: could not pin exact size %sx%s "
+                "(corner search failed)" % (width, height))
+        except Exception:
+            pass
         return out
     # DistanceX/Y are signed (second-minus-first, per the S0 corpus
     # note): keep the drag's quadrant, the typed W/H are magnitudes.
@@ -9013,7 +9024,12 @@ def constraint_greyout(sketch, subelements):
     """{constraint key: enabled} for the current selection (I5).
     No selection: every constraint is available (arm-then-pick) —
     only Curvature is ever off. With a selection, a constraint is
-    enabled exactly when the selection can satisfy its pick plan."""
+    enabled exactly when the selection can satisfy its pick plan.
+    A selection that satisfies NOTHING (the origin alone, three
+    edges, ...) falls back to arm-then-pick instead of disabling
+    the whole section: drawing near the origin leaves RootPoint
+    selected, and a fully greyed palette with no hint is a dead
+    end the user can only escape by guessing to clear it."""
     refs = selection_refs_from_subelements(sketch, subelements)
     out = {}
     for entry in modern_constraint_catalog():
@@ -9025,6 +9041,9 @@ def constraint_greyout(sketch, subelements):
             out[key] = True
             continue
         out[key] = constraint_applicable(sketch, key, refs)
+    if refs and not any(out.values()):
+        return {entry["key"]: not entry.get("unavailable")
+                for entry in modern_constraint_catalog()}
     return out
 
 
@@ -9207,7 +9226,15 @@ def camera_ray(view, px_raw, py_raw, vp_w, vp_h):
         right = rot.multVec(App.Vector(1, 0, 0))
         up = rot.multVec(App.Vector(0, 1, 0))
         view_dir = rot.multVec(App.Vector(0, 0, -1))
-        s = height / float(vp_h) if vp_h else 0.0
+        # ADJUST_CAMERA: the renderer scales by the SMALLER
+        # viewport dimension (stock getProjectingLine adjusts the
+        # normalised coords the same way).  height/vp_h is only
+        # right when the GL widget is landscape; in a portrait
+        # widget (narrow window, big docks) every clone-tool
+        # click landed offset from the visual cursor by
+        # vp_h/vp_w and typed sizes placed scaled by that ratio.
+        denom = min(float(vp_w), float(vp_h)) if vp_w and vp_h else 0.0
+        s = height / denom if denom else 0.0
         dx = (px_raw - vp_w / 2.0) * s
         dy = (py_raw - vp_h / 2.0) * s
         if is_ortho:
@@ -10432,22 +10459,48 @@ def _gl_widget():
     return None
 
 
+def _project_to_raw_viewport(view, vec3d):
+    """Raw viewport pixels (Y from bottom) where vec3d renders.
+
+    getPointOnViewport projects with the view volume at the
+    viewport aspect, which overstates offsets from the centre by
+    vp_h/vp_w when the GL widget is portrait; the renderer (and
+    stock picking) scale by the smaller dimension instead.
+    Correct the offset-from-centre so the result is the pixel the
+    point actually draws at, in both aspects.  Returns (x, y)
+    floats, or None.
+    """
+    try:
+        px = view.getPointOnViewport(vec3d)
+        try:
+            x, y = float(px[0]), float(px[1])
+        except Exception:
+            x, y = float(px.x), float(px.y)
+        vp = _viewport_size()
+        if vp is not None and vp[0] > 0 and vp[1] > vp[0]:
+            k = float(vp[0]) / float(vp[1])
+            x = vp[0] / 2.0 + (x - vp[0] / 2.0) * k
+            y = vp[1] / 2.0 + (y - vp[1] / 2.0) * k
+        return (x, y)
+    except Exception:
+        return None
+
+
 def _to_gl_local(vec3d):
     """Qt coords (Y from top) in the GL widget for a global 3D point.
 
-    The S1 corrected mapping: getPointOnViewport returns raw viewport
-    pixels (Y from the bottom); divide by the device pixel ratio and
-    flip Y for Qt.
+    The S1 corrected mapping: raw viewport pixels (Y from the
+    bottom, portrait-corrected by _project_to_raw_viewport);
+    divide by the device pixel ratio and flip Y for Qt.
     """
     if Gui is None:
         return None
     try:
         view = Gui.ActiveDocument.ActiveView
-        px = view.getPointOnViewport(vec3d)
-        try:
-            x, y = int(px[0]), int(px[1])
-        except Exception:
-            x, y = int(px.x), int(px.y)
+        proj = _project_to_raw_viewport(view, vec3d)
+        if proj is None:
+            return None
+        x, y = proj
         gl = _gl_widget()
         try:
             dpr = gl.devicePixelRatio() or 1.0 if gl is not None else 1.0
@@ -13842,14 +13895,12 @@ if QtWidgets is not None:
                 b = _sketch_local_to_global(sk, App.Vector(10, 0, 0))
                 if a is None or b is None:
                     return None
-                pa = view.getPointOnViewport(a)
-                pb = view.getPointOnViewport(b)
-                try:
-                    dx = float(pb[0]) - float(pa[0])
-                    dy = float(pb[1]) - float(pa[1])
-                except Exception:
-                    dx = float(pb.x) - float(pa.x)
-                    dy = float(pb.y) - float(pa.y)
+                pa = _project_to_raw_viewport(view, a)
+                pb = _project_to_raw_viewport(view, b)
+                if pa is None or pb is None:
+                    return None
+                dx = pb[0] - pa[0]
+                dy = pb[1] - pa[1]
                 px = _math.hypot(dx, dy)
                 if px < 1e-9:
                     return None
@@ -16758,11 +16809,10 @@ if QtWidgets is not None:
                 best_d2 = None
                 for which in ("start", "end"):
                     h = handles[which][1]
-                    try:
-                        proj = view.getPointOnViewport(h)
-                        hx, hy = float(proj[0]), float(proj[1])
-                    except Exception:
+                    proj = _project_to_raw_viewport(view, h)
+                    if proj is None:
                         continue
+                    hx, hy = proj
                     d2 = (px - hx) ** 2 + (py - hy) ** 2
                     if d2 <= 100.0 and (best_d2 is None
                                         or d2 < best_d2):
@@ -18140,13 +18190,36 @@ if QtWidgets is not None:
                          "the drag alone.",
                          qpt, "drag")
 
+        def _drag_cursor_pt(self, sk):
+            """Cursor sketch point for the drag overlay/commit.
+
+            Recorded (position, viewport) pair first, live cursor
+            fallback -- the S7/S8 pattern the create and constraint
+            overlays already use.  Live-first here meant a stale
+            system cursor (covering dock ate the move, or the
+            cursor simply had not moved since the drag start)
+            drove the live W/H and the typed-commit direction.
+            _begin_drag clears the recorded pair, so a previous
+            drag cannot leak in."""
+            try:
+                pt = _recorded_cursor_sketch_point(
+                    sk, self._last_mouse_qt, self._last_mouse_vp)
+            except Exception:
+                pt = None
+            if pt is None:
+                try:
+                    pt = _cursor_sketch_point(sk, self._last_mouse_qt)
+                except Exception:
+                    pt = None
+            return pt
+
         def _update_drag_overlay(self, sk):
             if self._drag is None:
                 return
             box = self._box_widget()
             if box is None or not box.isVisible():
                 return
-            cursor_pt = _cursor_sketch_point(sk, self._last_mouse_qt)
+            cursor_pt = self._drag_cursor_pt(sk)
             if cursor_pt is None:
                 return
             fields = self._drag_fields(sk, cursor_pt)
@@ -18190,7 +18263,7 @@ if QtWidgets is not None:
                 return
             drag = dict(self._drag)
             tool = drag["tool"]
-            cursor_pt = _cursor_sketch_point(sk, self._last_mouse_qt)
+            cursor_pt = self._drag_cursor_pt(sk)
             if cursor_pt is None:
                 cursor_pt = drag["first_pt"]
             try:
@@ -18829,14 +18902,10 @@ if QtWidgets is not None:
                     anchor = dimension_anchor(sk, idx)
                     if anchor is None:
                         continue
-                    try:
-                        proj = view.getPointOnViewport(anchor)
-                        ax, ay = int(proj[0]), int(proj[1])
-                    except Exception:
-                        try:
-                            ax, ay = int(proj.x), int(proj.y)
-                        except Exception:
-                            continue
+                    proj = _project_to_raw_viewport(view, anchor)
+                    if proj is None:
+                        continue
+                    ax, ay = proj
                     d = ((ax - raw[0]) ** 2 + (ay - raw[1]) ** 2) ** 0.5
                     if best_d is None or d < best_d:
                         best_d = d

@@ -20,7 +20,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 import Part
 import Sketcher
-from PySide import QtCore, QtWidgets
+from PySide import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 PASS = []
@@ -127,6 +127,13 @@ def to_gl_local(v3d):
         dpr = gl.devicePixelRatio() or 1.0
     except Exception:
         dpr = 1.0
+    # Portrait GL: getPointOnViewport overstates offsets from the
+    # centre by height/width; the renderer scales by the smaller
+    # dimension.  Correct so aim lands where the point draws.
+    if gl.width() < gl.height():
+        k = gl.width() / float(gl.height())
+        x = gl.width() * dpr / 2.0 + (x - gl.width() * dpr / 2.0) * k
+        y = gl.height() * dpr / 2.0 + (y - gl.height() * dpr / 2.0) * k
     return QtCore.QPoint(int(round(x / dpr)),
                          int(round(gl.height() - y / dpr - 1)))
 
@@ -137,8 +144,29 @@ def click_at(v3d):
     settle(0.3)
 
 
+
+def send_mouse_move(gl, pos, buttons=QtCore.Qt.NoButton):
+    """Deliver a MouseMove straight to the GL widget.
+
+    QTest.mouseMove drives the system cursor, so in the sketch
+    layout (main window taller than the screen, floating Tasks
+    dock over the GL) moves to covered or offscreen targets
+    never reach the GL and the recorded cursor goes stale --
+    live boxes then read zero/stale values that look like
+    product bugs.  Clicks already deliver synthetically to the
+    widget; moves now do the same (S13 ep-4 precedent).  Do
+    NOT also QCursor.setPos: offscreen targets clamp to the
+    screen edge and the queued X motion event then overwrites
+    the recorded position with the clamped one.
+    """
+    ev = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, pos,
+                           QtCore.Qt.NoButton, buttons,
+                           QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(gl, ev)
+
+
 def move_to(v3d):
-    QTest.mouseMove(gl_widget(), to_gl_local(v3d))
+    send_mouse_move(gl_widget(), to_gl_local(v3d))
     settle(0.3)
 
 
@@ -379,14 +407,19 @@ def main():
     check("s5_el_placed",
           poll(lambda: len(ellipses(sk)) == 1, timeout=5.0),
           "ellipses=%d" % len(ellipses(sk)))
-    g0 = sk.Geometry[ellipses(sk)[0]]
-    check("s5_el_major", abs(g0.MajorRadius - 50.0) < 0.5,
-          "a=%r" % (g0.MajorRadius,))
-    check("s5_el_minor", abs(g0.MinorRadius - 30.0) < 0.5,
-          "b=%r" % (g0.MinorRadius,))
+    # Guarded: an unguarded index aborted the gate here and the
+    # manifest pin silently encoded the truncated total.
+    g0 = sk.Geometry[ellipses(sk)[0]] if ellipses(sk) else None
+    check("s5_el_major",
+          g0 is not None and abs(g0.MajorRadius - 50.0) < 0.5,
+          "a=%r" % (g0.MajorRadius if g0 is not None else None,))
+    check("s5_el_minor",
+          g0 is not None and abs(g0.MinorRadius - 30.0) < 0.5,
+          "b=%r" % (g0.MinorRadius if g0 is not None else None,))
     check("s5_el_center_origin",
-          abs(g0.Location.x) < 0.01 and abs(g0.Location.y) < 0.01,
-          "c=%r" % (g0.Location,))
+          g0 is not None and abs(g0.Location.x) < 0.01
+          and abs(g0.Location.y) < 0.01,
+          "c=%r" % (g0.Location if g0 is not None else None,))
     check("s5_el_axes_geo", len(sk.Geometry) == 3)
     check("s5_el_axes_constr",
           count_constraints(sk, "InternalAlignment") == 2)
@@ -424,12 +457,13 @@ def main():
     check("s5_el2_placed",
           poll(lambda: len(ellipses(sk)) == 2, timeout=5.0),
           "ellipses=%d" % len(ellipses(sk)))
-    g1 = sk.Geometry[ellipses(sk)[1]]
-    check("s5_el2_major", abs(g1.MajorRadius - 50.8) < 0.01,
-          "a=%r" % (g1.MajorRadius,))
-    check("s5_el2_angle", abs(math.degrees(
+    g1 = sk.Geometry[ellipses(sk)[1]]         if len(ellipses(sk)) > 1 else None
+    check("s5_el2_major",
+          g1 is not None and abs(g1.MajorRadius - 50.8) < 0.01,
+          "a=%r" % (g1.MajorRadius if g1 is not None else None,))
+    check("s5_el2_angle", g1 is not None and abs(math.degrees(
         math.atan2(g1.XAxis.y, g1.XAxis.x)) - 53.13) < 1.0,
-        "XAxis=%r" % (g1.XAxis,))
+        "XAxis=%r" % (g1.XAxis if g1 is not None else None,))
     check("s5_el2_major_dim",
           count_constraints(sk, "Distance") == 1,
           "D=%d" % count_constraints(sk, "Distance"))
@@ -771,6 +805,10 @@ if __name__ == "__main__" or True:
     try:
         main()
     except Exception as exc:  # noqa: BLE001 - report, quit cleanly
+        try:
+            check("s5_gate_exception", False, repr(exc))
+        except Exception:
+            pass
         App.Console.PrintMessage(
             "VERIFY_S5_GUI_ERROR %s\n" % (exc,))
         _RESULTS.write("VERIFY_S5_GUI_ERROR %s\n" % (exc,))

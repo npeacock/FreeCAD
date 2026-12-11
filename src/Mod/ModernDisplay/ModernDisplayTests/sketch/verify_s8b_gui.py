@@ -26,7 +26,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 import Part
 import Sketcher
-from PySide import QtCore, QtWidgets
+from PySide import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 PASS = []
@@ -133,6 +133,13 @@ def to_gl_local(v3d):
         dpr = gl.devicePixelRatio() or 1.0
     except Exception:
         dpr = 1.0
+    # Portrait GL: getPointOnViewport overstates offsets from the
+    # centre by height/width; the renderer scales by the smaller
+    # dimension.  Correct so aim lands where the point draws.
+    if gl.width() < gl.height():
+        k = gl.width() / float(gl.height())
+        x = gl.width() * dpr / 2.0 + (x - gl.width() * dpr / 2.0) * k
+        y = gl.height() * dpr / 2.0 + (y - gl.height() * dpr / 2.0) * k
     return QtCore.QPoint(int(round(x / dpr)),
                          int(round(gl.height() - y / dpr - 1)))
 
@@ -143,8 +150,29 @@ def click_at(v3d):
     settle(0.3)
 
 
+
+def send_mouse_move(gl, pos, buttons=QtCore.Qt.NoButton):
+    """Deliver a MouseMove straight to the GL widget.
+
+    QTest.mouseMove drives the system cursor, so in the sketch
+    layout (main window taller than the screen, floating Tasks
+    dock over the GL) moves to covered or offscreen targets
+    never reach the GL and the recorded cursor goes stale --
+    live boxes then read zero/stale values that look like
+    product bugs.  Clicks already deliver synthetically to the
+    widget; moves now do the same (S13 ep-4 precedent).  Do
+    NOT also QCursor.setPos: offscreen targets clamp to the
+    screen edge and the queued X motion event then overwrites
+    the recorded position with the clamped one.
+    """
+    ev = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, pos,
+                           QtCore.Qt.NoButton, buttons,
+                           QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(gl, ev)
+
+
 def move_to(v3d):
-    QTest.mouseMove(gl_widget(), to_gl_local(v3d))
+    send_mouse_move(gl_widget(), to_gl_local(v3d))
     settle(0.3)
 
 
@@ -777,4 +805,14 @@ def main():
     QtWidgets.QApplication.quit()
 
 
-main()
+
+try:
+    main()
+except Exception:
+    import traceback as _tb
+    try:
+        check("s8b_gate_exception", False,
+              _tb.format_exc())
+    except Exception:
+        pass
+    finish()

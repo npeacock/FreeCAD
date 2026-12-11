@@ -23,7 +23,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 import Part
 import Sketcher
-from PySide import QtCore, QtWidgets
+from PySide import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 PASS = []
@@ -130,6 +130,13 @@ def to_gl_local(v3d):
         dpr = gl.devicePixelRatio() or 1.0
     except Exception:
         dpr = 1.0
+    # Portrait GL: getPointOnViewport overstates offsets from the
+    # centre by height/width; the renderer scales by the smaller
+    # dimension.  Correct so aim lands where the point draws.
+    if gl.width() < gl.height():
+        k = gl.width() / float(gl.height())
+        x = gl.width() * dpr / 2.0 + (x - gl.width() * dpr / 2.0) * k
+        y = gl.height() * dpr / 2.0 + (y - gl.height() * dpr / 2.0) * k
     return QtCore.QPoint(int(round(x / dpr)),
                          int(round(gl.height() - y / dpr - 1)))
 
@@ -140,8 +147,29 @@ def click_at(v3d):
     settle(0.3)
 
 
+
+def send_mouse_move(gl, pos, buttons=QtCore.Qt.NoButton):
+    """Deliver a MouseMove straight to the GL widget.
+
+    QTest.mouseMove drives the system cursor, so in the sketch
+    layout (main window taller than the screen, floating Tasks
+    dock over the GL) moves to covered or offscreen targets
+    never reach the GL and the recorded cursor goes stale --
+    live boxes then read zero/stale values that look like
+    product bugs.  Clicks already deliver synthetically to the
+    widget; moves now do the same (S13 ep-4 precedent).  Do
+    NOT also QCursor.setPos: offscreen targets clamp to the
+    screen edge and the queued X motion event then overwrites
+    the recorded position with the clamped one.
+    """
+    ev = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, pos,
+                           QtCore.Qt.NoButton, buttons,
+                           QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(gl, ev)
+
+
 def move_to(v3d):
-    QTest.mouseMove(gl_widget(), to_gl_local(v3d))
+    send_mouse_move(gl_widget(), to_gl_local(v3d))
     settle(0.3)
 
 
@@ -552,21 +580,53 @@ def main():
     check("s8_snap_back_on", S.snap_checkbox_state() is True)
 
     # --- (10) I4 glyph click + Delete ---------------------------------------
-    # The Horizontal glyph for the rectangle's bottom edge sits BELOW
-    # the edge (probed: dy -5..-12 selects Constraint7, dy >= -3
-    # selects the edge or nothing) — scan negative dy first.
+    # The Horizontal glyph for the rectangle's bottom edge sits
+    # ABOVE the edge, inside the rectangle (probed 2026-12-11 with
+    # corrected portrait aim: dy +6..+8, dx 0..+5 selects the
+    # Horizontal constraint; the old below-edge scan only worked
+    # because the aim itself was offset).
     h_before = count_constraints(sk, "Horizontal")
     hit = None
-    for dy in (-12.0, -8.0, -5.0, -3.0, 0.0, 3.0, 5.0, 8.0, 10.0, 12.0):
-        Gui.Selection.clearSelection()
-        settle(0.2)
-        click_at(App.Vector(20, 120 + dy, 0))
-        sel = sel_ex()
-        if any("Constraint" in str(s) for _, subs in sel for s in subs):
-            hit = (dy, sel)
+    last_sel = None
+    for dy in (6.0, 8.0, 10.0, 4.0, 12.0, 0.0, -5.0, -8.0,
+               -12.0, 16.0, 20.0, -16.0, -20.0):
+        for dx in (0.0, 5.0, -5.0, 10.0, -10.0, 20.0, -20.0):
+            Gui.Selection.clearSelection()
+            settle(0.2)
+            click_at(App.Vector(20 + dx, 120 + dy, 0))
+            sel = sel_ex()
+            last_sel = sel
+            # Only a Horizontal glyph counts: the tangent glyph
+            # near (40, 104) also selects a Constraint, and
+            # deleting it leaves the H count unchanged.
+            for _, subs in sel:
+                for sub in subs:
+                    if str(sub).startswith("Constraint"):
+                        try:
+                            idx = int(str(sub)[10:]) - 1
+                            ctype = sk.Constraints[idx].Type
+                        except Exception:
+                            ctype = None
+                        if ctype == "Horizontal":
+                            hit = (dx, dy, sel)
+            if hit is not None:
+                break
+        if hit is not None:
             break
-    check("s8_glyph_selected", hit is not None, "hit=%r" % (hit,))
-    if hit is not None:
+    check("s8_glyph_selected", hit is not None,
+          "hit=%r last_sel=%r" % (hit, last_sel))
+    if hit is None:
+        check("s8_glyph_deleted", False, "no glyph selected")
+    else:
+        # Focus the canvas first: with focus elsewhere the
+        # synthetic Delete never reaches the sketch handler
+        # (glyph selected, H count unchanged).
+        try:
+            gl_widget().window().activateWindow()
+        except Exception:
+            pass
+        gl_widget().setFocus()
+        settle(0.3)
         QTest.keyClick(gl_widget(), QtCore.Qt.Key_Delete)
         settle(0.5)
         check("s8_glyph_deleted",
@@ -598,4 +658,14 @@ def main():
     QtWidgets.QApplication.quit()
 
 
-main()
+
+try:
+    main()
+except Exception:
+    import traceback as _tb
+    try:
+        check("s8_gate_exception", False,
+              _tb.format_exc())
+    except Exception:
+        pass
+    finish()

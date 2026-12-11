@@ -21,7 +21,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 import Part
 import Sketcher
-from PySide import QtCore, QtWidgets
+from PySide import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 PASS = []
@@ -149,6 +149,13 @@ def to_gl_local(v3d):
         dpr = gl.devicePixelRatio() or 1.0
     except Exception:
         dpr = 1.0
+    # Portrait GL: getPointOnViewport overstates offsets from the
+    # centre by height/width; the renderer scales by the smaller
+    # dimension.  Correct so aim lands where the point draws.
+    if gl.width() < gl.height():
+        k = gl.width() / float(gl.height())
+        x = gl.width() * dpr / 2.0 + (x - gl.width() * dpr / 2.0) * k
+        y = gl.height() * dpr / 2.0 + (y - gl.height() * dpr / 2.0) * k
     return QtCore.QPoint(int(round(x / dpr)),
                          int(round(gl.height() - y / dpr - 1)))
 
@@ -165,8 +172,29 @@ def dblclick_at(v3d):
     settle(0.5)
 
 
+
+def send_mouse_move(gl, pos, buttons=QtCore.Qt.NoButton):
+    """Deliver a MouseMove straight to the GL widget.
+
+    QTest.mouseMove drives the system cursor, so in the sketch
+    layout (main window taller than the screen, floating Tasks
+    dock over the GL) moves to covered or offscreen targets
+    never reach the GL and the recorded cursor goes stale --
+    live boxes then read zero/stale values that look like
+    product bugs.  Clicks already deliver synthetically to the
+    widget; moves now do the same (S13 ep-4 precedent).  Do
+    NOT also QCursor.setPos: offscreen targets clamp to the
+    screen edge and the queued X motion event then overwrites
+    the recorded position with the clamped one.
+    """
+    ev = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, pos,
+                           QtCore.Qt.NoButton, buttons,
+                           QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(gl, ev)
+
+
 def move_to(v3d):
-    QTest.mouseMove(gl_widget(), to_gl_local(v3d))
+    send_mouse_move(gl_widget(), to_gl_local(v3d))
     settle(0.3)
 
 
@@ -177,7 +205,8 @@ def drag_to(points):
                      to_gl_local(points[0]))
     settle(0.2)
     for p in points[1:]:
-        QTest.mouseMove(gl, to_gl_local(p))
+        send_mouse_move(gl, to_gl_local(p),
+                        QtCore.Qt.LeftButton)
         settle(0.15)
     QTest.mouseRelease(gl, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
                        to_gl_local(points[-1]))
@@ -593,6 +622,11 @@ def main():
                and mgr._create.get("tool") == "Arc", timeout=5.0))
     check("s4_a3_variant_default",
           mgr._create.get("variant") == "3-point")
+    # Snap off for this episode: 50.8 sits within grid-snap
+    # tolerance of the 50 grid point at this zoom, so with snap
+    # on the endpoints land on (50, 50)/(50, 0) by design (S8)
+    # and the exact-endpoint checks measure snap, not the arc.
+    S.set_snap(False)
     click_at(App.Vector(50.8, 50.8, 0))
     click_at(App.Vector(50.8, 0, 0))
     move_to(App.Vector(76.2, 25.4, 0))
@@ -628,6 +662,7 @@ def main():
     esc_tool()
     check("s4_a3_esc_ends",
           poll(lambda: mgr._create is None, timeout=5.0))
+    S.set_snap(True)
 
     # --- (8) Arc 3-point apex snap -------------------------------------------
     # A point at (76.2,-25.4); the arc's apex click lands on it.
@@ -799,6 +834,10 @@ if __name__ == "__main__" or True:
     try:
         main()
     except Exception as exc:  # noqa: BLE001 - report, quit cleanly
+        try:
+            check("s4_gate_exception", False, repr(exc))
+        except Exception:
+            pass
         App.Console.PrintMessage(
             "VERIFY_S4_GUI_ERROR %s\n" % (exc,))
         _RESULTS.write("VERIFY_S4_GUI_ERROR %s\n" % (exc,))

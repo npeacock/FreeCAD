@@ -349,4 +349,8 @@ except Exception as exc:
     import traceback
     traceback.print_exc()
     App.Console.PrintMessage("S14B_GUI_FATAL %s\n" % exc)
+    try:
+        check("s14b_gate_exception", False, repr(exc))
+    except Exception:
+        pass
     finish()

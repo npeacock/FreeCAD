@@ -144,6 +144,13 @@ def to_gl_local(v3d):
         dpr = gl.devicePixelRatio() or 1.0
     except Exception:
         dpr = 1.0
+    # Portrait GL: getPointOnViewport overstates offsets from the
+    # centre by height/width; the renderer scales by the smaller
+    # dimension.  Correct so aim lands where the point draws.
+    if gl.width() < gl.height():
+        k = gl.width() / float(gl.height())
+        x = gl.width() * dpr / 2.0 + (x - gl.width() * dpr / 2.0) * k
+        y = gl.height() * dpr / 2.0 + (y - gl.height() * dpr / 2.0) * k
     return QtCore.QPoint(int(round(x / dpr)),
                          int(round(gl.height() - y / dpr - 1)))
 
@@ -175,8 +182,29 @@ def shift_click_at(v3d):
     settle(0.3)
 
 
+
+def send_mouse_move(gl, pos, buttons=QtCore.Qt.NoButton):
+    """Deliver a MouseMove straight to the GL widget.
+
+    QTest.mouseMove drives the system cursor, so in the sketch
+    layout (main window taller than the screen, floating Tasks
+    dock over the GL) moves to covered or offscreen targets
+    never reach the GL and the recorded cursor goes stale --
+    live boxes then read zero/stale values that look like
+    product bugs.  Clicks already deliver synthetically to the
+    widget; moves now do the same (S13 ep-4 precedent).  Do
+    NOT also QCursor.setPos: offscreen targets clamp to the
+    screen edge and the queued X motion event then overwrites
+    the recorded position with the clamped one.
+    """
+    ev = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, pos,
+                           QtCore.Qt.NoButton, buttons,
+                           QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(gl, ev)
+
+
 def move_to(v3d):
-    QTest.mouseMove(gl_widget(), to_gl_local(v3d))
+    send_mouse_move(gl_widget(), to_gl_local(v3d))
     settle(0.3)
 
 
@@ -186,7 +214,8 @@ def drag_to(points):
                      to_gl_local(points[0]))
     settle(0.3)
     for p in points[1:]:
-        QTest.mouseMove(gl, to_gl_local(p))
+        send_mouse_move(gl, to_gl_local(p),
+                        QtCore.Qt.LeftButton)
         settle(0.15)
     QTest.mouseRelease(gl, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
                        to_gl_local(points[-1]))
@@ -687,11 +716,40 @@ def main():
     settle(0.5)
     check("s13_mirror_tool", tool_active() == "Mirror",
           "tool=%r" % (tool_active(),))
-    click_at(v(-80, 100))
+    # Retry like a user: the first click after arming can be
+    # consumed focusing the canvas (measured: mirror_line stayed
+    # None, the next click then became the mirror line and the
+    # selection count landed at 3).
+    # Click geo 4 at its ACTUAL midpoint: the B3 drag solve
+    # moved geo 4s far end by the drag delta (unconstrained
+    # sketch, solver drift), so the fixture midpoint (-80, 100)
+    # is now >2 mm off the line and the pick misses by design.
+    _g4a, _g4b = line_ends(sk, 4)
+    _g4mid = v((_g4a.x + _g4b.x) / 2.0, (_g4a.y + _g4b.y) / 2.0)
+    for _try in range(3):
+        click_at(_g4mid)
+        if poll(lambda: mgr()._create is not None
+                and mgr()._create.get("mirror_line") == 4,
+                timeout=2.0):
+            break
     check("s13_mirror_line_picked",
           poll(lambda: mgr()._create is not None
                and mgr()._create.get("mirror_line") == 4, timeout=5.0),
-          "mirror_line=%r" % ((mgr()._create or {}).get("mirror_line"),))
+          "mirror_line=%r prompt=%r last_mouse=%r aim=%r gl=%r "
+          "box_visible=%r box_geo=%r sel=%r"
+          % ((mgr()._create or {}).get("mirror_line"),
+             create_prompt(), last_mouse_qt(),
+             to_gl_local(_g4mid),
+             (gl_widget().width(), gl_widget().height()),
+             dim_box().isVisible() if dim_box() else None,
+             dim_box().geometry() if dim_box() else None,
+             selected_subnames())
+          + " geo4=%r nearest=%r cam=%r"
+          % (line_ends(sk, 4),
+             __import__("ModernDisplaySketch").nearest_geo_ref(
+                 sk, _g4mid, tolerance=2.0),
+             Gui.ActiveDocument.ActiveView.getCameraNode()
+             .height.getValue()))
     click_at(v(-80, 60))
     click_at(v(-60, 70))
     click_at(v(-80, 80))
@@ -735,10 +793,10 @@ def main():
                                             (exp2.x(), exp2.y())))
     else:
         check("s13_ep4_child_move_forwards", False, "no QLineEdit")
-    # Free move via QTest (reaches the GL filter directly).
+    # Free move delivered to the GL filter directly.
     tgt = to_gl_local(v(-90, 105))
     before = last_mouse_qt()
-    QTest.mouseMove(gl_widget(), tgt)
+    send_mouse_move(gl_widget(), tgt)
     settle(0.5)
     after2 = last_mouse_qt()
     check("s13_ep4_free_move_updates",
@@ -789,35 +847,77 @@ def main():
     check("s13_timeline_lists_solid_features", pad_item is not None)
     check("s13_timeline_no_sketch_row", strip_item("Sketch") is None,
           "sketches are not Tip targets, not listed by design")
+    _tl_spy = []
     if pad_item is not None:
         try:
+            st.list.itemClicked.connect(
+                lambda it: _tl_spy.append(it.text()))
             rect = st.list.visualItemRect(pad_item)
+            # Focus the list first like a user clicking into the
+            # strip: with focus in the tree (QGraphicsView) the
+            # synthetic viewport click never emitted itemClicked
+            # (spy measured empty).
+            try:
+                st.widget.window().activateWindow()
+            except Exception:
+                pass
+            st.list.setFocus()
+            settle(0.3)
             QTest.mouseClick(st.list.viewport(), QtCore.Qt.LeftButton,
                              QtCore.Qt.NoModifier, rect.center())
             settle(0.5)
         except Exception:
             pass
-        check("s13_timeline_click_selects",
-              poll(lambda: len(Gui.Selection.getSelection()) == 1
-                   and Gui.Selection.getSelection()[0].Name == "Pad",
-                   timeout=5.0),
-              "sel=%r" % (Gui.Selection.getSelection(),))
+    check("s13_timeline_click_selects",
+          pad_item is not None and poll(
+              lambda: len(Gui.Selection.getSelection()) == 1
+              and Gui.Selection.getSelection()[0].Name == "Pad",
+              timeout=5.0),
+          "sel=%r strip_geo=%r list_geo=%r rect=%r current=%r"
+          % (Gui.Selection.getSelection(),
+             type(st).__name__ if st is not None else None,
+             st.list.geometry() if st is not None else None,
+             (st.list.visualItemRect(pad_item)
+              if st is not None and pad_item is not None else None),
+             (st.list.currentItem().text()
+              if st is not None and st.list.currentItem() else None))
+          + " spy=%r list_visible=%r widget_visible=%r focus=%r"
+          % (_tl_spy,
+             st.list.isVisible() if st is not None else None,
+             st.widget.isVisible() if st is not None else None,
+             QtWidgets.QApplication.focusWidget()))
     # The E8 face sketch and E10 Project follow; the timeline Edit
     # button is P8's surface (already gated there), not S13's.
 
     # --- (5) E8 sketch on a face --------------------------------------------------
+    # Finishing the sketch refits the camera (measured height
+    # 4.14 mm, aim tens of thousands of px off-screen); restore
+    # the gate camera before aiming at the pad face.
+    set_camera(400.0)
     Gui.runCommand("Modern_CreateSketch")
     settle(1.0)
     dlg = Gui.Control.activeTaskDialog()
     check("s13_create_pick_dialog_opens", dlg is not None)
-    click_at(v(-90, 140, 5))
+    # No clear: the create-pick dialog watches selection
+    # changes; clearing first can eat the pick (Project below
+    # already clicks noclear for the same reason).
+    click_at_noclear(v(-90, 140, 5))
     settle(0.8)
     face_sk = S.sketch_in_edit()
     check("s13_face_pick_creates_sketch", face_sk is not None,
-          "in_edit=%r" % (face_sk,))
-    if face_sk is None:
-        finish()
-        return
+          "in_edit=%r sel=%r dlg=%r aim=%r gl=%r cam_h=%r"
+          % (face_sk,
+             [(o.Name, o.SubElementNames)
+              for o in Gui.Selection.getSelectionEx()],
+             Gui.Control.activeTaskDialog(),
+             to_gl_local(v(-90, 140, 5)),
+             (gl_widget().width(), gl_widget().height()),
+             Gui.ActiveDocument.ActiveView.getCameraNode()
+             .height.getValue()))
+    # No early finish: returning here truncated 16 checks and
+    # the pin encoded the smaller total.  The support checks
+    # below fail loud on None and the Project episode is
+    # independent (sk2), so the gate always runs full length.
     try:
         sup = face_sk.AttachmentSupport[0]
         # AttachmentSupport[0] is (object, (subnames,)) — the
@@ -831,12 +931,23 @@ def main():
     check("s13_face_sketch_flatface",
           getattr(face_sk, "MapMode", "") == "FlatFace",
           "mapmode=%r" % (getattr(face_sk, "MapMode", None),))
+    # If the face pick failed, the create-pick task dialog is
+    # still open and finish/setEdit below would block on it
+    # (measured: 240 s timeout, no marker).  Close it so the
+    # Project episode still runs and the gate ends loud.
+    try:
+        if Gui.Control.activeTaskDialog() is not None:
+            Gui.Control.closeDialog()
+            settle(0.5)
+    except Exception:
+        pass
     S.finish_sketch()
     settle(1.0)
 
     # --- (6) E10 Project ------------------------------------------------------------
     Gui.ActiveDocument.setEdit(sk2.Name)
     settle(1.0)
+    set_camera(400.0)
     check("s13_project_session",
           poll(lambda: m._session_sketch == sk2.Name, timeout=5.0))
     t_proj = time.time()
@@ -851,7 +962,13 @@ def main():
     click_at_noclear(v(-90, 135, 5))
     check("s13_project_pick_lands",
           poll(lambda: len(sk2.ExternalGeometry) >= 1, timeout=5.0),
-          "ext=%r" % (sk2.ExternalGeometry,))
+          "ext=%r sel=%r aim=%r gl=%r prompt=%r"
+          % (sk2.ExternalGeometry,
+             [(o.Name, o.SubElementNames)
+              for o in Gui.Selection.getSelectionEx()],
+             to_gl_local(v(-90, 135, 5)),
+             (gl_widget().width(), gl_widget().height()),
+             create_prompt()))
     try:
         subs = list(sk2.ExternalGeometry[0][1])
         src = sk2.ExternalGeometry[0][0]
@@ -899,4 +1016,14 @@ def main():
     finish()
 
 
-main()
+
+try:
+    main()
+except Exception:
+    import traceback as _tb
+    try:
+        check("s13_gate_exception", False,
+              _tb.format_exc())
+    except Exception:
+        pass
+    finish()

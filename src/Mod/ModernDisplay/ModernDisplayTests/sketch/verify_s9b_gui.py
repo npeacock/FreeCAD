@@ -132,6 +132,13 @@ def to_gl_local(v3d):
         dpr = gl.devicePixelRatio() or 1.0
     except Exception:
         dpr = 1.0
+    # Portrait GL: getPointOnViewport overstates offsets from the
+    # centre by height/width; the renderer scales by the smaller
+    # dimension.  Correct so aim lands where the point draws.
+    if gl.width() < gl.height():
+        k = gl.width() / float(gl.height())
+        x = gl.width() * dpr / 2.0 + (x - gl.width() * dpr / 2.0) * k
+        y = gl.height() * dpr / 2.0 + (y - gl.height() * dpr / 2.0) * k
     return QtCore.QPoint(int(round(x / dpr)),
                          int(round(gl.height() - y / dpr - 1)))
 
@@ -214,16 +221,25 @@ def all_dims(sk):
 
 
 def is_driving(sk, idx):
+    if idx is None:
+        return None
     import ModernDisplaySketch as S
     return S.dimension_is_driving(sk, idx)
 
 
 def dim_value(sk, idx):
+    # None-guarded: an unguarded None here raised, main() had no
+    # top-level guard, and the script re-executed against the
+    # dirty document -- the S9b hang.
+    if idx is None:
+        return None
     import ModernDisplaySketch as S
     return S.dimension_current_value(sk, idx)[0]
 
 
 def dim_expr(sk, idx):
+    if idx is None:
+        return None
     import ModernDisplaySketch as S
     return S.dimension_expression(sk, idx)
 
@@ -323,14 +339,40 @@ def arm_param_dialog_filler(fields, state):
     state["seen"] = False
     state["filled"] = False
     state["clicked"] = False
+    state["closed"] = False
+    state["error"] = None
     t = QtCore.QTimer()
 
     def _try():
         d = find_param_dialog()
         if d is None:
+            if state["clicked"]:
+                # Dialog closed after OK (or our Cancel): done.
+                state["closed"] = True
+                t.stop()
             return
         state["seen"] = True
         try:
+            if state["clicked"]:
+                # OK was clicked but the dialog is still open:
+                # validation rejected it.  Record the error and
+                # Cancel -- a rejection must be a loud FAIL in
+                # the checks that follow, never a modal hang
+                # (the old filler stopped its timer here).
+                err = d.findChild(QtWidgets.QLabel,
+                                  "ModernParameterDialogError")
+                text = err.text() if err is not None else ""
+                if text:
+                    state["error"] = text
+                    for bb in d.findChildren(
+                            QtWidgets.QDialogButtonBox):
+                        cancel = bb.button(
+                            QtWidgets.QDialogButtonBox.Cancel)
+                        if cancel is not None:
+                            QTest.mouseClick(
+                                cancel, QtCore.Qt.LeftButton)
+                            return
+                return
             for name, text in fields.items():
                 w = d.findChild(QtWidgets.QLineEdit, name)
                 if w is None:
@@ -346,7 +388,6 @@ def arm_param_dialog_filler(fields, state):
                 if ok is not None:
                     QTest.mouseClick(ok, QtCore.Qt.LeftButton)
                     state["clicked"] = True
-                    t.stop()
                     return
         except Exception:
             pass
@@ -395,6 +436,9 @@ def arm_msgbox_clicker(button_text, state):
     return t
 
 
+PLACE_DIAG = []
+
+
 def place_dimension(mid, text):
     """Drive the Dimension tool: click the geometry at ``mid``, type
     ``text`` in the value box, Return. Returns True when the box
@@ -410,11 +454,64 @@ def place_dimension(mid, text):
     field = box_field()
     if field is None:
         return False
-    QTest.keyClicks(field, text)
-    settle(0.3)
+    # Focus + select-all like a user clicking into the field:
+    # show_for() does both, but a palette refresh between the
+    # pick and the typing can steal focus/selection, and then
+    # the typed text appends to the live value and Return
+    # rejects it (bind episode: dims stayed 0).
+    # A palette refresh can steal focus mid-typing and drop a
+    # keystroke (measured: "=width" arrived as "=with"), so
+    # verify the field holds exactly the text and retype like a
+    # user would, up to 3 attempts.
+    for _try in range(3):
+        # Click into the field like a user: setFocus alone does
+        # not take when the main window is inactive (measured
+        # focus=None after the parameter dialog), and then the
+        # app-level Dimension shortcut eats the "d" keystroke
+        # ("=width" arrived as "=with").
+        try:
+            field.window().activateWindow()
+        except Exception:
+            pass
+        QTest.mouseClick(field, QtCore.Qt.LeftButton)
+        field.setFocus()
+        field.selectAll()
+        fw = QtWidgets.QApplication.focusWidget()
+        PLACE_DIAG.append(
+            "try%d focus=%r field_focus=%r selected=%r"
+            % (_try, fw.objectName() if fw is not None else None,
+               field.hasFocus(), field.selectedText()))
+        QTest.keyClicks(field, text)
+        settle(0.3)
+        PLACE_DIAG.append(" -> %r" % (field.text(),))
+        if field.text() == text:
+            break
     QTest.keyClick(field, QtCore.Qt.Key_Return)
     settle(0.8)
     return True
+
+
+def type_into_box(text):
+    """Type into the dimension box field like a user: click in,
+    select all, type, verify the field holds exactly the text
+    (the app Dimension shortcut eats "d" when the window is
+    inactive and the field never took focus)."""
+    field = box_field()
+    if field is None:
+        return False
+    for _try in range(3):
+        try:
+            field.window().activateWindow()
+        except Exception:
+            pass
+        QTest.mouseClick(field, QtCore.Qt.LeftButton)
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClicks(field, text)
+        settle(0.3)
+        if field.text() == text:
+            return True
+    return field.text() == text
 
 
 def open_datum_editor(anchor):
@@ -505,7 +602,10 @@ def main():
     placed = poll(lambda: count_dim(sk) == before + 1, timeout=5.0)
     t_bind = time.time() - t0
     check("s9b_bind_tool_places", ok and placed,
-          "dims=%d" % count_dim(sk))
+          "dims=%d ok=%r title=%r hint=%r field=%r"
+          % (count_dim(sk), ok, box_title(), box_hint(),
+             box_field().text() if box_field() is not None else None)
+          + " diag=" + "; ".join(PLACE_DIAG))
     d0 = all_dims(sk)[-1] if placed else None
     if placed:
         check("s9b_bind_tool_driving", is_driving(sk, d0) is True)
@@ -574,8 +674,7 @@ def main():
         check("s9b_editor_hint_names_binding",
               "Bound to" in box_hint() and "width" in box_hint(),
               "hint=%r" % box_hint())
-        QTest.keyClicks(box_field(), "=width + height")
-        settle(0.3)
+        type_into_box("=width + height")
         QTest.keyClick(box_field(), QtCore.Qt.Key_Return)
         settle(0.8)
         check("s9b_two_param_expression",
@@ -591,8 +690,7 @@ def main():
     opened = open_datum_editor(line_mid(sk, 0))
     check("s9b_bad_editor_opens", opened)
     if opened:
-        QTest.keyClicks(box_field(), "=nosuch * 2")
-        settle(0.3)
+        type_into_box("=nosuch * 2")
         QTest.keyClick(box_field(), QtCore.Qt.Key_Return)
         settle(0.8)
         check("s9b_bad_bind_unchanged",
@@ -608,8 +706,7 @@ def main():
     opened = open_datum_editor(line_mid(sk, 0))
     check("s9b_unbind_editor_opens", opened)
     if opened:
-        QTest.keyClicks(box_field(), "55")
-        settle(0.5)
+        type_into_box("55")
         QTest.keyClick(box_field(), QtCore.Qt.Key_Return)
         settle(0.8)
         check("s9b_unbind_expression_gone",
@@ -624,8 +721,7 @@ def main():
     # Re-bind to =width first (datum editor), then delete width.
     opened = open_datum_editor(line_mid(sk, 0))
     if opened:
-        QTest.keyClicks(box_field(), "=width")
-        settle(0.3)
+        type_into_box("=width")
         QTest.keyClick(box_field(), QtCore.Qt.Key_Return)
         settle(0.8)
     check("s9b_rebind_for_delete", dim_expr(sk, d0) == "Parameters.width",
@@ -703,4 +799,14 @@ def main():
     finish()
 
 
-main()
+
+try:
+    main()
+except Exception:
+    import traceback as _tb
+    try:
+        check("s9b_gate_exception", False,
+              _tb.format_exc())
+    except Exception:
+        pass
+    finish()

@@ -413,4 +413,14 @@ def main():
     finish()
 
 
-main()
+
+try:
+    main()
+except Exception:
+    import traceback as _tb
+    try:
+        check("skh1_gate_exception", False,
+              _tb.format_exc())
+    except Exception:
+        pass
+    finish()

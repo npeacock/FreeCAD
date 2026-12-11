@@ -26,11 +26,12 @@ they differ, this package wins and the mirror is re-synced
   (pin in one process, verify in a second, shared HOME;
   `--suite r2`).
 - `sketch/verify_s*_gui.py` — preserved sketch-phase GUI gates
-  (18 scripts). Eleven are trusted (672 checks, `--suite sketch`);
-  seven are preserved known-failing with their exact recorded
-  failure state pinned in the manifest (`--suite sketch-all`
-  requires that exact state, so any change is loud) pending
-  gate-vs-product triage. `sketch/skh1_core.py` and
+  (18 scripts). All eighteen are trusted (1211 checks,
+  `--suite sketch`); the sketch-gate triage (2026-12-11) fixed
+  the product bugs (portrait-GL projection, constraint grey-out
+  dead end, drag recorded-cursor) and the gate artifacts behind
+  the seven formerly known-failing pins, so `--suite sketch-all`
+  now runs the same set. `sketch/skh1_core.py` and
   `sketch/s8b_core.py` are the headless core checks.
 - `run_gui_gates.py` — external runner: one fresh-HOME xvfb
   process per script, marker + manifest verification, `--repeat`

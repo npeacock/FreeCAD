@@ -824,7 +824,7 @@
   "total": 5
  },
  "sketch": {
-  "known_failing_total": 478,
+  "known_failing_total": 0,
   "scripts": {
    "verify_s10_gui": {
     "checks": [
@@ -1081,21 +1081,27 @@
      "s13_timeline_no_sketch_row",
      "s13_timeline_click_selects",
      "s13_create_pick_dialog_opens",
-     "s13_face_pick_creates_sketch"
+     "s13_face_pick_creates_sketch",
+     "s13_face_sketch_on_pad_face",
+     "s13_face_sketch_flatface",
+     "s13_project_session",
+     "s13_project_tool",
+     "s13_project_prompt_projection",
+     "s13_project_mode_default",
+     "s13_project_pick_lands",
+     "s13_project_pick_is_edge",
+     "s13_project_time_le_7s",
+     "s13_project_mode_switch",
+     "s13_project_esc_ends_tool",
+     "s13_project_esc_stays_in_edit",
+     "s13_project_rearm",
+     "s13_project_rightclick_ends_tool",
+     "s13_project_rightclick_stays_in_edit",
+     "s13_commands_registered"
     ],
     "file": "verify_s13_gui.py",
-    "known_failing": {
-     "fail": 3,
-     "failing": [
-      "s13_crossing_selects_touched",
-      "s13_face_pick_creates_sketch",
-      "s13_window_selects_fully_inside"
-     ],
-     "note": "re-pinned at R-2 (strip subset): window no longer forced to 2566px (mw 1800, MDI 1534 vs 2300 under the old strip); deterministic in full run + standalone rerun; gate-vs-product triage pending",
-     "pass": 37
-    },
-    "total": 40,
-    "trusted": false
+    "total": 56,
+    "trusted": true
    },
    "verify_s14_gui": {
     "checks": [
@@ -1310,6 +1316,8 @@
      "s2_manager_started",
      "s2_session_started",
      "s2_palette_visible",
+     "s2_projection_portrait_ray",
+     "s2_projection_roundtrip",
      "s2_rect_box_visible",
      "s2_rect_box_title",
      "s2_rect_live_values",
@@ -1343,28 +1351,15 @@
      "s2_arc_live_chord",
      "s2_arc_type_chord",
      "s2_arc_placed",
+     "s2_arc_exact_chord",
      "s2_arc_time_le_7s",
      "s2_pair_box_visible",
      "s2_pair_angle",
      "s2_pair_tool_exited"
     ],
     "file": "verify_s2_gui.py",
-    "known_failing": {
-     "fail": 7,
-     "failing": [
-      "s2_arc_live_chord",
-      "s2_arc_placed",
-      "s2_arc_time_le_7s",
-      "s2_pair_angle",
-      "s2_pair_box_visible",
-      "s2_rect_exact_typed_size",
-      "s2_rect_time_le_7s"
-     ],
-     "note": "re-pinned at R-2 (strip subset): window no longer forced to 2566px (mw 1800, MDI 1534 vs 2300 under the old strip); deterministic in full run + standalone rerun; gate-vs-product triage pending",
-     "pass": 34
-    },
-    "total": 41,
-    "trusted": false
+    "total": 44,
+    "trusted": true
    },
    "verify_s3_gui": {
     "checks": [
@@ -1466,19 +1461,8 @@
      "s3_final_solve_ok"
     ],
     "file": "verify_s3_gui.py",
-    "known_failing": {
-     "fail": 4,
-     "failing": [
-      "s3_midline_box_live",
-      "s3_midline_typed_endpoints",
-      "s3_rect_live_values",
-      "s3_rect_time_le_7s"
-     ],
-     "note": "re-pinned at R-2 (strip subset): window no longer forced to 2566px (mw 1800, MDI 1534 vs 2300 under the old strip); deterministic in full run + standalone rerun; gate-vs-product triage pending",
-     "pass": 92
-    },
     "total": 96,
-    "trusted": false
+    "trusted": true
    },
    "verify_s4_gui": {
     "checks": [
@@ -1592,24 +1576,8 @@
      "s4_reset_esc_ends"
     ],
     "file": "verify_s4_gui.py",
-    "known_failing": {
-     "fail": 9,
-     "failing": [
-      "s4_a3_live_radius",
-      "s4_a3_time_le_7s",
-      "s4_accw_span_90",
-      "s4_c2_live_diameter",
-      "s4_c2_typed_center",
-      "s4_cd_live_diameter",
-      "s4_cd_time_le_7s",
-      "s4_tan_live_radius",
-      "s4_tan_time_le_7s"
-     ],
-     "note": "re-pinned at R-2 (strip subset): window no longer forced to 2566px (mw 1800, MDI 1534 vs 2300 under the old strip); deterministic in full run + standalone rerun; gate-vs-product triage pending",
-     "pass": 99
-    },
     "total": 108,
-    "trusted": false
+    "trusted": true
    },
    "verify_s5_gui": {
     "checks": [
@@ -1637,24 +1605,98 @@
      "s5_el_esc_ends",
      "s5_el2_type_major",
      "s5_el2_major_placed",
-     "s5_el2_placed"
+     "s5_el2_placed",
+     "s5_el2_major",
+     "s5_el2_angle",
+     "s5_el2_major_dim",
+     "s5_el2_solve",
+     "s5_el2_time_le_7s",
+     "s5_el2_esc_ends",
+     "s5_sl_active",
+     "s5_sl_variant_default",
+     "s5_sl_live_length",
+     "s5_sl_live_width",
+     "s5_sl_placed",
+     "s5_sl_geo",
+     "s5_sl_constr",
+     "s5_sl_area",
+     "s5_sl_solve",
+     "s5_sl_time_le_7s",
+     "s5_sl_tool_stays_active",
+     "s5_sl_esc_ends",
+     "s5_sl2_type_w",
+     "s5_sl2_placed",
+     "s5_sl2_radius",
+     "s5_sl2_radius_dim",
+     "s5_sl2_solve",
+     "s5_sl2_esc_ends",
+     "s5_ov_radio",
+     "s5_ov_variant",
+     "s5_ov_placed",
+     "s5_ov_centers",
+     "s5_ov_area",
+     "s5_ov_solve",
+     "s5_ov_time_le_7s",
+     "s5_ov_esc_ends",
+     "s5_c2e_radio",
+     "s5_c2e_variant",
+     "s5_c2e_placed",
+     "s5_c2e_centers",
+     "s5_c2e_area",
+     "s5_c2e_solve",
+     "s5_c2e_esc_ends",
+     "s5_reset_partial",
+     "s5_reset_radio",
+     "s5_reset_pts",
+     "s5_reset_esc_ends",
+     "s5_pg_active",
+     "s5_pg_variant_default",
+     "s5_pg_sides_default",
+     "s5_pg_live_radius",
+     "s5_pg_placed",
+     "s5_pg_lines",
+     "s5_pg_area",
+     "s5_pg_solve",
+     "s5_pg_time_le_7s",
+     "s5_pg_tool_stays_active",
+     "s5_pg_esc_ends",
+     "s5_pg2_sides",
+     "s5_pg2_sides_state",
+     "s5_pg2_type_r",
+     "s5_pg2_placed",
+     "s5_pg2_radius",
+     "s5_pg2_radius_dim",
+     "s5_pg2_lines",
+     "s5_pg2_area",
+     "s5_pg2_solve",
+     "s5_pg2_esc_ends",
+     "s5_ci_radio",
+     "s5_ci_variant",
+     "s5_ci_live_radius",
+     "s5_ci_placed",
+     "s5_ci_area",
+     "s5_ci_solve",
+     "s5_ci_time_le_7s",
+     "s5_ci_esc_ends",
+     "s5_tx_active",
+     "s5_tx_box_visible",
+     "s5_tx_fields",
+     "s5_tx_type",
+     "s5_tx_type_h",
+     "s5_tx_placed",
+     "s5_tx_geo",
+     "s5_tx_solve",
+     "s5_tx_time_le_7s",
+     "s5_tx_tool_stays_active",
+     "s5_tx2_box_visible",
+     "s5_tx2_empty_type",
+     "s5_tx2_refused",
+     "s5_tx2_still_active",
+     "s5_tx_esc_ends"
     ],
     "file": "verify_s5_gui.py",
-    "known_failing": {
-     "fail": 6,
-     "failing": [
-      "s5_el2_major_placed",
-      "s5_el2_placed",
-      "s5_el2_type_major",
-      "s5_el_box_visible",
-      "s5_el_live_major",
-      "s5_el_time_le_7s"
-     ],
-     "note": "re-pinned at R-2 (strip subset): window no longer forced to 2566px (mw 1800, MDI 1534 vs 2300 under the old strip); deterministic in full run + standalone rerun; gate-vs-product triage pending",
-     "pass": 19
-    },
-    "total": 25,
-    "trusted": false
+    "total": 112,
+    "trusted": true
    },
    "verify_s6_gui": {
     "checks": [
@@ -1794,47 +1836,8 @@
      "s7_red_disarmed"
     ],
     "file": "verify_s7_gui.py",
-    "known_failing": {
-     "fail": 32,
-     "failing": [
-      "s7_coinc_applied",
-      "s7_coinc_time_le_7s",
-      "s7_col_applied",
-      "s7_col_prompt",
-      "s7_col_time_le_7s",
-      "s7_col_types",
-      "s7_conc_applied",
-      "s7_conc_armed",
-      "s7_conc_centers_equal",
-      "s7_conc_prompt",
-      "s7_conc_time_le_7s",
-      "s7_fix_applied",
-      "s7_fix_prompt",
-      "s7_fix_time_le_7s",
-      "s7_fix_type",
-      "s7_hover_centre_hint",
-      "s7_hv_horizontal",
-      "s7_hv_time_le_7s",
-      "s7_hv_vertical",
-      "s7_mid2_applied",
-      "s7_mid2_time_le_7s",
-      "s7_mid2_type",
-      "s7_mid_applied",
-      "s7_mid_prompt",
-      "s7_mid_prompt_progress",
-      "s7_mid_time_le_7s",
-      "s7_mid_type",
-      "s7_red_horizontal_both",
-      "s7_red_not_added",
-      "s7_sym_applied",
-      "s7_sym_time_le_7s",
-      "s7_sym_type"
-     ],
-     "note": "deterministic drift at 6028454d3e; gate-vs-product triage pending (R-1 inventory)",
-     "pass": 41
-    },
     "total": 73,
-    "trusted": false
+    "trusted": true
    },
    "verify_s8_gui": {
     "checks": [
@@ -2059,20 +2062,55 @@
      "s9b_parameters_section_visible",
      "s9b_parameters_table_empty",
      "s9b_base_placed",
-     "s9b_add_button_present"
+     "s9b_add_button_present",
+     "s9b_add_dialog_filled",
+     "s9b_add_row_present",
+     "s9b_add_time_le_4s",
+     "s9b_bind_tool_places",
+     "s9b_bind_tool_driving",
+     "s9b_bind_tool_value",
+     "s9b_bind_tool_expression",
+     "s9b_bind_tool_solves",
+     "s9b_bind_tool_time_le_4s",
+     "s9b_bind_prompt_names_binding",
+     "s9b_dim_tool_esc_ends",
+     "s9b_edit_button_present",
+     "s9b_edit_dialog_filled",
+     "s9b_rebuild_datum",
+     "s9b_rebuild_geometry",
+     "s9b_rebuild_table",
+     "s9b_rebuild_time_le_4s",
+     "s9b_rebuild_solves",
+     "s9b_height_added",
+     "s9b_editor_opens_on_bound",
+     "s9b_editor_shows_expression",
+     "s9b_editor_hint_names_binding",
+     "s9b_two_param_expression",
+     "s9b_two_param_value",
+     "s9b_two_param_geometry",
+     "s9b_bad_editor_opens",
+     "s9b_bad_bind_unchanged",
+     "s9b_bad_bind_prompt_names_parameter",
+     "s9b_unbind_editor_opens",
+     "s9b_unbind_expression_gone",
+     "s9b_unbind_value",
+     "s9b_unbind_geometry",
+     "s9b_rebind_for_delete",
+     "s9b_delete_confirm_seen",
+     "s9b_delete_referenced_refused",
+     "s9b_delete_referenced_kept",
+     "s9b_expr_param_added",
+     "s9b_external_rebuild_datum",
+     "s9b_external_rebuild_geometry",
+     "s9b_external_rebuild_table",
+     "s9b_external_rebuild_solves",
+     "s9b_static_dim_still_places",
+     "s9b_static_dim_unbound",
+     "s9b_static_dim_value"
     ],
     "file": "verify_s9b_gui.py",
-    "known_failing": {
-     "fail": null,
-     "failing": [
-      "s9b_parameters_table_empty"
-     ],
-     "note": "hangs in parameter-dialog episode at 6028454d3e; triage pending (R-1 inventory)",
-     "pass": null,
-     "timeout": 180
-    },
-    "total": 6,
-    "trusted": false
+    "total": 50,
+    "trusted": true
    },
    "verify_skh1_gui": {
     "checks": [
@@ -2126,7 +2164,7 @@
     "trusted": true
    }
   },
-  "trusted_total": 584
+  "trusted_total": 1211
  },
  "version": 1,
  "walkthrough": {

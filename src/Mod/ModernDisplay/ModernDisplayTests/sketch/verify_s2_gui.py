@@ -20,7 +20,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 import Part
 import Sketcher
-from PySide import QtCore, QtWidgets
+from PySide import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 PASS = []
@@ -126,6 +126,13 @@ def to_gl_local(v3d):
         dpr = gl.devicePixelRatio() or 1.0
     except Exception:
         dpr = 1.0
+    # Portrait GL: getPointOnViewport overstates offsets from the
+    # centre by height/width; the renderer scales by the smaller
+    # dimension.  Correct so aim lands where the point draws.
+    if gl.width() < gl.height():
+        k = gl.width() / float(gl.height())
+        x = gl.width() * dpr / 2.0 + (x - gl.width() * dpr / 2.0) * k
+        y = gl.height() * dpr / 2.0 + (y - gl.height() * dpr / 2.0) * k
     return QtCore.QPoint(int(round(x / dpr)),
                          int(round(gl.height() - y / dpr - 1)))
 
@@ -136,8 +143,29 @@ def click_at(v3d):
     settle(0.3)
 
 
+
+def send_mouse_move(gl, pos, buttons=QtCore.Qt.NoButton):
+    """Deliver a MouseMove straight to the GL widget.
+
+    QTest.mouseMove drives the system cursor, so in the sketch
+    layout (main window taller than the screen, floating Tasks
+    dock over the GL) moves to covered or offscreen targets
+    never reach the GL and the recorded cursor goes stale --
+    live boxes then read zero/stale values that look like
+    product bugs.  Clicks already deliver synthetically to the
+    widget; moves now do the same (S13 ep-4 precedent).  Do
+    NOT also QCursor.setPos: offscreen targets clamp to the
+    screen edge and the queued X motion event then overwrites
+    the recorded position with the clamped one.
+    """
+    ev = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, pos,
+                           QtCore.Qt.NoButton, buttons,
+                           QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(gl, ev)
+
+
 def move_to(v3d):
-    QTest.mouseMove(gl_widget(), to_gl_local(v3d))
+    send_mouse_move(gl_widget(), to_gl_local(v3d))
     settle(0.3)
 
 
@@ -261,6 +289,32 @@ def main():
     check("s2_palette_visible",
           poll(lambda: S.sketch_palette_dock() is not None
                and S.sketch_palette_dock().isVisible(), timeout=5.0))
+
+    # --- (1b) portrait-GL projection math (triage 2026-12-11) -------
+    # The renderer scales by the smaller viewport dimension; in a
+    # portrait GL the old height/vp_h scale placed typed sizes
+    # scaled by vp_h/vp_w.  Synthetic portrait viewport, camera
+    # height 150: pixel offset (100, 100) from centre must land
+    # 100 * 150/800 mm out on both axes, not 100 * 150/1200.
+    ray = S.camera_ray(view(), 500.0, 700.0, 800.0, 1200.0)
+    hit = None
+    if ray is not None:
+        origin, direction = ray
+        if abs(direction.z) > 1e-9:
+            t = -origin.z / direction.z
+            hit = origin.add(direction.multiply(t))
+    check("s2_projection_portrait_ray",
+          hit is not None and abs(hit.x - 18.75) < 0.01
+          and abs(hit.y - 18.75) < 0.01,
+          "hit=%r" % (hit,))
+    # _to_gl_local must invert to the pixel the point draws at:
+    # round-trip through the gate aim helper within 2 px.
+    qpt = S._to_gl_local(App.Vector(30, 20, 0))
+    aim = to_gl_local(App.Vector(30, 20, 0))
+    check("s2_projection_roundtrip",
+          qpt is not None and abs(qpt.x() - aim.x()) <= 2
+          and abs(qpt.y() - aim.y()) <= 2,
+          "product=%r gate=%r" % (qpt, aim))
 
     # --- (2) rectangle drag: live W/H boxes --------------------------------
     t_rect = time.time()
@@ -445,14 +499,18 @@ def main():
         if g.TypeId == "Part::GeomArcOfCircle":
             arc_geo = i
     check("s2_arc_placed", arc_geo is not None)
+    # Unconditional: a conditional check shrinks the manifest
+    # total exactly when the arc fails to place.
+    chord = None
     if arc_geo is not None:
         g = sk.Geometry[arc_geo]
         chord = (g.EndPoint.sub(g.StartPoint)).Length
-        check("s2_arc_exact_chord",
-              poll(lambda: abs((sk.Geometry[arc_geo].EndPoint.sub(
+    check("s2_arc_exact_chord",
+          arc_geo is not None and poll(
+              lambda: abs((sk.Geometry[arc_geo].EndPoint.sub(
                   sk.Geometry[arc_geo].StartPoint)).Length - 30.0) < 0.01,
-                  timeout=5.0),
-              "chord=%r" % chord)
+              timeout=5.0),
+          "chord=%r" % chord)
     t_arc_s = time.time() - t_arc
     check("s2_arc_time_le_7s", t_arc_s <= 7.0, "%.2fs" % t_arc_s)
     esc_tool()

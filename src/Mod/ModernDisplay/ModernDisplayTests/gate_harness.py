@@ -236,6 +236,12 @@ def _project(point3d):
         x, y = int(px.x), int(px.y)
     widget = gl_widget()
     h = widget.height() if widget is not None else 1080
+    w = widget.width() if widget is not None else 1920
+    if w < h:
+        # Portrait GL: see sketch gates to_gl_local correction.
+        k = w / float(h)
+        x = w / 2.0 + (x - w / 2.0) * k
+        y = h / 2.0 + (y - h / 2.0) * k
     return x, h - y
 
 
