@@ -2611,6 +2611,31 @@ def set_delete_guard(enabled):
     return bool(enabled)
 
 
+def tree_double_click_guided_edit_enabled():
+    """F14: is the tree double-click -> guided edit routing on? (D8)"""
+    try:
+        return _moderndisplay_param_group().GetBool(
+            "TreeDoubleClickGuidedEdit", True
+        )
+    except Exception:
+        return True
+
+
+def set_tree_double_click_guided_edit(enabled):
+    """Set the tree double-click routing toggle and persist it (D8).
+    Off restores the stock tree double-click exactly (the C++ hook in
+    PartDesignGui reads this parameter live on every double-click)."""
+    _moderndisplay_param_group().SetBool(
+        "TreeDoubleClickGuidedEdit", bool(enabled)
+    )
+    App.saveParameter()
+    App.Console.PrintMessage(
+        "ModernDisplay: tree double-click guided edit %s.\n"
+        % ("ON" if enabled else "OFF")
+    )
+    return bool(enabled)
+
+
 def _body_name_of(doc, obj):
     """Name of the GeoFeatureGroup (Body/Origin) containing obj, or
     None. getParentGeoFeatureGroup is tried first; the fallback scans

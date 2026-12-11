@@ -472,6 +472,29 @@ class TaskStrip:
         )
         row.addWidget(_guard)
         self._delete_guard_button = _guard
+        # F14: tree double-click routing toggle (D8 off-switch, default
+        # ON, persisted as a user parameter). Checked means double-
+        # clicking a guidable feature in the tree opens its guided edit
+        # panel; unchecked restores the stock dialog.
+        _tdc = QtWidgets.QPushButton("Tree double-click", self.widget)
+        _tdc.setCheckable(True)
+        _tdc.setObjectName("ModernStrip_TreeDoubleClick")
+        _tdc.setToolTip(
+            "Tree double-click: double-clicking a feature in the tree "
+            "opens its guided edit panel. "
+            "Off restores the stock dialog."
+        )
+        try:
+            _tdc.setChecked(
+                ModernDisplayCmd.tree_double_click_guided_edit_enabled()
+            )
+        except Exception:
+            _tdc.setChecked(True)
+        _tdc.clicked.connect(
+            lambda _checked=False: self._on_tree_double_click_clicked()
+        )
+        row.addWidget(_tdc)
+        self._tree_double_click_button = _tdc
         row.addStretch(1)
         outer.addLayout(row)
 
@@ -507,6 +530,18 @@ class TaskStrip:
             )
         self._refresh_checked()
 
+    def _on_tree_double_click_clicked(self):
+        try:
+            ModernDisplayCmd.set_tree_double_click_guided_edit(
+                self._tree_double_click_button.isChecked()
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: Tree double-click toggle failed (%s)\n"
+                % (exc,)
+            )
+        self._refresh_checked()
+
     def _refresh_checked(self):
         try:
             active = _active_workbench_name()
@@ -529,6 +564,16 @@ class TaskStrip:
             if _guard is not None:
                 _guard.setChecked(
                     ModernDisplayCmd.delete_guard_enabled())
+        except Exception:
+            pass
+        # F14: keep the tree double-click toggle in sync with the
+        # persisted parameter (same pattern as the delete guard above).
+        try:
+            _tdc = getattr(self, "_tree_double_click_button", None)
+            if _tdc is not None:
+                _tdc.setChecked(
+                    ModernDisplayCmd
+                    .tree_double_click_guided_edit_enabled())
         except Exception:
             pass
         if active == self._last_active:

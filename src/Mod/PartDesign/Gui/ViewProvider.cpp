@@ -32,7 +32,10 @@
 #include <string>
 
 #include <Base/Exception.h>
+#include <Base/Interpreter.h>
+#include <Base/Parameter.h>
 #include <Base/ServiceProvider.h>
+#include <App/Application.h>
 #include <App/Document.h>
 #include <App/PropertyStandard.h>
 #include <Gui/Application.h>
@@ -44,6 +47,7 @@
 #include <Gui/Inventor/So3DAnnotation.h>
 #include <Gui/MainWindow.h>
 #include <Gui/Utilities.h>
+#include <Gui/WorkbenchManager.h>
 #include <Mod/PartDesign/App/Body.h>
 #include <Mod/PartDesign/App/FeatureAddSub.h>
 #include <Mod/Part/Gui/ViewProvider.h>
@@ -118,8 +122,90 @@ void ViewProvider::updateData(const App::Property* prop)
     ViewProviderPart::updateData(prop);
 }
 
+namespace
+{
+
+// F14: route a tree double-click / setEdit on a guidable feature to the
+// guided edit panel instead of the stock PartDesign dialog. Returns true
+// when the guided panel opened. The routing is a runtime-only call into
+// the ModernDisplay Python module (no link dependency): any failure
+// (module missing, feature not guided-editable, Modern Display mode off)
+// falls back to the stock dialog. The D8 off-switch is the
+// Mod/ModernDisplay/TreeDoubleClickGuidedEdit parameter (default ON).
+bool tryOpenGuidedEdit(App::DocumentObject* feature)
+{
+    if (!feature) {
+        return false;
+    }
+    // A task dialog already open: never stack a guided panel on top of
+    // it — the stock path below asks whether to close it.
+    if (Gui::Control().activeDialog()) {
+        return false;
+    }
+    // Modern Display mode only: the active workbench must be ModernDisplay.
+    // activeName() avoids dereferencing Gui::Workbench (only forward-
+    // declared by WorkbenchManager.h).
+    try {
+        if (Gui::WorkbenchManager::instance()->activeName()
+            != "ModernDisplayWorkbench") {
+            return false;
+        }
+    }
+    catch (...) {
+        return false;
+    }
+    // D8 off-switch.
+    try {
+        Base::Reference<ParameterGrp> hGrp =
+            App::GetApplication().GetParameterGroupByPath(
+                "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+            );
+        if (!hGrp->GetBool("TreeDoubleClickGuidedEdit", true)) {
+            return false;
+        }
+    }
+    catch (...) {
+        return false;
+    }
+    // Call the Python guided edit. runStringObject evaluates a single
+    // expression and returns its value; open_guided_edit returns True
+    // when the panel opened, False when the feature is not
+    // guided-editable (snapshot None).
+    try {
+        App::Document* doc = feature->getDocument();
+        if (!doc) {
+            return false;
+        }
+        std::string cmd =
+            "__import__('ModernDisplayGuided').open_guided_edit("
+            "__import__('FreeCAD').getDocument('";
+        cmd += doc->getName();
+        cmd += "').getObject('";
+        cmd += feature->getNameInDocument();
+        cmd += "'))";
+        Py::Object result = Base::Interpreter().runStringObject(cmd.c_str());
+        return PyObject_IsTrue(result.ptr()) == 1;
+    }
+    catch (const Base::Exception&) {
+        return false;
+    }
+    catch (...) {
+        return false;
+    }
+}
+
+}  // namespace
+
 bool ViewProvider::doubleClicked()
 {
+    // F14: route to the guided edit panel when in Modern Display
+    // mode. This runs BEFORE openCommand so a guided edit does not
+    // nest inside the stock "Edit ..." command (the panel opens
+    // its own edit transaction, which the outer command would
+    // leave dangling).
+    if (tryOpenGuidedEdit(getObject())) {
+        return true;
+    }
     try {
         QString text = QObject::tr("Edit %1").arg(QString::fromUtf8(getObject()->Label.getValue()));
         getDocument()->openCommand(text.toUtf8());
@@ -153,6 +239,13 @@ bool ViewProvider::setEdit(int ModNum)
         return forwardedViewProvider->startEditing(ModNum);
     }
     else if (ModNum == ViewProvider::Default) {
+        // F14: route to the guided edit panel when in Modern Display
+        // mode. The guided panel manages its own dialog, visibility
+        // and transaction; the stock preamble below (workbench
+        // switch, stock dialog) is skipped entirely on success.
+        if (tryOpenGuidedEdit(getObject())) {
+            return true;
+        }
         // When double-clicking on the item for this feature the
         // object unsets and sets its edit mode without closing
         // the task panel

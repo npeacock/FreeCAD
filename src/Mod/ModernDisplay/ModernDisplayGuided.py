@@ -11405,6 +11405,29 @@ if Gui is not None and QtWidgets is not None:
                 return
             self._torn_down = True
             self._closed = True
+            # F14: closeDialog() does NOT call reject() (verified live,
+            # and _leave_for_sketch_edit says so too) — the X button /
+            # Esc / an external closeDialog closes the dialog through
+            # the form-destroyed hook, which calls _teardown but never
+            # reject(). Without this, an open edit transaction is
+            # STRANDED: UndoCount grows by one per open+cancel, and
+            # the next openTransaction nests inside it. Abort here so
+            # every close path leaves no transaction behind; accept()
+            # and _leave_for_sketch_edit commit first and clear
+            # _txn_open, so this is a no-op for them. (The F11 scrub
+            # runs first, same as reject()'s abort path.)
+            if getattr(self, "_txn_open", False):
+                try:
+                    import ModernDisplayTimeline as _Timeline
+                    _Timeline.remove_from_rollback_excluded(
+                        self.doc, self.feature)
+                except Exception:
+                    pass
+                try:
+                    self.doc.abortTransaction()
+                except Exception:
+                    pass
+                self._txn_open = False
             # F6: the overlay is a child of the GL widget, not the
             # panel form — it would outlive the panel without this.
             # (The form-destroyed hook calls _teardown, so an
