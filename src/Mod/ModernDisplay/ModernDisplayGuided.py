@@ -1240,9 +1240,23 @@ def edit_snapshot_for_feature(feature):
                 direction = "Inside"
             else:
                 direction = "Outside"
+            # F17: per-face table from the live properties.
+            per_face = []
+            try:
+                _tf = feature.ThicknessFaces
+                _tf_subs = list(_tf[1]) if isinstance(_tf, tuple) else []
+                _tf_vals = [float(v) for v in feature.ThicknessValues]
+                per_face = [[s, v] for s, v in zip(_tf_subs, _tf_vals)]
+            except Exception:
+                per_face = []
             params = {"thickness": float(feature.Value),
                       "faces": face_subs,
-                      "direction": direction}
+                      "direction": direction,
+                      # F17: multi is True when rows exist, else None
+                      # (the restore falls back to the persisted
+                      # default instead of forcing the box off).
+                      "multi": True if per_face else None,
+                      "per_face": per_face}
             operation = "Shell"
     except Exception:
         return None
@@ -3584,6 +3598,41 @@ def set_hole_presets_shown(on):
     return bool(on)
 
 
+_MULTI_THICKNESS_SHOW_KEY = "MultiThickness"
+
+
+def multi_thickness_shown():
+    """Whether the Shell panel shows its per-face thickness table
+    (D8 home).
+
+    Default ON; off hides the table and the panel writes no per-face
+    values — a single-thickness shell exactly as before F17.
+    """
+    try:
+        group = _hole_preset_param_group()
+        if group is None:
+            return True
+        return bool(group.GetBool(_MULTI_THICKNESS_SHOW_KEY, True))
+    except Exception:
+        return True
+
+
+def set_multi_thickness_shown(on):
+    """Set the per-face-table visibility and persist it."""
+    try:
+        group = _hole_preset_param_group()
+        if group is None:
+            return bool(on)
+        group.SetBool(_MULTI_THICKNESS_SHOW_KEY, bool(on))
+        try:
+            App.saveParameter()
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return bool(on)
+
+
 _HOLE_PRESET_BUILTINS = {
     # Size/type only — never placement.  The cut and thread values
     # are the stock defaults for the thread designation (read from
@@ -4761,7 +4810,7 @@ def tangent_chain_faces(shape, seed_sub, tol=1e-4, cos_tol=1e-4):
 
 
 def shell_removed_volume(body, base, subs, thickness, feature=None,
-                         direction="Inside"):
+                         direction="Inside", per_face=None):
     """Net material removed (base - shelled) in mm^3 for a Shell
     with ``subs`` (face subnames to remove) at ``thickness`` on
     ``base`` (the feature whose faces the subs name), or None when
@@ -4788,7 +4837,10 @@ def shell_removed_volume(body, base, subs, thickness, feature=None,
     Mode / Reversed are the truth, ``direction`` is ignored).
     Without a feature a scratch Thickness is built in the given
     ``direction``, measured, and removed again (the Tip is
-    restored by the recompute after removal).
+    restored by the recompute after removal). ``per_face`` is a
+    list of (subname, thickness) rows for the scratch build; with
+    a live ``feature`` it is ignored — the feature already carries
+    its own per-face table.
     """
     if base is None or not subs:
         return None
@@ -4825,6 +4877,9 @@ def shell_removed_volume(body, base, subs, thickness, feature=None,
                 th.Mode = "Skin"
                 th.Reversed = True
             th.Join = "Arc"
+            if per_face:
+                th.ThicknessFaces = (base, [s for s, _v in per_face])
+                th.ThicknessValues = [float(v) for _s, v in per_face]
             base.Document.recompute()
         if not th.isValid():
             return None
@@ -4851,7 +4906,7 @@ def shell_removed_volume(body, base, subs, thickness, feature=None,
 
 
 def create_guided_shell(doc, body, base, subs, thickness=1.0,
-                        direction="Inside"):
+                        direction="Inside", per_face=None):
     """Create a Thickness on ``base`` with ``subs`` (face subnames
     to remove) at ``thickness`` and recompute.
 
@@ -4865,17 +4920,23 @@ def create_guided_shell(doc, body, base, subs, thickness=1.0,
     Reversed=False flips to a different 23-face geometry, so the
     panel never leaves them to chance; 'Outside' = Skin / Arc /
     False; 'Both' = RectoVerso / Arc / False — the single Value is
-    split half each side by stock). No transaction is opened here —
-    the GUI panel owns the transaction; the headless corpus calls
-    this directly. An empty ``subs`` leaves Base unset and the
-    Thickness uncomputed (no spurious error — a no-Base Thickness
-    is "valid" with the base shape (probe p10a_probe — the Fillet
-    pattern), so the panel never recomputes one).
+    split half each side by stock). ``per_face`` is a list of
+    (subname, thickness) rows, written to ThicknessFaces /
+    ThicknessValues (F17); faces not listed use ``thickness``. No
+    transaction is opened here — the GUI panel owns the
+    transaction; the headless corpus calls this directly. An empty
+    ``subs`` leaves Base unset and the Thickness uncomputed (no
+    spurious error — a no-Base Thickness is "valid" with the base
+    shape (probe p10a_probe — the Fillet pattern), so the panel
+    never recomputes one).
     """
     th = doc.addObject("PartDesign::Thickness", "Thickness")
     body.addObject(th)
     if base is not None and subs:
         th.Base = (base, list(subs))
+    if per_face:
+        th.ThicknessFaces = (base, [s for s, _v in per_face])
+        th.ThicknessValues = [float(v) for _s, v in per_face]
     th.Value = float(thickness)
     if direction == "Both":
         th.Mode = "RectoVerso"
@@ -21454,6 +21515,14 @@ if Gui is not None and QtWidgets is not None:
             # thickness (stock accepts the face sub directly — probe
             # p10a_probe: Base=(pad, ["Face6"]) at t=1 gives 424).
             self._faces = []
+            # F17: per-face thickness rows: [{"sub", "spin",
+            # "widget"}]; the spin IS the value (read live).
+            self._tface_rows = []
+            # F17: the armed thickness-face pick (F8 precedent):
+            # while armed, canvas picks add thickness rows instead
+            # of faces to remove.
+            self._tface_pick_armed = False
+            self._tface_pick_prev_row = None
             # F10: the last tangent-chain expansion, shown in the
             # status line; cleared when the selection is cleared.
             self._chain_note = ""
@@ -21597,6 +21666,7 @@ if Gui is not None and QtWidgets is not None:
             # Never leave the body's sketches hidden after the
             # panel closes (the pick row hides them while picking).
             self._stop_pick_row_timer()
+            self._disarm_tface_pick()
             self._restore_hidden_sketches_for_pick()
             super()._teardown(restore_hidden=restore_hidden)
 
@@ -21703,6 +21773,61 @@ if Gui is not None and QtWidgets is not None:
             grid.addWidget(self.direction_combo, 1, 1)
 
             layout.addLayout(grid)
+
+            # F17: per-face thickness — a table of (face,
+            # thickness) rows on top of the default Thickness. The
+            # checkbox is the off-switch (D8): off hides the table
+            # and the panel writes no per-face values, so the shell
+            # is single-thickness exactly as before F17.
+            self.multi_check = QtWidgets.QCheckBox("Multi-thickness")
+            self.multi_check.setToolTip(
+                "Give individual faces their own wall thickness. "
+                "Off hides the table and the shell uses the single "
+                "Thickness above for every face.")
+            layout.addWidget(self.multi_check)
+            self._tface_section = QtWidgets.QWidget()
+            _tface_layout = QtWidgets.QVBoxLayout(self._tface_section)
+            _tface_layout.setContentsMargins(0, 0, 0, 0)
+            _tface_row = QtWidgets.QHBoxLayout()
+            self.tface_add_btn = QtWidgets.QPushButton(
+                "Add thickness face")
+            self.tface_add_btn.setCheckable(True)
+            self.tface_add_btn.setToolTip(
+                "Click a face in the canvas — it gets its own "
+                "thickness row. Click again to stop picking.")
+            self.tface_add_btn.clicked.connect(
+                self._on_tface_add_button)
+            _tface_row.addWidget(self.tface_add_btn, 1)
+            _tface_layout.addLayout(_tface_row)
+            self._tface_rows_layout = QtWidgets.QVBoxLayout()
+            _tface_layout.addLayout(self._tface_rows_layout)
+            self._tface_hint = QtWidgets.QLabel(
+                "No faces with their own thickness — every face "
+                "uses the Thickness above.")
+            self._tface_hint.setWordWrap(True)
+            _tface_layout.addWidget(self._tface_hint)
+            layout.addWidget(self._tface_section)
+            # F17: initialise the table from the feature's live
+            # properties (edit path) — the feature's rows win over
+            # the persisted default, or a no-op OK would drop them
+            # (D6). The checkbox is set before its handler is
+            # connected, so init never persists or syncs.
+            _tface_init = []
+            try:
+                _tf = self.feature.ThicknessFaces
+                _tf_subs = list(_tf[1]) if isinstance(_tf, tuple) else []
+                _tf_vals = [float(v)
+                            for v in self.feature.ThicknessValues]
+                _tface_init = [[s, v]
+                               for s, v in zip(_tf_subs, _tf_vals)]
+            except Exception:
+                _tface_init = []
+            self.multi_check.setChecked(
+                bool(_tface_init) or multi_thickness_shown())
+            self._set_tface_rows(_tface_init)
+            self._apply_multi_visibility()
+            self.multi_check.stateChanged.connect(
+                self._on_multi_changed)
 
             # F10: tangent chain — the pick-time emulation: with
             # the box on, a pick expands to the tangent-connected
@@ -21816,6 +21941,7 @@ if Gui is not None and QtWidgets is not None:
                 self._applying = False
 
         def _on_pick_button(self):
+            self._disarm_tface_pick()
             self._set_pick_row("faces")
             self.status_label.setText(
                 "Click a face in the canvas — several clicks "
@@ -21840,6 +21966,8 @@ if Gui is not None and QtWidgets is not None:
             super()._clear_input_for_body_change()
             self._faces = []
             self._chain_note = ""
+            # F17: the thickness rows named the old Body's faces.
+            self._set_tface_rows([])
             try:
                 self._update_ok_button()
             except Exception:
@@ -21882,6 +22010,220 @@ if Gui is not None and QtWidgets is not None:
                 return True
             return False
 
+        # -- F17: per-face thickness rows ------------------------------
+        def _multi_on(self):
+            """True when the per-face table is enabled."""
+            try:
+                return bool(self.multi_check.isChecked())
+            except Exception:
+                return True
+
+        def _apply_multi_visibility(self):
+            """Show/hide the per-face section (no sync, no persist
+            — safe to call during init and restore)."""
+            try:
+                self._tface_section.setVisible(self._multi_on())
+            except Exception:
+                pass
+
+        def _on_multi_changed(self):
+            """User toggled Multi-thickness: persist, show/hide the
+            table, re-sync (off clears the feature's per-face values
+            in _apply_params, so the shell is single-thickness)."""
+            try:
+                set_multi_thickness_shown(self._multi_on())
+            except Exception:
+                pass
+            self._apply_multi_visibility()
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _per_face_rows(self):
+            """[(subname, thickness)] when the table is enabled,
+            else [] — the single choke point, so a disabled table
+            can never leak rows into a commit or a snapshot."""
+            if not self._multi_on():
+                return []
+            rows = []
+            for row in self._tface_rows:
+                try:
+                    rows.append((row["sub"],
+                                 float(row["spin"].value())))
+                except Exception:
+                    pass
+            return rows
+
+        def _refresh_tface_hint(self):
+            try:
+                self._tface_hint.setVisible(not self._tface_rows)
+            except Exception:
+                pass
+
+        def _create_tface_row(self, sub, value):
+            """One table row: label + thickness spin + Remove."""
+            widget = QtWidgets.QWidget()
+            layout = QtWidgets.QHBoxLayout(widget)
+            layout.setContentsMargins(0, 0, 0, 0)
+            label = QtWidgets.QLabel(sub)
+            layout.addWidget(label, 1)
+            spin = QtWidgets.QDoubleSpinBox()
+            spin.setRange(0.001, 100000.0)
+            spin.setDecimals(3)
+            spin.setSuffix(" mm")
+            spin.setValue(float(value))
+            layout.addWidget(spin)
+            remove = QtWidgets.QPushButton("Remove")
+            remove.setToolTip(
+                "Drop this face's own thickness — it uses the "
+                "Thickness above instead.")
+            layout.addWidget(remove)
+            row = {"sub": sub, "spin": spin, "widget": widget}
+            spin.valueChanged.connect(
+                lambda _v, r=row: self._on_params_changed())
+            remove.clicked.connect(
+                lambda _c, s=sub: self._on_tface_remove_button(s))
+            self._tface_rows_layout.addWidget(widget)
+            self._tface_rows.append(row)
+            self._refresh_tface_hint()
+            return row
+
+        def _set_tface_rows(self, rows):
+            """Rebuild the table from [(subname, thickness)]."""
+            for row in list(self._tface_rows):
+                try:
+                    self._tface_rows_layout.removeWidget(
+                        row["widget"])
+                    row["widget"].deleteLater()
+                except Exception:
+                    pass
+            self._tface_rows = []
+            for sub, value in rows or []:
+                try:
+                    self._create_tface_row(str(sub), float(value))
+                except Exception:
+                    pass
+            self._refresh_tface_hint()
+
+        def _add_thickness_face(self, face_sub):
+            """Add a per-face thickness row; True when the table
+            changed. A face removed by the shell has no wall, so it
+            cannot carry a thickness (refused inline, stays armed);
+            a face already in the table updates in place instead of
+            duplicating."""
+            if face_sub in self._faces:
+                self.status_label.setText(
+                    "That face is removed by the shell — it has no "
+                    "wall thickness.")
+                return False
+            if any(r["sub"] == face_sub for r in self._tface_rows):
+                self.status_label.setText(
+                    "That face already has its own thickness — "
+                    "change the row's value.")
+                return False
+            try:
+                default = float(self.thickness_spin.value())
+            except Exception:
+                default = 1.0
+            self._create_tface_row(face_sub, default)
+            return True
+
+        def _remove_thickness_face(self, face_sub):
+            for row in list(self._tface_rows):
+                if row["sub"] != face_sub:
+                    continue
+                try:
+                    self._tface_rows_layout.removeWidget(
+                        row["widget"])
+                    row["widget"].deleteLater()
+                except Exception:
+                    pass
+                self._tface_rows.remove(row)
+                self._refresh_tface_hint()
+                return True
+            return False
+
+        def _on_tface_remove_button(self, face_sub):
+            if not self._remove_thickness_face(face_sub):
+                return
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_tface_add_button(self):
+            if self.tface_add_btn.isChecked():
+                self._arm_tface_pick()
+            else:
+                self._disarm_tface_pick()
+
+        def _arm_tface_pick(self):
+            """Arm the canvas face pick for a thickness row (the F8
+            armed-pick precedent): the solid must be visible and
+            clickable; with no base solid the pick is refused inline
+            and nothing arms."""
+            base = self._base()
+            if base is None:
+                self.status_label.setText(
+                    "No solid to shell yet — extrude a solid first; "
+                    "there are no faces to pick.")
+                try:
+                    self.tface_add_btn.setChecked(False)
+                except Exception:
+                    pass
+                return
+            try:
+                if base.Shape is None or base.Shape.isNull():
+                    raise ValueError("no base shape")
+            except Exception:
+                self.status_label.setText(
+                    "No solid to shell yet — extrude a solid first; "
+                    "there are no faces to pick.")
+                try:
+                    self.tface_add_btn.setChecked(False)
+                except Exception:
+                    pass
+                return
+            self._tface_pick_prev_row = self._current_pick_row
+            self._register_pick_row("tface", hide_solid=False)
+            self._set_pick_row("tface")
+            self._tface_pick_armed = True
+            self.status_label.setText(
+                "Click a face in the canvas — it gets its own "
+                "thickness row. Click the button again to stop.")
+
+        def _disarm_tface_pick(self):
+            """Leave the thickness-face pick; the previous pick row
+            resumes. A no-op when nothing is armed."""
+            if not getattr(self, "_tface_pick_armed", False):
+                return
+            self._tface_pick_armed = False
+            try:
+                prev = self._tface_pick_prev_row
+                if prev in self._pick_rows:
+                    self._set_pick_row(prev)
+            except Exception:
+                pass
+            self._tface_pick_prev_row = None
+            try:
+                self.tface_add_btn.setChecked(False)
+                self.tface_add_btn.setText("Add thickness face")
+            except Exception:
+                pass
+
+        def _add_picked_face(self, face_sub):
+            """Route a resolved canvas face pick: a thickness row
+            while the thickness-face pick is armed, else a face to
+            remove."""
+            if getattr(self, "_tface_pick_armed", False):
+                return self._add_thickness_face(face_sub)
+            return self._add_face(face_sub)
+
+        def _remove_picked_face(self, face_sub):
+            """Route a canvas unpick the same way."""
+            if getattr(self, "_tface_pick_armed", False):
+                return self._remove_thickness_face(face_sub)
+            return self._remove_face(face_sub)
+
         def _after_pick_change(self):
             """Sync + status after the selection changed; focus the
             Thickness field when the panel becomes valid (P1 QA SF-4),
@@ -21920,7 +22262,7 @@ if Gui is not None and QtWidgets is not None:
                 # Direct pick on the base solid: the sub names the
                 # base face itself.
                 if sub.startswith("Face"):
-                    changed = self._add_face(sub)
+                    changed = self._add_picked_face(sub)
                 elif sub.startswith("Edge"):
                     self.status_label.setText(
                         "Pick a face of the solid — a shell removes "
@@ -21953,7 +22295,7 @@ if Gui is not None and QtWidgets is not None:
                     name = shell_face_to_base(
                         picked, self._base_shape())
                     if name:
-                        changed = self._add_face(name)
+                        changed = self._add_picked_face(name)
                     else:
                         self.status_label.setText(
                             "That face is part of the shell itself "
@@ -21990,7 +22332,7 @@ if Gui is not None and QtWidgets is not None:
             changed = False
             if target_name == base_name:
                 if sub.startswith("Face"):
-                    changed = self._remove_face(sub)
+                    changed = self._remove_picked_face(sub)
                 else:
                     return
             elif target_name == feat_name:
@@ -22008,7 +22350,7 @@ if Gui is not None and QtWidgets is not None:
                     name = shell_face_to_base(
                         picked, self._base_shape())
                     if name:
-                        changed = self._remove_face(name)
+                        changed = self._remove_picked_face(name)
                     else:
                         return
                 else:
@@ -22140,6 +22482,28 @@ if Gui is not None and QtWidgets is not None:
                 self._report_apply_error(
                     "Could not set the shell thickness (%.3f mm): %s"
                     % (self.thickness_spin.value(), exc))
+                return
+            # F17: per-face table — written only when the multi box
+            # is on and rows exist; otherwise both properties are
+            # cleared, so the stock single-thickness path runs
+            # exactly as before F17.
+            try:
+                rows = self._per_face_rows()
+                if rows:
+                    base = self._base()
+                    if base is not None:
+                        self.feature.ThicknessFaces = (
+                            base, [s for s, _v in rows])
+                    self.feature.ThicknessValues = [
+                        float(v) for _s, v in rows]
+                else:
+                    self.feature.ThicknessFaces = None
+                    self.feature.ThicknessValues = []
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the per-face thickness table: %s"
+                    % exc)
+                return
 
         def _both_cavity_ok(self):
             """True unless the direction is Both and the inward
@@ -22157,9 +22521,15 @@ if Gui is not None and QtWidgets is not None:
                 shape = self._base_shape()
                 if shape is None:
                     return False
+                # F17: with per-face rows the binding half-thickness
+                # is the LARGEST value (default or any row) — if the
+                # uniform cavity forms at that half-thickness, the
+                # per-face build forms one too.
+                per_side = self.thickness_spin.value()
+                for _s, v in self._per_face_rows():
+                    per_side = max(per_side, float(v))
                 return enclosed_hollow_volume(
-                    shape,
-                    self.thickness_spin.value() / 2.0) is not None
+                    shape, per_side / 2.0) is not None
             except Exception:
                 return False
 
@@ -22170,6 +22540,13 @@ if Gui is not None and QtWidgets is not None:
                 return False
             if self.thickness_spin.value() <= 0.0:
                 return False
+            # F17: every thickness row needs a positive value (the
+            # spin's own range already enforces it — this is the
+            # belt-and-braces read, so a programmatic bad value
+            # still greys OK instead of committing).
+            for _s, v in self._per_face_rows():
+                if float(v) <= 0.0:
+                    return False
             # F9: Both needs a real inward half (see
             # _both_cavity_ok) — otherwise OK would commit a
             # "shell" with no hollow.
@@ -22332,6 +22709,14 @@ if Gui is not None and QtWidgets is not None:
                                    self._selection_text()[
                                        len("Faces: "):],
                                    wall)]
+            # F17: the per-face rows, if any.
+            _rows = self._per_face_rows()
+            if _rows:
+                msgs.append(
+                    "Per-face thickness: %s; the rest use %.3g mm."
+                    % (", ".join("%s %.3g mm" % (s, v)
+                                 for s, v in _rows),
+                       thickness))
             # F10: the last chain expansion, if any.
             if getattr(self, "_chain_note", ""):
                 msgs.append(self._chain_note)
@@ -22441,6 +22826,9 @@ if Gui is not None and QtWidgets is not None:
                 "faces": list(self._faces),
                 # F9: shell direction.
                 "direction": self._direction(),
+                # F17: per-face table.
+                "multi": self._multi_on(),
+                "per_face": [[s, v] for s, v in self._per_face_rows()],
             }
 
         def _restore_params(self, params):
@@ -22461,6 +22849,21 @@ if Gui is not None and QtWidgets is not None:
                     self.direction_combo.setCurrentIndex(idx)
             except Exception:
                 pass
+            # F17: per-face table (rows first — the checkbox
+            # follows the rows, never the other way round).
+            try:
+                self._set_tface_rows(params.get("per_face") or [])
+            except Exception:
+                pass
+            try:
+                multi = params.get("multi")
+                if multi is None:
+                    multi = bool(params.get("per_face")) or \
+                        multi_thickness_shown()
+                self.multi_check.setChecked(bool(multi))
+            except Exception:
+                pass
+            self._apply_multi_visibility()
 
         def _incanvas_spec(self):
             """F6: the overlay edits Thickness (mm)."""

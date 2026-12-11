@@ -73,6 +73,8 @@
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
+#include <BRepOffset_MakeOffset.hxx>
+#include <BRepOffset_Mode.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
@@ -3272,6 +3274,57 @@ TopoDS_Shape TopoShape::makeThickSolid(
         GeomAbs_JoinType(join)
     );
     return mkThick.Shape();
+}
+
+TopoDS_Shape TopoShape::makeFaceOffsetSolid(
+    const std::vector<std::pair<TopoDS_Shape, double>>& faceOffsets,
+    double tol,
+    bool intersection
+) const
+{
+    // Per-face offsets ride on the low-level offset builder: the
+    // public thick-solid API takes a single offset for the whole
+    // shape, but BRepOffset_MakeOffset lets each face carry its own
+    // (SetOffsetOnFace) and intersects neighbouring offset faces
+    // against each other. The Python offsetFaces helper drives the
+    // same builder; this is its C++ mirror so PartDesign features
+    // can use it without a Python round-trip. Mode is always Skin:
+    // the per-face path does not offer Pipe (see FeatureThickness).
+    // The join is always Intersection: with MIXED per-face offsets
+    // the Arc join makes the builder throw (gp_Dir zero norm) or
+    // return degenerate solids (an 8.18 mm^3 sliver for a 1700.0
+    // wall, measured Dec 10, probe 5 vs probe 7), while
+    // Intersection is exact on every section. The Python
+    // offsetFaces helper hardcodes Intersection for the same
+    // reason, so the feature's Join property does not reach this
+    // builder — it still governs the stock single-thickness path.
+    BRepOffset_MakeOffset builder;
+    builder.Initialize(
+        this->_Shape,
+        1.0,
+        tol,
+        BRepOffset_Skin,
+        intersection ? Standard_True : Standard_False,
+        Standard_False,
+        GeomAbs_Intersection
+    );
+    // Faces not listed keep offset zero: set every face first, so
+    // an unlisted face can never inherit the Initialize seed.
+    TopExp_Explorer xp(this->_Shape, TopAbs_FACE);
+    for (; xp.More(); xp.Next()) {
+        builder.SetOffsetOnFace(TopoDS::Face(xp.Current()), 0.0);
+    }
+    for (const auto& entry : faceOffsets) {
+        if (entry.first.IsNull()) {
+            FC_THROWM(Base::CADKernelError, "Null face in per-face offset");
+        }
+        if (!this->findShape(entry.first)) {
+            FC_THROWM(Base::CADKernelError, "face does not belong to the shape");
+        }
+        builder.SetOffsetOnFace(TopoDS::Face(entry.first), entry.second);
+    }
+    builder.MakeOffsetShape();
+    return builder.Shape();
 }
 
 void TopoShape::transformGeometry(const Base::Matrix4D& rclMat)

@@ -22,6 +22,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <string>
@@ -29,6 +30,7 @@
 
 #include <BRepOffset_Mode.hxx>
 #include <Precision.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 
 
@@ -106,6 +108,89 @@ Part::TopoShape makeRectoVersoThickness(
     }
     return result;
 }
+
+/** Build one one-sided wall with a different thickness per face.
+ *
+ * ``faceOffsets`` carries the unsigned wall thickness of every
+ * non-closing face of ``solid``; closing faces are never listed —
+ * the offset builder leaves them at zero, so the offset solid
+ * stays shut at the openings. The wall is the base solid minus
+ * the offset solid (``outward`` false) or the offset solid minus
+ * the base solid (``outward`` true). A null or invalid offset
+ * solid — a face offset past the far side of the solid — throws,
+ * so the feature fails loud instead of silently keeping the base
+ * solid.
+ */
+Part::TopoShape makePerFaceWall(
+    const Part::TopoShape& solid,
+    const std::vector<Part::TopoShape>& closingFaces,
+    const std::vector<std::pair<TopoDS_Shape, double>>& faceOffsets,
+    double tolerance,
+    bool intersection,
+    long tag,
+    bool outward
+)
+{
+    std::vector<std::pair<TopoDS_Shape, double>> signedOffsets;
+    signedOffsets.reserve(faceOffsets.size());
+    for (const auto& entry : faceOffsets) {
+        signedOffsets.emplace_back(entry.first, outward ? entry.second : -entry.second);
+    }
+    Part::TopoShape cavityTopo;
+    {
+        TopoDS_Shape cavity = solid.makeFaceOffsetSolid(
+            signedOffsets, tolerance, intersection);
+        if (cavity.IsNull()) {
+            throw Base::CADKernelError("Per-face thickness produced no offset solid");
+        }
+        cavityTopo.setShape(cavity);
+    }
+    if (!cavityTopo.isValid() || cavityTopo.countSubShapes(TopAbs_SOLID) != 1) {
+        throw Base::CADKernelError("Per-face thickness produced an invalid offset solid");
+    }
+    Part::TopoShape wall(tag);
+    if (outward) {
+        wall.makeElementCut({cavityTopo, solid}, "Thickness", tolerance);
+    }
+    else {
+        wall.makeElementCut({solid, cavityTopo}, "Thickness", tolerance);
+    }
+    ensureValidWall(wall, "Per-face thickness produced an invalid wall");
+    return wall;
+}
+
+/** Build a both-sided wall with a different thickness per face:
+ * the table value is the TOTAL wall thickness, split half each
+ * side — the same split the stock RectoVerso mode applies to the
+ * single Value. Two one-sided walls are built at half thickness
+ * in each direction and fused across their shared source shell.
+ */
+Part::TopoShape makePerFaceRectoVerso(
+    const Part::TopoShape& solid,
+    const std::vector<Part::TopoShape>& closingFaces,
+    const std::vector<std::pair<TopoDS_Shape, double>>& faceOffsets,
+    double tolerance,
+    bool intersection,
+    long tag
+)
+{
+    std::vector<std::pair<TopoDS_Shape, double>> inOffsets;
+    std::vector<std::pair<TopoDS_Shape, double>> outOffsets;
+    inOffsets.reserve(faceOffsets.size());
+    outOffsets.reserve(faceOffsets.size());
+    for (const auto& entry : faceOffsets) {
+        inOffsets.emplace_back(entry.first, entry.second / 2.0);
+        outOffsets.emplace_back(entry.first, entry.second / 2.0);
+    }
+    Part::TopoShape inWall = makePerFaceWall(
+        solid, closingFaces, inOffsets, tolerance, intersection, tag, false);
+    Part::TopoShape outWall = makePerFaceWall(
+        solid, closingFaces, outOffsets, tolerance, intersection, tag, true);
+    Part::TopoShape result(tag);
+    result.makeElementFuse({inWall, outWall}, "RectoVerso", tolerance);
+    ensureValidWall(result, "Per-face both-sided thickness produced an invalid solid");
+    return result;
+}
 }  // namespace
 
 const char* PartDesign::Thickness::ModeEnums[] = {"Skin", "Pipe", "RectoVerso", nullptr};
@@ -128,11 +213,26 @@ Thickness::Thickness()
         "Apply the thickness towards the solids interior"
     );
     ADD_PROPERTY_TYPE(Intersection, (false), "Thickness", App::Prop_None, "Enable intersection-handling");
+    ADD_PROPERTY_TYPE(
+        ThicknessFaces,
+        (nullptr),
+        "Thickness",
+        App::Prop_None,
+        "Faces with their own wall thickness (with ThicknessValues)"
+    );
+    ADD_PROPERTY_TYPE(
+        ThicknessValues,
+        (),
+        "Thickness",
+        App::Prop_None,
+        "Wall thickness per face in ThicknessFaces, in the same order"
+    );
 }
 
 int16_t Thickness::mustExecute() const
 {
-    if (Placement.isTouched() || Value.isTouched() || Mode.isTouched() || Join.isTouched()) {
+    if (Placement.isTouched() || Value.isTouched() || Mode.isTouched() || Join.isTouched()
+        || ThicknessFaces.isTouched() || ThicknessValues.isTouched()) {
         return 1;
     }
     return DressUp::mustExecute();
@@ -190,6 +290,63 @@ App::DocumentObjectExecReturn* Thickness::execute()
         closeFaces[index].emplace_back(face);
     }
 
+    // Per-face thickness table: ThicknessFaces + ThicknessValues are
+    // parallel lists. An empty table is the stock single-thickness
+    // path below, behaviour unchanged. Every refusal here is loud
+    // (an exec error, never a silently single-thickness shell).
+    const std::vector<std::string> thickSubs = ThicknessFaces.getSubValues(true);
+    const std::vector<double>& thickVals = ThicknessValues.getValues();
+    const bool usePerFace = !thickSubs.empty();
+    if (usePerFace && thickSubs.size() != thickVals.size()) {
+        return new App::DocumentObjectExecReturn(
+            "Per-face thickness table has a different number of faces and values");
+    }
+    if (usePerFace) {
+        for (std::size_t i = 0; i < thickVals.size(); ++i) {
+            if (!(thickVals[i] > 0.0)) {
+                return new App::DocumentObjectExecReturn(
+                    "Per-face thickness must be positive");
+            }
+        }
+        if (!(Value.getValue() > 0.0)) {
+            return new App::DocumentObjectExecReturn(
+                "Default thickness must be positive when a per-face table is set");
+        }
+        if (Mode.getValue() == BRepOffset_Pipe) {
+            return new App::DocumentObjectExecReturn(
+                "Per-face thickness is not supported in Pipe mode");
+        }
+        for (const auto& sub : thickSubs) {
+            if (std::find(subStrings.begin(), subStrings.end(), sub) != subStrings.end()) {
+                return new App::DocumentObjectExecReturn(
+                    "A face removed by the shell cannot also carry its own thickness");
+            }
+        }
+    }
+
+    // Resolve the per-face table onto the base solids, the same way
+    // the closing faces are resolved (a face names the solid it
+    // belongs to via its ancestor).
+    std::map<int, std::vector<std::pair<TopoDS_Shape, double>>> thickFaces;
+    if (usePerFace) {
+        for (std::size_t i = 0; i < thickSubs.size(); ++i) {
+            TopoDS_Shape face;
+            try {
+                face = TopShape.getSubShape(thickSubs[i].c_str());
+            }
+            catch (...) {
+            }
+            if (face.IsNull()) {
+                return new App::DocumentObjectExecReturn("Invalid face reference");
+            }
+            int index = TopShape.findAncestor(face, TopAbs_SOLID);
+            if (!index) {
+                return new App::DocumentObjectExecReturn("Invalid face reference");
+            }
+            thickFaces[index].emplace_back(face, thickVals[i]);
+        }
+    }
+
     bool reversed = Reversed.getValue();
     bool intersection = Intersection.getValue();
     double thickness = (reversed ? -1. : 1.) * Value.getValue();
@@ -207,7 +364,7 @@ App::DocumentObjectExecReturn* Thickness::execute()
         join = 2;
     }
 
-    if (fabs(thickness) > 2 * tol) {
+    if (fabs(thickness) > 2 * tol || usePerFace) {
         auto mapIterator = closeFaces.begin();
         for (auto loopIndex = 1; loopIndex <= count; ++loopIndex) {
             std::vector<TopoShape> dummy;
@@ -219,10 +376,63 @@ App::DocumentObjectExecReturn* Thickness::execute()
                 faces = &mapIterator->second;
                 solid = TopShape.getSubTopoShape(TopAbs_SOLID, mapIterator->first);
             }
+            // Per-face offsets for this solid: every non-closing face
+            // carries its table value, or the default Value when it
+            // has no row. Closing faces are never listed — the
+            // offset builder leaves them at zero, so the offset
+            // solid stays shut at the openings.
+            std::vector<std::pair<TopoDS_Shape, double>> faceOffsets;
+            auto thickIt = thickFaces.find(loopIndex);
+            if (usePerFace && thickIt != thickFaces.end()) {
+                for (TopExp_Explorer xp(solid.getShape(), TopAbs_FACE); xp.More(); xp.Next()) {
+                    TopoDS_Shape f = xp.Current();
+                    bool closing = false;
+                    for (const auto& cf : *faces) {
+                        if (cf.getShape().IsSame(f)) {
+                            closing = true;
+                            break;
+                        }
+                    }
+                    if (closing) {
+                        continue;
+                    }
+                    double t = Value.getValue();
+                    for (const auto& entry : thickIt->second) {
+                        if (entry.first.IsSame(f)) {
+                            t = entry.second;
+                            break;
+                        }
+                    }
+                    faceOffsets.emplace_back(f, t);
+                }
+            }
             TopoShape res(0);
             try {
                 const auto joinType = static_cast<Part::JoinType>(join);
-                if (mode == BRepOffset_RectoVerso) {
+                if (usePerFace && thickIt != thickFaces.end()) {
+                    if (mode == BRepOffset_RectoVerso) {
+                        res = makePerFaceRectoVerso(
+                            solid,
+                            *faces,
+                            faceOffsets,
+                            tol,
+                            intersection,
+                            getID()
+                        );
+                    }
+                    else {
+                        res = makePerFaceWall(
+                            solid,
+                            *faces,
+                            faceOffsets,
+                            tol,
+                            intersection,
+                            getID(),
+                            !reversed
+                        );
+                    }
+                }
+                else if (mode == BRepOffset_RectoVerso) {
                     res = makeRectoVersoThickness(
                         solid,
                         *faces,

@@ -701,6 +701,22 @@ public:
         short offsetMode = 0,
         short join = 0
     ) const;
+    /** Build the offset solid of this shape with a per-face offset.
+     *
+     * Each entry of @a faceOffsets names one face of this shape and
+     * the distance that face is offset (positive outward, negative
+     * inward); faces not listed stay in place (offset zero). The
+     * result is the closed offset solid — the same construction the
+     * Python ``offsetFaces`` helper performs — or a null shape when
+     * the offsets cannot form one (for example a face offset past
+     * the opposite side of the solid). Callers must check for a null
+     * result and fail loud, never silently keep the base shape.
+     */
+    TopoDS_Shape makeFaceOffsetSolid(
+        const std::vector<std::pair<TopoDS_Shape, double>>& faceOffsets,
+        double tol,
+        bool intersection = false
+    ) const;
     //@}
 
     /** @name Manipulation*/

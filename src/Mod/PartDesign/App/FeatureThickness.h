@@ -44,6 +44,11 @@ public:
     App::PropertyBool Intersection;
     App::PropertyEnumeration Mode;
     App::PropertyEnumeration Join;
+    /// Faces carrying their own wall thickness, with ThicknessValues
+    /// in the same order; faces not listed use Value.
+    App::PropertyLinkSub ThicknessFaces;
+    /// Per-face wall thickness in mm, parallel to ThicknessFaces.
+    App::PropertyFloatList ThicknessValues;
 
     /** @name methods override feature */
     //@{
