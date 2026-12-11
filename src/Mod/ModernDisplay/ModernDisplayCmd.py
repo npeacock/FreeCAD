@@ -2692,6 +2692,27 @@ def set_macros_panel(enabled):
     return bool(enabled)
 
 
+def quick_bar_enabled():
+    """F18: is the S-key quick bar on? (D8 off-switch, default ON).
+    The canonical state lives in ModernDisplayQuickBar; this is the
+    strip-facing wrapper, same pattern as the toggles above."""
+    try:
+        import ModernDisplayQuickBar as QuickBar
+
+        return QuickBar.quick_bar_enabled()
+    except Exception:
+        return True
+
+
+def set_quick_bar(enabled):
+    """Set the S-key quick bar toggle and persist it (D8). Off hides
+    the bar and the confirmation check and leaves S and D exactly
+    as they were before F18; Ctrl+K is untouched either way."""
+    import ModernDisplayQuickBar as QuickBar
+
+    return QuickBar.set_quick_bar(enabled)
+
+
 def _body_name_of(doc, obj):
     """Name of the GeoFeatureGroup (Body/Origin) containing obj, or
     None. getParentGeoFeatureGroup is tried first; the fallback scans

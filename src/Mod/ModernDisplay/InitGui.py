@@ -340,6 +340,21 @@ class ModernDisplayWorkbench(Gui.Workbench):
         # acts (default ON), and it only warns in Modern Display mode
         # (Q-H5 carried default).
         ModernDisplayCmd.install_delete_guard()
+        # F18 — S-key quick bar + D confirmation check: install the
+        # key filter once, on first activation of this workbench.
+        # It stays installed for the session; the persisted
+        # Mod/ModernDisplay/QuickBar parameter gates whether it
+        # acts (default ON), and it never steals a key from a text
+        # field or a modal dialog.
+        try:
+            import ModernDisplayQuickBar as QuickBar
+
+            QuickBar.install_quick_bar()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: quick bar could not be installed "
+                "(%s)\n" % exc
+            )
         # A1 — status-bar selection info: install the readout observer
         # (global, survives workbench switches; re-installed here on
         # every activation, so it survives a restart too).

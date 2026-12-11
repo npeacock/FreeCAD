@@ -431,6 +431,15 @@ class TaskStrip:
                         lambda _checked=False, cmd=command:
                             _run_strip_command(cmd)
                     )
+                    # F18: the button is also a drag source — drag
+                    # it onto the S-key quick bar to add the command
+                    # to the bar's set. A plain click still runs it.
+                    try:
+                        import ModernDisplayQuickBar as _QuickBar
+
+                        _QuickBar.install_strip_drag(button, command)
+                    except Exception:
+                        pass
                 row.addWidget(button)
                 self._command_buttons[command or label] = button
         # F6b: Instant3D drag-face editing toggle (D8 off-switch,
@@ -543,6 +552,31 @@ class TaskStrip:
         )
         row.addWidget(_mac)
         self._macros_panel_button = _mac
+        # F18: S-key quick bar toggle (D8 off-switch, default ON,
+        # persisted as a user parameter). Checked means S pops the
+        # quick command bar at the cursor (feature set, or the
+        # sketch set while a sketch is in edit) and D raises the
+        # confirmation check; unchecked restores S and D exactly
+        # as they were before F18.
+        _qb = QtWidgets.QPushButton("S-key quick bar", self.widget)
+        _qb.setCheckable(True)
+        _qb.setObjectName("ModernStrip_QuickBar")
+        _qb.setToolTip(
+            "S-key quick bar: press S for a small bar of your "
+            "commands at the cursor (drag strip buttons onto it to "
+            "customise; a different set shows while sketching), "
+            "and D for the confirmation check at the cursor. "
+            "Off restores S and D exactly as before."
+        )
+        try:
+            _qb.setChecked(ModernDisplayCmd.quick_bar_enabled())
+        except Exception:
+            _qb.setChecked(True)
+        _qb.clicked.connect(
+            lambda _checked=False: self._on_quick_bar_clicked()
+        )
+        row.addWidget(_qb)
+        self._quick_bar_button = _qb
         row.addStretch(1)
         outer.addLayout(row)
 
@@ -614,6 +648,18 @@ class TaskStrip:
             )
         self._refresh_checked()
 
+    def _on_quick_bar_clicked(self):
+        try:
+            ModernDisplayCmd.set_quick_bar(
+                self._quick_bar_button.isChecked()
+            )
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: S-key quick bar toggle failed (%s)\n"
+                % (exc,)
+            )
+        self._refresh_checked()
+
     def _refresh_checked(self):
         try:
             active = _active_workbench_name()
@@ -676,6 +722,14 @@ class TaskStrip:
             _lbl = getattr(self, "_section_labels", {}).get("Automation")
             if _lbl is not None:
                 _lbl.setVisible(_on)
+        except Exception:
+            pass
+        # F18: keep the S-key quick bar toggle in sync with the
+        # persisted parameter (same pattern as the toggles above).
+        try:
+            _qbtn = getattr(self, "_quick_bar_button", None)
+            if _qbtn is not None:
+                _qbtn.setChecked(ModernDisplayCmd.quick_bar_enabled())
         except Exception:
             pass
         if active == self._last_active:

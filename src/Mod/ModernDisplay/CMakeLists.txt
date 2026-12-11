@@ -14,6 +14,7 @@ SET(ModernDisplay_SRCS
     ModernDisplaySketch.py
     ModernDisplayVersions.py
     ModernDisplayMacros.py
+    ModernDisplayQuickBar.py
 )
 
 SET(ModernDisplay_Data_SRCS
