@@ -749,6 +749,25 @@
     "g_r1_panel_does_not_reshow_sketch",
     "g_r1_face_click_reaches_panel"
    ],
+   "gate_r10": [
+    "g_r10_a_lint_real_tree_clean",
+    "g_r10_a_lint_seeded_duplicate_fails",
+    "g_r10_a_lint_seeded_signature_fails",
+    "g_r10_a_lint_seeded_cmake_unlisted_fails",
+    "g_r10_a_lint_seeded_dangerous_fails",
+    "g_r10_b_identical_helpers_in_base",
+    "g_r10_b_status_template_adopted",
+    "g_r10_b_snapshot_field_spec_adopted",
+    "g_r10_c_fillet_setter_getter_split",
+    "g_r10_c_pattern_mirror_force_param",
+    "g_r10_c_sketch_shadowed_defs_gone",
+    "g_r10_c_dangerous_warn_helpers",
+    "g_r10_d_status_template",
+    "g_r10_d_status_blocked_wins",
+    "g_r10_d_pick_row_table",
+    "g_r10_d_snapshot_field_spec_roundtrip",
+    "g_r10_d_visibility_service"
+   ],
    "gate_r2": [
     "g_r2_a_strip_present",
     "g_r2_a_window_not_forced_wider",
@@ -969,7 +988,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 909
+  "total": 926
  },
  "r2_restart_check": {
   "gates": {

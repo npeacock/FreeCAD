@@ -8941,6 +8941,259 @@ def gate_r9():
                                  G._active_panel))
 
 
+def gate_r10():
+    """R-10: shared panel machinery + gate lint. A lint clean on
+    the real tree and fires on each seeded defect class
+    (duplicate def, override signature, CMake listing,
+    dangerous except-pass). B duplication census: the copied
+    helpers/status/snapshot bodies are gone. C shadowed-def
+    fixes (Fillet setter/getter split, Pattern/Mirror force).
+    D thin-base machinery: status template, pick-row table,
+    snapshot field spec, visibility service."""
+    import ast
+    import inspect
+    import os
+    import sys
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import lint_modern_display as Lint
+    import ModernDisplayPanelBase as PB
+    import ModernDisplaySketch as Sketch
+
+    # A: lint on the real source tree. The gate may run from
+    # the canonical tests dir or a corpus mirror; the product
+    # modules import from the build tree, whose sibling source
+    # tree carries CMakeLists.txt.
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.dirname(here),
+        os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(G.__file__)),
+            "..", "..", "..", "..", "src", "Mod",
+            "ModernDisplay")),
+    ]
+    root = None
+    for cand in candidates:
+        if os.path.exists(os.path.join(cand, "CMakeLists.txt")):
+            root = cand
+            break
+    issues = Lint.lint_tree(root) if root else ["no source root"]
+    check("g_r10_a_lint_real_tree_clean", issues == [],
+          "root=%r issues=%r" % (root, issues[:8]))
+    seeded_dup = Lint.lint_sources(
+        {"seed.py": "class A:\n"
+                    "    def f(self):\n        return 1\n"
+                    "    def f(self):\n        return 2\n"},
+        baseline={})
+    check("g_r10_a_lint_seeded_duplicate_fails",
+          any("duplicate definition" in i for i in seeded_dup),
+          "issues=%r" % (seeded_dup,))
+    seeded_sig = Lint.lint_sources(
+        {"seed.py": "class A:\n"
+                    "    def show(self, force=False):\n"
+                    "        pass\n"
+                    "class B(A):\n"
+                    "    def show(self):\n"
+                    "        pass\n"},
+        baseline={})
+    check("g_r10_a_lint_seeded_signature_fails",
+          any("cannot accept" in i for i in seeded_sig),
+          "issues=%r" % (seeded_sig,))
+    with open(os.path.join(root, "CMakeLists.txt")) as fh:
+        cmake_text = fh.read()
+    existing = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames
+                       if d != "__pycache__"]
+        for name in filenames:
+            existing.add(os.path.relpath(
+                os.path.join(dirpath, name), root))
+    seeded_cmake = Lint.cmake_issues(
+        cmake_text.replace(
+            "    ModernDisplayTests/lint_modern_display.py\n",
+            ""),
+        existing)
+    check("g_r10_a_lint_seeded_cmake_unlisted_fails",
+          any("lint_modern_display.py" in i
+              for i in seeded_cmake),
+          "issues=%r" % (seeded_cmake,))
+    seeded_danger = Lint.lint_sources(
+        {"seed.py": "def f(doc):\n"
+                    "    try:\n"
+                    "        doc.removeObject('X')\n"
+                    "    except Exception:\n"
+                    "        pass\n"},
+        baseline={})
+    check("g_r10_a_lint_seeded_dangerous_fails",
+          any("dangerous except-pass" in i
+              for i in seeded_danger),
+          "issues=%r" % (seeded_danger,))
+
+    # B: duplication census on the guided module.
+    with open(G.__file__) as fh:
+        guided_src = fh.read()
+    tree = ast.parse(guided_src)
+    counts = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef):
+                    counts[item.name] = counts.get(item.name, 0) + 1
+    check("g_r10_b_identical_helpers_in_base",
+          counts.get("_base") == 2
+          and counts.get("_base_shape") == 2
+          and counts.get("_base_volume") == 1
+          and counts.get("_same_obj") == 1
+          and counts.get("_hide_body_sketches_for_pick") == 1
+          and counts.get("_sync_region_selection") == 1,
+          "counts=%r" % ({k: counts.get(k) for k in (
+              "_base", "_base_shape", "_base_volume",
+              "_same_obj", "_hide_body_sketches_for_pick",
+              "_sync_region_selection")},))
+    check("g_r10_b_status_template_adopted",
+          counts.get("_refresh_status", 0) == 0
+          and counts.get("_render_status") == 13,
+          "refresh=%r render=%r"
+          % (counts.get("_refresh_status"),
+             counts.get("_render_status")))
+    check("g_r10_b_snapshot_field_spec_adopted",
+          counts.get("_snapshot_fields") == 12
+          and counts.get("_restore_params") == 1,
+          "fields=%r restore=%r"
+          % (counts.get("_snapshot_fields"),
+             counts.get("_restore_params")))
+
+    # C: shadowed-def / signature fixes.
+    check("g_r10_c_fillet_setter_getter_split",
+          "_set_feature" not in G.GuidedFilletPanel.__dict__
+          and "_feature_for_set"
+          in G.GuidedFilletPanel.__dict__
+          and list(inspect.signature(
+              G.GuidedPanelBase._set_feature).parameters)
+          == ["self", "new_feature"])
+    check("g_r10_c_pattern_mirror_force_param",
+          "force" in inspect.signature(
+              G.GuidedPatternPanel._show_solid_for_pick).parameters
+          and "force" in inspect.signature(
+              G.GuidedMirrorPanel._show_solid_for_pick).parameters)
+    with open(Sketch.__file__) as fh:
+        sketch_tree = ast.parse(fh.read())
+    dup_free = True
+    for node in ast.walk(sketch_tree):
+        if isinstance(node, ast.ClassDef) \
+                and node.name in ("DimensionValueBox",
+                                  "SketchDimensionManager"):
+            names = [i.name for i in node.body
+                     if isinstance(i, ast.FunctionDef)]
+            dup_free = dup_free and (
+                names.count("eventFilter") <= 1
+                and names.count("_snap_rule_suppressed") <= 1)
+    check("g_r10_c_sketch_shadowed_defs_gone", dup_free)
+    check("g_r10_c_dangerous_warn_helpers",
+          callable(getattr(G, "_warn_dangerous_swallow", None))
+          and callable(getattr(
+              Sketch, "_warn_dangerous_swallow", None)))
+
+    # D: thin-base shared machinery on a bare subclass.
+    class _Thin(PB.GuidedTaskPanelBase):
+        def _is_valid(self):
+            return True
+
+        def _render_status(self):
+            return (["One.", "Two."],
+                    lambda: "Volume: 3",
+                    [self._update_ok_button])
+
+        def _snapshot_fields(self):
+            return [("combo", "mode", "combo", "A"),
+                    ("spin", "n", "spin", 2, "int"),
+                    ("check", "on", "check", False),
+                    ("pair", "target", "target"),
+                    ("list_attr", "edges", "edges")]
+
+    thin = _Thin(doc)
+    thin.status_label = QtWidgets.QLabel()
+    thin.volume_label = QtWidgets.QLabel()
+    thin._refresh_status()
+    check("g_r10_d_status_template",
+          thin.status_label.text() == "One. Two."
+          and thin.volume_label.text() == "Volume: 3",
+          "status=%r volume=%r"
+          % (thin.status_label.text(),
+             thin.volume_label.text()))
+    thin._report_apply_error("blocked")
+    thin._refresh_status()
+    check("g_r10_d_status_blocked_wins",
+          thin.status_label.text() == "blocked")
+    thin._clear_apply_error()
+
+    picks = []
+    thin._register_pick_rows([
+        {"name": "profile", "hide_solid": True,
+         "button": "profile_btn", "prompt": "Pick a profile.",
+         "on_pick": lambda t, s: picks.append((t, s))},
+        ("face", False),
+    ])
+    thin.profile_btn = QtWidgets.QPushButton("Select")
+    thin._connect_pick_row_button("profile")
+    thin.profile_btn.click()
+    thin._dispatch_canvas_pick("Obj", "Face1")
+    check("g_r10_d_pick_row_table",
+          thin._current_pick_row == "profile"
+          and thin.status_label.text() == "Pick a profile."
+          and picks == [("Obj", "Face1")],
+          "row=%r status=%r picks=%r"
+          % (thin._current_pick_row, thin.status_label.text(),
+             picks))
+
+    thin.combo = QtWidgets.QComboBox()
+    thin.combo.addItems(["A", "B"])
+    thin.combo.setCurrentText("B")
+    thin.spin = QtWidgets.QSpinBox()
+    thin.spin.setValue(4)
+    thin.check = QtWidgets.QCheckBox()
+    thin.check.setChecked(True)
+    target_obj = doc.Objects[0] if doc.Objects else None
+    thin.target = (target_obj, "Face1") if target_obj else None
+    thin.edges = ["Edge1"]
+    snap = thin._snapshot_params()
+    thin.combo.setCurrentText("A")
+    thin.spin.setValue(1)
+    thin.check.setChecked(False)
+    thin.target = None
+    thin.edges = []
+    thin._restore_params(snap)
+    check("g_r10_d_snapshot_field_spec_roundtrip",
+          thin.combo.currentText() == "B"
+          and thin.spin.value() == 4
+          and thin.check.isChecked()
+          and thin.edges == ["Edge1"]
+          and (target_obj is None
+               or (thin.target[0].Name == target_obj.Name
+                   and thin.target[1] == "Face1")),
+          "snap=%r" % (snap,))
+
+    vis_obj = target_obj
+    if vis_obj is not None and vis_obj.ViewObject is not None:
+        was = bool(vis_obj.ViewObject.Visibility)
+        thin._hide_objects_for_pick(
+            [vis_obj], thin._named_hidden_records("gate"))
+        hidden = not vis_obj.ViewObject.Visibility
+        thin._restore_named_hidden_for_pick("gate")
+        restored = bool(vis_obj.ViewObject.Visibility) == was
+    else:
+        hidden = restored = False
+    timer = thin._start_visibility_timer(
+        "gate", 250, lambda: None, attr="_gate_timer")
+    thin._stop_visibility_timer("gate", attr="_gate_timer")
+    check("g_r10_d_visibility_service",
+          hidden and restored and timer is not None
+          and thin._gate_timer is None
+          and "gate" not in thin._visibility_timers,
+          "hidden=%r restored=%r" % (hidden, restored))
+    thin.reject()
+
+
+
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the
 # verifier has 13 gates now and no longer fits in 10 minutes);
 # finish() closed the documents while gate_f12 was mid-flight and
@@ -8961,7 +9214,8 @@ for _gate in (gate_r1, gate_del, gate_f13, gate_2l, gate_inc, gate_pb,
               gate_sof, gate_f2, gate_f5, gate_f6b, gate_f8, gate_f9,
               gate_f10, gate_f11, gate_f12, gate_f14, gate_f15, gate_f16,
               gate_f17, gate_f18, gate_f19, gate_r2, gate_r3, gate_r4,
-              gate_r5, gate_r6, gate_r7, gate_r8, gate_r9):
+              gate_r5, gate_r6, gate_r7, gate_r8, gate_r9,
+              gate_r10):
     _rec.begin_gate(_gate.__name__)
     try:
         _gate()

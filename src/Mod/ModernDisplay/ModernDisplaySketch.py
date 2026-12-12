@@ -95,6 +95,18 @@ except Exception:  # noqa: BLE001 - headless
     QtCore = None
     QtWidgets = None
 
+
+def _warn_dangerous_swallow(action, exc):
+    """Warn instead of silently swallowing a failed delete /
+    expression write (R-10 C-S5): the caller still continues
+    best-effort, but the failure leaves a trail."""
+    try:
+        App.Console.PrintWarning(
+            "ModernDisplay: %s failed (%s)\n" % (action, exc))
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # Headless-safe core: status, plane picks, grid/snap
 # ---------------------------------------------------------------------------
@@ -2755,8 +2767,8 @@ def bind_dimension_to_expression(sketch, index, expression):
     if "Invalid" in (sketch.State or []):
         try:
             sketch.setExpression(path, None)
-        except Exception:
-            pass
+        except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+            _warn_dangerous_swallow('setExpression', _exc)
         try:
             sketch.Document.recompute()
         except Exception:
@@ -2787,8 +2799,8 @@ def unbind_dimension(sketch, index):
     path = "Constraints[%d]" % int(index)
     try:
         sketch.setExpression(path, None)
-    except Exception:
-        pass
+    except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+        _warn_dangerous_swallow('setExpression', _exc)
     if value is not None:
         try:
             edit_dimension(sketch, index, float(value))
@@ -2999,8 +3011,8 @@ def set_parameter_expression(doc, name, expression):
             if not old_expr:
                 _set_parameter_property_value(vs, name, entry["unit"],
                                               old_value)
-        except Exception:
-            pass
+        except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+            _warn_dangerous_swallow('setExpression', _exc)
         try:
             doc.recompute()
         except Exception:
@@ -3016,8 +3028,8 @@ def set_parameter_expression(doc, name, expression):
             if not old_expr:
                 _set_parameter_property_value(vs, name, entry["unit"],
                                               old_value)
-        except Exception:
-            pass
+        except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+            _warn_dangerous_swallow('setExpression', _exc)
         try:
             doc.recompute()
         except Exception:
@@ -11285,19 +11297,6 @@ if QtWidgets is not None:
                     out[key] = value
             return out
 
-        def eventFilter(self, obj, event):
-            try:
-                if event.type() == QtCore.QEvent.KeyPress:
-                    if event.key() in (QtCore.Qt.Key_Return,
-                                       QtCore.Qt.Key_Enter):
-                        self._commit()
-                        return True
-                    if event.key() == QtCore.Qt.Key_Escape:
-                        self._cancel()
-                        return True
-            except Exception:
-                pass
-            return super().eventFilter(obj, event)
 
         def keyPressEvent(self, event):
             try:
@@ -14234,11 +14233,6 @@ if QtWidgets is not None:
                     from_pt = None
             return from_pt, exclude_geo
 
-        def _snap_rule_suppressed(self, rule):
-            """Suppression callable for apply_snap_inference (S8b):
-            the snap rule is suppressed at any scope (never /
-            document / feature)."""
-            return self.is_suppressed(rule)
 
         def _query_snap(self, sk, pt):
             """(snapped_point, candidate_or_None) for a cursor/click

@@ -581,6 +581,18 @@ except Exception:  # noqa: BLE001 - headless
     QtWidgets = None
 
 
+
+def _warn_dangerous_swallow(action, exc):
+    """Warn instead of silently swallowing a failed delete /
+    expression write (R-10 C-S5): the caller still continues
+    best-effort, but the failure leaves a trail."""
+    try:
+        App.Console.PrintWarning(
+            "ModernDisplay: %s failed (%s)\n" % (action, exc))
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # GUI-optional core: document / Body / sketch / Pad / tool shape / operation
 # ---------------------------------------------------------------------------
@@ -2763,8 +2775,8 @@ def bind_feature_to_expression(feature, path, expression, unit):
     if "Invalid" in (feature.State or []) or newly_invalid:
         try:
             feature.setExpression(path, old_expr)
-        except Exception:
-            pass
+        except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+            _warn_dangerous_swallow('setExpression', _exc)
         if old_expr is None and old_value is not None:
             try:
                 _feature_set_path_value(feature, path, old_value)
@@ -2803,8 +2815,8 @@ def unbind_feature(feature, path):
         value = None
     try:
         feature.setExpression(path, None)
-    except Exception:
-        pass
+    except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+        _warn_dangerous_swallow('setExpression', _exc)
     if value is not None:
         try:
             _feature_set_path_value(feature, path, value)
@@ -4304,8 +4316,8 @@ def fillet_removed_volume(body, base, subs, radius, feature=None):
                 if _scrub_rollback_or_warn(doc, fil):
                     doc.removeObject(fil.Name)
                     doc.recompute()
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
 
 
 def create_guided_fillet(doc, body, base, subs, radius=1.0):
@@ -4401,8 +4413,8 @@ def chamfer_removed_volume(body, base, subs, size, feature=None,
                 if _scrub_rollback_or_warn(doc, cham):
                     doc.removeObject(cham.Name)
                     doc.recompute()
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
 
 
 def create_guided_chamfer(doc, body, base, subs, size=1.0,
@@ -4908,8 +4920,8 @@ def shell_removed_volume(body, base, subs, thickness, feature=None,
                 if _scrub_rollback_or_warn(doc, th):
                     doc.removeObject(th.Name)
                     doc.recompute()
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
 
 
 def create_guided_shell(doc, body, base, subs, thickness=1.0,
@@ -7742,8 +7754,8 @@ if Gui is not None and QtWidgets is not None:
           panel's resolved input (create/replace + params + preview).
         * ``_resolved_operation()`` — ("Join" | "Cut" | "NewBody",
           auto: bool); used by the shared preview colour.
-        * ``_refresh_status()`` — update the panel's status/volume
-          readouts (and call ``_update_ok_button``).
+        * ``_render_status()`` — return (messages, readout,
+          after-callbacks) for the shared status template.
         * ``_on_canvas_pick(target, sub)`` / ``_on_canvas_unpick``
           — pick-row handlers, called by the shared observer; use
           ``_try_profile_pick`` / ``_try_profile_unpick`` for the
@@ -7945,6 +7957,15 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             self._solid_reaffirm_timer = None
+            # R-10 shared panel machinery state: the cached base
+            # solid (subclasses that cache it set this), the
+            # body-sketches hidden-for-pick records (the thin
+            # base's named visibility list), and the pick-row /
+            # base-visibility re-assert timer mirrors.
+            self._base_obj = None
+            self._hidden_sketches_for_pick = \
+                self._named_hidden_records("body_sketches")
+            self._vis_timer = None
             # F6 (in-canvas numeric input): the recorded pick point
             # (3D) and its GL-local screen point, the shared overlay
             # box, and the value it is editing (for Esc restore).
@@ -8154,10 +8175,21 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             return True
 
+        def _status_blocked(self):
+            """Blocked-state half of the shared status template:
+            broken profile first, then the loud apply failure --
+            the order every panel copy used."""
+            if self._refresh_status_broken():
+                return True
+            return self._refresh_status_apply_error()
+
         # -- hide solid while picking (architect SF-3) -----------------
 
 
         def _apply_pick_visibility(self):
+            self._apply_base_pick_visibility()
+
+        def _apply_base_pick_visibility(self):
             """Apply the current pick row's hide policy."""
             if getattr(self, "_pick_filter", None) == "face":
                 # F2: a face pick needs the solid visible — it IS the
@@ -8180,53 +8212,39 @@ if Gui is not None and QtWidgets is not None:
                 self._restore_hidden_for_pick()
                 self._show_solid_for_pick()
 
+        def _force_base_visible_for_pick(self, base, force=False,
+                                         reassert_recorded=False):
+            """Force a base solid visible for picking through the
+            thin base's visibility service, with the measured
+            flush/re-assert dance (P2 dbg5: the body view provider
+            enforces "only the Tip is visible" on the pending view
+            update once, so flush it, then re-assert)."""
+            if not force and self._pick_rows.get(
+                    self._current_pick_row, False):
+                return
+            self._force_visible_for_pick(
+                base, flush=True,
+                reassert_recorded=reassert_recorded)
+
         def _show_solid_for_pick(self, force=False):
             """Force the solid under edit visible for a show-row.
 
-            PartDesign hides the feature's BaseFeature behind the Tip
-            the moment the panel's feature is created, so by panel
-            open the solid is already invisible and the hide
-            bookkeeping has nothing to restore. A show-row (P2 axis)
-            must therefore force it visible itself, recording the
-            original state so teardown can put it back. Without this
-            a model edge could never be picked as an axis — the solid
-            would be invisible for the whole axis pick. Only while
-            the current pick row wants it shown.
-
-            F1: force=True bypasses the row check — when no body
+            PartDesign hides the feature's BaseFeature behind the
+            Tip the moment the panel's feature is created, so by
+            panel open the solid is already invisible and the hide
+            bookkeeping has nothing to restore. A show-row (P2
+            axis) must therefore force it visible itself, recording
+            the original state so teardown can put it back. Without
+            this a model edge could never be picked as an axis.
+            Only while the current pick row wants it shown;
+            force=True bypasses the row check (F1: when no body
             sketch is visible the solid must be visible for a face
-            click to reach it at all (the panel would otherwise
-            hide it and the canvas would show nothing clickable).
-            """
-            if not force and self._pick_rows.get(self._current_pick_row, False):
-                return
+            click to reach it at all)."""
             try:
                 base = self.feature.BaseFeature
             except Exception:
                 base = None
-            if base is None:
-                return
-            try:
-                vobj = base.ViewObject
-                if vobj is None:
-                    return
-                if any(o is base for o, _w in self._shown_for_pick):
-                    return
-                self._shown_for_pick.append((base, bool(vobj.Visibility)))
-                vobj.Visibility = True
-                # Measured (P2 dbg5): the set sticks synchronously
-                # but the next Gui.updateGui() flips it back to
-                # False — the body view provider enforces "only the
-                # Tip is visible" on the pending view update, once.
-                # Flush that update, then re-assert: after the
-                # one-shot hide has fired, a set sticks (P2 dbg4).
-                try:
-                    Gui.updateGui()
-                except Exception:
-                    pass
-                vobj.Visibility = True
-            except Exception:
-                pass
+            self._force_base_visible_for_pick(base, force=force)
 
 
         def _body_sketches_visible(self):
@@ -8248,34 +8266,19 @@ if Gui is not None and QtWidgets is not None:
             return False
 
         def _start_solid_reaffirm_timer(self):
-            """Re-assert the forced-visible solid every 250 ms while
-            the panel lives (F1 b) — the body view provider's Tip
-            enforcement can re-hide it on a later view update (the
-            same one-shot hide P2 measured for _show_solid_for_
-            pick). Idempotent: an existing timer is reused."""
-            if getattr(self, "_solid_reaffirm_timer", None) is not None:
-                return
-            if self._closed or self._torn_down:
-                return
-            try:
-                timer = QtCore.QTimer()
-                timer.setInterval(250)
-                timer.timeout.connect(self._reaffirm_solid_visible)
-                timer.start()
-                self._solid_reaffirm_timer = timer
-            except Exception:
-                self._solid_reaffirm_timer = None
+            """Re-assert the forced-visible solid every 250 ms
+            while the panel lives (F1 b) -- the body view
+            provider's Tip enforcement can re-hide it on a later
+            view update. Idempotent via the visibility service."""
+            self._start_visibility_timer(
+                "solid_reaffirm", 250,
+                self._reaffirm_solid_visible,
+                attr="_solid_reaffirm_timer")
 
         def _stop_solid_reaffirm_timer(self):
             """Stop the F1 re-affirm timer (F1 b)."""
-            timer = getattr(self, "_solid_reaffirm_timer", None)
-            if timer is None:
-                return
-            try:
-                timer.stop()
-            except Exception:
-                pass
-            self._solid_reaffirm_timer = None
+            self._stop_visibility_timer(
+                "solid_reaffirm", attr="_solid_reaffirm_timer")
 
         def _reaffirm_solid_visible(self):
             """Timer tick (F1 b): while no body sketch is visible,
@@ -8297,7 +8300,7 @@ if Gui is not None and QtWidgets is not None:
             try:
                 vobj = base.ViewObject
                 if vobj is not None and not vobj.Visibility:
-                    vobj.Visibility = True
+                    self._set_object_visibility(base, True)
             except Exception:
                 pass
 
@@ -8319,11 +8322,7 @@ if Gui is not None and QtWidgets is not None:
                 sk = sketches.get(name)
                 if sk is None:
                     continue
-                try:
-                    if sk.ViewObject is not None:
-                        sk.ViewObject.Visibility = bool(was_visible)
-                except Exception:
-                    pass
+                self._set_object_visibility(sk, was_visible)
 
         def _hide_profile_sketches_after_commit(self):
             """Hide the profile sketches after OK (F1 a).
@@ -8342,11 +8341,7 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             for sk in targets:
-                try:
-                    if sk.ViewObject is not None:
-                        sk.ViewObject.Visibility = False
-                except Exception:
-                    pass
+                self._set_object_visibility(sk, False)
 
 
         def _hide_solid_for_pick(self):
@@ -8377,14 +8372,271 @@ if Gui is not None and QtWidgets is not None:
                 base = None
             if base is None:
                 return
-            try:
-                vobj = base.ViewObject
-                if vobj is not None and vobj.Visibility:
-                    self._hidden_for_pick.append((base, True))
-                    vobj.Visibility = False
-            except Exception:
-                pass
+            self._hide_object_for_pick(base)
 
+
+        # -- shared panel machinery (R-10) -----------------------------
+        def _base(self):
+            """The solid this panel works on: the cached base
+            object from panel open when the panel caches one
+            (clearing a selection can clear the feature's
+            BaseFeature, so the live property cannot always be
+            the source of truth), else the feature's BaseFeature.
+            OffsetPlane overrides this (its base is the Body Tip).
+            """
+            if getattr(self, "_base_obj", None) is not None:
+                return self._base_obj
+            try:
+                return self.feature.BaseFeature
+            except Exception:
+                return None
+
+        def _base_shape(self):
+            """The base solid's shape, or None. SplitBody
+            overrides this (its base is the Pocket's
+            BaseFeature, never a cached object)."""
+            base = self._base()
+            if base is None:
+                return None
+            try:
+                shape = base.Shape
+            except Exception:
+                return None
+            if shape is None or shape.isNull():
+                return None
+            return shape
+
+        def _base_volume(self):
+            shape = self._base_shape()
+            if shape is None:
+                return None
+            try:
+                return float(shape.Volume)
+            except Exception:
+                return None
+
+        def _same_obj(self, a, b):
+            """True when ``a`` and ``b`` are the same document
+            object. FreeCAD returns a fresh Python wrapper per
+            fetch, so ``is`` / ``==`` on the wrappers is False for
+            the same object (P8) — compare by Name."""
+            if a is None or b is None:
+                return False
+            try:
+                return a.Name == b.Name
+            except Exception:
+                return False
+
+        def _hide_body_sketches_for_pick(self):
+            """Hide the Body's sketches while picking on the solid
+            (they would intercept the clicks), recording them for
+            restore. Hole's face variant is separate (it also
+            spares the placement sketch)."""
+            try:
+                sketches = find_sketches(self.doc, self.body)
+            except Exception:
+                sketches = []
+            self._hide_objects_for_pick(
+                sketches, self._hidden_sketches_for_pick)
+
+        def _restore_hidden_sketches_for_pick(self):
+            self._restore_visibility_records(
+                self._hidden_sketches_for_pick)
+
+        def _extra_visibility_objects(self):
+            """Extra objects the pick-row re-assert timer keeps
+            visible (Fillet: the current set's base feature)."""
+            return ()
+
+        def _start_pick_row_timer(self):
+            """Re-assert pick-row visibility every 250 ms: a
+            recompute re-shows the sketches / re-hides the base,
+            so the panel's pick surface must be re-forced while
+            it lives. Idempotent via the visibility service."""
+            self._start_visibility_timer(
+                "pick_row", 250,
+                self._reaffirm_pick_row_visibility,
+                attr="_pick_row_timer")
+
+        def _stop_pick_row_timer(self):
+            self._stop_visibility_timer(
+                "pick_row", attr="_pick_row_timer")
+
+        def _reaffirm_pick_row_visibility(self):
+            if getattr(self, "_closed", False) \
+                    or getattr(self, "_torn_down", False):
+                self._stop_pick_row_timer()
+                return
+            if self._pick_rows.get(self._current_pick_row, False):
+                self._stop_pick_row_timer()
+                return
+            if getattr(self, "_pick_row_reaffirm_hides_sketches",
+                       True):
+                self._hide_body_sketches_for_pick()
+            base = self._base()
+            if base is not None:
+                try:
+                    if not base.ViewObject.Visibility:
+                        self._set_object_visibility(base, True)
+                except Exception:
+                    pass
+            for obj in self._extra_visibility_objects():
+                if obj is not None:
+                    try:
+                        if not obj.ViewObject.Visibility:
+                            self._set_object_visibility(obj, True)
+                    except Exception:
+                        pass
+
+        def _apply_solid_pick_visibility(
+                self, reaffirm_timer=False,
+                hide_sketches_always=False):
+            """Pick visibility for solid-pick panels: the shared
+            base policy, plus body sketches hidden while a
+            show-row is picking (restored, timer stopped, on a
+            hide-row). Fillet/Chamfer/Shell run the re-assert
+            timer; Pattern/Mirror do not."""
+            self._apply_base_pick_visibility()
+            if self._pick_rows.get(self._current_pick_row, False) \
+                    and not hide_sketches_always:
+                if reaffirm_timer:
+                    self._stop_pick_row_timer()
+                self._restore_hidden_sketches_for_pick()
+            else:
+                self._hide_body_sketches_for_pick()
+                if reaffirm_timer:
+                    self._start_pick_row_timer()
+
+        def _stop_vis_timer(self):
+            self._stop_visibility_timer(
+                "base_visible", attr="_vis_timer")
+
+        def _reassert_base_visible(self):
+            """Timer tick (Pattern/Mirror): keep the base solid
+            visible while the panel lives; stop on close."""
+            if getattr(self, "_closed", True) \
+                    or not self._is_live_panel():
+                self._stop_vis_timer()
+                return
+            if self._pick_rows.get(self._current_pick_row, False):
+                return  # a hide-row is current; never force shown
+            base = self._base()
+            if base is not None:
+                try:
+                    if not base.ViewObject.Visibility:
+                        self._set_object_visibility(base, True)
+                except Exception:
+                    pass
+
+        def _start_base_visible_timer(self):
+            self._start_visibility_timer(
+                "base_visible", 700,
+                self._reassert_base_visible, attr="_vis_timer")
+
+        # -- pick-button labels ---------------------------------------
+        def _set_pick_button(self, button, clear_btn, text,
+                             clear_enabled):
+            button.setText(text)
+            if clear_btn is not None:
+                clear_btn.setEnabled(bool(clear_enabled))
+
+        def _count_pick_button(self, button, clear_btn, count,
+                               has_selection=None, noun=None):
+            """The Select / 1 selected / N selected button (or
+            "N profiles" with a noun), Clear following whether
+            anything is selected."""
+            if has_selection is None:
+                has_selection = count > 0
+            if not has_selection:
+                text = "Select"
+            elif noun is not None:
+                text = "%d %s%s" % (count, noun,
+                                    "s" if count != 1 else "")
+            elif count == 1:
+                text = "1 selected"
+            else:
+                text = "%d selected" % count
+            self._set_pick_button(button, clear_btn, text,
+                                  has_selection)
+
+        def _label_pick_button(self, button, clear_btn, obj,
+                               fallback="1 selected"):
+            """A pick button naming its picked object by Label."""
+            if obj is None:
+                self._set_pick_button(button, clear_btn, "Select",
+                                      False)
+                return
+            try:
+                text = obj.Label
+            except Exception:
+                text = fallback
+            self._set_pick_button(button, clear_btn, text, True)
+
+        # -- selection mirror -----------------------------------------
+        def _selection_mirror_items(self):
+            """(object, sub) pairs mirrored into the 3D-view
+            selection: the profile sketch regions (or the whole
+            sketch) plus a face profile. Solid-pick panels
+            override with their own selection."""
+            items = []
+            if getattr(self, "sketch", None) is not None:
+                if self._subs:
+                    items.extend((self.sketch, sub)
+                                 for sub in self._subs)
+                else:
+                    items.append((self.sketch, None))
+            face_profile = getattr(self, "_face_profile", None)
+            if face_profile is not None:
+                items.append((face_profile[0], face_profile[1]))
+            return items
+
+        def _sync_region_selection(self):
+            """Mirror the panel selection into the 3D view, so a
+            picked item highlights in the canvas exactly like a
+            canvas click (and Clear clears the highlight). The
+            observer echo is suppressed with ``_applying`` — the
+            pick handlers return early on it — and selection
+            notifications are synchronous, so the guard covers
+            the whole call."""
+            if Gui is None:
+                return
+            self._applying = True
+            try:
+                try:
+                    Gui.Selection.clearSelection()
+                except Exception:
+                    pass
+                for obj, sub in self._selection_mirror_items():
+                    if obj is None:
+                        continue
+                    try:
+                        if sub:
+                            Gui.Selection.addSelection(obj, sub)
+                        else:
+                            Gui.Selection.addSelection(obj)
+                    except Exception:
+                        pass
+            finally:
+                self._applying = False
+
+        def _after_pick_change(self, pick=None, before=(),
+                               between=(), after=()):
+            """Sync + status after the selection changed: the
+            sequence every panel copy ran, with panel-specific
+            steps slotted before the sync, between the profile
+            button and OK-greying, or after the status (focus
+            moves, row advances)."""
+            for callback in before:
+                callback()
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            for callback in between:
+                callback()
+            self._update_ok_button()
+            self._refresh_status()
+            for callback in after:
+                callback()
 
         # -- OK-greying -------------------------------------------------
 
@@ -8625,13 +8877,8 @@ if Gui is not None and QtWidgets is not None:
 
         def _update_profile_button(self):
             n = self._profile_count()
-            if n == 0:
-                self.profile_btn.setText("Select")
-            elif n == 1:
-                self.profile_btn.setText("1 selected")
-            else:
-                self.profile_btn.setText("%d selected" % n)
-            self.clear_btn.setEnabled(n > 0)
+            self._count_pick_button(self.profile_btn,
+                                    self.clear_btn, n)
             # Piece 5: "Edit sketch…" follows the profile — a sketch
             # picked by tree/canvas click sets _edit_sketch, but only
             # _refresh_profile_section (New sketch) re-enabled the
@@ -8649,12 +8896,6 @@ if Gui is not None and QtWidgets is not None:
             # P4: the gap section follows every profile change too.
             self._refresh_gap_section()
 
-        def _on_profile_button(self):
-            self._set_pick_row("profile")
-            self.status_label.setText(
-                "Click a sketch region or a solid face in the canvas "
-                "to select the profile. Several clicks accumulate; "
-                "the profile area shows below once picked.")
 
         def _on_clear_profile(self):
             # F6: the profile is gone — its value has nothing to edit.
@@ -9020,8 +9261,8 @@ if Gui is not None and QtWidgets is not None:
                     # F11/R-7: scrub before delete, fail-closed.
                     if self._scrub_rollback(binder):
                         self.doc.removeObject(binder.Name)
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
 
         def _refresh_new_body_offer(self):
             """Show the "separate Body object" checkbox only while
@@ -9550,43 +9791,6 @@ if Gui is not None and QtWidgets is not None:
                 self._refresh_axis_combo()
             self._update_ok_button()
             self._refresh_status()
-
-        def _sync_region_selection(self):
-            """Mirror the panel profile into the 3D-view selection, so
-            a region picked in the list highlights in the canvas
-            exactly like a canvas click (and Clear clears the
-            highlight). The observer echo is suppressed with
-            ``_applying`` — the subclass pick handlers return early
-            on it — and selection notifications are synchronous, so
-            the guard covers the whole call."""
-            if Gui is None:
-                return
-            self._applying = True
-            try:
-                try:
-                    Gui.Selection.clearSelection()
-                except Exception:
-                    pass
-                if self.sketch is not None:
-                    try:
-                        if self._subs:
-                            for sub in self._subs:
-                                Gui.Selection.addSelection(self.sketch,
-                                                         sub)
-                        else:
-                            Gui.Selection.addSelection(self.sketch)
-                    except Exception:
-                        pass
-                if self._face_profile is not None:
-                    # F2: highlight the profiled face the same way a
-                    # picked region is highlighted.
-                    try:
-                        Gui.Selection.addSelection(
-                            self._face_profile[0], self._face_profile[1])
-                    except Exception:
-                        pass
-            finally:
-                self._applying = False
 
         # -- P4 gap section (shared by every guided panel) ------------
         # When the chosen profile is a whole sketch with an open wire,
@@ -10235,10 +10439,6 @@ if Gui is not None and QtWidgets is not None:
                 "params": self._snapshot_params(),
             }
 
-        def _snapshot_params(self):
-            """Subclass hook: the panel's own params as a dict."""
-            return {}
-
         def _restore_state(self, state):
             """Apply a snapshot from ``_snapshot_state`` to this panel
             (freshly constructed on the same feature object).  The
@@ -10293,10 +10493,6 @@ if Gui is not None and QtWidgets is not None:
             self._edit_round_trip_note = bool(
                 state.get("edit_round_trip"))
             self._finish_restore()
-
-        def _restore_params(self, params):
-            """Subclass hook: apply the ``params`` dict from a snapshot."""
-            pass
 
         def _finish_restore(self):
             """Finish a state restore: profile UI + highlight, pick
@@ -11447,8 +11643,8 @@ if Gui is not None and QtWidgets is not None:
                         if self._scrub_rollback(obj):
                             doc.removeObject(obj.Name)
                             removed = True
-                except Exception:
-                    pass
+                except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                    _warn_dangerous_swallow('removeObject', _exc)
             if getattr(self, "_extra_features", None):
                 self._extra_features = []
             if feature is not None:
@@ -11458,8 +11654,8 @@ if Gui is not None and QtWidgets is not None:
                         if self._scrub_rollback(feature):
                             doc.removeObject(feature.Name)
                             removed = True
-                except Exception:
-                    pass
+                except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                    _warn_dangerous_swallow('removeObject', _exc)
             # A binder created mid-panel was committed too —
             # remove it, or it lingers with no consumer.
             self._safe_teardown_step(
@@ -11634,7 +11830,11 @@ if Gui is not None and QtWidgets is not None:
             # Pick rows (architect SF-3): the profile row hides the
             # solid while picking; later rows (P2 axis, P12 Body)
             # register with hide_solid=False.
-            self._register_pick_row("profile", hide_solid=True)
+            self._register_pick_row(
+                "profile", hide_solid=True, button="profile_btn",
+                prompt="Click a sketch region or a solid face in the canvas "
+                             "to select the profile. Several clicks accumulate; "
+                             "the profile area shows below once picked.")
             self._build_form()
             self._refresh_profile_section()
             self._update_ok_button()
@@ -11687,7 +11887,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click a sketch region or a solid face in the "
                 "canvas to select the profile. Several clicks "
                 "accumulate (\"N selected\").")
-            self.profile_btn.clicked.connect(self._on_profile_button)
+            self._connect_pick_row_button("profile")
             prof_row.addWidget(self.profile_btn, 1)
             self.clear_btn = QtWidgets.QPushButton("Clear")
             self.clear_btn.setToolTip("Clear the profile selection.")
@@ -12329,8 +12529,8 @@ if Gui is not None and QtWidgets is not None:
                     if not self._scrub_rollback(old):
                         return
                     self.doc.removeObject(old.Name)
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
             if kind == "Pocket":
                 feat = self.doc.addObject("PartDesign::Pocket", "Pocket")
             else:
@@ -12623,16 +12823,7 @@ if Gui is not None and QtWidgets is not None:
                 return False
             return True
 
-        def _refresh_status(self):
-            # Piece 9: a profile link broken by a sketch edit says so
-            # loudly instead of the normal status (which would show
-            # the renumbered region's area as if nothing happened).
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             op, auto = self._resolved_operation()
             op_names = {"Join": "Join", "Cut": "Cut", "NewBody": "New Body"}
             if not self._has_profile():
@@ -12718,132 +12909,49 @@ if Gui is not None and QtWidgets is not None:
                 msgs.append("Start reference: %s %s."
                             % (self._start_reference[0].Label,
                                self._start_reference[1]))
-            self.status_label.setText(" ".join(msgs))
-            vol = pad_volume(self.feature) if self.feature is not None else None
-            if vol is not None:
-                self.volume_label.setText("Volume: %.1f mm³" % vol)
-            elif self._has_profile():
-                self.volume_label.setText(
-                    "Volume: — (feature is not valid with these settings)")
-            else:
-                self.volume_label.setText("Volume: —")
-            self._update_profile_button()
-            self._refresh_new_body_offer()
-            self._update_ok_button()
+            def _readout():
+                vol = pad_volume(self.feature) if self.feature is not None else None
+                if vol is not None:
+                    return ("Volume: %.1f mm³" % vol)
+                elif self._has_profile():
+                    return (
+                        "Volume: — (feature is not valid with these settings)")
+                else:
+                    return ("Volume: —")
+            return msgs, _readout, [self._update_profile_button, self._refresh_new_body_offer, self._update_ok_button]
 
         # -- Piece 5: param snapshot / restore -------------------------
-        def _snapshot_params(self):
-            return {
-                "type": self.type_combo.currentText(),
-                "length": self.length_spin.value(),
-                "length2": self.length2_spin.value(),
-                "reversed": bool(self.reversed_check.isChecked()),
-                "midplane": bool(self.midplane_check.isChecked()),
-                # F8: taper / start / direction / extent targets.
-                # Targets are (object name, subname) pairs — the
-                # objects live in this document, so restore resolves
-                # them by name.
-                "taper": self.taper_spin.value(),
-                "taper2": self.taper2_spin.value(),
-                "start": self.start_combo.currentText(),
-                "startoffset": self.start_offset_spin.value(),
-                "direction": self.direction_combo.currentText(),
-                "uptoface": ([self._uptoface_target[0].Name,
-                              self._uptoface_target[1]]
-                             if self._uptoface_target is not None
-                             else None),
-                "startref": ([self._start_reference[0].Name,
-                              self._start_reference[1]]
-                             if self._start_reference is not None
-                             else None),
-            }
+        def _snapshot_fields(self):
+            # Restore order: Direction fires its sync handler
+            # (Midplane follows the combo); the explicit
+            # reversed/midplane group after it has the final say.
+            return [
+                ("combo", "type", "type_combo", "Dimension"),
+                ("spin", "length", "length_spin", 10.0),
+                ("spin", "length2", "length2_spin", 10.0),
+                ("spin", "taper", "taper_spin", 0.0),
+                ("spin", "taper2", "taper2_spin", 0.0),
+                ("combo", "start", "start_combo", "Profile plane"),
+                ("spin", "startoffset", "start_offset_spin", 0.0),
+                ("combo", "direction", "direction_combo",
+                 "One side"),
+                ("group", [
+                    ("check", "reversed", "reversed_check", False),
+                    ("check", "midplane", "midplane_check", False),
+                ]),
+                {"kind": "pair", "key": "uptoface",
+                 "attr": "_uptoface_target",
+                 "restore_fallback": None},
+                {"kind": "pair", "key": "startref",
+                 "attr": "_start_reference",
+                 "restore_fallback": None},
+            ]
 
-        def _restore_params(self, params):
-            try:
-                idx = self.type_combo.findText(
-                    params.get("type") or "Dimension")
-                if idx >= 0:
-                    self.type_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                self.length_spin.setValue(float(params.get("length", 10.0)))
-            except Exception:
-                pass
-            try:
-                self.length2_spin.setValue(
-                    float(params.get("length2", 10.0)))
-            except Exception:
-                pass
-            # F8: taper / start / direction restores. The Direction
-            # restore fires its sync handler (Midplane follows the
-            # combo); the explicit Midplane restore below has the
-            # final say, so a snapshot always restores exactly.
-            try:
-                self.taper_spin.setValue(float(params.get("taper", 0.0)))
-            except Exception:
-                pass
-            try:
-                self.taper2_spin.setValue(
-                    float(params.get("taper2", 0.0)))
-            except Exception:
-                pass
-            try:
-                idx = self.start_combo.findText(
-                    params.get("start") or "Profile plane")
-                if idx >= 0:
-                    self.start_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                self.start_offset_spin.setValue(
-                    float(params.get("startoffset", 0.0)))
-            except Exception:
-                pass
-            try:
-                idx = self.direction_combo.findText(
-                    params.get("direction") or "One side")
-                if idx >= 0:
-                    self.direction_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                self.reversed_check.setChecked(
-                    bool(params.get("reversed", False)))
-                self.midplane_check.setChecked(
-                    bool(params.get("midplane", False)))
-            except Exception:
-                pass
-            # F8: targets are (object name, subname) pairs; a missing
-            # object (deleted mid-round-trip) restores as no target.
-            try:
-                pair = params.get("uptoface")
-                self._uptoface_target = None
-                if pair:
-                    obj = self.doc.getObject(pair[0])
-                    if obj is not None:
-                        self._uptoface_target = (obj, pair[1])
-            except Exception:
-                pass
-            try:
-                pair = params.get("startref")
-                self._start_reference = None
-                if pair:
-                    obj = self.doc.getObject(pair[0])
-                    if obj is not None:
-                        self._start_reference = (obj, pair[1])
-            except Exception:
-                pass
 
         def _incanvas_spec(self):
             """F6: the overlay edits Length (mm)."""
             return (self.length_spin, "Length", "mm", "length")
 
-        def _focus_param_field(self):
-            try:
-                self.length_spin.setFocus()
-            except Exception:
-                pass
 
 
     def _open_guided_panel(command_name):
@@ -12907,8 +13015,8 @@ if Gui is not None and QtWidgets is not None:
                     if _scrub_rollback_or_warn(doc, feature):
                         doc.removeObject(name)
                         removed = True
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
         if body is not None and name is not None:
             try:
                 tip = body.Tip
@@ -13595,8 +13703,17 @@ if Gui is not None and QtWidgets is not None:
             # Pick rows (architect SF-3): the profile row hides the
             # solid while picking; the axis row keeps it VISIBLE —
             # the axis is often a model edge ON the solid.
-            self._register_pick_row("profile", hide_solid=True)
-            self._register_pick_row("axis", hide_solid=False)
+            self._register_pick_row(
+                "profile", hide_solid=True, button="profile_btn",
+                prompt="Click a sketch region or a solid face in the canvas "
+                             "to select the profile. Several clicks accumulate; "
+                             "the profile area shows below once picked.")
+            self._register_pick_row(
+                "axis", hide_solid=False, button="axis_btn",
+                prompt="Click an edge in the canvas to use it as "
+                       "the revolve axis, or pick a standard axis "
+                       "from the list below. The dialog waits "
+                       "until you do.")
             self._build_form()
             self._refresh_profile_section()
             self._refresh_axis_combo()
@@ -13646,7 +13763,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click a sketch region or a solid face in the "
                 "canvas to select the profile. Several clicks "
                 "accumulate (\"N selected\").")
-            self.profile_btn.clicked.connect(self._on_profile_button)
+            self._connect_pick_row_button("profile")
             prof_row.addWidget(self.profile_btn, 1)
             self.clear_btn = QtWidgets.QPushButton("Clear")
             self.clear_btn.setToolTip("Clear the profile selection.")
@@ -13689,7 +13806,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click an edge in the canvas to use it as the revolve "
                 "axis — a sketch edge, or a model edge on the solid. "
                 "The solid stays visible while you pick.")
-            self.axis_btn.clicked.connect(self._on_axis_button)
+            self._connect_pick_row_button("axis")
             axis_row.addWidget(self.axis_btn, 1)
             self.axis_clear_btn = QtWidgets.QPushButton("Clear")
             self.axis_clear_btn.setToolTip("Clear the axis selection.")
@@ -13867,14 +13984,6 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
-        def _on_axis_button(self):
-            # Arm canvas axis picking: the solid must be VISIBLE
-            # (architect SF-3) — the axis is often a model edge on it.
-            self._set_pick_row("axis")
-            self.status_label.setText(
-                "Click an edge in the canvas to use it as the revolve "
-                "axis, or pick a standard axis from the list below. "
-                "The dialog waits until you do.")
 
         def _on_clear_axis(self):
             self.axis = None
@@ -13899,7 +14008,7 @@ if Gui is not None and QtWidgets is not None:
                 return
             if index <= 0 or index >= len(self._axis_entries):
                 # Placeholder: arm canvas picking.
-                self._on_axis_button()
+                self._activate_pick_row("axis")
                 return
             ref = self._axis_entries[index][1]
             # F5: a perpendicular axis is refused inline, with the
@@ -14217,8 +14326,8 @@ if Gui is not None and QtWidgets is not None:
                     if not self._scrub_rollback(old):
                         return
                     self.doc.removeObject(old.Name)
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
             if kind == "Groove":
                 feat = self.doc.addObject("PartDesign::Groove", "Groove")
             else:
@@ -14337,15 +14446,7 @@ if Gui is not None and QtWidgets is not None:
                     return False
             return True
 
-        def _refresh_status(self):
-            # Piece 9: a profile link broken by a sketch edit says so
-            # loudly instead of the normal status.
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             op, auto = self._resolved_operation()
             op_names = {"Join": "Join", "Cut": "Cut", "NewBody": "New Body"}
             # F8: Angle 2 is live for the two-angle type AND for a
@@ -14458,79 +14559,35 @@ if Gui is not None and QtWidgets is not None:
                     self.operation_label.setText(
                         "Operation: %s (manual override)"
                         % op_names[op])
-            self.status_label.setText(" ".join(msgs))
-            vol = pad_volume(self.feature) if self.feature is not None else None
-            if vol is not None:
-                self.volume_label.setText("Volume: %.1f mm³" % vol)
-            elif self.sketch is not None and self.axis is not None:
-                self.volume_label.setText(
-                    "Volume: — (feature is not valid with these settings)")
-            else:
-                self.volume_label.setText("Volume: —")
-            self._update_profile_button()
-            self._update_axis_button()
-            self._refresh_new_body_offer()
-            self._update_ok_button()
+            def _readout():
+                vol = pad_volume(self.feature) if self.feature is not None else None
+                if vol is not None:
+                    return ("Volume: %.1f mm³" % vol)
+                elif self.sketch is not None and self.axis is not None:
+                    return (
+                        "Volume: — (feature is not valid with these settings)")
+                else:
+                    return ("Volume: —")
+            return msgs, _readout, [self._update_profile_button, self._update_axis_button, self._refresh_new_body_offer, self._update_ok_button]
 
         # -- Piece 5: param snapshot / restore -------------------------
-        def _snapshot_params(self):
-            return {
-                "type": self.type_combo.currentText(),
-                "angle": self.angle_spin.value(),
-                "angle2": self.angle2_spin.value(),
-                "reversed": bool(self.reversed_check.isChecked()),
-                "midplane": bool(self.midplane_check.isChecked()),
-                # F8: Direction.
-                "direction": self.direction_combo.currentText(),
-                "axis": ((self.axis[0].Name, self.axis[1])
-                         if self.axis is not None else None),
-            }
+        def _snapshot_fields(self):
+            return [
+                ("combo", "type", "type_combo", "Angle"),
+                ("spin", "angle", "angle_spin", 360.0),
+                ("spin", "angle2", "angle2_spin", 0.0),
+                ("combo", "direction", "direction_combo",
+                 "One side"),
+                ("group", [
+                    ("check", "reversed", "reversed_check", False),
+                    ("check", "midplane", "midplane_check", False),
+                ]),
+                {"kind": "pair_tuple", "key": "axis", "attr": "axis",
+                 "keep_if_missing": True,
+                 "restore_fallback": None},
+                ("call", "_update_axis_button"),
+            ]
 
-        def _restore_params(self, params):
-            try:
-                idx = self.type_combo.findText(
-                    params.get("type") or "Angle")
-                if idx >= 0:
-                    self.type_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                self.angle_spin.setValue(float(params.get("angle", 360.0)))
-            except Exception:
-                pass
-            try:
-                self.angle2_spin.setValue(float(params.get("angle2", 0.0)))
-            except Exception:
-                pass
-            # F8: Direction restore. It fires its sync handler
-            # (Midplane follows the combo); the explicit Midplane
-            # restore below has the final say, so a snapshot always
-            # restores exactly.
-            try:
-                idx = self.direction_combo.findText(
-                    params.get("direction") or "One side")
-                if idx >= 0:
-                    self.direction_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                self.reversed_check.setChecked(
-                    bool(params.get("reversed", False)))
-                self.midplane_check.setChecked(
-                    bool(params.get("midplane", False)))
-            except Exception:
-                pass
-            axis = params.get("axis")
-            if axis:
-                try:
-                    obj = self.doc.getObject(axis[0])
-                    if obj is not None:
-                        self.axis = (obj, axis[1])
-                    else:
-                        self.axis = None
-                except Exception:
-                    self.axis = None
-            self._update_axis_button()
 
         def _incanvas_spec(self):
             """F6: the overlay edits Angle (degrees). The key is
@@ -14540,11 +14597,6 @@ if Gui is not None and QtWidgets is not None:
             accepts it and the spinbox range (0..360) is the bound."""
             return (self.angle_spin, "Angle", "deg", "value")
 
-        def _focus_param_field(self):
-            try:
-                self.angle_spin.setFocus()
-            except Exception:
-                pass
 
     class GuidedPocketPanel(GuidedPanelBase):
         """Python TaskDialog driving PartDesign::Pocket (Piece 6a).
@@ -14606,7 +14658,11 @@ if Gui is not None and QtWidgets is not None:
             self._start_reference = None
             # Pick rows (architect SF-3): the profile row hides the
             # solid while picking.
-            self._register_pick_row("profile", hide_solid=True)
+            self._register_pick_row(
+                "profile", hide_solid=True, button="profile_btn",
+                prompt="Click a sketch region or a solid face in the canvas "
+                             "to select the profile. Several clicks accumulate; "
+                             "the profile area shows below once picked.")
             self._build_form()
             self._refresh_profile_section()
             self._update_ok_button()
@@ -14658,7 +14714,7 @@ if Gui is not None and QtWidgets is not None:
                 "accumulate (\"N selected\"). A sketch already "
                 "used by another feature works — it is reused, "
                 "not re-prompted.")
-            self.profile_btn.clicked.connect(self._on_profile_button)
+            self._connect_pick_row_button("profile")
             prof_row.addWidget(self.profile_btn, 1)
             self.clear_btn = QtWidgets.QPushButton("Clear")
             self.clear_btn.setToolTip("Clear the profile selection.")
@@ -15304,15 +15360,7 @@ if Gui is not None and QtWidgets is not None:
                     return False
             return True
 
-        def _refresh_status(self):
-            # Piece 9: a profile link broken by a sketch edit says so
-            # loudly instead of the normal status.
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             # Depth / Midplane are live only for the Dimension type.
             bounded = self._pocket_type() == "Length"
             self.depth_spin.setEnabled(bounded)
@@ -15427,114 +15475,49 @@ if Gui is not None and QtWidgets is not None:
                 msgs.append("Start reference: %s %s."
                             % (self._start_reference[0].Label,
                                self._start_reference[1]))
-            self.status_label.setText(" ".join(msgs))
-            vol = pad_volume(self.feature) if self.feature is not None else None
-            if self._has_profile() and _base_shape(
-                    self.body, self.feature) is None:
-                # No solid to cut: the feature's own volume is the
-                # tool volume (measured Dec 5: an empty-body Pocket
-                # reports 500 mm³) — not a body volume, so say so.
-                self.volume_label.setText(
-                    "Volume: — (no solid to cut yet)")
-            elif vol is not None:
-                self.volume_label.setText("Volume: %.1f mm³" % vol)
-            elif self._has_profile():
-                self.volume_label.setText(
-                    "Volume: — (feature is not valid with these settings)")
-            else:
-                self.volume_label.setText("Volume: —")
-            self._update_profile_button()
-            self._update_ok_button()
+            def _readout():
+                vol = pad_volume(self.feature) if self.feature is not None else None
+                if self._has_profile() and _base_shape(
+                        self.body, self.feature) is None:
+                    # No solid to cut: the feature's own volume is the
+                    # tool volume (measured Dec 5: an empty-body Pocket
+                    # reports 500 mm³) — not a body volume, so say so.
+                    return (
+                        "Volume: — (no solid to cut yet)")
+                elif vol is not None:
+                    return ("Volume: %.1f mm³" % vol)
+                elif self._has_profile():
+                    return (
+                        "Volume: — (feature is not valid with these settings)")
+                else:
+                    return ("Volume: —")
+            return msgs, _readout, [self._update_profile_button, self._update_ok_button]
 
         # -- Piece 5: param snapshot / restore -------------------------
-        def _snapshot_params(self):
-            return {
-                "type": self.type_combo.currentText(),
-                "depth": self.depth_spin.value(),
-                "reversed": bool(self.reversed_check.isChecked()),
-                "midplane": bool(self.midplane_check.isChecked()),
-                # F8: taper / start / extent targets. Targets are
-                # (object name, subname) pairs — restore resolves
-                # them by name.
-                "taper": self.taper_spin.value(),
-                "start": self.start_combo.currentText(),
-                "startoffset": self.start_offset_spin.value(),
-                "uptoface": ([self._uptoface_target[0].Name,
-                              self._uptoface_target[1]]
-                             if self._uptoface_target is not None
-                             else None),
-                "startref": ([self._start_reference[0].Name,
-                              self._start_reference[1]]
-                             if self._start_reference is not None
-                             else None),
-            }
+        def _snapshot_fields(self):
+            return [
+                ("combo", "type", "type_combo", "Dimension"),
+                ("spin", "depth", "depth_spin", 5.0),
+                ("spin", "taper", "taper_spin", 0.0),
+                ("combo", "start", "start_combo", "Profile plane"),
+                ("spin", "startoffset", "start_offset_spin", 0.0),
+                ("group", [
+                    ("check", "reversed", "reversed_check", True),
+                    ("check", "midplane", "midplane_check", False),
+                ]),
+                {"kind": "pair", "key": "uptoface",
+                 "attr": "_uptoface_target",
+                 "restore_fallback": None},
+                {"kind": "pair", "key": "startref",
+                 "attr": "_start_reference",
+                 "restore_fallback": None},
+            ]
 
-        def _restore_params(self, params):
-            try:
-                idx = self.type_combo.findText(
-                    params.get("type") or "Dimension")
-                if idx >= 0:
-                    self.type_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                self.depth_spin.setValue(float(params.get("depth", 5.0)))
-            except Exception:
-                pass
-            # F8: taper / start restores.
-            try:
-                self.taper_spin.setValue(float(params.get("taper", 0.0)))
-            except Exception:
-                pass
-            try:
-                idx = self.start_combo.findText(
-                    params.get("start") or "Profile plane")
-                if idx >= 0:
-                    self.start_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                self.start_offset_spin.setValue(
-                    float(params.get("startoffset", 0.0)))
-            except Exception:
-                pass
-            try:
-                self.reversed_check.setChecked(
-                    bool(params.get("reversed", True)))
-                self.midplane_check.setChecked(
-                    bool(params.get("midplane", False)))
-            except Exception:
-                pass
-            # F8: targets are (object name, subname) pairs; a missing
-            # object (deleted mid-round-trip) restores as no target.
-            try:
-                pair = params.get("uptoface")
-                self._uptoface_target = None
-                if pair:
-                    obj = self.doc.getObject(pair[0])
-                    if obj is not None:
-                        self._uptoface_target = (obj, pair[1])
-            except Exception:
-                pass
-            try:
-                pair = params.get("startref")
-                self._start_reference = None
-                if pair:
-                    obj = self.doc.getObject(pair[0])
-                    if obj is not None:
-                        self._start_reference = (obj, pair[1])
-            except Exception:
-                pass
 
         def _incanvas_spec(self):
             """F6: the overlay edits Depth (mm)."""
             return (self.depth_spin, "Depth", "mm", "depth")
 
-        def _focus_param_field(self):
-            try:
-                self.depth_spin.setFocus()
-            except Exception:
-                pass
 
     class ModernPocketCommand:
         """Guided Pocket — Modern-style pocket driving
@@ -15758,7 +15741,8 @@ if Gui is not None and QtWidgets is not None:
             self._face_sketch = None
             # Sketches hidden while the face row is current (see
             # _apply_pick_visibility): (sketch, was_visible).
-            self._hidden_sketches_for_face = []
+            self._hidden_sketches_for_face = \
+                self._named_hidden_records("face_sketches")
             # Timer that re-asserts the solid's visibility while
             # the face row is current (see _apply_pick_visibility).
             self._face_row_timer = None
@@ -15780,8 +15764,17 @@ if Gui is not None and QtWidgets is not None:
             # solid VISIBLE (the face is ON the solid); the profile
             # row hides it.  The face row is registered first, so
             # it is the current row on open.
-            self._register_pick_row("face", hide_solid=False)
-            self._register_pick_row("profile", hide_solid=True)
+            self._register_pick_row(
+                "face", hide_solid=False, button="face_btn",
+                prompt="Click a planar face in the canvas — the "
+                       "panel creates a sketch on it with a point "
+                       "at the face centre, and that point is the "
+                       "hole centre.")
+            self._register_pick_row(
+                "profile", hide_solid=True, button="profile_btn",
+                prompt="Click a sketch region or a solid face in the canvas "
+                             "to select the profile. Several clicks accumulate; "
+                             "the profile area shows below once picked.")
             self._build_form()
             self._refresh_profile_section()
             self._update_ok_button()
@@ -15827,44 +15820,13 @@ if Gui is not None and QtWidgets is not None:
                 self._start_face_row_timer()
 
         def _start_face_row_timer(self):
-            """Re-assert the solid's visibility while the face row
-            is current (250 ms).
-
-            Measured Dec 5 (visibility probe): _show_solid_for_pick
-            sets the BaseFeature visible at panel open, but the
-            Body view provider re-enforces "only the Tip is
-            visible" ~0.3 s later, on the next view update — the
-            P2 "one-shot flip, then the set sticks" finding does
-            NOT hold for the Hole panel (the flip fires after the
-            synchronous re-assert, so by click time the Pad is
-            invisible and the face is unpickable; the gate's one
-            Face6 success was timing luck).  The timer re-asserts
-            after the enforcement has fired; a set made after the
-            enforcement sticks (P2 dbg4), and the timer keeps it
-            true through any later recompute-triggered enforcement
-            while the face row is current.  It stops the moment the
-            row switches to profile or the panel tears down, so it
-            never fights the profile row's hide.
-            """
-            if self._face_row_timer is not None:
-                return
-            try:
-                timer = QtCore.QTimer()
-                timer.setInterval(250)
-                timer.timeout.connect(self._reaffirm_face_row_visibility)
-                timer.start()
-                self._face_row_timer = timer
-            except Exception:
-                self._face_row_timer = None
+            self._start_visibility_timer(
+                "face_row", 250, self._reaffirm_face_row_visibility,
+                attr="_face_row_timer")
 
         def _stop_face_row_timer(self):
-            timer = self._face_row_timer
-            self._face_row_timer = None
-            if timer is not None:
-                try:
-                    timer.stop()
-                except Exception:
-                    pass
+            self._stop_visibility_timer(
+                "face_row", attr="_face_row_timer")
 
         def _reaffirm_face_row_visibility(self):
             if self._closed or self._torn_down:
@@ -15880,36 +15842,22 @@ if Gui is not None and QtWidgets is not None:
             if base is None:
                 return
             try:
-                vobj = base.ViewObject
-                if vobj is not None and not vobj.Visibility:
-                    vobj.Visibility = True
+                if base is not None and not base.ViewObject.Visibility:
+                    self._set_object_visibility(base, True)
             except Exception:
                 pass
 
         def _hide_body_sketches_for_face(self):
-            for sk in find_sketches(self.doc, self.body):
-                try:
-                    vobj = sk.ViewObject
-                    if vobj is None:
-                        continue
-                    if any(o is sk for o, _w in
-                           self._hidden_sketches_for_face):
-                        continue
-                    if vobj.Visibility:
-                        self._hidden_sketches_for_face.append(
-                            (sk, True))
-                        vobj.Visibility = False
-                except Exception:
-                    pass
+            try:
+                sketches = find_sketches(self.doc, self.body)
+            except Exception:
+                sketches = []
+            self._hide_objects_for_pick(
+                sketches, self._hidden_sketches_for_face)
 
         def _restore_hidden_sketches_for_face(self):
-            for obj, was_visible in self._hidden_sketches_for_face:
-                try:
-                    if obj.ViewObject is not None:
-                        obj.ViewObject.Visibility = bool(was_visible)
-                except Exception:
-                    pass
-            self._hidden_sketches_for_face = []
+            self._restore_visibility_records(
+                self._hidden_sketches_for_face)
 
 
         def _teardown(self, restore_hidden=True):
@@ -15998,7 +15946,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click a planar face in the canvas — the panel "
                 "creates a sketch on it with a point at the face "
                 "centre, and that point is the hole centre.")
-            self.face_btn.clicked.connect(self._on_face_button)
+            self._connect_pick_row_button("face")
             face_row.addWidget(self.face_btn, 1)
             self.face_clear_btn = QtWidgets.QPushButton("Clear")
             self.face_clear_btn.setToolTip(
@@ -16094,7 +16042,7 @@ if Gui is not None and QtWidgets is not None:
                 "Pick a sketch with points instead of a face: click "
                 "it in the tree, or click one of its points in the "
                 "canvas. A Hole always uses the whole sketch.")
-            self.profile_btn.clicked.connect(self._on_profile_button)
+            self._connect_pick_row_button("profile")
             prof_row.addWidget(self.profile_btn, 1)
             self.clear_btn = QtWidgets.QPushButton("Clear")
             self.clear_btn.setToolTip("Clear the profile selection.")
@@ -16420,12 +16368,6 @@ if Gui is not None and QtWidgets is not None:
                 self.face_btn.setText(self._face[1])
             self.face_clear_btn.setEnabled(self._face is not None)
 
-        def _on_face_button(self):
-            self._set_pick_row("face")
-            self.status_label.setText(
-                "Click a planar face in the canvas — the panel "
-                "creates a sketch on it with a point at the face "
-                "centre, and that point is the hole centre.")
 
         def _clear_face(self):
             """Detach the picked face.  The auto sketch itself is
@@ -17941,15 +17883,7 @@ if Gui is not None and QtWidgets is not None:
                 return False
             return True
 
-        def _refresh_status(self):
-            # Piece 9: a profile link broken by a sketch edit says so
-            # loudly instead of the normal status.
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             # Depth is live only for the Dimension type.
             bounded = self._hole_type() == "Dimension"
             self.depth_spin.setEnabled(bounded)
@@ -18122,204 +18056,112 @@ if Gui is not None and QtWidgets is not None:
                 msgs.append("Drag the centre point in the canvas to "
                             "move the hole (snaps to the face centre "
                             "within 2 mm).")
-            self.status_label.setText(" ".join(msgs))
-            vol = pad_volume(self.feature) if self.feature is not None else None
-            if self.sketch is None:
-                self.volume_label.setText("Volume: —")
-            elif _base_shape(self.body, self.feature) is None:
-                # No solid to cut: the feature's own volume is not a
-                # body volume, so say so (the P6a empty-body Pocket
-                # reported its tool volume instead).
-                self.volume_label.setText(
-                    "Volume: — (no solid to cut yet)")
-            elif vol is not None:
-                self.volume_label.setText("Volume: %.1f mm³" % vol)
-            else:
-                self.volume_label.setText(
-                    "Volume: — (feature is not valid with these settings)")
-            self._update_profile_button()
-            self._update_ok_button()
+            def _readout():
+                vol = pad_volume(self.feature) if self.feature is not None else None
+                if self.sketch is None:
+                    return ("Volume: —")
+                elif _base_shape(self.body, self.feature) is None:
+                    # No solid to cut: the feature's own volume is not a
+                    # body volume, so say so (the P6a empty-body Pocket
+                    # reported its tool volume instead).
+                    return (
+                        "Volume: — (no solid to cut yet)")
+                elif vol is not None:
+                    return ("Volume: %.1f mm³" % vol)
+                else:
+                    return (
+                        "Volume: — (feature is not valid with these settings)")
+            return msgs, _readout, [self._update_profile_button, self._update_ok_button]
 
         # -- Piece 5: param snapshot / restore -------------------------
-        def _snapshot_params(self):
-            face = None
-            if self._face is not None:
-                try:
-                    face = [self._face[0].Name, self._face[1]]
-                except Exception:
-                    face = None
-            return {
-                "type": self.type_combo.currentText(),
-                "diameter": self.diameter_spin.value(),
-                "depth": self.depth_spin.value(),
-                "reversed": bool(self.reversed_check.isChecked()),
-                "face": face,
-                "face_sketch": (self._face_sketch.Name
-                                if self._face_sketch is not None
-                                else None),
-                # F9: cut / thread / drill point / placement.
-                "cuttype": self.cuttype_combo.currentText(),
-                "cutdiameter": self.cutdiameter_spin.value(),
-                "cutdepth": self.cutdepth_spin.value(),
-                "cutangle": self.cutangle_spin.value(),
-                "threaded": bool(self.threaded_check.isChecked()),
-                "threadtype": self.threadtype_combo.currentText(),
-                "threadsize": self.threadsize_combo.currentText(),
-                "threadclass": self.threadclass_combo.currentText(),
-                "threadfit": self.threadfit_combo.currentText(),
-                "modeled": bool(self.modeled_check.isChecked()),
-                "threaddepthtype":
-                    self.threaddepthtype_combo.currentText(),
-                "threaddepth": self.threaddepth_spin.value(),
-                "threaddirection":
-                    self.threaddirection_combo.currentText(),
-                "drillpoint": self.drillpoint_combo.currentText(),
-                "drillpointangle":
-                    self.drillpointangle_spin.value(),
-                "placementmode": self._placement_mode,
-                "reflines": ([[self._ref_lines[i][0].Name,
-                                self._ref_lines[i][1]]
-                               if self._ref_lines[i] is not None
-                               else None for i in (0, 1)]),
-                "refdists": [float(self._ref_dists[0]),
-                             float(self._ref_dists[1])],
-                "fromsketch": (self._from_sketch.Name
-                               if self._from_sketch is not None
-                               else None),
-                "fromselected": sorted(self._from_selected),
-            }
+        def _snapshot_fields(self):
+            # Thread type restores before size/class (its handler
+            # repopulates both combos); placement/reference state
+            # is custom, the rest is the field spec.
+            return [
+                ("combo", "type", "type_combo", "Dimension"),
+                ("spin", "diameter", "diameter_spin", 5.0),
+                ("spin", "depth", "depth_spin", 5.0),
+                ("check", "reversed", "reversed_check", False),
+                ("combo", "cuttype", "cuttype_combo", "None"),
+                ("spin", "cutdiameter", "cutdiameter_spin", 0.0),
+                ("spin", "cutdepth", "cutdepth_spin", 0.0),
+                ("spin", "cutangle", "cutangle_spin", 90.0),
+                ("spin", "threaddepth", "threaddepth_spin", 10.0),
+                ("spin", "drillpointangle",
+                 "drillpointangle_spin", 118.0),
+                ("check", "threaded", "threaded_check", False),
+                ("check", "modeled", "modeled_check", False),
+                ("combo", "threadtype", "threadtype_combo", "None"),
+                {"kind": "combo", "key": "threadsize",
+                 "attr": "threadsize_combo", "stringify": True},
+                {"kind": "combo", "key": "threadclass",
+                 "attr": "threadclass_combo", "stringify": True},
+                {"kind": "combo", "key": "threadfit",
+                 "attr": "threadfit_combo", "stringify": True},
+                {"kind": "combo", "key": "threaddepthtype",
+                 "attr": "threaddepthtype_combo",
+                 "stringify": True},
+                {"kind": "combo", "key": "threaddirection",
+                 "attr": "threaddirection_combo",
+                 "stringify": True},
+                {"kind": "combo", "key": "drillpoint",
+                 "attr": "drillpoint_combo", "stringify": True},
+                ("custom", "placementmode",
+                 "_snapshot_placement_mode",
+                 "_restore_placement_mode"),
+                ("custom", "refdists", "_snapshot_ref_dists",
+                 "_restore_ref_dists"),
+                ("custom", "reflines", "_snapshot_ref_lines",
+                 "_restore_ref_lines"),
+                {"kind": "object", "key": "fromsketch",
+                 "attr": "_from_sketch", "restore_fallback": None},
+                {"kind": "set_attr", "key": "fromselected",
+                 "attr": "_from_selected",
+                 "restore_fallback": set},
+                ("group", [("call", "_update_placement_widgets"),
+                           ("call", "_refresh_from_list")]),
+                {"kind": "pair", "key": "face", "attr": "_face",
+                 "snapshot_default": None,
+                 "restore_fallback": None},
+                {"kind": "object", "key": "face_sketch",
+                 "attr": "_face_sketch", "restore_fallback": None},
+            ]
 
-        def _restore_params(self, params):
-            try:
-                idx = self.type_combo.findText(
-                    params.get("type") or "Dimension")
-                if idx >= 0:
-                    self.type_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                self.diameter_spin.setValue(
-                    float(params.get("diameter", 5.0)))
-            except Exception:
-                pass
-            try:
-                self.depth_spin.setValue(float(params.get("depth", 5.0)))
-            except Exception:
-                pass
-            try:
-                self.reversed_check.setChecked(
-                    bool(params.get("reversed", False)))
-            except Exception:
-                pass
-            # F9: cut / thread / drill point.  The thread type is
-            # restored before size/class — its handler repopulates
-            # both combos from the live enums.
-            try:
-                idx = self.cuttype_combo.findText(
-                    params.get("cuttype") or "None")
-                if idx >= 0:
-                    self.cuttype_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            for key, spin, default in (
-                    ("cutdiameter", self.cutdiameter_spin, 0.0),
-                    ("cutdepth", self.cutdepth_spin, 0.0),
-                    ("cutangle", self.cutangle_spin, 90.0),
-                    ("threaddepth", self.threaddepth_spin, 10.0),
-                    ("drillpointangle", self.drillpointangle_spin,
-                     118.0)):
-                try:
-                    spin.setValue(float(params.get(key, default)))
-                except Exception:
-                    pass
-            try:
-                self.threaded_check.setChecked(
-                    bool(params.get("threaded", False)))
-            except Exception:
-                pass
-            try:
-                self.modeled_check.setChecked(
-                    bool(params.get("modeled", False)))
-            except Exception:
-                pass
-            try:
-                idx = self.threadtype_combo.findText(
-                    params.get("threadtype") or "None")
-                if idx >= 0:
-                    self.threadtype_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            for key, combo in (
-                    ("threadsize", self.threadsize_combo),
-                    ("threadclass", self.threadclass_combo),
-                    ("threadfit", self.threadfit_combo),
-                    ("threaddepthtype", self.threaddepthtype_combo),
-                    ("threaddirection", self.threaddirection_combo),
-                    ("drillpoint", self.drillpoint_combo)):
-                try:
-                    idx = combo.findText(str(params.get(key, "")))
-                    if idx >= 0:
-                        combo.setCurrentIndex(idx)
-                except Exception:
-                    pass
-            # F9: placement mode + reference lines + from-sketch.
-            try:
-                mode = params.get("placementmode") or "Single point"
-                idx = self.placement_combo.findText(mode)
-                if idx >= 0:
-                    self.placement_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                dists = params.get("refdists") or [0.0, 0.0]
-                for i in (0, 1):
-                    self._ref_dists[i] = float(dists[i])
-            except Exception:
-                pass
-            try:
-                pairs = params.get("reflines") or [None, None]
-                for i in (0, 1):
-                    pair = pairs[i] if i < len(pairs) else None
-                    self._ref_lines[i] = None
-                    if pair:
-                        obj = self.doc.getObject(pair[0])
-                        if obj is not None:
-                            self._ref_lines[i] = (obj, pair[1])
-            except Exception:
-                pass
-            try:
-                fs = params.get("fromsketch")
-                self._from_sketch = self.doc.getObject(fs) \
-                    if fs else None
-            except Exception:
-                self._from_sketch = None
-            try:
-                self._from_selected = set(
-                    int(i) for i in (params.get("fromselected") or []))
-            except Exception:
-                self._from_selected = set()
-            try:
-                self._update_placement_widgets()
-                self._refresh_from_list()
-            except Exception:
-                pass
-            face = params.get("face")
-            if face:
-                try:
-                    obj = self.doc.getObject(face[0])
-                    self._face = (obj, face[1]) if obj is not None else None
-                except Exception:
-                    self._face = None
-            else:
-                self._face = None
-            fs = params.get("face_sketch")
-            if fs:
-                try:
-                    self._face_sketch = self.doc.getObject(fs)
-                except Exception:
-                    self._face_sketch = None
-            else:
-                self._face_sketch = None
+        def _snapshot_placement_mode(self):
+            return self._placement_mode
+
+        def _restore_placement_mode(self, value, _params):
+            mode = value or "Single point"
+            idx = self.placement_combo.findText(mode)
+            if idx >= 0:
+                self.placement_combo.setCurrentIndex(idx)
+
+        def _snapshot_ref_dists(self):
+            return [float(self._ref_dists[0]),
+                    float(self._ref_dists[1])]
+
+        def _restore_ref_dists(self, value, _params):
+            dists = value or [0.0, 0.0]
+            for i in (0, 1):
+                self._ref_dists[i] = float(dists[i])
+
+        def _snapshot_ref_lines(self):
+            return [[self._ref_lines[i][0].Name,
+                     self._ref_lines[i][1]]
+                    if self._ref_lines[i] is not None else None
+                    for i in (0, 1)]
+
+        def _restore_ref_lines(self, value, _params):
+            pairs = value or [None, None]
+            for i in (0, 1):
+                pair = pairs[i] if i < len(pairs) else None
+                self._ref_lines[i] = None
+                if pair:
+                    obj = self.doc.getObject(pair[0])
+                    if obj is not None:
+                        self._ref_lines[i] = (obj, pair[1])
+
 
         def _finish_restore(self):
             # The restored panel has its profile back: the profile
@@ -18336,11 +18178,6 @@ if Gui is not None and QtWidgets is not None:
             secondary field — not wired (see the results doc)."""
             return (self.diameter_spin, "Diameter", "mm", "diameter")
 
-        def _focus_param_field(self):
-            try:
-                self.diameter_spin.setFocus()
-            except Exception:
-                pass
 
     class ModernHoleCommand:
         """Guided Hole — Modern-style hole driving PartDesign::Hole."""
@@ -18532,13 +18369,15 @@ if Gui is not None and QtWidgets is not None:
                 self._base_obj = None
             # Sketches hidden while the pick row is current (see
             # _apply_pick_visibility): (sketch, was_visible).
-            self._hidden_sketches_for_pick = []
             # Timer that re-asserts the solid's visibility while
             # the pick row is current (see _apply_pick_visibility).
-            self._pick_row_timer = None
             # Pick rows (architect SF-3): the single edges row keeps
             # the solid VISIBLE (the edges/faces are ON the solid).
-            self._register_pick_row("edges", hide_solid=False)
+            self._register_pick_row(
+                "edges", hide_solid=False, button="pick_btn",
+                prompt="Click an edge or a face in the canvas — "
+                       "several clicks accumulate; a face pick "
+                       "fillets all its edges.")
             self._build_form()
             self._update_ok_button()
             self._refresh_status()
@@ -18553,123 +18392,26 @@ if Gui is not None and QtWidgets is not None:
 
         # -- pick-row sketch visibility + solid re-assert ------------
         def _apply_pick_visibility(self):
-            """Base solid policy, plus sketch visibility per row.
+            """Base solid policy, plus body sketches hidden while
+            picking on the solid (a sketch region would win the
+            pick over a solid face/edge at the same screen point,
+            measured Dec 5 P6b), re-asserted by timer."""
+            self._apply_solid_pick_visibility(reaffirm_timer=True)
 
-            Measured Dec 5 (P6b minimal probe): with the Pad's
-            sketch visible, a canvas click at the centre of the top
-            face returns the sketch's InternalFace1, not Face6 —
-            the sketch region wins the pick over the solid face at
-            the same screen point.  So the pick row hides the
-            body's sketches (the edges/faces are ON the solid, the
-            sketches are only in the way).  Record/restore
-            discipline mirrors _shown_for_pick/_hidden_for_pick.
-            """
-            super()._apply_pick_visibility()
-            if self._pick_rows.get(self._current_pick_row, False):
-                self._stop_pick_row_timer()
-                self._restore_hidden_sketches_for_pick()
-            else:
-                self._hide_body_sketches_for_pick()
-                self._start_pick_row_timer()
 
-        def _start_pick_row_timer(self):
-            """Re-assert the solid's visibility while the pick row
-            is current (250 ms).
 
-            Measured Dec 5 (P6b visibility probe): _show_solid_
-            for_pick sets the BaseFeature visible at panel open,
-            but the Body view provider re-enforces "only the Tip
-            is visible" ~0.3 s later, on the next view update —
-            the P2 "one-shot flip, then the set sticks" finding
-            does NOT hold for these panels (the flip fires after
-            the synchronous re-assert, so by click time the Pad is
-            invisible and the face is unpickable; the gate's one
-            Face6 success was timing luck).  The timer re-asserts
-            after the enforcement has fired; a set made after the
-            enforcement sticks (P2 dbg4), and the timer keeps it
-            true through any later recompute-triggered enforcement
-            while the panel is open.  It stops on teardown, so it
-            never fights the post-OK display.
-            """
-            if self._pick_row_timer is not None:
-                return
+        # Fillet's re-assert does not re-hide sketches (the apply
+        # step hid them once); it additionally forces the current
+        # set's base feature visible (F9 intermediate solid).
+        _pick_row_reaffirm_hides_sketches = False
+
+        def _extra_visibility_objects(self):
             try:
-                timer = QtCore.QTimer()
-                timer.setInterval(250)
-                timer.timeout.connect(self._reaffirm_pick_row_visibility)
-                timer.start()
-                self._pick_row_timer = timer
+                return (self._current_base_feature(),)
             except Exception:
-                self._pick_row_timer = None
+                return ()
 
-        def _stop_pick_row_timer(self):
-            timer = self._pick_row_timer
-            self._pick_row_timer = None
-            if timer is not None:
-                try:
-                    timer.stop()
-                except Exception:
-                    pass
 
-        def _reaffirm_pick_row_visibility(self):
-            if self._closed or self._torn_down:
-                self._stop_pick_row_timer()
-                return
-            if self._pick_rows.get(self._current_pick_row, False):
-                self._stop_pick_row_timer()
-                return
-            try:
-                base = self.feature.BaseFeature
-            except Exception:
-                base = None
-            if base is None:
-                return
-            try:
-                vobj = base.ViewObject
-                if vobj is not None and not vobj.Visibility:
-                    vobj.Visibility = True
-            except Exception:
-                pass
-            # F9: with sets, the pick target for the current set is
-            # the PREVIOUS set's feature (the intermediate solid) —
-            # force that visible too, or there is nothing to click
-            # for set 2+ (the Tip is the empty extra feature).
-            try:
-                cur_base = self._current_base_feature()
-            except Exception:
-                cur_base = None
-            if cur_base is not None and cur_base is not base:
-                try:
-                    vobj = cur_base.ViewObject
-                    if vobj is not None and not vobj.Visibility:
-                        vobj.Visibility = True
-                except Exception:
-                    pass
-
-        def _hide_body_sketches_for_pick(self):
-            for sk in find_sketches(self.doc, self.body):
-                try:
-                    vobj = sk.ViewObject
-                    if vobj is None:
-                        continue
-                    if any(o is sk for o, _w in
-                           self._hidden_sketches_for_pick):
-                        continue
-                    if vobj.Visibility:
-                        self._hidden_sketches_for_pick.append(
-                            (sk, True))
-                        vobj.Visibility = False
-                except Exception:
-                    pass
-
-        def _restore_hidden_sketches_for_pick(self):
-            for obj, was_visible in self._hidden_sketches_for_pick:
-                try:
-                    if obj.ViewObject is not None:
-                        obj.ViewObject.Visibility = bool(was_visible)
-                except Exception:
-                    pass
-            self._hidden_sketches_for_pick = []
 
 
         def _teardown(self, restore_hidden=True):
@@ -18714,7 +18456,7 @@ if Gui is not None and QtWidgets is not None:
             self.pick_btn.setToolTip(
                 "Click edges or faces in the canvas — several clicks "
                 "accumulate. A face pick fillets all its edges.")
-            self.pick_btn.clicked.connect(self._on_pick_button)
+            self._connect_pick_row_button("edges")
             pick_row.addWidget(self.pick_btn, 1)
             self.clear_btn = QtWidgets.QPushButton("Clear")
             self.clear_btn.setToolTip(
@@ -18882,34 +18624,7 @@ if Gui is not None and QtWidgets is not None:
             self._plane_entries = []  # (label, (obj, subname))
 
         # -- selection state --------------------------------------------
-        def _base(self):
-            """The feature whose edges/faces the subs name (the
-            Fillet's BaseFeature — the Body Tip before this
-            feature), or None when there is no solid yet.
 
-            The cached object from panel open (see __init__):
-            setting Base=None clears the feature's BaseFeature,
-            so the live property cannot be the source of truth
-            after a Clear — the cache is.
-            """
-            if self._base_obj is not None:
-                return self._base_obj
-            try:
-                return self.feature.BaseFeature
-            except Exception:
-                return None
-
-        def _base_shape(self):
-            base = self._base()
-            if base is None:
-                return None
-            try:
-                shape = base.Shape
-            except Exception:
-                return None
-            if shape is None or shape.isNull():
-                return None
-            return shape
 
         def _total_edges(self):
             """How many edges the current selection rounds: picked
@@ -18943,57 +18658,18 @@ if Gui is not None and QtWidgets is not None:
                        "s" if total != 1 else ""))
 
         def _update_profile_button(self):
-            """The pick button follows the selection (the shared
-            base's version is profile/sketch shaped, so this panel
-            overrides it — no region list or gap section exists
-            here, and the shared refresh helpers guard on the
-            missing widgets)."""
-            total = self._total_edges()
-            if not self._edges and not self._faces:
-                self.pick_btn.setText("Select")
-            elif total == 1:
-                self.pick_btn.setText("1 selected")
-            else:
-                self.pick_btn.setText("%d selected" % total)
-            self.clear_btn.setEnabled(
-                bool(self._edges or self._faces))
+            self._count_pick_button(
+                self.pick_btn, self.clear_btn, self._total_edges(),
+                has_selection=bool(self._edges or self._faces))
 
-        def _sync_region_selection(self):
-            """Mirror the panel's edge/face selection into the 3D
-            view, so a picked edge highlights in the canvas exactly
-            like a canvas click (and Clear clears the highlight).
-            The observer echo is suppressed with ``_applying`` —
-            the pick handlers return early on it — and selection
-            notifications are synchronous, so the guard covers the
-            whole call.  (The base version mirrors a sketch
-            profile; this panel has none, so it is overridden.)"""
-            if Gui is None:
-                return
-            self._applying = True
-            try:
-                try:
-                    Gui.Selection.clearSelection()
-                except Exception:
-                    pass
-                # F9: highlight the CURRENT set's subs on the
-                # feature they name (the original base for set 1,
-                # the previous set's feature after).
-                base = self._current_base_feature()
-                if base is not None:
-                    for sub in list(self._edges) + list(self._faces):
-                        try:
-                            Gui.Selection.addSelection(base, sub)
-                        except Exception:
-                            pass
-            finally:
-                self._applying = False
+        def _selection_mirror_items(self):
+            # F9: the CURRENT set's subs on the feature they name.
+            base = self._current_base_feature()
+            if base is None:
+                return []
+            return [(base, sub) for sub in
+                    list(self._edges) + list(self._faces)]
 
-        def _on_pick_button(self):
-            self._set_pick_row("edges")
-            self.status_label.setText(
-                "Click an edge or a face in the canvas — several "
-                "clicks accumulate; a face pick fillets all its "
-                "edges.")
 
         def _on_clear_selection(self):
             cur = self._cur()
@@ -19072,7 +18748,7 @@ if Gui is not None and QtWidgets is not None:
                 pass
             self._refresh_sets_list()
 
-        def _set_feature(self, index):
+        def _feature_for_set(self, index):
             """The Fillet object driving set ``index`` (0-based):
             this panel's feature for set 1, the extras after."""
             if index <= 0:
@@ -19104,7 +18780,7 @@ if Gui is not None and QtWidgets is not None:
             feature after."""
             if index <= 0:
                 return self._base()
-            return self._set_feature(index - 1)
+            return self._feature_for_set(index - 1)
 
         def _current_base_feature(self):
             """The feature whose edges/faces the CURRENT set's subs
@@ -19498,21 +19174,14 @@ if Gui is not None and QtWidgets is not None:
                 return True
             return False
 
-        def _after_pick_change(self):
-            """Sync + status after the selection changed; focus the
-            Radius field when the panel becomes valid (P1 QA SF-4),
-            so typing goes straight there — no extra click on the
-            field, and the counted flow is honestly 4 actions
-            (open, click, type, OK)."""
-            self._sync_feature()
-            self._sync_region_selection()
-            self._update_profile_button()
-            self._update_ok_button()
-            self._refresh_status()
-            # F6: the in-canvas overlay takes the value at the
-            # cursor when the panel is valid; the spinbox focus
-            # stays as the fallback.
-            self._focus_value_field()
+        def _after_pick_change(self, pick=None, before=(),
+                               between=(), after=()):
+            """Sync + status after the selection changed; focus
+            the value field when valid (P1 QA SF-4 / F6 overlay),
+            so typing goes straight there."""
+            super()._after_pick_change(
+                pick=pick, before=before, between=between,
+                after=list(after) + [self._focus_value_field])
 
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
@@ -19547,7 +19216,7 @@ if Gui is not None and QtWidgets is not None:
             base_name = getattr(base, "Name", None)
             cur_base_name = getattr(cur_base, "Name", None)
             feat_name = getattr(
-                self._set_feature(self._current_set), "Name", None)
+                self._feature_for_set(self._current_set), "Name", None)
             target_name = getattr(target, "Name", None)
             changed = False
             if target_name == cur_base_name:
@@ -19634,7 +19303,7 @@ if Gui is not None and QtWidgets is not None:
             base_name = getattr(base, "Name", None)
             cur_base_name = getattr(cur_base, "Name", None)
             feat_name = getattr(
-                self._set_feature(self._current_set), "Name", None)
+                self._feature_for_set(self._current_set), "Name", None)
             target_name = getattr(target, "Name", None)
             changed = False
             if target_name == cur_base_name:
@@ -19711,7 +19380,7 @@ if Gui is not None and QtWidgets is not None:
                     return None
                 vol = fillet_removed_volume(
                     self.body, sbase, subs, s["radius"],
-                    feature=self._set_feature(i))
+                    feature=self._feature_for_set(i))
                 if vol is None:
                     return None
                 total += vol
@@ -19817,7 +19486,7 @@ if Gui is not None and QtWidgets is not None:
             chain_ok = bool(set1["edges"] or set1["faces"])
             for i, s in enumerate(self._sets[1:], start=1):
                 if not s["edges"] and not s["faces"]:
-                    extra = self._set_feature(i)
+                    extra = self._feature_for_set(i)
                     if extra is not None:
                         try:
                             extra.Base = None
@@ -19831,7 +19500,7 @@ if Gui is not None and QtWidgets is not None:
                 if extra is None:
                     continue
                 try:
-                    prev = self._set_feature(i - 1)
+                    prev = self._feature_for_set(i - 1)
                     extra.Base = (
                         prev, list(s["edges"]) + list(s["faces"]))
                     extra.Radius = float(s["radius"])
@@ -19870,7 +19539,7 @@ if Gui is not None and QtWidgets is not None:
             if self.recompute_check.isChecked():
                 try:
                     for i in range(len(self._sets)):
-                        feat = self._set_feature(i)
+                        feat = self._feature_for_set(i)
                         if feat is None:
                             return False
                         if not feat.isValid():
@@ -19879,16 +19548,7 @@ if Gui is not None and QtWidgets is not None:
                     return False
             return True
 
-        def _refresh_status(self):
-            # Piece 9: no profile sketch here (edges/faces only), so
-            # the broken-profile early return is a no-op — kept for
-            # the shared shape (a future profiled panel inherits it).
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             self.operation_label.setText(
                 "Operation: Fillet (rounds the selected edges)")
             self.selection_label.setText(self._selection_text())
@@ -19913,7 +19573,7 @@ if Gui is not None and QtWidgets is not None:
                 bad_set = None
                 try:
                     for i in range(len(self._sets)):
-                        feat = self._set_feature(i)
+                        feat = self._feature_for_set(i)
                         if feat is None or not feat.isValid():
                             bad_set = i
                             break
@@ -19970,47 +19630,46 @@ if Gui is not None and QtWidgets is not None:
             # F10: the last chain expansion, if any.
             if getattr(self, "_chain_note", ""):
                 msgs.append(self._chain_note)
-            self.status_label.setText(" ".join(msgs))
-            # F9: the volume is the FINAL solid (the last set's
-            # feature), not set 1's.
-            last_feat = self._set_feature(len(self._sets) - 1)
-            vol = pad_volume(last_feat) \
-                if last_feat is not None else None
-            if base is None:
-                self.volume_label.setText(
-                    "Volume: — (no solid to fillet yet)")
-            elif not self._edges and not self._faces:
-                self.volume_label.setText("Volume: —")
-            elif not self.recompute_check.isChecked():
-                if vol is not None:
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³ (stale — live preview off)"
-                        % vol)
+            def _readout():
+                # F9: the volume is the FINAL solid (the last set's
+                # feature), not set 1's.
+                last_feat = self._feature_for_set(len(self._sets) - 1)
+                vol = pad_volume(last_feat) \
+                    if last_feat is not None else None
+                if base is None:
+                    return (
+                        "Volume: — (no solid to fillet yet)")
+                elif not self._edges and not self._faces:
+                    return ("Volume: —")
+                elif not self.recompute_check.isChecked():
+                    if vol is not None:
+                        return (
+                            "Volume: %.1f mm³ (stale — live preview off)"
+                            % vol)
+                    else:
+                        return (
+                            "Volume: — (live preview off)")
                 else:
-                    self.volume_label.setText(
-                        "Volume: — (live preview off)")
-            else:
-                # F9: every set's feature must be valid for a
-                # volume to show.
-                try:
-                    valid = all(
-                        (self._set_feature(i) is not None
-                         and self._set_feature(i).isValid())
-                        for i in range(len(self._sets)))
-                except Exception:
-                    valid = False
-                if not valid:
-                    self.volume_label.setText(
-                        "Volume: — (feature is not valid with these "
-                        "settings)")
-                elif vol is not None:
-                    self.volume_label.setText("Volume: %.1f mm³" % vol)
-                else:
-                    self.volume_label.setText(
-                        "Volume: — (feature is not valid with these "
-                        "settings)")
-            self._update_profile_button()
-            self._update_ok_button()
+                    # F9: every set's feature must be valid for a
+                    # volume to show.
+                    try:
+                        valid = all(
+                            (self._feature_for_set(i) is not None
+                             and self._feature_for_set(i).isValid())
+                            for i in range(len(self._sets)))
+                    except Exception:
+                        valid = False
+                    if not valid:
+                        return (
+                            "Volume: — (feature is not valid with these "
+                            "settings)")
+                    elif vol is not None:
+                        return ("Volume: %.1f mm³" % vol)
+                    else:
+                        return (
+                            "Volume: — (feature is not valid with these "
+                            "settings)")
+            return msgs, _readout, [self._update_profile_button, self._update_ok_button]
 
         def accept(self):
             """OK, with the refusal reason said inline.
@@ -20038,7 +19697,7 @@ if Gui is not None and QtWidgets is not None:
             try:
                 bad_set = None
                 for i in range(len(self._sets)):
-                    feat = self._set_feature(i)
+                    feat = self._feature_for_set(i)
                     if feat is None or not feat.isValid():
                         bad_set = i
                         break
@@ -20164,11 +19823,6 @@ if Gui is not None and QtWidgets is not None:
             """F6: the overlay edits Radius (mm)."""
             return (self.radius_spin, "Radius", "mm", "radius")
 
-        def _focus_param_field(self):
-            try:
-                self.radius_spin.setFocus()
-            except Exception:
-                pass
 
     class ModernFilletCommand:
         """Guided Fillet — Modern-style fillet driving PartDesign::Fillet."""
@@ -20318,13 +19972,15 @@ if Gui is not None and QtWidgets is not None:
                 self._base_obj = None
             # Sketches hidden while the pick row is current (see
             # _apply_pick_visibility): (sketch, was_visible).
-            self._hidden_sketches_for_pick = []
             # Timer that re-asserts the solid's visibility while
             # the pick row is current (see _apply_pick_visibility).
-            self._pick_row_timer = None
             # Pick rows (architect SF-3): the single edges row keeps
             # the solid VISIBLE (the edges/faces are ON the solid).
-            self._register_pick_row("edges", hide_solid=False)
+            self._register_pick_row(
+                "edges", hide_solid=False, button="pick_btn",
+                prompt="Click an edge or a face in the canvas — "
+                       "several clicks accumulate; a face pick "
+                       "chamfers all its edges.")
             self._build_form()
             self._update_ok_button()
             self._refresh_status()
@@ -20339,108 +19995,16 @@ if Gui is not None and QtWidgets is not None:
 
         # -- pick-row sketch visibility + solid re-assert ------------
         def _apply_pick_visibility(self):
-            """Base solid policy, plus sketch visibility per row.
+            """Base solid policy, plus body sketches hidden while
+            picking on the solid (a sketch region would win the
+            pick over a solid face/edge at the same screen point,
+            measured Dec 5 P6b), re-asserted by timer."""
+            self._apply_solid_pick_visibility(reaffirm_timer=True)
 
-            Measured Dec 5 (P6b minimal probe): with the Pad's
-            sketch visible, a canvas click at the centre of the top
-            face returns the sketch's InternalFace1, not Face6 —
-            the sketch region wins the pick over the solid face at
-            the same screen point.  So the pick row hides the
-            body's sketches (the edges/faces are ON the solid, the
-            sketches are only in the way).  Record/restore
-            discipline mirrors _shown_for_pick/_hidden_for_pick.
-            """
-            super()._apply_pick_visibility()
-            if self._pick_rows.get(self._current_pick_row, False):
-                self._stop_pick_row_timer()
-                self._restore_hidden_sketches_for_pick()
-            else:
-                self._hide_body_sketches_for_pick()
-                self._start_pick_row_timer()
 
-        def _start_pick_row_timer(self):
-            """Re-assert the solid's visibility while the pick row
-            is current (250 ms).
 
-            Measured Dec 5 (P6b visibility probe): _show_solid_
-            for_pick sets the BaseFeature visible at panel open,
-            but the Body view provider re-enforces "only the Tip
-            is visible" ~0.3 s later, on the next view update —
-            the P2 "one-shot flip, then the set sticks" finding
-            does NOT hold for these panels (the flip fires after
-            the synchronous re-assert, so by click time the Pad is
-            invisible and the face is unpickable; the gate's one
-            Face6 success was timing luck).  The timer re-asserts
-            after the enforcement has fired; a set made after the
-            enforcement sticks (P2 dbg4), and the timer keeps it
-            true through any later recompute-triggered enforcement
-            while the panel is open.  It stops on teardown, so it
-            never fights the post-OK display.
-            """
-            if self._pick_row_timer is not None:
-                return
-            try:
-                timer = QtCore.QTimer()
-                timer.setInterval(250)
-                timer.timeout.connect(self._reaffirm_pick_row_visibility)
-                timer.start()
-                self._pick_row_timer = timer
-            except Exception:
-                self._pick_row_timer = None
 
-        def _stop_pick_row_timer(self):
-            timer = self._pick_row_timer
-            self._pick_row_timer = None
-            if timer is not None:
-                try:
-                    timer.stop()
-                except Exception:
-                    pass
 
-        def _reaffirm_pick_row_visibility(self):
-            if self._closed or self._torn_down:
-                self._stop_pick_row_timer()
-                return
-            if self._pick_rows.get(self._current_pick_row, False):
-                self._stop_pick_row_timer()
-                return
-            try:
-                base = self.feature.BaseFeature
-            except Exception:
-                base = None
-            if base is None:
-                return
-            try:
-                vobj = base.ViewObject
-                if vobj is not None and not vobj.Visibility:
-                    vobj.Visibility = True
-            except Exception:
-                pass
-
-        def _hide_body_sketches_for_pick(self):
-            for sk in find_sketches(self.doc, self.body):
-                try:
-                    vobj = sk.ViewObject
-                    if vobj is None:
-                        continue
-                    if any(o is sk for o, _w in
-                           self._hidden_sketches_for_pick):
-                        continue
-                    if vobj.Visibility:
-                        self._hidden_sketches_for_pick.append(
-                            (sk, True))
-                        vobj.Visibility = False
-                except Exception:
-                    pass
-
-        def _restore_hidden_sketches_for_pick(self):
-            for obj, was_visible in self._hidden_sketches_for_pick:
-                try:
-                    if obj.ViewObject is not None:
-                        obj.ViewObject.Visibility = bool(was_visible)
-                except Exception:
-                    pass
-            self._hidden_sketches_for_pick = []
 
 
         def _teardown(self, restore_hidden=True):
@@ -20485,7 +20049,7 @@ if Gui is not None and QtWidgets is not None:
             self.pick_btn.setToolTip(
                 "Click edges or faces in the canvas — several clicks "
                 "accumulate. A face pick chamfers all its edges.")
-            self.pick_btn.clicked.connect(self._on_pick_button)
+            self._connect_pick_row_button("edges")
             pick_row.addWidget(self.pick_btn, 1)
             self.clear_btn = QtWidgets.QPushButton("Clear")
             self.clear_btn.setToolTip(
@@ -20642,34 +20206,7 @@ if Gui is not None and QtWidgets is not None:
             self._plane_entries = []  # (label, (obj, subname))
 
         # -- selection state --------------------------------------------
-        def _base(self):
-            """The feature whose edges/faces the subs name (the
-            Chamfer's BaseFeature — the Body Tip before this
-            feature), or None when there is no solid yet.
 
-            The cached object from panel open (see __init__):
-            setting Base=None clears the feature's BaseFeature,
-            so the live property cannot be the source of truth
-            after a Clear — the cache is.
-            """
-            if self._base_obj is not None:
-                return self._base_obj
-            try:
-                return self.feature.BaseFeature
-            except Exception:
-                return None
-
-        def _base_shape(self):
-            base = self._base()
-            if base is None:
-                return None
-            try:
-                shape = base.Shape
-            except Exception:
-                return None
-            if shape is None or shape.isNull():
-                return None
-            return shape
 
         def _total_edges(self):
             """How many edges the current selection chamfers: picked
@@ -20703,54 +20240,17 @@ if Gui is not None and QtWidgets is not None:
                        "s" if total != 1 else ""))
 
         def _update_profile_button(self):
-            """The pick button follows the selection (the shared
-            base's version is profile/sketch shaped, so this panel
-            overrides it — no region list or gap section exists
-            here, and the shared refresh helpers guard on the
-            missing widgets)."""
-            total = self._total_edges()
-            if not self._edges and not self._faces:
-                self.pick_btn.setText("Select")
-            elif total == 1:
-                self.pick_btn.setText("1 selected")
-            else:
-                self.pick_btn.setText("%d selected" % total)
-            self.clear_btn.setEnabled(
-                bool(self._edges or self._faces))
+            self._count_pick_button(
+                self.pick_btn, self.clear_btn, self._total_edges(),
+                has_selection=bool(self._edges or self._faces))
 
-        def _sync_region_selection(self):
-            """Mirror the panel's edge/face selection into the 3D
-            view, so a picked edge highlights in the canvas exactly
-            like a canvas click (and Clear clears the highlight).
-            The observer echo is suppressed with ``_applying`` —
-            the pick handlers return early on it — and selection
-            notifications are synchronous, so the guard covers the
-            whole call.  (The base version mirrors a sketch
-            profile; this panel has none, so it is overridden.)"""
-            if Gui is None:
-                return
-            self._applying = True
-            try:
-                try:
-                    Gui.Selection.clearSelection()
-                except Exception:
-                    pass
-                base = self._base()
-                if base is not None:
-                    for sub in list(self._edges) + list(self._faces):
-                        try:
-                            Gui.Selection.addSelection(base, sub)
-                        except Exception:
-                            pass
-            finally:
-                self._applying = False
+        def _selection_mirror_items(self):
+            base = self._base()
+            if base is None:
+                return []
+            return [(base, sub) for sub in
+                    list(self._edges) + list(self._faces)]
 
-        def _on_pick_button(self):
-            self._set_pick_row("edges")
-            self.status_label.setText(
-                "Click an edge or a face in the canvas — several "
-                "clicks accumulate; a face pick chamfers all its "
-                "edges.")
 
         def _on_clear_selection(self):
             if not self._edges and not self._faces:
@@ -20848,21 +20348,14 @@ if Gui is not None and QtWidgets is not None:
                 return True
             return False
 
-        def _after_pick_change(self):
-            """Sync + status after the selection changed; focus the
-            Size field when the panel becomes valid (P1 QA SF-4),
-            so typing goes straight there — no extra click on the
-            field, and the counted flow is honestly 4 actions
-            (open, click, type, OK)."""
-            self._sync_feature()
-            self._sync_region_selection()
-            self._update_profile_button()
-            self._update_ok_button()
-            self._refresh_status()
-            # F6: the in-canvas overlay takes the value at the
-            # cursor when the panel is valid; the spinbox focus
-            # stays as the fallback.
-            self._focus_value_field()
+        def _after_pick_change(self, pick=None, before=(),
+                               between=(), after=()):
+            """Sync + status after the selection changed; focus
+            the value field when valid (P1 QA SF-4 / F6 overlay),
+            so typing goes straight there."""
+            super()._after_pick_change(
+                pick=pick, before=before, between=between,
+                after=list(after) + [self._focus_value_field])
 
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
@@ -21147,16 +20640,7 @@ if Gui is not None and QtWidgets is not None:
                     return False
             return True
 
-        def _refresh_status(self):
-            # Piece 9: no profile sketch here (edges/faces only), so
-            # the broken-profile early return is a no-op — kept for
-            # the shared shape (a future profiled panel inherits it).
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             # F9: the operation line names the chamfer type (the
             # angle is no longer always 45°).
             chamfertype = self.chamfertype_combo.currentText()
@@ -21245,38 +20729,37 @@ if Gui is not None and QtWidgets is not None:
             # F10: the last chain expansion, if any.
             if getattr(self, "_chain_note", ""):
                 msgs.append(self._chain_note)
-            self.status_label.setText(" ".join(msgs))
-            vol = pad_volume(self.feature) if self.feature is not None else None
-            if base is None:
-                self.volume_label.setText(
-                    "Volume: — (no solid to chamfer yet)")
-            elif not self._edges and not self._faces:
-                self.volume_label.setText("Volume: —")
-            elif not self.recompute_check.isChecked():
-                if vol is not None:
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³ (stale — live preview off)"
-                        % vol)
+            def _readout():
+                vol = pad_volume(self.feature) if self.feature is not None else None
+                if base is None:
+                    return (
+                        "Volume: — (no solid to chamfer yet)")
+                elif not self._edges and not self._faces:
+                    return ("Volume: —")
+                elif not self.recompute_check.isChecked():
+                    if vol is not None:
+                        return (
+                            "Volume: %.1f mm³ (stale — live preview off)"
+                            % vol)
+                    else:
+                        return (
+                            "Volume: — (live preview off)")
                 else:
-                    self.volume_label.setText(
-                        "Volume: — (live preview off)")
-            else:
-                try:
-                    valid = self.feature.isValid()
-                except Exception:
-                    valid = False
-                if not valid:
-                    self.volume_label.setText(
-                        "Volume: — (feature is not valid with these "
-                        "settings)")
-                elif vol is not None:
-                    self.volume_label.setText("Volume: %.1f mm³" % vol)
-                else:
-                    self.volume_label.setText(
-                        "Volume: — (feature is not valid with these "
-                        "settings)")
-            self._update_profile_button()
-            self._update_ok_button()
+                    try:
+                        valid = self.feature.isValid()
+                    except Exception:
+                        valid = False
+                    if not valid:
+                        return (
+                            "Volume: — (feature is not valid with these "
+                            "settings)")
+                    elif vol is not None:
+                        return ("Volume: %.1f mm³" % vol)
+                    else:
+                        return (
+                            "Volume: — (feature is not valid with these "
+                            "settings)")
+            return msgs, _readout, [self._update_profile_button, self._update_ok_button]
 
         def accept(self):
             """OK, with the refusal reason said inline.
@@ -21325,65 +20808,25 @@ if Gui is not None and QtWidgets is not None:
         # code in practice — but the snapshot carries the size +
         # edge/face lists, and the kind map entry ("chamfer") exists,
         # so a future leave/return path restores the panel exactly.
-        def _snapshot_params(self):
-            return {
-                "size": self.size_spin.value(),
-                "edges": list(self._edges),
-                "faces": list(self._faces),
-                # F9: chamfer type / Size 2 / Angle / Flip.
-                "chamfertype": self.chamfertype_combo.currentText(),
-                "size2": self.size2_spin.value(),
-                "angle": self.angle_spin.value(),
-                "flip": bool(self.flip_check.isChecked()),
-            }
+        def _snapshot_fields(self):
+            return [
+                ("spin", "size", "size_spin", 1.0),
+                {"kind": "list_attr", "key": "edges",
+                 "attr": "_edges", "restore_fallback": list},
+                {"kind": "list_attr", "key": "faces",
+                 "attr": "_faces", "restore_fallback": list},
+                ("combo", "chamfertype", "chamfertype_combo",
+                 "Equal distance"),
+                ("spin", "size2", "size2_spin", 1.0),
+                ("spin", "angle", "angle_spin", 45.0),
+                ("check", "flip", "flip_check", False),
+            ]
 
-        def _restore_params(self, params):
-            try:
-                self.size_spin.setValue(
-                    float(params.get("size", 1.0)))
-            except Exception:
-                pass
-            try:
-                self._edges = list(params.get("edges") or [])
-            except Exception:
-                self._edges = []
-            try:
-                self._faces = list(params.get("faces") or [])
-            except Exception:
-                self._faces = []
-            # F9: chamfer type / Size 2 / Angle / Flip.
-            try:
-                idx = self.chamfertype_combo.findText(
-                    params.get("chamfertype") or "Equal distance")
-                if idx >= 0:
-                    self.chamfertype_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                self.size2_spin.setValue(
-                    float(params.get("size2", 1.0)))
-            except Exception:
-                pass
-            try:
-                self.angle_spin.setValue(
-                    float(params.get("angle", 45.0)))
-            except Exception:
-                pass
-            try:
-                self.flip_check.setChecked(
-                    bool(params.get("flip", False)))
-            except Exception:
-                pass
 
         def _incanvas_spec(self):
             """F6: the overlay edits Size (mm)."""
             return (self.size_spin, "Size", "mm", "size")
 
-        def _focus_param_field(self):
-            try:
-                self.size_spin.setFocus()
-            except Exception:
-                pass
 
     class ModernChamferCommand:
         """Guided Chamfer — Modern-style chamfer driving PartDesign::Chamfer."""
@@ -21566,13 +21009,17 @@ if Gui is not None and QtWidgets is not None:
                 self._base_obj = None
             # Sketches hidden while the pick row is current (see
             # _apply_pick_visibility): (sketch, was_visible).
-            self._hidden_sketches_for_pick = []
             # Timer that re-asserts the solid's visibility while
             # the pick row is current (see _apply_pick_visibility).
-            self._pick_row_timer = None
             # Pick rows (architect SF-3): the single faces row keeps
             # the solid VISIBLE (the faces are ON the solid).
-            self._register_pick_row("faces", hide_solid=False)
+            self._register_pick_row(
+                "faces", hide_solid=False, button="pick_btn",
+                before_activate=self._disarm_tface_pick,
+                prompt="Click a face in the canvas — several "
+                       "clicks accumulate; a picked face is "
+                       "removed and the rest of the solid becomes "
+                       "a wall.")
             self._build_form()
             self._update_ok_button()
             self._refresh_status()
@@ -21586,108 +21033,16 @@ if Gui is not None and QtWidgets is not None:
             self._apply_pick_visibility()
 
         def _apply_pick_visibility(self):
-            """Base solid policy, plus sketch visibility per row.
+            """Base solid policy, plus body sketches hidden while
+            picking on the solid (a sketch region would win the
+            pick over a solid face/edge at the same screen point,
+            measured Dec 5 P6b), re-asserted by timer."""
+            self._apply_solid_pick_visibility(reaffirm_timer=True)
 
-            Measured Dec 5 (P6b minimal probe): with the Pad's
-            sketch visible, a canvas click at the centre of the top
-            face returns the sketch's InternalFace1, not Face6 —
-            the sketch region wins the pick over the solid face at
-            the same screen point.  So the pick row hides the
-            body's sketches (the faces are ON the solid, the
-            sketches are only in the way).  Record/restore
-            discipline mirrors _shown_for_pick/_hidden_for_pick.
-            """
-            super()._apply_pick_visibility()
-            if self._pick_rows.get(self._current_pick_row, False):
-                self._stop_pick_row_timer()
-                self._restore_hidden_sketches_for_pick()
-            else:
-                self._hide_body_sketches_for_pick()
-                self._start_pick_row_timer()
 
-        def _start_pick_row_timer(self):
-            """Re-assert the solid's visibility while the pick row
-            is current (250 ms).
 
-            Measured Dec 5 (P6b visibility probe): _show_solid_
-            for_pick sets the BaseFeature visible at panel open,
-            but the Body view provider re-enforces "only the Tip
-            is visible" ~0.3 s later, on the next view update —
-            the P2 "one-shot flip, then the set sticks" finding
-            does NOT hold for these panels (the flip fires after
-            the synchronous re-assert, so by click time the Pad is
-            invisible and the face is unpickable; the gate's one
-            Face6 success was timing luck).  The timer re-asserts
-            after the enforcement has fired; a set made after the
-            enforcement sticks (P2 dbg4), and the timer keeps it
-            true through any later recompute-triggered enforcement
-            while the panel is open.  It stops on teardown, so it
-            never fights the post-OK display.
-            """
-            if self._pick_row_timer is not None:
-                return
-            try:
-                timer = QtCore.QTimer()
-                timer.setInterval(250)
-                timer.timeout.connect(self._reaffirm_pick_row_visibility)
-                timer.start()
-                self._pick_row_timer = timer
-            except Exception:
-                self._pick_row_timer = None
 
-        def _stop_pick_row_timer(self):
-            timer = self._pick_row_timer
-            self._pick_row_timer = None
-            if timer is not None:
-                try:
-                    timer.stop()
-                except Exception:
-                    pass
 
-        def _reaffirm_pick_row_visibility(self):
-            if self._closed or self._torn_down:
-                self._stop_pick_row_timer()
-                return
-            if self._pick_rows.get(self._current_pick_row, False):
-                self._stop_pick_row_timer()
-                return
-            try:
-                base = self.feature.BaseFeature
-            except Exception:
-                base = None
-            if base is None:
-                return
-            try:
-                vobj = base.ViewObject
-                if vobj is not None and not vobj.Visibility:
-                    vobj.Visibility = True
-            except Exception:
-                pass
-
-        def _hide_body_sketches_for_pick(self):
-            for sk in find_sketches(self.doc, self.body):
-                try:
-                    vobj = sk.ViewObject
-                    if vobj is None:
-                        continue
-                    if any(o is sk for o, _w in
-                           self._hidden_sketches_for_pick):
-                        continue
-                    if vobj.Visibility:
-                        self._hidden_sketches_for_pick.append(
-                            (sk, True))
-                        vobj.Visibility = False
-                except Exception:
-                    pass
-
-        def _restore_hidden_sketches_for_pick(self):
-            for obj, was_visible in self._hidden_sketches_for_pick:
-                try:
-                    if obj.ViewObject is not None:
-                        obj.ViewObject.Visibility = bool(was_visible)
-                except Exception:
-                    pass
-            self._hidden_sketches_for_pick = []
 
 
         def _teardown(self, restore_hidden=True):
@@ -21734,7 +21089,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click faces in the canvas — several clicks "
                 "accumulate. A picked face is removed; the rest of "
                 "the solid becomes a wall of the given thickness.")
-            self.pick_btn.clicked.connect(self._on_pick_button)
+            self._connect_pick_row_button("faces")
             pick_row.addWidget(self.pick_btn, 1)
             self.clear_btn = QtWidgets.QPushButton("Clear")
             self.clear_btn.setToolTip(
@@ -21890,34 +21245,7 @@ if Gui is not None and QtWidgets is not None:
             self.form = form
             self._plane_entries = []  # (label, (obj, subname))
 
-        def _base(self):
-            """The feature whose faces the subs name (the
-            Shell's BaseFeature — the Body Tip before this
-            feature), or None when there is no solid yet.
 
-            The cached object from panel open (see __init__):
-            setting Base=None clears the feature's BaseFeature,
-            so the live property cannot be the source of truth
-            after a Clear — the cache is.
-            """
-            if self._base_obj is not None:
-                return self._base_obj
-            try:
-                return self.feature.BaseFeature
-            except Exception:
-                return None
-
-        def _base_shape(self):
-            base = self._base()
-            if base is None:
-                return None
-            try:
-                shape = base.Shape
-            except Exception:
-                return None
-            if shape is None or shape.isNull():
-                return None
-            return shape
 
         def _selection_text(self):
             if not self._faces:
@@ -21928,53 +21256,15 @@ if Gui is not None and QtWidgets is not None:
                     % (len(self._faces), ", ".join(self._faces)))
 
         def _update_profile_button(self):
-            """The pick button follows the selection (the shared
-            base's version is profile/sketch shaped, so this panel
-            overrides it — no region list or gap section exists
-            here, and the shared refresh helpers guard on the
-            missing widgets)."""
-            if not self._faces:
-                self.pick_btn.setText("Select")
-            elif len(self._faces) == 1:
-                self.pick_btn.setText("1 selected")
-            else:
-                self.pick_btn.setText("%d selected" % len(self._faces))
-            self.clear_btn.setEnabled(bool(self._faces))
+            self._count_pick_button(self.pick_btn, self.clear_btn,
+                                    len(self._faces))
 
-        def _sync_region_selection(self):
-            """Mirror the panel's face selection into the 3D view,
-            so a picked face highlights in the canvas exactly like
-            a canvas click (and Clear clears the highlight). The
-            observer echo is suppressed with ``_applying`` — the
-            pick handlers return early on it — and selection
-            notifications are synchronous, so the guard covers the
-            whole call.  (The base version mirrors a sketch
-            profile; this panel has none, so it is overridden.)"""
-            if Gui is None:
-                return
-            self._applying = True
-            try:
-                try:
-                    Gui.Selection.clearSelection()
-                except Exception:
-                    pass
-                base = self._base()
-                if base is not None:
-                    for sub in list(self._faces):
-                        try:
-                            Gui.Selection.addSelection(base, sub)
-                        except Exception:
-                            pass
-            finally:
-                self._applying = False
+        def _selection_mirror_items(self):
+            base = self._base()
+            if base is None:
+                return []
+            return [(base, sub) for sub in self._faces]
 
-        def _on_pick_button(self):
-            self._disarm_tface_pick()
-            self._set_pick_row("faces")
-            self.status_label.setText(
-                "Click a face in the canvas — several clicks "
-                "accumulate; a picked face is removed and the rest "
-                "of the solid becomes a wall.")
 
         def _on_clear_selection(self):
             if not self._faces:
@@ -22252,21 +21542,14 @@ if Gui is not None and QtWidgets is not None:
                 return self._remove_thickness_face(face_sub)
             return self._remove_face(face_sub)
 
-        def _after_pick_change(self):
-            """Sync + status after the selection changed; focus the
-            Thickness field when the panel becomes valid (P1 QA SF-4),
-            so typing goes straight there — no extra click on the
-            field, and the counted flow is honestly 4 actions
-            (open, click, type, OK)."""
-            self._sync_feature()
-            self._sync_region_selection()
-            self._update_profile_button()
-            self._update_ok_button()
-            self._refresh_status()
-            # F6: the in-canvas overlay takes the value at the
-            # cursor when the panel is valid; the spinbox focus
-            # stays as the fallback.
-            self._focus_value_field()
+        def _after_pick_change(self, pick=None, before=(),
+                               between=(), after=()):
+            """Sync + status after the selection changed; focus
+            the value field when valid (P1 QA SF-4 / F6 overlay),
+            so typing goes straight there."""
+            super()._after_pick_change(
+                pick=pick, before=before, between=between,
+                after=list(after) + [self._focus_value_field])
 
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
@@ -22599,16 +21882,7 @@ if Gui is not None and QtWidgets is not None:
                     return False
             return True
 
-        def _refresh_status(self):
-            # Piece 9: no profile sketch here (faces only), so
-            # the broken-profile early return is a no-op — kept for
-            # the shared shape (a future profiled panel inherits it).
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             direction = self._direction()
             # F9: the operation line names the direction, and the
             # thickness label says what the number means in Both.
@@ -22748,35 +22022,34 @@ if Gui is not None and QtWidgets is not None:
             # F10: the last chain expansion, if any.
             if getattr(self, "_chain_note", ""):
                 msgs.append(self._chain_note)
-            self.status_label.setText(" ".join(msgs))
-            vol = pad_volume(self.feature) if self.feature is not None else None
-            if base is None:
-                self.volume_label.setText(
-                    "Volume: — (no solid to shell yet)")
-            elif not self._faces:
-                self.volume_label.setText("Volume: —")
-            elif not self.recompute_check.isChecked():
-                if vol is not None:
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³ (stale — live preview off)"
-                        % vol)
+            def _readout():
+                vol = pad_volume(self.feature) if self.feature is not None else None
+                if base is None:
+                    return (
+                        "Volume: — (no solid to shell yet)")
+                elif not self._faces:
+                    return ("Volume: —")
+                elif not self.recompute_check.isChecked():
+                    if vol is not None:
+                        return (
+                            "Volume: %.1f mm³ (stale — live preview off)"
+                            % vol)
+                    else:
+                        return (
+                            "Volume: — (live preview off)")
                 else:
-                    self.volume_label.setText(
-                        "Volume: — (live preview off)")
-            else:
-                removed = self._removed_volume()
-                if removed is None:
-                    self.volume_label.setText(
-                        "Volume: — (shell cannot be built with these "
-                        "settings)")
-                elif vol is not None:
-                    self.volume_label.setText("Volume: %.1f mm³" % vol)
-                else:
-                    self.volume_label.setText(
-                        "Volume: — (shell cannot be built with these "
-                        "settings)")
-            self._update_profile_button()
-            self._update_ok_button()
+                    removed = self._removed_volume()
+                    if removed is None:
+                        return (
+                            "Volume: — (shell cannot be built with these "
+                            "settings)")
+                    elif vol is not None:
+                        return ("Volume: %.1f mm³" % vol)
+                    else:
+                        return (
+                            "Volume: — (shell cannot be built with these "
+                            "settings)")
+            return msgs, _readout, [self._update_profile_button, self._update_ok_button]
 
         def accept(self):
             """OK, with the refusal reason said inline.
@@ -22857,60 +22130,49 @@ if Gui is not None and QtWidgets is not None:
                 pass
             return ret
 
-        def _snapshot_params(self):
-            return {
-                "thickness": self.thickness_spin.value(),
-                "faces": list(self._faces),
-                # F9: shell direction.
-                "direction": self._direction(),
-                # F17: per-face table.
-                "multi": self._multi_on(),
-                "per_face": [[s, v] for s, v in self._per_face_rows()],
-            }
+        def _snapshot_fields(self):
+            return [
+                ("spin", "thickness", "thickness_spin", 1.0),
+                {"kind": "list_attr", "key": "faces",
+                 "attr": "_faces", "restore_fallback": list},
+                ("custom", "direction", "_snapshot_direction",
+                 "_restore_direction"),
+                ("custom", "per_face", "_snapshot_per_face",
+                 "_restore_per_face"),
+                ("custom", "multi", "_snapshot_multi",
+                 "_restore_multi"),
+                ("call", "_apply_multi_visibility"),
+            ]
 
-        def _restore_params(self, params):
-            try:
-                self.thickness_spin.setValue(
-                    float(params.get("thickness", 1.0)))
-            except Exception:
-                pass
-            try:
-                self._faces = list(params.get("faces") or [])
-            except Exception:
-                self._faces = []
-            # F9: shell direction.
-            try:
-                idx = self.direction_combo.findText(
-                    params.get("direction") or "Inside")
-                if idx >= 0:
-                    self.direction_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            # F17: per-face table (rows first — the checkbox
-            # follows the rows, never the other way round).
-            try:
-                self._set_tface_rows(params.get("per_face") or [])
-            except Exception:
-                pass
-            try:
-                multi = params.get("multi")
-                if multi is None:
-                    multi = bool(params.get("per_face")) or \
-                        multi_thickness_shown()
-                self.multi_check.setChecked(bool(multi))
-            except Exception:
-                pass
-            self._apply_multi_visibility()
+        def _snapshot_direction(self):
+            return self._direction()
+
+        def _restore_direction(self, value, _params):
+            idx = self.direction_combo.findText(value or "Inside")
+            if idx >= 0:
+                self.direction_combo.setCurrentIndex(idx)
+
+        def _snapshot_per_face(self):
+            return [[s, v] for s, v in self._per_face_rows()]
+
+        def _restore_per_face(self, value, _params):
+            # Rows first — the checkbox follows the rows.
+            self._set_tface_rows(value or [])
+
+        def _snapshot_multi(self):
+            return self._multi_on()
+
+        def _restore_multi(self, value, params):
+            if value is None:
+                value = bool(params.get("per_face")) or \
+                    multi_thickness_shown()
+            self.multi_check.setChecked(bool(value))
+
 
         def _incanvas_spec(self):
             """F6: the overlay edits Thickness (mm)."""
             return (self.thickness_spin, "Thickness", "mm", "thickness")
 
-        def _focus_param_field(self):
-            try:
-                self.thickness_spin.setFocus()
-            except Exception:
-                pass
 
 
     class ModernShellCommand:
@@ -23120,12 +22382,34 @@ if Gui is not None and QtWidgets is not None:
             # pick over a solid face at the same screen point
             # (measured Dec 5, P6b). Sketch axes come from the list,
             # not the canvas, so hiding costs nothing here.
-            self._hidden_sketches_for_pick = []
             # Pick rows (architect SF-3): both rows pick ON the
             # solid, so the solid stays VISIBLE for both.
-            self._register_pick_row("feature", hide_solid=False)
-            self._register_pick_row("direction", hide_solid=False)
-            self._register_pick_row("direction2", hide_solid=False)
+            self._register_pick_rows([
+                {"name": "feature", "hide_solid": False,
+                 "button": "feature_btn",
+                 "prompt": "Click a face in the canvas — the "
+                           "feature that owns that solid is "
+                           "patterned — or click a feature in the "
+                           "tree to pattern an earlier feature."},
+                {"name": "direction", "hide_solid": False,
+                 "button": "direction_btn",
+                 "prompt": lambda panel: (
+                     "Click a straight edge or a face in the "
+                     "canvas for the %s — a face gives its "
+                     "normal%s — or pick a standard axis from "
+                     "the list below."
+                     % ("axis" if panel._mode == "circ"
+                        else "direction",
+                        " (rectangular only)"
+                        if panel._mode == "rect"
+                        else "; a face cannot be an axis"))},
+                {"name": "direction2", "hide_solid": False,
+                 "button": "direction2_btn",
+                 "prompt": "Click a straight edge or a face in "
+                           "the canvas for the second direction "
+                           "— a face gives its normal — or pick "
+                           "a standard axis from the list below."},
+            ])
             self._build_form()
             self._set_pick_row("feature")
             self._update_ok_button()
@@ -23142,13 +22426,7 @@ if Gui is not None and QtWidgets is not None:
             # again after every mode switch, which creates a new
             # feature); the picks are made on the base, so re-assert
             # it until teardown.
-            try:
-                self._vis_timer = QtCore.QTimer()
-                self._vis_timer.timeout.connect(
-                    self._reassert_base_visible)
-                self._vis_timer.start(700)
-            except Exception:
-                self._vis_timer = None
+            self._start_base_visible_timer()
             # F11: seed the high-quantity previous-values record
             # at open, so the first real count change is compared
             # against the open-time total. The lazy init inside
@@ -23163,163 +22441,32 @@ if Gui is not None and QtWidgets is not None:
                 self._hq_prev = None
 
         # -- base solid -------------------------------------------------
-        def _base(self):
-            """The feature whose solid the pattern transforms (the
-            Body Tip before this pattern), cached at open (see
-            __init__): the pattern's own BaseFeature is None until
-            its first recompute, so the live property cannot be
-            the source of truth."""
-            if self._base_obj is not None:
-                return self._base_obj
-            try:
-                return self.feature.BaseFeature
-            except Exception:
-                return None
 
-        def _base_shape(self):
-            base = self._base()
-            if base is None:
-                return None
-            try:
-                shape = base.Shape
-            except Exception:
-                return None
-            if shape is None or shape.isNull():
-                return None
-            return shape
 
-        def _base_volume(self):
-            shape = self._base_shape()
-            if shape is None:
-                return None
-            try:
-                return float(shape.Volume)
-            except Exception:
-                return None
 
         # -- pick visibility (sketches hidden, solid shown) ------------
         def _apply_pick_visibility(self):
-            """Base solid policy, plus sketch hiding for both rows.
+            """Base solid policy, plus sketch hiding for both
+            rows: both pick ON the solid, so the body's sketches
+            stay hidden while either row is current."""
+            self._apply_solid_pick_visibility(
+                hide_sketches_always=True)
 
-            Both pick rows pick ON the solid (a feature face/edge,
-            a direction edge/face), so the body's sketches are
-            hidden while either row is current — a sketch region
-            would win the pick over a solid face at the same screen
-            point (measured Dec 5, P6b). Sketch axes are picked
-            from the list, not the canvas, so hiding costs nothing.
-            """
-            super()._apply_pick_visibility()
-            self._hide_body_sketches_for_pick()
 
-        def _hide_body_sketches_for_pick(self):
-            for sk in find_sketches(self.doc, self.body):
-                try:
-                    vobj = sk.ViewObject
-                    if vobj is None:
-                        continue
-                    if any(o is sk for o, _w in
-                           self._hidden_sketches_for_pick):
-                        continue
-                    if vobj.Visibility:
-                        self._hidden_sketches_for_pick.append(
-                            (sk, True))
-                        vobj.Visibility = False
-                except Exception:
-                    pass
 
-        def _restore_hidden_sketches_for_pick(self):
-            for obj, was_visible in self._hidden_sketches_for_pick:
-                try:
-                    if obj.ViewObject is not None:
-                        obj.ViewObject.Visibility = bool(was_visible)
-                except Exception:
-                    pass
-            self._hidden_sketches_for_pick = []
+        def _show_solid_for_pick(self, force=False):
+            """Force the BASE solid visible for a show-row: the
+            base implementation reads ``feature.BaseFeature`` —
+            None until the first recompute, exactly when the
+            feature pick needs the solid — so show the Body Tip
+            cached at open (``self._base()``) instead, recording
+            the pre-panel state for teardown. The timeline poll
+            re-hides non-Tip solids, so the base-visible timer
+            re-asserts it until teardown."""
+            self._force_base_visible_for_pick(
+                self._base(), force=force, reassert_recorded=True)
 
-        def _show_solid_for_pick(self):
-            """Force the BASE solid visible for a show-row.
 
-            The base implementation reads
-            ``feature.BaseFeature`` — None for a pattern until its
-            first recompute (probe5), so it is a no-op for this
-            panel at open, exactly when the feature pick needs the
-            solid. The panel's base is the Body Tip cached at open
-            (``self._base()``); show that instead, recording the
-            pre-panel state for teardown as the base does. The
-            timeline strip's 500 ms poll rolls the Tip forward to
-            this panel's fresh pattern and hides every non-Tip
-            solid, so visibility is also re-asserted by the
-            _vis_timer until teardown.
-            """
-            if self._pick_rows.get(self._current_pick_row, False):
-                return
-            try:
-                base = self._base()
-            except Exception:
-                base = None
-            if base is None:
-                return
-            try:
-                vobj = base.ViewObject
-                if vobj is None:
-                    return
-                if not any(o is base for o, _w in self._shown_for_pick):
-                    self._shown_for_pick.append(
-                        (base, bool(vobj.Visibility)))
-                    vobj.Visibility = True
-                    # P2 dbg5 dance: the set sticks synchronously
-                    # but the next Gui.updateGui() flips it back
-                    # once (the body view provider enforces "only
-                    # the Tip is visible"); flush, then re-assert.
-                    try:
-                        Gui.updateGui()
-                    except Exception:
-                        pass
-                vobj.Visibility = True
-            except Exception:
-                pass
-
-        def _stop_vis_timer(self):
-            try:
-                if getattr(self, "_vis_timer", None) is not None:
-                    self._vis_timer.stop()
-            except Exception:
-                pass
-
-        def _reassert_base_visible(self):
-            """Re-assert the base solid's visibility once per tick.
-
-            The timeline strip polls every 500 ms; its
-            poll_correct sees this panel's fresh pattern as a new
-            post-Tip solid, rolls the Tip forward to it, and
-            _apply_tip_visibility then hides every non-Tip solid
-            — including the base the picks are made on. The same
-            hide fires again after a mode switch (new feature) and
-            after any scalar param change. The poll re-seeds after
-            each correction, so in steady state this is a no-op
-            set; while the panel is open it keeps the pick surface
-            visible. Stops itself when the panel closes or is no
-            longer the active panel.
-            """
-            if getattr(self, "_closed", True):
-                self._stop_vis_timer()
-                return
-            # R-6 ground truth: stop when this panel is no
-            # longer the live dialog (stale global included).
-            if not self._is_live_panel():
-                self._stop_vis_timer()
-                return
-            if self._pick_rows.get(self._current_pick_row, False):
-                return  # a hide-row is current; never force shown
-            try:
-                base = self._base()
-                if base is None:
-                    return
-                vobj = base.ViewObject
-                if vobj is not None and not vobj.Visibility:
-                    vobj.Visibility = True
-            except Exception:
-                pass
 
         def _teardown(self, restore_hidden=True):
             # Stop the visibility re-assert timer first: no more
@@ -23366,7 +22513,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click a face in the canvas — the feature that owns "
                 "that solid is patterned — or click a feature in the "
                 "tree to pattern an earlier feature.")
-            self.feature_btn.clicked.connect(self._on_feature_button)
+            self._connect_pick_row_button("feature")
             pick_row.addWidget(self.feature_btn, 1)
             self.feature_clear_btn = QtWidgets.QPushButton("Clear")
             self.feature_clear_btn.setToolTip(
@@ -23391,8 +22538,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click a straight edge or a face in the canvas — a "
                 "face gives its normal (rectangular only) — or pick "
                 "a standard axis from the list below.")
-            self.direction_btn.clicked.connect(
-                self._on_direction_button)
+            self._connect_pick_row_button("direction")
             dir_row.addWidget(self.direction_btn, 1)
             self.direction_clear_btn = QtWidgets.QPushButton("Clear")
             self.direction_clear_btn.setToolTip(
@@ -23538,8 +22684,7 @@ if Gui is not None and QtWidgets is not None:
             self.direction2_btn.setToolTip(
                 "Click a straight edge or a face in the canvas — "
                 "or pick a standard axis from the list below.")
-            self.direction2_btn.clicked.connect(
-                self._on_direction2_button)
+            self._connect_pick_row_button("direction2")
             dir2_row.addWidget(self.direction2_btn, 1)
             self.direction2_clear_btn = QtWidgets.QPushButton("Clear")
             self.direction2_clear_btn.setToolTip(
@@ -23699,32 +22844,10 @@ if Gui is not None and QtWidgets is not None:
             return " · ".join(parts)
 
         def _update_profile_button(self):
-            """The feature button follows the selection (the shared
-            base's version is profile/sketch shaped, so this panel
-            overrides it — no region list or gap section exists
-            here, and the shared refresh helpers guard on the
-            missing widgets)."""
-            if self._original is None:
-                self.feature_btn.setText("Select")
-            else:
-                try:
-                    self.feature_btn.setText(self._original.Label)
-                except Exception:
-                    self.feature_btn.setText("1 selected")
-            self.feature_clear_btn.setEnabled(
-                self._original is not None)
+            self._label_pick_button(self.feature_btn,
+                                    self.feature_clear_btn,
+                                    self._original)
 
-        def _same_obj(self, a, b):
-            """True when ``a`` and ``b`` are the same document
-            object. FreeCAD returns a fresh Python wrapper per
-            fetch, so ``is`` / ``==`` on the wrappers is False for
-            the same object (P8) — compare by Name."""
-            if a is None or b is None:
-                return False
-            try:
-                return a.Name == b.Name
-            except Exception:
-                return False
 
         def _update_direction_button(self):
             if self._direction is None:
@@ -23755,29 +22878,9 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
-        def _sync_region_selection(self):
-            """Mirror the panel's feature selection into the 3D view,
-            so the patterned feature highlights exactly like a
-            canvas click (and Clear clears the highlight). The
-            observer echo is suppressed with ``_applying`` — the
-            pick handlers return early on it. (The base version
-            mirrors a sketch profile; this panel has none, so it is
-            overridden.)"""
-            if Gui is None:
-                return
-            self._applying = True
-            try:
-                try:
-                    Gui.Selection.clearSelection()
-                except Exception:
-                    pass
-                if self._original is not None:
-                    try:
-                        Gui.Selection.addSelection(self._original)
-                    except Exception:
-                        pass
-            finally:
-                self._applying = False
+        def _selection_mirror_items(self):
+            return ([(self._original, None)]
+                    if self._original is not None else [])
 
         # -- original feature's sketch (standard-axis candidates) -------
         def _original_sketch(self):
@@ -23885,7 +22988,7 @@ if Gui is not None and QtWidgets is not None:
                 return
             if index <= 0 or index >= len(self._direction_entries):
                 # Placeholder: arm canvas picking.
-                self._on_direction_button()
+                self._activate_pick_row("direction")
                 return
             self._direction = self._direction_entries[index][1]
             self._set_pick_row("direction")
@@ -23919,7 +23022,7 @@ if Gui is not None and QtWidgets is not None:
                 return
             if index <= 0 or index >= len(self._direction2_entries):
                 # Placeholder: arm canvas picking.
-                self._on_direction2_button()
+                self._activate_pick_row("direction2")
                 return
             self._direction2 = self._direction2_entries[index][1]
             self._set_pick_row("direction2")
@@ -23957,12 +23060,6 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
-        def _on_direction2_button(self):
-            self._set_pick_row("direction2")
-            self.status_label.setText(
-                "Click a straight edge or a face in the canvas for "
-                "the second direction — a face gives its normal — "
-                "or pick a standard axis from the list below.")
 
         def _on_clear_direction2(self):
             if self._direction2 is None:
@@ -24004,22 +23101,7 @@ if Gui is not None and QtWidgets is not None:
             return True
 
         # -- pick-row buttons --------------------------------------------
-        def _on_feature_button(self):
-            self._set_pick_row("feature")
-            self.status_label.setText(
-                "Click a face in the canvas — the feature that owns "
-                "that solid is patterned — or click a feature in the "
-                "tree to pattern an earlier feature.")
 
-        def _on_direction_button(self):
-            self._set_pick_row("direction")
-            self.status_label.setText(
-                "Click a straight edge or a face in the canvas for "
-                "the %s — a face gives its normal%s — or pick a "
-                "standard axis from the list below."
-                % ("axis" if self._mode == "circ" else "direction",
-                   " (rectangular only)" if self._mode == "rect"
-                   else "; a face cannot be an axis"))
 
         def _on_clear_feature(self):
             if self._original is None:
@@ -24093,8 +23175,8 @@ if Gui is not None and QtWidgets is not None:
                     if not self._scrub_rollback(old):
                         return
                     self.doc.removeObject(old.Name)
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
             if kind == "circ":
                 feat = self.doc.addObject(
                     "PartDesign::PolarPattern", "PolarPattern")
@@ -24332,18 +23414,13 @@ if Gui is not None and QtWidgets is not None:
                 return False
 
         # -- picks ---------------------------------------------------------
-        def _after_pick_change(self):
-            """Sync + status after the selection changed; focus the
-            Occurrences field when the panel becomes valid (P1 QA
-            SF-4), so typing goes straight there — no extra click
-            on the field, and the counted flow is honest."""
-            self._sync_feature()
-            self._sync_region_selection()
-            self._update_profile_button()
-            self._update_direction_button()
-            self._update_ok_button()
-            self._refresh_status()
-            self._focus_count_if_valid()
+        def _after_pick_change(self, pick=None, before=(),
+                               between=(), after=()):
+            super()._after_pick_change(
+                pick=pick, before=before,
+                between=list(between)
+                + [self._update_direction_button],
+                after=list(after) + [self._focus_count_if_valid])
 
         def _focus_count_if_valid(self):
             # F6: the in-canvas overlay takes the value at the
@@ -25003,25 +24080,15 @@ if Gui is not None and QtWidgets is not None:
                         "Change the spacing or direction.")
             return (True, "")
 
-        def _refresh_status(self):
-            # Piece 9: no profile sketch here (feature + direction
-            # only), so the broken-profile early return is a no-op —
-            # kept for the shared shape (a future profiled panel
-            # inherits it).
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             mode_name = ("Circular" if self._mode == "circ"
                          else "Rectangular")
             dir_name = ("Axis" if self._mode == "circ"
                         else "Direction")
             if getattr(self, "_f11_note", None):
-                self.status_label.setText(self._f11_note)
+                note = self._f11_note
                 self._f11_note = None
-                return
+                return [note], None, []
             self.operation_label.setText(
                 "Operation: Pattern (%s — replicates the picked "
                 "feature)" % mode_name)
@@ -25119,46 +24186,44 @@ if Gui is not None and QtWidgets is not None:
             # replacing it): second direction / Symmetric /
             # closed-loop / whole-shape / suppression.
             msgs += self._f11_status_notes()
-            self.status_label.setText(" ".join(msgs))
-            vol = pad_volume(self.feature) if self.feature is not None else None
-            if base is None:
-                self.volume_label.setText(
-                    "Volume: — (no solid to pattern yet)")
-            elif self._original is None or self._direction is None:
-                self.volume_label.setText("Volume: —")
-            elif not self.recompute_check.isChecked():
-                if vol is not None:
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³ (stale — live preview off)"
-                        % vol)
-                else:
-                    self.volume_label.setText(
-                        "Volume: — (live preview off)")
-            else:
-                delta = self._pattern_delta()
-                if delta is None:
-                    self.volume_label.setText(
-                        "Volume: — (pattern cannot be built with "
-                        "these settings)")
-                elif abs(delta) <= 1e-6 * max(
-                        1.0, abs(self._base_volume() or 0.0)):
-                    self.volume_label.setText(
-                        "Volume: — (the copies add nothing)")
-                elif vol is not None:
-                    if delta < 0:
-                        change = "removes %.1f mm³" % (-delta)
+            def _readout():
+                vol = pad_volume(self.feature) if self.feature is not None else None
+                if base is None:
+                    return (
+                        "Volume: — (no solid to pattern yet)")
+                elif self._original is None or self._direction is None:
+                    return ("Volume: —")
+                elif not self.recompute_check.isChecked():
+                    if vol is not None:
+                        return (
+                            "Volume: %.1f mm³ (stale — live preview off)"
+                            % vol)
                     else:
-                        change = "adds %.1f mm³" % delta
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³ (%d copies · %s)"
-                        % (vol, count, change))
+                        return (
+                            "Volume: — (live preview off)")
                 else:
-                    self.volume_label.setText(
-                        "Volume: — (pattern cannot be built with "
-                        "these settings)")
-            self._update_profile_button()
-            self._update_direction_button()
-            self._update_ok_button()
+                    delta = self._pattern_delta()
+                    if delta is None:
+                        return (
+                            "Volume: — (pattern cannot be built with "
+                            "these settings)")
+                    elif abs(delta) <= 1e-6 * max(
+                            1.0, abs(self._base_volume() or 0.0)):
+                        return (
+                            "Volume: — (the copies add nothing)")
+                    elif vol is not None:
+                        if delta < 0:
+                            change = "removes %.1f mm³" % (-delta)
+                        else:
+                            change = "adds %.1f mm³" % delta
+                        return (
+                            "Volume: %.1f mm³ (%d copies · %s)"
+                            % (vol, count, change))
+                    else:
+                        return (
+                            "Volume: — (pattern cannot be built with "
+                            "these settings)")
+            return msgs, _readout, [self._update_profile_button, self._update_direction_button, self._update_ok_button]
 
         # -- F11: suppression / Symmetric / high quantity --------
         def _suppression_grid_shape(self):
@@ -25617,211 +24682,118 @@ if Gui is not None and QtWidgets is not None:
             return ret
 
 
-        def _snapshot_params(self):
-            try:
-                direction = None
-                if self._direction is not None:
-                    direction = [self._direction[0].Name,
-                                 self._direction[1]]
-            except Exception:
-                direction = None
-            try:
-                direction2 = None
-                if self._direction2 is not None:
-                    direction2 = [self._direction2[0].Name,
-                                  self._direction2[1]]
-            except Exception:
-                direction2 = None
-            try:
-                suppressed = []
-                for k in sorted(self._suppressed,
-                                key=lambda v: str(v)):
-                    if isinstance(k, tuple):
-                        suppressed.append([k[0], k[1]])
-                    else:
-                        suppressed.append(k)
-            except Exception:
-                suppressed = []
-            return {
-                "mode": self._mode,
-                "size_mode": self._size_mode,
-                "size": self.size_spin.value(),
-                "occurrences": self.occurrences_spin.value(),
-                "reversed": bool(self.reversed_check.isChecked()),
-                "original": (self._original.Name
-                             if self._original is not None else None),
-                "direction": direction,
-                "dir2_enabled": bool(self._dir2_enabled),
-                "direction2": direction2,
-                "size_mode2": self._size_mode2,
-                "size2": self.size2_spin.value(),
-                "occurrences2": self.occurrences2_spin.value(),
-                "reversed2": bool(self.reversed2_check.isChecked()),
-                "symmetric": bool(self._symmetric),
-                "transform_mode": (
-                    self.transform_combo.currentText()),
-                "suppression_on": bool(self._suppression_on),
-                "suppressed": suppressed,
-            }
+        def _snapshot_fields(self):
+            # Restore order matters: mode replace first (it resets
+            # the size spin), then size mode, size row, size.
+            return [
+                ("spin", "occurrences", "occurrences_spin", 3,
+                 "int"),
+                ("check", "reversed", "reversed_check", False),
+                ("custom", "mode", "_snapshot_mode",
+                 "_restore_mode"),
+                {"kind": "combo", "key": "size_mode",
+                 "attr": "type_combo", "default": "Spacing",
+                 "sync_attr": "_size_mode", "sync_always": True},
+                ("call", "_update_size_row"),
+                ("spin", "size", "size_spin", 10.0),
+                ("call", "_restore_mode_combo"),
+                {"kind": "object", "key": "original",
+                 "attr": "_original", "restore_fallback": None},
+                {"kind": "pair", "key": "direction",
+                 "attr": "_direction", "snapshot_default": None,
+                 "restore_fallback": None},
+                ("call", "_refresh_direction_combo"),
+                ("custom", "dir2_enabled", "_snapshot_dir2_enabled",
+                 "_restore_dir2_enabled"),
+                ("custom", "symmetric", "_snapshot_symmetric",
+                 "_restore_symmetric"),
+                {"kind": "combo", "key": "size_mode2",
+                 "attr": "type2_combo", "default": "Spacing",
+                 "sync_attr": "_size_mode2", "sync_always": True},
+                ("call", "_update_size2_row"),
+                ("spin", "size2", "size2_spin", 10.0),
+                ("spin", "occurrences2", "occurrences2_spin", 2,
+                 "int"),
+                ("check", "reversed2", "reversed2_check", False),
+                {"kind": "pair", "key": "direction2",
+                 "attr": "_direction2", "snapshot_default": None,
+                 "restore_fallback": None},
+                {"kind": "combo", "key": "transform_mode",
+                 "attr": "transform_combo", "default": "Features"},
+                ("custom", "suppression_on",
+                 "_snapshot_suppression_on",
+                 "_restore_suppression"),
+                {"kind": "custom", "key": "suppressed",
+                 "getter": "_snapshot_suppressed",
+                 "setter": "_restore_suppressed",
+                 "snapshot_default": []},
+                ("call", "_refresh_direction2_combo"),
+                ("call", "_update_f11_visibility"),
+                ("call", "_rebuild_suppression_boxes"),
+                ("call", "_restore_hq_prev"),
+            ]
 
-        def _restore_params(self, params):
-            try:
-                self.occurrences_spin.setValue(
-                    int(params.get("occurrences", 3)))
-            except Exception:
-                pass
-            try:
-                self.reversed_check.setChecked(
-                    bool(params.get("reversed", False)))
-            except Exception:
-                pass
-            # Mode replace FIRST: it resets the size spin to the
-            # fresh feature's stock default, so the restored size
-            # below is not overwritten by it.
-            mode = params.get("mode", "rect")
-            if ((mode == "circ") != (self._mode == "circ")):
+        def _snapshot_mode(self):
+            return self._mode
+
+        def _restore_mode(self, value, _params):
+            mode = value if value is not None else "rect"
+            if (mode == "circ") != (self._mode == "circ"):
+                self._replace_feature(mode)
+
+        def _restore_mode_combo(self):
+            idx = self.mode_combo.findText(
+                "Circular" if self._mode == "circ"
+                else "Rectangular")
+            if idx >= 0:
+                self._applying = True
                 try:
-                    self._replace_feature(mode)
-                except Exception:
-                    pass
+                    self.mode_combo.setCurrentIndex(idx)
+                finally:
+                    self._applying = False
+
+        def _snapshot_dir2_enabled(self):
+            return bool(self._dir2_enabled)
+
+        def _restore_dir2_enabled(self, value, _params):
+            self._dir2_enabled = bool(value)
+            self.dir2_enable_check.setChecked(self._dir2_enabled)
+
+        def _snapshot_symmetric(self):
+            return bool(self._symmetric)
+
+        def _restore_symmetric(self, value, _params):
+            self._symmetric = bool(value)
+            self.symmetric_check.setChecked(self._symmetric)
+
+        def _snapshot_suppression_on(self):
+            return bool(self._suppression_on)
+
+        def _restore_suppression(self, value, _params):
+            self._suppression_on = bool(value)
+            self.suppression_check.setChecked(self._suppression_on)
+
+        def _snapshot_suppressed(self):
+            out = []
+            for k in sorted(self._suppressed,
+                            key=lambda v: str(v)):
+                out.append([k[0], k[1]]
+                           if isinstance(k, tuple) else k)
+            return out
+
+        def _restore_suppressed(self, value, _params):
             try:
-                size_mode = params.get("size_mode", "Spacing")
-                idx = self.type_combo.findText(size_mode)
-                if idx >= 0:
-                    self.type_combo.setCurrentIndex(idx)
-                    self._size_mode = size_mode
-            except Exception:
-                pass
-            # Now the size row follows the restored size mode, and
-            # only then is the restored size written (it would be
-            # reset by _update_size_row, which reads the feature's
-            # stored value).
-            try:
-                self._update_size_row()
-            except Exception:
-                pass
-            try:
-                self.size_spin.setValue(float(params.get("size", 10.0)))
-            except Exception:
-                pass
-            try:
-                idx = self.mode_combo.findText(
-                    "Circular" if self._mode == "circ"
-                    else "Rectangular")
-                if idx >= 0:
-                    self._applying = True
-                    try:
-                        self.mode_combo.setCurrentIndex(idx)
-                    finally:
-                        self._applying = False
-            except Exception:
-                pass
-            try:
-                orig_name = params.get("original")
-                self._original = (self.doc.getObject(orig_name)
-                                  if orig_name else None)
-            except Exception:
-                self._original = None
-            try:
-                direction = params.get("direction")
-                if direction:
-                    obj = self.doc.getObject(direction[0])
-                    self._direction = (
-                        (obj, direction[1]) if obj is not None
-                        else None)
-                else:
-                    self._direction = None
-            except Exception:
-                self._direction = None
-            try:
-                self._refresh_direction_combo()
-            except Exception:
-                pass
-            # F11: second direction / Symmetric / TransformMode /
-            # suppression. The state vars are set directly (the
-            # checkbox handlers return early under _applying, so the
-            # widgets are set without a half-restored sync).
-            self._applying = True
-            try:
-                self._dir2_enabled = bool(
-                    params.get("dir2_enabled", False))
-                self.dir2_enable_check.setChecked(self._dir2_enabled)
-                self._symmetric = bool(params.get("symmetric", False))
-                self.symmetric_check.setChecked(self._symmetric)
-                try:
-                    size_mode2 = params.get("size_mode2", "Spacing")
-                    idx = self.type2_combo.findText(size_mode2)
-                    if idx >= 0:
-                        self.type2_combo.setCurrentIndex(idx)
-                        self._size_mode2 = size_mode2
-                except Exception:
-                    pass
-                try:
-                    self._update_size2_row()
-                except Exception:
-                    pass
-                try:
-                    self.size2_spin.setValue(
-                        float(params.get("size2", 10.0)))
-                except Exception:
-                    pass
-                try:
-                    self.occurrences2_spin.setValue(
-                        int(params.get("occurrences2", 2)))
-                except Exception:
-                    pass
-                try:
-                    self.reversed2_check.setChecked(
-                        bool(params.get("reversed2", False)))
-                except Exception:
-                    pass
-                try:
-                    direction2 = params.get("direction2")
-                    if direction2:
-                        obj = self.doc.getObject(direction2[0])
-                        self._direction2 = (
-                            (obj, direction2[1])
-                            if obj is not None else None)
+                restored = set()
+                for k in value or []:
+                    if isinstance(k, list):
+                        restored.add((int(k[0]), int(k[1])))
                     else:
-                        self._direction2 = None
-                except Exception:
-                    self._direction2 = None
-                try:
-                    idx = self.transform_combo.findText(
-                        params.get("transform_mode", "Features"))
-                    if idx >= 0:
-                        self.transform_combo.setCurrentIndex(idx)
-                except Exception:
-                    pass
-                try:
-                    self._suppression_on = bool(
-                        params.get("suppression_on", False))
-                    self.suppression_check.setChecked(
-                        self._suppression_on)
-                    sup = params.get("suppressed", []) or []
-                    restored = set()
-                    for k in sup:
-                        if isinstance(k, list):
-                            restored.add((int(k[0]), int(k[1])))
-                        else:
-                            restored.add(int(k))
-                    self._suppressed = restored
-                except Exception:
-                    self._suppressed = set()
-            finally:
-                self._applying = False
-            try:
-                self._refresh_direction2_combo()
+                        restored.add(int(k))
+                self._suppressed = restored
             except Exception:
-                pass
-            try:
-                self._update_f11_visibility()
-            except Exception:
-                pass
-            try:
-                self._rebuild_suppression_boxes()
-            except Exception:
-                pass
+                self._suppressed = set()
+
+        def _restore_hq_prev(self):
             try:
                 self._hq_prev = (
                     self._total_instances(),
@@ -25830,17 +24802,13 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 self._hq_prev = None
 
+
         def _incanvas_spec(self):
             """F6: the overlay edits Occurrences (a count). Size is
             the secondary field — not wired (see the results doc)."""
             return (self.occurrences_spin, "Occurrences", "count",
                     "occurrences")
 
-        def _focus_param_field(self):
-            try:
-                self.occurrences_spin.setFocus()
-            except Exception:
-                pass
 
 
     class ModernPatternCommand:
@@ -26022,11 +24990,22 @@ if Gui is not None and QtWidgets is not None:
             # (measured Dec 5, P6b). Planes come from the list or
             # the tree, not the canvas, so hiding costs nothing
             # here.
-            self._hidden_sketches_for_pick = []
             # Pick rows (architect SF-3): both rows pick ON the
             # solid, so the solid stays VISIBLE for both.
-            self._register_pick_row("feature", hide_solid=False)
-            self._register_pick_row("plane", hide_solid=False)
+            self._register_pick_rows([
+                {"name": "feature", "hide_solid": False,
+                 "button": "feature_btn",
+                 "prompt": "Click a face in the canvas — the "
+                           "feature that owns that solid is "
+                           "mirrored — or click a feature in the "
+                           "tree to mirror an earlier feature."},
+                {"name": "plane", "hide_solid": False,
+                 "button": "plane_btn",
+                 "prompt": "Click a flat face in the canvas for "
+                           "the mirror plane — or pick an origin "
+                           "or datum plane from the list below, "
+                           "or click one in the tree."},
+            ])
             self._build_form()
             self._set_pick_row("feature")
             self._update_ok_button()
@@ -26042,171 +25021,35 @@ if Gui is not None and QtWidgets is not None:
             # mirror and hides the base shortly after open; the
             # picks are made on the base, so re-assert it until
             # teardown (the P10b Pattern precedent).
-            try:
-                self._vis_timer = QtCore.QTimer()
-                self._vis_timer.timeout.connect(
-                    self._reassert_base_visible)
-                self._vis_timer.start(700)
-            except Exception:
-                self._vis_timer = None
+            self._start_base_visible_timer()
 
         # -- base solid -------------------------------------------------
-        def _base(self):
-            """The feature whose solid the mirror transforms (the
-            Body Tip before this mirror), cached at open (see
-            __init__): the mirror's own BaseFeature is None until
-            its first recompute, so the live property cannot be
-            the source of truth."""
-            if self._base_obj is not None:
-                return self._base_obj
-            try:
-                return self.feature.BaseFeature
-            except Exception:
-                return None
 
-        def _base_shape(self):
-            base = self._base()
-            if base is None:
-                return None
-            try:
-                shape = base.Shape
-            except Exception:
-                return None
-            if shape is None or shape.isNull():
-                return None
-            return shape
 
-        def _base_volume(self):
-            shape = self._base_shape()
-            if shape is None:
-                return None
-            try:
-                return float(shape.Volume)
-            except Exception:
-                return None
 
         # -- pick visibility (sketches hidden, solid shown) ------------
         def _apply_pick_visibility(self):
-            """Base solid policy, plus sketch hiding for both rows.
+            """Base solid policy, plus sketch hiding for both
+            rows: both pick ON the solid, so the body's sketches
+            stay hidden while either row is current."""
+            self._apply_solid_pick_visibility(
+                hide_sketches_always=True)
 
-            Both pick rows pick ON the solid (a feature face/edge,
-            a plane face), so the body's sketches are hidden while
-            either row is current — a sketch region would win the
-            pick over a solid face at the same screen point
-            (measured Dec 5, P6b). Plane objects are picked from
-            the list or the tree, not the canvas, so hiding costs
-            nothing.
-            """
-            super()._apply_pick_visibility()
-            self._hide_body_sketches_for_pick()
 
-        def _hide_body_sketches_for_pick(self):
-            for sk in find_sketches(self.doc, self.body):
-                try:
-                    vobj = sk.ViewObject
-                    if vobj is None:
-                        continue
-                    if any(o is sk for o, _w in
-                           self._hidden_sketches_for_pick):
-                        continue
-                    if vobj.Visibility:
-                        self._hidden_sketches_for_pick.append(
-                            (sk, True))
-                        vobj.Visibility = False
-                except Exception:
-                    pass
 
-        def _restore_hidden_sketches_for_pick(self):
-            for obj, was_visible in self._hidden_sketches_for_pick:
-                try:
-                    if obj.ViewObject is not None:
-                        obj.ViewObject.Visibility = bool(was_visible)
-                except Exception:
-                    pass
-            self._hidden_sketches_for_pick = []
+        def _show_solid_for_pick(self, force=False):
+            """Force the BASE solid visible for a show-row: the
+            base implementation reads ``feature.BaseFeature`` —
+            None until the first recompute, exactly when the
+            feature pick needs the solid — so show the Body Tip
+            cached at open (``self._base()``) instead, recording
+            the pre-panel state for teardown. The timeline poll
+            re-hides non-Tip solids, so the base-visible timer
+            re-asserts it until teardown."""
+            self._force_base_visible_for_pick(
+                self._base(), force=force, reassert_recorded=True)
 
-        def _show_solid_for_pick(self):
-            """Force the BASE solid visible for a show-row.
 
-            The base implementation reads
-            ``feature.BaseFeature`` — None for a mirror until its
-            first recompute (probe §1/§2), so it is a no-op for
-            this panel at open, exactly when the feature pick needs
-            the solid. The panel's base is the Body Tip cached at
-            open (``self._base()``); show that instead, recording
-            the pre-panel state for teardown as the base does. The
-            timeline strip's 500 ms poll rolls the Tip forward to
-            this panel's fresh mirror and hides every non-Tip
-            solid, so visibility is also re-asserted by the
-            _vis_timer until teardown.
-            """
-            if self._pick_rows.get(self._current_pick_row, False):
-                return
-            try:
-                base = self._base()
-            except Exception:
-                base = None
-            if base is None:
-                return
-            try:
-                vobj = base.ViewObject
-                if vobj is None:
-                    return
-                if not any(o is base for o, _w in self._shown_for_pick):
-                    self._shown_for_pick.append(
-                        (base, bool(vobj.Visibility)))
-                    vobj.Visibility = True
-                    # P2 dbg5 dance: the set sticks synchronously
-                    # but the next Gui.updateGui() flips it back
-                    # once (the body view provider enforces "only
-                    # the Tip is visible"); flush, then re-assert.
-                    try:
-                        Gui.updateGui()
-                    except Exception:
-                        pass
-                vobj.Visibility = True
-            except Exception:
-                pass
-
-        def _stop_vis_timer(self):
-            try:
-                if getattr(self, "_vis_timer", None) is not None:
-                    self._vis_timer.stop()
-            except Exception:
-                pass
-
-        def _reassert_base_visible(self):
-            """Re-assert the base solid's visibility once per tick.
-
-            The timeline strip polls every 500 ms; its
-            poll_correct sees this panel's fresh mirror as a new
-            post-Tip solid, rolls the Tip forward to it, and
-            _apply_tip_visibility then hides every non-Tip solid
-            — including the base the picks are made on. The poll
-            re-seeds after each correction, so in steady state
-            this is a no-op set; while the panel is open it keeps
-            the pick surface visible. Stops itself when the panel
-            closes or is no longer the active panel.
-            """
-            if getattr(self, "_closed", True):
-                self._stop_vis_timer()
-                return
-            # R-6 ground truth: stop when this panel is no
-            # longer the live dialog (stale global included).
-            if not self._is_live_panel():
-                self._stop_vis_timer()
-                return
-            if self._pick_rows.get(self._current_pick_row, False):
-                return  # a hide-row is current; never force shown
-            try:
-                base = self._base()
-                if base is None:
-                    return
-                vobj = base.ViewObject
-                if vobj is not None and not vobj.Visibility:
-                    vobj.Visibility = True
-            except Exception:
-                pass
 
         def _teardown(self, restore_hidden=True):
             # Stop the visibility re-assert timer first: no more
@@ -26253,7 +25096,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click a face in the canvas — the feature that owns "
                 "that solid is mirrored — or click a feature in the "
                 "tree to mirror an earlier feature.")
-            self.feature_btn.clicked.connect(self._on_feature_button)
+            self._connect_pick_row_button("feature")
             pick_row.addWidget(self.feature_btn, 1)
             self.feature_clear_btn = QtWidgets.QPushButton("Clear")
             self.feature_clear_btn.setToolTip(
@@ -26276,7 +25119,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click a flat face in the canvas for the mirror "
                 "plane — or pick an origin or datum plane from the "
                 "list below, or click one in the tree.")
-            self.plane_btn.clicked.connect(self._on_plane_button)
+            self._connect_pick_row_button("plane")
             plane_row.addWidget(self.plane_btn, 1)
             self.plane_clear_btn = QtWidgets.QPushButton("Clear")
             self.plane_clear_btn.setToolTip(
@@ -26377,32 +25220,10 @@ if Gui is not None and QtWidgets is not None:
             return " · ".join(parts)
 
         def _update_profile_button(self):
-            """The feature button follows the selection (the shared
-            base's version is profile/sketch shaped, so this panel
-            overrides it — no region list or gap section exists
-            here, and the shared refresh helpers guard on the
-            missing widgets)."""
-            if self._original is None:
-                self.feature_btn.setText("Select")
-            else:
-                try:
-                    self.feature_btn.setText(self._original.Label)
-                except Exception:
-                    self.feature_btn.setText("1 selected")
-            self.feature_clear_btn.setEnabled(
-                self._original is not None)
+            self._label_pick_button(self.feature_btn,
+                                    self.feature_clear_btn,
+                                    self._original)
 
-        def _same_obj(self, a, b):
-            """True when ``a`` and ``b`` are the same document
-            object. FreeCAD returns a fresh Python wrapper per
-            fetch, so ``is`` / ``==`` on the wrappers is False for
-            the same object (P8) — compare by Name."""
-            if a is None or b is None:
-                return False
-            try:
-                return a.Name == b.Name
-            except Exception:
-                return False
 
         def _update_plane_button(self):
             if self._plane is None:
@@ -26433,29 +25254,9 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
-        def _sync_region_selection(self):
-            """Mirror the panel's feature selection into the 3D view,
-            so the mirrored feature highlights exactly like a
-            canvas click (and Clear clears the highlight). The
-            observer echo is suppressed with ``_applying`` — the
-            pick handlers return early on it. (The base version
-            mirrors a sketch profile; this panel has none, so it is
-            overridden.)"""
-            if Gui is None:
-                return
-            self._applying = True
-            try:
-                try:
-                    Gui.Selection.clearSelection()
-                except Exception:
-                    pass
-                if self._original is not None:
-                    try:
-                        Gui.Selection.addSelection(self._original)
-                    except Exception:
-                        pass
-            finally:
-                self._applying = False
+        def _selection_mirror_items(self):
+            return ([(self._original, None)]
+                    if self._original is not None else [])
 
         # -- plane refs ---------------------------------------------------
         def _datum_planes(self):
@@ -26612,7 +25413,7 @@ if Gui is not None and QtWidgets is not None:
                 return
             if index <= 0 or index >= len(self._plane_entries):
                 # Placeholder: arm canvas picking.
-                self._on_plane_button()
+                self._activate_pick_row("plane")
                 return
             self._plane = self._plane_entries[index][1]
             self._set_pick_row("plane")
@@ -26622,19 +25423,7 @@ if Gui is not None and QtWidgets is not None:
             self._refresh_status()
 
         # -- pick-row buttons --------------------------------------------
-        def _on_feature_button(self):
-            self._set_pick_row("feature")
-            self.status_label.setText(
-                "Click a face in the canvas — the feature that owns "
-                "that solid is mirrored — or click a feature in the "
-                "tree to mirror an earlier feature.")
 
-        def _on_plane_button(self):
-            self._set_pick_row("plane")
-            self.status_label.setText(
-                "Click a flat face in the canvas for the mirror "
-                "plane — or pick an origin or datum plane from the "
-                "list below, or click one in the tree.")
 
         def _on_clear_feature(self):
             if self._original is None:
@@ -26672,16 +25461,12 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
         # -- picks ---------------------------------------------------------
-        def _after_pick_change(self):
-            """Sync + status after the selection changed. No param
-            field takes focus here (a mirror has no numeric
-            params) — the counted flow is open, pick, pick, OK."""
-            self._sync_feature()
-            self._sync_region_selection()
-            self._update_profile_button()
-            self._update_plane_button()
-            self._update_ok_button()
-            self._refresh_status()
+        def _after_pick_change(self, pick=None, before=(),
+                               between=(), after=()):
+            super()._after_pick_change(
+                pick=pick, before=before,
+                between=list(between) + [self._update_plane_button],
+                after=after)
 
         def _try_feature_pick(self, target, sub):
             """Apply a feature pick; True when the original changed.
@@ -27098,17 +25883,7 @@ if Gui is not None and QtWidgets is not None:
                         "original). Change the feature or the plane.")
             return (True, "")
 
-        def _refresh_status(self):
-            # Piece 9: no profile sketch here (feature + plane
-            # only), so the broken-profile early return is a no-op —
-            # kept for the shared shape (a future profiled panel
-            # inherits it).
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             self.operation_label.setText(
                 "Operation: Mirror (replicates the picked feature "
                 "across the plane)")
@@ -27164,46 +25939,44 @@ if Gui is not None and QtWidgets is not None:
                         msgs.append(
                             "Only the listed feature is mirrored — "
                             "a feature not listed is not mirrored.")
-            self.status_label.setText(" ".join(msgs))
-            vol = pad_volume(self.feature) if self.feature is not None else None
-            if base is None:
-                self.volume_label.setText(
-                    "Volume: — (no solid to mirror yet)")
-            elif self._original is None or self._plane is None:
-                self.volume_label.setText("Volume: —")
-            elif not self.recompute_check.isChecked():
-                if vol is not None:
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³ (stale — live preview off)"
-                        % vol)
-                else:
-                    self.volume_label.setText(
-                        "Volume: — (live preview off)")
-            else:
-                delta = self._mirror_delta()
-                if delta is None:
-                    self.volume_label.setText(
-                        "Volume: — (mirror cannot be built with "
-                        "these settings)")
-                elif abs(delta) <= 1e-6 * max(
-                        1.0, abs(self._base_volume() or 0.0)):
-                    self.volume_label.setText(
-                        "Volume: — (the mirrored copy adds nothing)")
-                elif vol is not None:
-                    if delta < 0:
-                        change = "removes %.1f mm³" % (-delta)
+            def _readout():
+                vol = pad_volume(self.feature) if self.feature is not None else None
+                if base is None:
+                    return (
+                        "Volume: — (no solid to mirror yet)")
+                elif self._original is None or self._plane is None:
+                    return ("Volume: —")
+                elif not self.recompute_check.isChecked():
+                    if vol is not None:
+                        return (
+                            "Volume: %.1f mm³ (stale — live preview off)"
+                            % vol)
                     else:
-                        change = "adds %.1f mm³" % delta
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³ (%s)"
-                        % (vol, change))
+                        return (
+                            "Volume: — (live preview off)")
                 else:
-                    self.volume_label.setText(
-                        "Volume: — (mirror cannot be built with "
-                        "these settings)")
-            self._update_profile_button()
-            self._update_plane_button()
-            self._update_ok_button()
+                    delta = self._mirror_delta()
+                    if delta is None:
+                        return (
+                            "Volume: — (mirror cannot be built with "
+                            "these settings)")
+                    elif abs(delta) <= 1e-6 * max(
+                            1.0, abs(self._base_volume() or 0.0)):
+                        return (
+                            "Volume: — (the mirrored copy adds nothing)")
+                    elif vol is not None:
+                        if delta < 0:
+                            change = "removes %.1f mm³" % (-delta)
+                        else:
+                            change = "adds %.1f mm³" % delta
+                        return (
+                            "Volume: %.1f mm³ (%s)"
+                            % (vol, change))
+                    else:
+                        return (
+                            "Volume: — (mirror cannot be built with "
+                            "these settings)")
+            return msgs, _readout, [self._update_profile_button, self._update_plane_button, self._update_ok_button]
 
         def accept(self):
             """OK, with the refusal reason said inline — and the Tip
@@ -27272,51 +26045,18 @@ if Gui is not None and QtWidgets is not None:
             return ret
 
 
-        def _snapshot_params(self):
-            try:
-                plane = None
-                if self._plane is not None:
-                    plane = [self._plane[0].Name,
-                             self._plane[1]]
-            except Exception:
-                plane = None
-            return {
-                "original": (self._original.Name
-                             if self._original is not None else None),
-                "plane": plane,
-                "transform_mode": (
-                    self.transform_combo.currentText()),
-            }
+        def _snapshot_fields(self):
+            return [
+                {"kind": "object", "key": "original",
+                 "attr": "_original", "restore_fallback": None},
+                {"kind": "pair", "key": "plane", "attr": "_plane",
+                 "snapshot_default": None,
+                 "restore_fallback": None},
+                ("call", "_refresh_plane_combo"),
+                {"kind": "combo", "key": "transform_mode",
+                 "attr": "transform_combo", "default": "Features"},
+            ]
 
-        def _restore_params(self, params):
-            try:
-                orig_name = params.get("original")
-                self._original = (self.doc.getObject(orig_name)
-                                  if orig_name else None)
-            except Exception:
-                self._original = None
-            try:
-                plane = params.get("plane")
-                if plane:
-                    obj = self.doc.getObject(plane[0])
-                    self._plane = (
-                        (obj, plane[1]) if obj is not None
-                        else None)
-                else:
-                    self._plane = None
-            except Exception:
-                self._plane = None
-            try:
-                self._refresh_plane_combo()
-            except Exception:
-                pass
-            try:
-                idx = self.transform_combo.findText(
-                    params.get("transform_mode", "Features"))
-                if idx >= 0:
-                    self.transform_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
 
 
     class GuidedLoftPanel(GuidedPanelBase):
@@ -27450,7 +26190,12 @@ if Gui is not None and QtWidgets is not None:
             # sketches, so the solid stays HIDDEN for the row (a
             # solid face would win the pick over a sketch region at
             # the same screen point — measured Dec 5, P6b).
-            self._register_pick_row("profiles", hide_solid=True)
+            self._register_pick_row(
+                "profiles", hide_solid=True,
+                button="profiles_btn",
+                prompt="Click a sketch region in the canvas — or "
+                       "click a sketch in the tree — to add it "
+                       "as a loft profile.")
             self._build_form()
             self._set_pick_row("profiles")
             self._update_ok_button()
@@ -27462,40 +26207,8 @@ if Gui is not None and QtWidgets is not None:
             self._apply_pick_visibility()
 
         # -- base solid -------------------------------------------------
-        def _base(self):
-            """The feature whose solid the loft builds onto (the Body
-            Tip before this loft), cached at open (see __init__); the
-            loft's own BaseFeature is already set at creation, so the
-            live property agrees — the cache only guards against a
-            link-clearing quirk (the Fillet/Chamfer precedent). None
-            for a first-feature loft in an empty body."""
-            if self._base_obj is not None:
-                return self._base_obj
-            try:
-                return self.feature.BaseFeature
-            except Exception:
-                return None
 
-        def _base_shape(self):
-            base = self._base()
-            if base is None:
-                return None
-            try:
-                shape = base.Shape
-            except Exception:
-                return None
-            if shape is None or shape.isNull():
-                return None
-            return shape
 
-        def _base_volume(self):
-            shape = self._base_shape()
-            if shape is None:
-                return None
-            try:
-                return float(shape.Volume)
-            except Exception:
-                return None
 
         # -- form -------------------------------------------------------
         def _build_form(self):
@@ -27535,7 +26248,7 @@ if Gui is not None and QtWidgets is not None:
                 "sketch in the tree — to add it as a loft profile. "
                 "A loft profiles the whole sketch: the sketch needs "
                 "exactly one closed region.")
-            self.profiles_btn.clicked.connect(self._on_profiles_button)
+            self._connect_pick_row_button("profiles")
             pick_row.addWidget(self.profiles_btn, 1)
             self.profiles_clear_btn = QtWidgets.QPushButton("Clear")
             self.profiles_clear_btn.setToolTip(
@@ -27738,19 +26451,10 @@ if Gui is not None and QtWidgets is not None:
             return " · ".join(parts)
 
         def _update_profile_button(self):
-            """The profiles button follows the selection (the shared
-            base's version is profile/sketch shaped, so this panel
-            overrides it — no region list or gap section exists
-            here, and the shared refresh helpers guard on the
-            missing widgets)."""
-            if not self._profiles:
-                self.profiles_btn.setText("Select")
-            else:
-                self.profiles_btn.setText(
-                    "%d profile%s" % (len(self._profiles),
-                                      "s" if len(self._profiles) != 1
-                                      else ""))
-            self.profiles_clear_btn.setEnabled(bool(self._profiles))
+            self._count_pick_button(self.profiles_btn,
+                                    self.profiles_clear_btn,
+                                    len(self._profiles),
+                                    noun="profile")
 
         # -- F12: reorder / conditions / guide type ----------------------
         def _refresh_profile_lists(self):
@@ -28090,8 +26794,8 @@ if Gui is not None and QtWidgets is not None:
                     if not self._scrub_rollback(old):
                         return
                     self.doc.removeObject(old.Name)
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
             feat = self.doc.addObject("PartDesign::%s" % kind, kind)
             body.addObject(feat)
             self._set_feature(feat)  # notifies listeners (SF-4)
@@ -28142,48 +26846,11 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 return None
 
-        def _same_obj(self, a, b):
-            """True when ``a`` and ``b`` are the same document
-            object. FreeCAD returns a fresh Python wrapper per
-            fetch, so ``is`` / ``==`` on the wrappers is False for
-            the same object (P8) — compare by Name."""
-            if a is None or b is None:
-                return False
-            try:
-                return a.Name == b.Name
-            except Exception:
-                return False
 
-        def _sync_region_selection(self):
-            """Mirror the panel's profile sketches into the 3D view,
-            so the picked profiles highlight exactly like canvas
-            clicks (and Clear clears the highlight). The observer
-            echo is suppressed with ``_applying`` — the pick handlers
-            return early on it. (The base version mirrors a single
-            sketch profile; this panel holds a list, so it is
-            overridden.)"""
-            if Gui is None:
-                return
-            self._applying = True
-            try:
-                try:
-                    Gui.Selection.clearSelection()
-                except Exception:
-                    pass
-                for obj, _sub in self._profiles:
-                    try:
-                        Gui.Selection.addSelection(obj)
-                    except Exception:
-                        pass
-            finally:
-                self._applying = False
+        def _selection_mirror_items(self):
+            return [(obj, None) for obj, _sub in self._profiles]
 
         # -- pick-row buttons --------------------------------------------
-        def _on_profiles_button(self):
-            self._set_pick_row("profiles")
-            self.status_label.setText(
-                "Click a sketch region in the canvas — or click a "
-                "sketch in the tree — to add it as a loft profile.")
 
         def _on_clear_profiles(self):
             if not self._profiles:
@@ -28211,30 +26878,29 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
         # -- picks ---------------------------------------------------------
-        def _after_pick_change(self):
-            """Sync + status after the selection changed. No param
-            field takes focus here (a loft has no numeric params) —
-            the counted flow is open, pick, pick, OK."""
-            # F12 Piece 7: the base keeps ``self.sketch`` as the
-            # panel's profile (preview colour, New Body offer and
-            # move all read it) — for a loft it is the first
-            # profile, whose binder the move clones from.
-            try:
-                if self._profiles:
-                    self.sketch = self._profiles[0][0]
-                    sub0 = self._profiles[0][1]
-                    self._subs = [sub0] if sub0 else []
-                else:
-                    self.sketch = None
-                    self._subs = []
-            except Exception:
-                pass
-            self._sync_feature()
-            self._refresh_profile_lists()
-            self._sync_region_selection()
-            self._update_profile_button()
-            self._update_ok_button()
-            self._refresh_status()
+        def _after_pick_change(self, pick=None, before=(),
+                               between=(), after=()):
+            """Sync + status after the selection changed. F12:
+            the base keeps ``self.sketch`` as the panel's profile
+            (preview colour, New Body offer and move read it) —
+            for a loft it is the first profile."""
+            def _adopt_first_profile():
+                try:
+                    if self._profiles:
+                        self.sketch = self._profiles[0][0]
+                        sub0 = self._profiles[0][1]
+                        self._subs = [sub0] if sub0 else []
+                    else:
+                        self.sketch = None
+                        self._subs = []
+                except Exception:
+                    pass
+            super()._after_pick_change(
+                pick=pick,
+                before=[_adopt_first_profile] + list(before),
+                between=list(between)
+                + [self._refresh_profile_lists],
+                after=after)
 
         def _try_profile_pick(self, target, sub):
             """Apply a profile pick; True when the list changed.
@@ -28552,17 +27218,7 @@ if Gui is not None and QtWidgets is not None:
                         "profiles.")
             return (True, "")
 
-        def _refresh_status(self):
-            # Piece 9: no single profile sketch here (a list of
-            # profiles instead), so the broken-profile early return
-            # is a no-op — kept for the shared shape (a future
-            # profiled panel inherits it).
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             # F12: the operation label follows the resolved
             # operation (Automatic shows the auto-detected one).
             try:
@@ -28617,47 +27273,43 @@ if Gui is not None and QtWidgets is not None:
                     msgs = ["Loft · %s — pick another profile to "
                             "change it; the preview updates as you "
                             "pick." % change]
-            self.status_label.setText(" ".join(msgs))
-            vol = (pad_volume(self.feature)
-                   if self.feature is not None else None)
-            if n < 2:
-                self.volume_label.setText("Volume: —")
-            elif not self.recompute_check.isChecked():
-                if vol is not None:
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³ (stale — live preview off)"
-                        % vol)
-                else:
-                    self.volume_label.setText(
-                        "Volume: — (live preview off)")
-            else:
-                delta = self._loft_delta()
-                if delta is None:
-                    self.volume_label.setText(
-                        "Volume: — (loft cannot be built with these "
-                        "profiles)")
-                elif abs(delta) <= 1e-6 * max(
-                        1.0, abs(self._base_volume() or 0.0)):
-                    self.volume_label.setText(
-                        "Volume: — (the loft adds nothing)")
-                elif vol is not None:
-                    if self._base() is None:
-                        change = ""
-                    elif delta < 0:
-                        change = " (removes %.1f mm³)" % (-delta)
+            def _readout():
+                vol = (pad_volume(self.feature)
+                       if self.feature is not None else None)
+                if n < 2:
+                    return ("Volume: —")
+                elif not self.recompute_check.isChecked():
+                    if vol is not None:
+                        return (
+                            "Volume: %.1f mm³ (stale — live preview off)"
+                            % vol)
                     else:
-                        change = " (adds %.1f mm³)" % delta
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³%s" % (vol, change))
+                        return (
+                            "Volume: — (live preview off)")
                 else:
-                    self.volume_label.setText(
-                        "Volume: — (loft cannot be built with these "
-                        "profiles)")
-            self._update_profile_button()
-            self._update_ok_button()
-            # Piece 7: the "separate Body" checkbox is offered only
-            # while the resolved operation is New Body.
-            self._refresh_new_body_offer()
+                    delta = self._loft_delta()
+                    if delta is None:
+                        return (
+                            "Volume: — (loft cannot be built with these "
+                            "profiles)")
+                    elif abs(delta) <= 1e-6 * max(
+                            1.0, abs(self._base_volume() or 0.0)):
+                        return (
+                            "Volume: — (the loft adds nothing)")
+                    elif vol is not None:
+                        if self._base() is None:
+                            change = ""
+                        elif delta < 0:
+                            change = " (removes %.1f mm³)" % (-delta)
+                        else:
+                            change = " (adds %.1f mm³)" % delta
+                        return (
+                            "Volume: %.1f mm³%s" % (vol, change))
+                    else:
+                        return (
+                            "Volume: — (loft cannot be built with these "
+                            "profiles)")
+            return msgs, _readout, [self._update_profile_button, self._update_ok_button, self._refresh_new_body_offer]
 
         def accept(self):
             """OK, with the refusal reason said inline — and the Tip
@@ -28725,63 +27377,53 @@ if Gui is not None and QtWidgets is not None:
             return ret
 
 
+        def _snapshot_fields(self):
+            return [
+                ("custom", "profiles", "_snapshot_profiles",
+                 "_restore_profiles"),
+                ("combo", "operation", "operation_combo", None),
+                ("group", [
+                    ("check", "ruled", "ruled_check", False),
+                    ("check", "closed", "closed_check", False),
+                ]),
+                {"kind": "custom", "key": "conditions",
+                 "getter": "_snapshot_conditions",
+                 "setter": "_restore_conditions",
+                 "restore_fallback": list, "attr": "_conditions"},
+                {"kind": "combo", "key": "guide_type",
+                 "attr": "guide_combo", "default": "None",
+                 "sync_attr": "_guide_type", "sync_always": True},
+                ("call", "_refresh_profile_lists"),
+            ]
+
         def _snapshot_params(self):
             try:
-                return {"profiles": [[o.Name, s]
-                                     for (o, s) in self._profiles],
-                        "operation":
-                            self.operation_combo.currentText(),
-                        "ruled": bool(self.ruled_check.isChecked()),
-                        "closed": bool(self.closed_check.isChecked()),
-                        "conditions": [dict(c)
-                                       for c in self._conditions],
-                        "guide_type": self._guide_type}
+                return super()._snapshot_params()
             except Exception:
                 return {"profiles": []}
 
-        def _restore_params(self, params):
+        def _snapshot_profiles(self):
+            return [[o.Name, s] for (o, s) in self._profiles]
+
+        def _restore_profiles(self, value, _params):
             profiles = []
-            try:
-                for name, sub in params.get("profiles") or []:
-                    obj = self.doc.getObject(name)
-                    if obj is not None:
-                        profiles.append(
-                            (obj, sub if isinstance(sub, str) else ""))
-            except Exception:
-                pass
+            for name, sub in value or []:
+                obj = self.doc.getObject(name)
+                if obj is not None:
+                    profiles.append(
+                        (obj, sub if isinstance(sub, str) else ""))
             self._profiles = profiles
-            try:
-                op = params.get("operation")
-                if op:
-                    idx = self.operation_combo.findText(op)
-                    if idx >= 0:
-                        self.operation_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                self.ruled_check.setChecked(bool(params.get("ruled")))
-                self.closed_check.setChecked(
-                    bool(params.get("closed")))
-            except Exception:
-                pass
-            try:
-                conds = params.get("conditions") or []
-                self._conditions = [
-                    {"condition": c.get("condition") or "Connected",
-                     "weight": float(c.get("weight") or 1.0),
-                     "angle": float(c.get("angle") or 0.0)}
-                    for c in conds]
-            except Exception:
-                self._conditions = []
-            try:
-                guide = params.get("guide_type") or "None"
-                idx = self.guide_combo.findText(guide)
-                if idx >= 0:
-                    self.guide_combo.setCurrentIndex(idx)
-                    self._guide_type = guide
-            except Exception:
-                pass
-            self._refresh_profile_lists()
+
+        def _snapshot_conditions(self):
+            return [dict(c) for c in self._conditions]
+
+        def _restore_conditions(self, value, _params):
+            self._conditions = [
+                {"condition": c.get("condition") or "Connected",
+                 "weight": float(c.get("weight") or 1.0),
+                 "angle": float(c.get("angle") or 0.0)}
+                for c in (value or [])]
+
 
 
     class GuidedSweepPanel(GuidedPanelBase):
@@ -28970,10 +27612,28 @@ if Gui is not None and QtWidgets is not None:
             # SHOWS the solid (F12): a solid edge is a path, and a
             # hidden solid cannot be clicked. The guide-rail row
             # picks a sketch only, so the solid stays hidden there.
-            self._register_pick_row("profile", hide_solid=True)
-            self._register_pick_row("path", hide_solid=False)
-            self._register_pick_row("guide_rail", hide_solid=True)
-            self._register_pick_row("sections", hide_solid=True)
+            self._register_pick_rows([
+                {"name": "profile", "hide_solid": True,
+                 "button": "profile_btn",
+                 "prompt": "Click a sketch region in the canvas — "
+                           "or click a sketch in the tree — to pick "
+                           "it as the sweep profile."},
+                {"name": "path", "hide_solid": False,
+                 "button": "path_btn",
+                 "prompt": "Click the path line in the canvas — or "
+                           "click a path sketch in the tree — to "
+                           "pick it as the sweep path."},
+                {"name": "guide_rail", "hide_solid": True,
+                 "button": "guide_rail_btn",
+                 "prompt": "Click a rail sketch in the canvas — or "
+                           "click it in the tree — to pick it as "
+                           "the guide rail."},
+                {"name": "sections", "hide_solid": True,
+                 "button": "sections_add_btn",
+                 "prompt": "Click a sketch in the canvas — or "
+                           "click it in the tree — to add it as a "
+                           "sweep section."},
+            ])
             self._build_form()
             self._set_pick_row("profile")
             self._update_ok_button()
@@ -28985,40 +27645,8 @@ if Gui is not None and QtWidgets is not None:
             self._apply_pick_visibility()
 
         # -- base solid -------------------------------------------------
-        def _base(self):
-            """The feature whose solid the sweep builds onto (the Body
-            Tip before this sweep), cached at open (see __init__); the
-            pipe's own BaseFeature is already set at creation, so the
-            live property agrees — the cache only guards against a
-            link-clearing quirk (the Fillet/Chamfer precedent). None
-            for a first-feature sweep in an empty body."""
-            if self._base_obj is not None:
-                return self._base_obj
-            try:
-                return self.feature.BaseFeature
-            except Exception:
-                return None
 
-        def _base_shape(self):
-            base = self._base()
-            if base is None:
-                return None
-            try:
-                shape = base.Shape
-            except Exception:
-                return None
-            if shape is None or shape.isNull():
-                return None
-            return shape
 
-        def _base_volume(self):
-            shape = self._base_shape()
-            if shape is None:
-                return None
-            try:
-                return float(shape.Volume)
-            except Exception:
-                return None
 
         # -- form -------------------------------------------------------
         def _build_form(self):
@@ -29053,7 +27681,7 @@ if Gui is not None and QtWidgets is not None:
                 "sketch in the tree — to pick it as the sweep "
                 "profile. A sweep profiles the whole sketch: the "
                 "sketch needs exactly one closed region.")
-            self.profile_btn.clicked.connect(self._on_profile_button)
+            self._connect_pick_row_button("profile")
             pick_row.addWidget(self.profile_btn, 1)
             self.profile_clear_btn = QtWidgets.QPushButton("Clear")
             self.profile_clear_btn.setToolTip(
@@ -29079,7 +27707,7 @@ if Gui is not None and QtWidgets is not None:
                 "the sweep path. The path is one open line or curve, "
                 "or a solid edge / wire, and it must touch the "
                 "profile.")
-            self.path_btn.clicked.connect(self._on_path_button)
+            self._connect_pick_row_button("path")
             path_row.addWidget(self.path_btn, 1)
             self.path_clear_btn = QtWidgets.QPushButton("Clear")
             self.path_clear_btn.setToolTip("Clear the sweep path.")
@@ -29127,8 +27755,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click a rail sketch in the canvas — or click it in "
                 "the tree — to pick it as the guide rail. The rail "
                 "is one open line or curve.")
-            self.guide_rail_btn.clicked.connect(
-                self._on_guide_rail_button)
+            self._connect_pick_row_button("guide_rail")
             guide_row.addWidget(self.guide_rail_btn, 1)
             self.guide_rail_clear_btn = QtWidgets.QPushButton(
                 "Clear")
@@ -29238,8 +27865,7 @@ if Gui is not None and QtWidgets is not None:
             self.sections_add_btn.setToolTip(
                 "Pick a sketch in the canvas to add it as a "
                 "section.")
-            self.sections_add_btn.clicked.connect(
-                self._on_sections_add_button)
+            self._connect_pick_row_button("sections")
             sections_btns.addWidget(self.sections_add_btn)
             self.sections_remove_btn = QtWidgets.QPushButton(
                 "Remove")
@@ -29415,81 +28041,22 @@ if Gui is not None and QtWidgets is not None:
             return " · ".join(parts)
 
         def _update_profile_button(self):
-            """Both pick buttons follow the selection (the shared
-            base's version is profile/sketch shaped, so this panel
-            overrides it — no region list or gap section exists
-            here, and the shared refresh helpers guard on the
-            missing widgets)."""
-            if self._profile is None:
-                self.profile_btn.setText("Select")
-            else:
-                try:
-                    self.profile_btn.setText(self._profile[0].Label)
-                except Exception:
-                    self.profile_btn.setText("Profile")
-            self.profile_clear_btn.setEnabled(
-                self._profile is not None)
-            if self._path is None:
-                self.path_btn.setText("Select")
-            else:
-                try:
-                    self.path_btn.setText(self._path[0].Label)
-                except Exception:
-                    self.path_btn.setText("Path")
-            self.path_clear_btn.setEnabled(self._path is not None)
+            self._label_pick_button(
+                self.profile_btn, self.profile_clear_btn,
+                self._profile[0] if self._profile else None,
+                fallback="Profile")
+            self._label_pick_button(
+                self.path_btn, self.path_clear_btn,
+                self._path[0] if self._path else None,
+                fallback="Path")
 
-        def _same_obj(self, a, b):
-            """True when ``a`` and ``b`` are the same document
-            object. FreeCAD returns a fresh Python wrapper per
-            fetch, so ``is`` / ``==`` on the wrappers is False for
-            the same object (P8) — compare by Name."""
-            if a is None or b is None:
-                return False
-            try:
-                return a.Name == b.Name
-            except Exception:
-                return False
 
-        def _sync_region_selection(self):
-            """Mirror the panel's picks into the 3D view, so the
-            picked profile and path highlight exactly like canvas
-            clicks (and Clear clears the highlight). The observer
-            echo is suppressed with ``_applying`` — the pick handlers
-            return early on it. (The base version mirrors a single
-            sketch profile; this panel holds a profile AND a path,
-            so it is overridden.)"""
-            if Gui is None:
-                return
-            self._applying = True
-            try:
-                try:
-                    Gui.Selection.clearSelection()
-                except Exception:
-                    pass
-                for ref in (self._profile, self._path):
-                    if ref is None:
-                        continue
-                    try:
-                        Gui.Selection.addSelection(ref[0])
-                    except Exception:
-                        pass
-            finally:
-                self._applying = False
+        def _selection_mirror_items(self):
+            return [(ref[0], None) for ref in
+                    (self._profile, self._path) if ref is not None]
 
         # -- pick-row buttons --------------------------------------------
-        def _on_profile_button(self):
-            self._set_pick_row("profile")
-            self.status_label.setText(
-                "Click a sketch region in the canvas — or click a "
-                "sketch in the tree — to pick it as the sweep "
-                "profile.")
 
-        def _on_path_button(self):
-            self._set_pick_row("path")
-            self.status_label.setText(
-                "Click the path line in the canvas — or click a "
-                "path sketch in the tree — to pick it as the sweep "
-                "path.")
 
         def _on_clear_profile(self):
             if self._profile is None:
@@ -29519,11 +28086,6 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
 
-        def _on_guide_rail_button(self):
-            self._set_pick_row("guide_rail")
-            self.status_label.setText(
-                "Click a rail sketch in the canvas — or click it in "
-                "the tree — to pick it as the guide rail.")
 
         def _on_clear_guide_rail(self):
             if self._guide_rail is None:
@@ -29536,11 +28098,6 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
 
-        def _on_sections_add_button(self):
-            self._set_pick_row("sections")
-            self.status_label.setText(
-                "Click a sketch in the canvas — or click it in the "
-                "tree — to add it as a sweep section.")
 
         def _on_sections_remove(self):
             row = self.sections_list.currentRow()
@@ -29589,15 +28146,6 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
         # -- picks ---------------------------------------------------------
-        def _after_pick_change(self):
-            """Sync + status after the selection changed. No param
-            field takes focus here (a sweep has no numeric params) —
-            the counted flow is open, pick, pick, OK."""
-            self._sync_feature()
-            self._sync_region_selection()
-            self._update_profile_button()
-            self._update_ok_button()
-            self._refresh_status()
 
         def _meet_reason_for(self, profile, path):
             """The meet reason for a profile + a path of either kind
@@ -30308,8 +28856,8 @@ if Gui is not None and QtWidgets is not None:
                     if not self._scrub_rollback(old):
                         return
                     self.doc.removeObject(old.Name)
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
             feat = self.doc.addObject("PartDesign::%s" % kind, kind)
             body.addObject(feat)
             self._set_feature(feat)  # notifies listeners (SF-4)
@@ -30661,16 +29209,7 @@ if Gui is not None and QtWidgets is not None:
                         "path.")
             return (True, "")
 
-        def _refresh_status(self):
-            # Piece 9: the broken-profile early return — kept for the
-            # shared shape (the profile half of this panel is a
-            # single sketch, like the profiled panels).
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             # F12: the operation label follows the resolved
             # operation (Automatic shows the auto-detected one).
             try:
@@ -30731,52 +29270,46 @@ if Gui is not None and QtWidgets is not None:
                     msgs = ["Sweep · %s — pick another input to "
                             "change it; the preview updates as you "
                             "pick." % change]
-            self.status_label.setText(" ".join(msgs))
-            vol = (pad_volume(self.feature)
-                   if self.feature is not None else None)
-            if self._profile is None or self._path is None:
-                self.volume_label.setText("Volume: —")
-            elif self._meet_reason() is not None:
-                self.volume_label.setText(
-                    "Volume: — (the path does not meet the profile)")
-            elif not self.recompute_check.isChecked():
-                if vol is not None:
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³ (stale — live preview off)"
-                        % vol)
-                else:
-                    self.volume_label.setText(
-                        "Volume: — (live preview off)")
-            else:
-                delta = self._sweep_delta()
-                if delta is None:
-                    self.volume_label.setText(
-                        "Volume: — (sweep cannot be built with these "
-                        "inputs)")
-                elif abs(delta) <= 1e-6 * max(
-                        1.0, abs(self._base_volume() or 0.0)):
-                    self.volume_label.setText(
-                        "Volume: — (the sweep adds nothing)")
-                elif vol is not None:
-                    if self._base() is None:
-                        change = ""
-                    elif delta < 0:
-                        change = " (removes %.1f mm³)" % (-delta)
+            def _readout():
+                vol = (pad_volume(self.feature)
+                       if self.feature is not None else None)
+                if self._profile is None or self._path is None:
+                    return ("Volume: —")
+                elif self._meet_reason() is not None:
+                    return (
+                        "Volume: — (the path does not meet the profile)")
+                elif not self.recompute_check.isChecked():
+                    if vol is not None:
+                        return (
+                            "Volume: %.1f mm³ (stale — live preview off)"
+                            % vol)
                     else:
-                        change = " (adds %.1f mm³)" % delta
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³%s" % (vol, change))
+                        return (
+                            "Volume: — (live preview off)")
                 else:
-                    self.volume_label.setText(
-                        "Volume: — (sweep cannot be built with these "
-                        "inputs)")
-            self._update_profile_button()
-            self._update_ok_button()
-            # Piece 7: the "separate Body" checkbox is offered only
-            # while the resolved operation is New Body — and only
-            # for a sketch path (a solid-edge path has no single
-            # sketch to bind, so the clone cannot move it).
-            self._refresh_new_body_offer()
+                    delta = self._sweep_delta()
+                    if delta is None:
+                        return (
+                            "Volume: — (sweep cannot be built with these "
+                            "inputs)")
+                    elif abs(delta) <= 1e-6 * max(
+                            1.0, abs(self._base_volume() or 0.0)):
+                        return (
+                            "Volume: — (the sweep adds nothing)")
+                    elif vol is not None:
+                        if self._base() is None:
+                            change = ""
+                        elif delta < 0:
+                            change = " (removes %.1f mm³)" % (-delta)
+                        else:
+                            change = " (adds %.1f mm³)" % delta
+                        return (
+                            "Volume: %.1f mm³%s" % (vol, change))
+                    else:
+                        return (
+                            "Volume: — (sweep cannot be built with these "
+                            "inputs)")
+            return msgs, _readout, [self._update_profile_button, self._update_ok_button, self._refresh_new_body_offer]
 
         def _refresh_new_body_offer(self):
             """The base offer, plus the sweep rule: a solid-edge
@@ -30865,133 +29398,135 @@ if Gui is not None and QtWidgets is not None:
             return ret
 
 
+        def _snapshot_fields(self):
+            return [
+                ("custom", "profile", "_snapshot_profile",
+                 "_restore_profile"),
+                ("custom", "path", "_snapshot_path",
+                 "_restore_path"),
+                ("combo", "operation", "operation_combo", None),
+                ("group", [
+                    {"kind": "combo", "key": "sweep_type",
+                     "attr": "sweep_type_combo",
+                     "sync_attr": "_sweep_type", "sync_always": True},
+                    {"kind": "combo", "key": "orientation",
+                     "attr": "orientation_combo",
+                     "sync_attr": "_orientation", "sync_always": True},
+                    {"kind": "combo", "key": "transition",
+                     "attr": "transition_combo",
+                     "sync_attr": "_transition", "sync_always": True},
+                    {"kind": "combo", "key": "transformation",
+                     "attr": "transformation_combo",
+                     "sync_attr": "_transformation", "sync_always": True},
+                ]),
+                ("custom", "sections", "_snapshot_sections",
+                 "_restore_sections"),
+                {"kind": "pair", "key": "guide_rail",
+                 "attr": "_guide_rail", "keep_if_missing": True},
+                ("group", [
+                    ("custom", "chain", "_snapshot_chain",
+                     "_restore_chain"),
+                    ("custom", "taper_angle",
+                     "_snapshot_taper_angle",
+                     "_restore_taper_angle"),
+                    ("custom", "twist_angle",
+                     "_snapshot_twist_angle",
+                     "_restore_twist_angle"),
+                    ("custom", "path_distance",
+                     "_snapshot_path_distance",
+                     "_restore_path_distance"),
+                    ("custom", "full_extents",
+                     "_snapshot_full_extents",
+                     "_restore_full_extents"),
+                ]),
+                ("call", "_restore_option_boxes"),
+            ]
+
         def _snapshot_params(self):
             try:
-                return {"profile": [self._profile[0].Name,
-                                    self._profile[1]]
-                        if self._profile is not None else None,
-                        "path": [self._path[0].Name,
-                                 list(self._path[1])]
-                        if self._path is not None else None,
-                        "operation":
-                            self.operation_combo.currentText(),
-                        "sweep_type": self._sweep_type,
-                        "orientation": self._orientation,
-                        "transition": self._transition,
-                        "transformation": self._transformation,
-                        "sections": [sk.Name
-                                     for sk in self._sections],
-                        "guide_rail": [self._guide_rail[0].Name,
-                                       self._guide_rail[1]]
-                        if self._guide_rail is not None else None,
-                        "chain": bool(self._chain),
-                        "taper_angle": float(self._taper_angle),
-                        "twist_angle": float(self._twist_angle),
-                        "path_distance": float(self._path_distance),
-                        "full_extents": bool(self._full_extents)}
+                return super()._snapshot_params()
             except Exception:
                 return {"profile": None, "path": None}
 
-        def _restore_params(self, params):
-            try:
-                prof = params.get("profile")
-                if prof:
-                    obj = self.doc.getObject(prof[0])
-                    if obj is not None:
-                        self._profile = (
-                            obj, prof[1]
-                            if isinstance(prof[1], str) else "")
-                        self.sketch = obj
-                        self._subs = []
-            except Exception:
-                pass
-            try:
-                path = params.get("path")
-                if path:
-                    obj = self.doc.getObject(path[0])
-                    if obj is not None:
-                        subs = path[1]
-                        if isinstance(subs, str):
-                            subs = [subs]
-                        self._path = (obj, list(subs or ["Edge1"]))
-            except Exception:
-                pass
-            try:
-                op = params.get("operation")
-                if op:
-                    idx = self.operation_combo.findText(op)
-                    if idx >= 0:
-                        self.operation_combo.setCurrentIndex(idx)
-            except Exception:
-                pass
-            try:
-                sweep_type = params.get("sweep_type")
-                if sweep_type:
-                    idx = self.sweep_type_combo.findText(sweep_type)
-                    if idx >= 0:
-                        self.sweep_type_combo.setCurrentIndex(idx)
-                        self._sweep_type = sweep_type
-                orientation = params.get("orientation")
-                if orientation:
-                    idx = self.orientation_combo.findText(orientation)
-                    if idx >= 0:
-                        self.orientation_combo.setCurrentIndex(idx)
-                        self._orientation = orientation
-                transition = params.get("transition")
-                if transition:
-                    idx = self.transition_combo.findText(transition)
-                    if idx >= 0:
-                        self.transition_combo.setCurrentIndex(idx)
-                        self._transition = transition
-                transformation = params.get("transformation")
-                if transformation:
-                    idx = self.transformation_combo.findText(
-                        transformation)
-                    if idx >= 0:
-                        self.transformation_combo.setCurrentIndex(idx)
-                        self._transformation = transformation
-            except Exception:
-                pass
-            try:
-                self._sections = []
-                for name in params.get("sections") or []:
-                    obj = self.doc.getObject(name)
-                    if obj is not None:
-                        self._sections.append(obj)
-                self._refresh_sections_list()
-            except Exception:
-                pass
-            try:
-                rail = params.get("guide_rail")
-                if rail:
-                    obj = self.doc.getObject(rail[0])
-                    if obj is not None:
-                        self._guide_rail = (obj, rail[1])
-            except Exception:
-                pass
-            try:
-                self._chain = bool(params.get("chain", True))
-                self.chain_check.setChecked(self._chain)
-                self._taper_angle = float(
-                    params.get("taper_angle") or 0.0)
-                self.taper_spin.setValue(self._taper_angle)
-                self._twist_angle = float(
-                    params.get("twist_angle") or 0.0)
-                self.twist_spin.setValue(self._twist_angle)
-                self._path_distance = float(
-                    params.get("path_distance") or 0.0)
-                self.path_distance_spin.setValue(self._path_distance)
-                self._full_extents = bool(params.get("full_extents"))
-                self.full_extents_check.setChecked(self._full_extents)
-            except Exception:
-                pass
-            try:
-                self.guide_rail_box.setVisible(
-                    self._sweep_type == "Path + Guide Rail")
-                self.taper_twist_box.setVisible(
-                    self._orientation == "Perpendicular")
-            except Exception:
-                pass
+        def _snapshot_profile(self):
+            return ([self._profile[0].Name, self._profile[1]]
+                    if self._profile is not None else None)
+
+        def _restore_profile(self, value, _params):
+            if value:
+                obj = self.doc.getObject(value[0])
+                if obj is not None:
+                    self._profile = (
+                        obj, value[1]
+                        if isinstance(value[1], str) else "")
+                    self.sketch = obj
+                    self._subs = []
+
+        def _snapshot_path(self):
+            return ([self._path[0].Name, list(self._path[1])]
+                    if self._path is not None else None)
+
+        def _restore_path(self, value, _params):
+            if value:
+                obj = self.doc.getObject(value[0])
+                if obj is not None:
+                    subs = value[1]
+                    if isinstance(subs, str):
+                        subs = [subs]
+                    self._path = (obj, list(subs or ["Edge1"]))
+
+        def _snapshot_sections(self):
+            return [sk.Name for sk in self._sections]
+
+        def _restore_sections(self, value, _params):
+            self._sections = []
+            for name in value or []:
+                obj = self.doc.getObject(name)
+                if obj is not None:
+                    self._sections.append(obj)
+            self._refresh_sections_list()
+
+        def _snapshot_chain(self):
+            return bool(self._chain)
+
+        def _restore_chain(self, value, _params):
+            self._chain = bool(True if value is None else value)
+            self.chain_check.setChecked(self._chain)
+
+        def _snapshot_taper_angle(self):
+            return float(self._taper_angle)
+
+        def _restore_taper_angle(self, value, _params):
+            self._taper_angle = float(value or 0.0)
+            self.taper_spin.setValue(self._taper_angle)
+
+        def _snapshot_twist_angle(self):
+            return float(self._twist_angle)
+
+        def _restore_twist_angle(self, value, _params):
+            self._twist_angle = float(value or 0.0)
+            self.twist_spin.setValue(self._twist_angle)
+
+        def _snapshot_path_distance(self):
+            return float(self._path_distance)
+
+        def _restore_path_distance(self, value, _params):
+            self._path_distance = float(value or 0.0)
+            self.path_distance_spin.setValue(self._path_distance)
+
+        def _snapshot_full_extents(self):
+            return bool(self._full_extents)
+
+        def _restore_full_extents(self, value, _params):
+            self._full_extents = bool(value)
+            self.full_extents_check.setChecked(self._full_extents)
+
+        def _restore_option_boxes(self):
+            self.guide_rail_box.setVisible(
+                self._sweep_type == "Path + Guide Rail")
+            self.taper_twist_box.setVisible(
+                self._orientation == "Perpendicular")
+
 
 
     class ModernMirrorCommand:
@@ -31189,8 +29724,16 @@ if Gui is not None and QtWidgets is not None:
             # solid face would win the pick over a sketch region).
             # The along-path pick (F12) needs the solid visible too
             # — a path can be a solid edge.
-            self._register_pick_row("face", hide_solid=False)
-            self._register_pick_row("path", hide_solid=False)
+            self._register_pick_rows([
+                {"name": "face", "hide_solid": False,
+                 "button": "plane_btn",
+                 "prompt": "Click a flat face in the canvas to "
+                           "offset the plane from it."},
+                {"name": "path", "hide_solid": False,
+                 "button": "plane_btn",
+                 "prompt": "Click a path line or a solid edge in "
+                           "the canvas to sit the plane on it."},
+            ])
             self._build_form()
             self._set_pick_row("face")
             # F12: the Sweep panel's "Plane Along Path…" button sets
@@ -31562,49 +30105,16 @@ if Gui is not None and QtWidgets is not None:
                     self.plane_btn.setText("Face")
             self.plane_clear_btn.setEnabled(self._face is not None)
 
-        def _same_obj(self, a, b):
-            """True when ``a`` and ``b`` are the same document
-            object. FreeCAD returns a fresh Python wrapper per
-            fetch, so ``is`` / ``==`` on the wrappers is False for
-            the same object (P8) — compare by Name."""
-            if a is None or b is None:
-                return False
-            try:
-                return a.Name == b.Name
-            except Exception:
-                return False
 
-        def _sync_region_selection(self):
-            """Mirror the panel's pick into the 3D view, so the
-            picked face highlights blue exactly like a canvas click
-            (and Clear clears the highlight). The observer echo is
-            suppressed with ``_applying`` — and a late echo of the
-            same face is a no-op in ``_try_face_pick`` anyway (the
-            P10b/P10c burst)."""
-            if Gui is None:
-                return
-            self._applying = True
-            try:
-                try:
-                    Gui.Selection.clearSelection()
-                except Exception:
-                    pass
-                if self._method == "Plane Along Path":
-                    if self._path is not None:
-                        try:
-                            for sub in self._path[1]:
-                                Gui.Selection.addSelection(
-                                    self._path[0], sub)
-                        except Exception:
-                            pass
-                elif self._face is not None:
-                    try:
-                        Gui.Selection.addSelection(
-                            self._face[0], self._face[1])
-                    except Exception:
-                        pass
-            finally:
-                self._applying = False
+        def _selection_mirror_items(self):
+            if self._method == "Plane Along Path":
+                if self._path is None:
+                    return []
+                return [(self._path[0], sub)
+                        for sub in self._path[1]]
+            if self._face is None:
+                return []
+            return [(self._face[0], self._face[1])]
 
         # -- pick-row buttons --------------------------------------------
         def _on_method_changed(self, _value=None):
@@ -31668,16 +30178,11 @@ if Gui is not None and QtWidgets is not None:
             self._on_params_changed()
 
         def _on_plane_button(self):
-            if self._method == "Plane Along Path":
-                self._set_pick_row("path")
-                self.status_label.setText(
-                    "Click a path line or a solid edge in the "
-                    "canvas to sit the plane on it.")
-            else:
-                self._set_pick_row("face")
-                self.status_label.setText(
-                    "Click a flat face in the canvas to offset the "
-                    "plane from it.")
+            # One button, two rows (method decides): activation
+            # still goes through the pick-row table prompts.
+            self._activate_pick_row(
+                "path" if self._method == "Plane Along Path"
+                else "face")
 
         def _on_clear_plane(self):
             if self._method == "Plane Along Path":
@@ -31709,18 +30214,14 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
         # -- picks ---------------------------------------------------------
-        def _after_pick_change(self):
-            """Sync + status after the selection changed. The
-            Distance field takes focus (P1 QA SF-4: typing goes
-            straight there, no click on the field) — the counted
-            flow is open, face click, type, OK. F6: the in-canvas
-            overlay takes the value at the cursor when it can show."""
-            self._sync_feature()
-            self._sync_region_selection()
-            self._update_profile_button()
-            self._update_ok_button()
-            self._refresh_status()
-            self._focus_value_field()
+        def _after_pick_change(self, pick=None, before=(),
+                               between=(), after=()):
+            """Sync + status after the selection changed; focus
+            the value field when valid (P1 QA SF-4 / F6 overlay),
+            so typing goes straight there."""
+            super()._after_pick_change(
+                pick=pick, before=before, between=between,
+                after=list(after) + [self._focus_value_field])
 
         def _try_face_pick(self, target, sub):
             """Apply a face pick; True when the face changed.
@@ -32020,16 +30521,7 @@ if Gui is not None and QtWidgets is not None:
                 return (False, "Select a planar face in the canvas.")
             return (True, "")
 
-        def _refresh_status(self):
-            # Piece 9: the broken-profile early return — kept for
-            # the shared shape (this panel has no profile sketch,
-            # so the check always returns None here).
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             # F12: the operation label follows the method.
             self.operation_label.setText(
                 {"Offset from face":
@@ -32095,37 +30587,36 @@ if Gui is not None and QtWidgets is not None:
                             "Type a distance to move it live; Flip "
                             "reverses the direction."
                             % (dist, direction, z)]
-            self.status_label.setText(" ".join(msgs))
-            z = self._plane_z()
-            if self._method == "Plane Along Path":
-                pos = self._plane_position()
-                if self._path is None:
-                    self.volume_label.setText("Plane: —")
-                elif pos is None:
-                    self.volume_label.setText(
+            def _readout():
+                z = self._plane_z()
+                if self._method == "Plane Along Path":
+                    pos = self._plane_position()
+                    if self._path is None:
+                        return ("Plane: —")
+                    elif pos is None:
+                        return (
+                            "Plane: — (not placed yet)")
+                    elif not self.recompute_check.isChecked():
+                        return (
+                            "Plane: at (%.1f, %.1f, %.1f) mm (live "
+                            "preview off — dependents stale)"
+                            % (pos.x, pos.y, pos.z))
+                    else:
+                        return (
+                            "Plane: at (%.1f, %.1f, %.1f) mm"
+                            % (pos.x, pos.y, pos.z))
+                elif self._face is None:
+                    return ("Plane: —")
+                elif z is None:
+                    return (
                         "Plane: — (not placed yet)")
                 elif not self.recompute_check.isChecked():
-                    self.volume_label.setText(
-                        "Plane: at (%.1f, %.1f, %.1f) mm (live "
-                        "preview off — dependents stale)"
-                        % (pos.x, pos.y, pos.z))
+                    return (
+                        "Plane: z = %.1f mm (live preview off — "
+                        "dependents stale)" % z)
                 else:
-                    self.volume_label.setText(
-                        "Plane: at (%.1f, %.1f, %.1f) mm"
-                        % (pos.x, pos.y, pos.z))
-            elif self._face is None:
-                self.volume_label.setText("Plane: —")
-            elif z is None:
-                self.volume_label.setText(
-                    "Plane: — (not placed yet)")
-            elif not self.recompute_check.isChecked():
-                self.volume_label.setText(
-                    "Plane: z = %.1f mm (live preview off — "
-                    "dependents stale)" % z)
-            else:
-                self.volume_label.setText("Plane: z = %.1f mm" % z)
-            self._update_profile_button()
-            self._update_ok_button()
+                    return ("Plane: z = %.1f mm" % z)
+            return msgs, _readout, [self._update_profile_button, self._update_ok_button]
 
         def accept(self):
             """OK, with the refusal reason said inline — and the Tip
@@ -32183,72 +30674,63 @@ if Gui is not None and QtWidgets is not None:
             return ret
 
 
+        def _snapshot_fields(self):
+            return [
+                {"kind": "pair", "key": "face", "attr": "_face",
+                 "keep_if_missing": True},
+                ("spin", "distance_in", "distance_spin", 0.0),
+                ("check", "flip", "flip_check", False),
+                ("group", [
+                    {"kind": "combo", "key": "method",
+                     "attr": "method_combo",
+                     "sync_attr": "_method", "sync_always": True},
+                    ("custom", "angle", "_snapshot_angle",
+                     "_restore_angle"),
+                    {"kind": "combo", "key": "angle_axis",
+                     "attr": "angle_axis_combo", "default": "X",
+                     "sync_attr": "_angle_axis", "sync_always": True},
+                    ("custom", "path", "_snapshot_path",
+                     "_restore_path"),
+                    ("custom", "path_parameter",
+                     "_snapshot_path_parameter",
+                     "_restore_path_parameter"),
+                ]),
+            ]
+
         def _snapshot_params(self):
             try:
-                return {"face": [self._face[0].Name, self._face[1]]
-                        if self._face is not None else None,
-                        "distance_in": float(
-                            self.distance_spin.value()),
-                        "flip": bool(self.flip_check.isChecked()),
-                        "method": self._method,
-                        "angle": float(self._angle),
-                        "angle_axis": self._angle_axis,
-                        "path": [self._path[0].Name,
-                                 list(self._path[1])]
-                        if self._path is not None else None,
-                        "path_parameter": float(
-                            self._path_parameter)}
+                return super()._snapshot_params()
             except Exception:
                 return {"face": None, "distance_in": 0.0,
                         "flip": False}
 
-        def _restore_params(self, params):
-            try:
-                face = params.get("face")
-                if face:
-                    obj = self.doc.getObject(face[0])
-                    if obj is not None:
-                        self._face = (
-                            obj, face[1]
-                            if isinstance(face[1], str) else "")
-            except Exception:
-                pass
-            try:
-                self.distance_spin.setValue(
-                    float(params.get("distance_in", 0.0)))
-            except Exception:
-                pass
-            try:
-                self.flip_check.setChecked(bool(params.get("flip", False)))
-            except Exception:
-                pass
-            try:
-                method = params.get("method")
-                if method:
-                    idx = self.method_combo.findText(method)
-                    if idx >= 0:
-                        self.method_combo.setCurrentIndex(idx)
-                        self._method = method
-                self._angle = float(params.get("angle") or 0.0)
-                self.angle_spin.setValue(self._angle)
-                axis = params.get("angle_axis") or "X"
-                idx = self.angle_axis_combo.findText(axis)
-                if idx >= 0:
-                    self.angle_axis_combo.setCurrentIndex(idx)
-                    self._angle_axis = axis
-                path = params.get("path")
-                if path:
-                    obj = self.doc.getObject(path[0])
-                    if obj is not None:
-                        subs = path[1]
-                        if isinstance(subs, str):
-                            subs = [subs]
-                        self._path = (obj, list(subs or ["Edge1"]))
-                self._path_parameter = float(
-                    params.get("path_parameter") or 1.0)
-                self.param_spin.setValue(self._path_parameter)
-            except Exception:
-                pass
+        def _snapshot_angle(self):
+            return float(self._angle)
+
+        def _restore_angle(self, value, _params):
+            self._angle = float(value or 0.0)
+            self.angle_spin.setValue(self._angle)
+
+        def _snapshot_path(self):
+            return ([self._path[0].Name, list(self._path[1])]
+                    if self._path is not None else None)
+
+        def _restore_path(self, value, _params):
+            if value:
+                obj = self.doc.getObject(value[0])
+                if obj is not None:
+                    subs = value[1]
+                    if isinstance(subs, str):
+                        subs = [subs]
+                    self._path = (obj, list(subs or ["Edge1"]))
+
+        def _snapshot_path_parameter(self):
+            return float(self._path_parameter)
+
+        def _restore_path_parameter(self, value, _params):
+            self._path_parameter = float(value or 1.0)
+            self.param_spin.setValue(self._path_parameter)
+
 
         def _incanvas_spec(self):
             """F6: the overlay edits the method's primary field —
@@ -32438,8 +30920,17 @@ if Gui is not None and QtWidgets is not None:
             # Both pick rows need the solid VISIBLE (hide_solid=
             # False — a body pick and a face pick both need it, the
             # opposite of the sketch panels).
-            self._register_pick_row("body", hide_solid=False)
-            self._register_pick_row("tool", hide_solid=False)
+            self._register_pick_rows([
+                {"name": "body", "hide_solid": False,
+                 "button": "body_btn",
+                 "prompt": "Click a body in the canvas — the "
+                           "whole solid highlights blue. Click "
+                           "another body to change the target."},
+                {"name": "tool", "hide_solid": False,
+                 "button": "tool_btn",
+                 "prompt": "Click a datum plane or a planar face "
+                           "in the canvas."},
+            ])
             self._build_form()
             self._set_pick_row("tool")
             # P12 return preset (inline "create offset plane"): a
@@ -32499,15 +30990,6 @@ if Gui is not None and QtWidgets is not None:
                 return None
             return shape
 
-        def _base_volume(self):
-            """The base solid's volume, or None."""
-            try:
-                shape = self._base_shape()
-                if shape is None:
-                    return None
-                return float(shape.Volume)
-            except Exception:
-                return None
 
         def _seed_poll_snapshot(self):
             """Re-seed the timeline poll's per-solid snapshot for this
@@ -32573,7 +31055,7 @@ if Gui is not None and QtWidgets is not None:
                 "picking, then click a body in the canvas — the "
                 "whole model highlights blue. Other bodies are "
                 "untouched by construction.")
-            self.body_btn.clicked.connect(self._on_body_button)
+            self._connect_pick_row_button("body")
             body_row.addWidget(self.body_btn, 1)
             layout.addLayout(body_row)
 
@@ -32586,7 +31068,7 @@ if Gui is not None and QtWidgets is not None:
                 "Click a datum plane (normally the offset plane) "
                 "or a planar face in the canvas. The tool is what "
                 "the split cuts up to.")
-            self.tool_btn.clicked.connect(self._on_tool_button)
+            self._connect_pick_row_button("tool")
             tool_row.addWidget(self.tool_btn, 1)
             self.tool_clear_btn = QtWidgets.QPushButton("Clear")
             self.tool_clear_btn.setToolTip(
@@ -32715,50 +31197,15 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
-        def _same_obj(self, a, b):
-            """True when ``a`` and ``b`` are the same document
-            object. FreeCAD returns a fresh Python wrapper per
-            fetch, so ``is`` / ``==`` on the wrappers is False for
-            the same object (P8) — compare by Name."""
-            if a is None or b is None:
-                return False
-            try:
-                return a.Name == b.Name
-            except Exception:
-                return False
 
-        def _sync_region_selection(self):
-            """Mirror the panel's pick into the 3D view, so the
-            picked body / tool highlights blue exactly like a canvas
-            click (and Clear clears the highlight). The observer
-            echo is suppressed with ``_applying`` — and a late echo
-            of the same pick is a no-op in the ``_try_*_pick``
-            handlers anyway (the P10b/P10c burst)."""
-            if Gui is None:
-                return
-            self._applying = True
-            try:
-                try:
-                    Gui.Selection.clearSelection()
-                except Exception:
-                    pass
-                if self._last_pick == "body":
-                    try:
-                        Gui.Selection.addSelection(self.body)
-                    except Exception:
-                        pass
-                elif self._tool is not None:
-                    try:
-                        if self._tool[0] == "plane":
-                            Gui.Selection.addSelection(
-                                self._tool[1], "Face1")
-                        else:
-                            Gui.Selection.addSelection(
-                                self._tool[1][0], self._tool[1][1])
-                    except Exception:
-                        pass
-            finally:
-                self._applying = False
+        def _selection_mirror_items(self):
+            if self._last_pick == "body":
+                return [(self.body, None)]
+            if self._tool is None:
+                return []
+            if self._tool[0] == "plane":
+                return [(self._tool[1], "Face1")]
+            return [(self._tool[1][0], self._tool[1][1])]
 
         # -- scaffolding --------------------------------------------------
         def _remove_profile_sketch(self):
@@ -32776,8 +31223,8 @@ if Gui is not None and QtWidgets is not None:
                         self.doc.removeObject(sk.Name)
                     else:
                         self._profile_sketch = sk
-            except Exception:
-                pass
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
 
         def _remove_preview_overlay(self):
             """Remove the red-cap Coin overlay node, if it is still
@@ -32866,18 +31313,7 @@ if Gui is not None and QtWidgets is not None:
                 self._preview_overlay_root = None
 
         # -- pick-row buttons --------------------------------------------
-        def _on_body_button(self):
-            self._set_pick_row("body")
-            self.status_label.setText(
-                "Click a body in the canvas — the whole solid "
-                "highlights blue. Click another body to change the "
-                "target.")
 
-        def _on_tool_button(self):
-            self._set_pick_row("tool")
-            self.status_label.setText(
-                "Click a datum plane or a planar face in the "
-                "canvas.")
 
         def _on_clear_tool(self):
             if self._tool is None:
@@ -32931,19 +31367,16 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
         # -- picks ---------------------------------------------------------
-        def _after_pick_change(self, pick=None):
+        def _after_pick_change(self, pick=None, before=(),
+                               between=(), after=()):
             """Sync + status after the selection changed. After a
-            body pick the armed row moves on to the tool (the next
-            input needed — the P1 auto-focus pattern); after a tool
-            pick the row stays on the tool (re-picking replaces
-            it)."""
-            self._sync_feature()
-            self._sync_region_selection()
-            self._update_profile_button()
-            self._update_ok_button()
-            self._refresh_status()
-            if pick == "body":
-                self._set_pick_row("tool")
+            body pick the armed row moves on to the tool; after a
+            tool pick the row stays on the tool."""
+            extra = ([lambda: self._set_pick_row("tool")]
+                     if pick == "body" else [])
+            super()._after_pick_change(
+                pick=pick, before=before, between=between,
+                after=list(after) + extra)
 
         def _try_body_pick(self, target, sub):
             """Apply a body pick; ("retargeted" | "confirmed" |
@@ -33403,16 +31836,7 @@ if Gui is not None and QtWidgets is not None:
                 return (False, split_misses_reason())
             return (True, "")
 
-        def _refresh_status(self):
-            # Piece 9: the broken-profile early return — kept for
-            # the shared shape (this panel has no profile sketch
-            # pick, so the check always returns None here).
-            if self._refresh_status_broken():
-                return
-            # F4 (D6): a commit-path write failed loudly — the status
-            # shows the failure instead of the stale normal status.
-            if self._refresh_status_apply_error():
-                return
+        def _render_status(self):
             self.operation_label.setText(
                 "Operation: Split Body (Pocket UpToFace to the "
                 "splitting tool — split-via-cut; the cap is gone "
@@ -33438,65 +31862,64 @@ if Gui is not None and QtWidgets is not None:
                 if not self.recompute_check.isChecked():
                     msgs.append("Live preview is off — the preview "
                                 "does not update until OK.")
-            self.status_label.setText(" ".join(msgs))
-            if self._tool is None:
-                self.preview_label.setText(
-                    "Preview: — (pick a splitting tool)")
-            elif self._preview[0] is None:
-                self.preview_label.setText(
-                    "Preview: the plane misses the body — nothing "
-                    "would be removed.")
-            else:
-                self.preview_label.setText(
-                    "Preview: keep %.1f mm³ (blue) · split off "
-                    "%.1f mm³ (red)"
-                    % (self._preview[0], self._preview[1]))
-            try:
-                self.extend_reason_label.setText(
-                    split_extend_reason(self._tool))
-                # F12: Extend is enabled for a face tool (the split
-                # already uses the face's plane) and disabled for a
-                # datum plane or no tool (a plane's shape is already
-                # infinite). A disabled checkbox is unchecked — a
-                # stale checked state must not survive a tool
-                # change.
-                is_face_tool = (
-                    self._tool is not None
-                    and self._tool[0] != "plane")
-                self.extend_check.setEnabled(is_face_tool)
-                if not is_face_tool:
-                    self.extend_check.setChecked(False)
-            except Exception:
-                pass
-            try:
-                self.create_plane_btn.setVisible(
-                    not self._doc_has_plane())
-            except Exception:
-                pass
-            try:
-                vol = None
-                if (self.feature is not None
-                        and self._tool is not None
-                        and self._preview[0] is not None):
-                    try:
-                        if (self.feature.Shape is not None
-                                and not self.feature.Shape.isNull()):
-                            vol = float(self.feature.Shape.Volume)
-                    except Exception:
-                        vol = None
-                if vol is None and self._preview[0] is not None:
-                    vol = self._preview[0]
-                if vol is None:
-                    vol = self._base_volume()
-                if vol is None:
-                    self.volume_label.setText("Volume: —")
+            def _readout():
+                if self._tool is None:
+                    self.preview_label.setText(
+                        "Preview: — (pick a splitting tool)")
+                elif self._preview[0] is None:
+                    self.preview_label.setText(
+                        "Preview: the plane misses the body — nothing "
+                        "would be removed.")
                 else:
-                    self.volume_label.setText(
-                        "Volume: %.1f mm³" % vol)
-            except Exception:
-                pass
-            self._update_profile_button()
-            self._update_ok_button()
+                    self.preview_label.setText(
+                        "Preview: keep %.1f mm³ (blue) · split off "
+                        "%.1f mm³ (red)"
+                        % (self._preview[0], self._preview[1]))
+                try:
+                    self.extend_reason_label.setText(
+                        split_extend_reason(self._tool))
+                    # F12: Extend is enabled for a face tool (the split
+                    # already uses the face's plane) and disabled for a
+                    # datum plane or no tool (a plane's shape is already
+                    # infinite). A disabled checkbox is unchecked — a
+                    # stale checked state must not survive a tool
+                    # change.
+                    is_face_tool = (
+                        self._tool is not None
+                        and self._tool[0] != "plane")
+                    self.extend_check.setEnabled(is_face_tool)
+                    if not is_face_tool:
+                        self.extend_check.setChecked(False)
+                except Exception:
+                    pass
+                try:
+                    self.create_plane_btn.setVisible(
+                        not self._doc_has_plane())
+                except Exception:
+                    pass
+                try:
+                    vol = None
+                    if (self.feature is not None
+                            and self._tool is not None
+                            and self._preview[0] is not None):
+                        try:
+                            if (self.feature.Shape is not None
+                                    and not self.feature.Shape.isNull()):
+                                vol = float(self.feature.Shape.Volume)
+                        except Exception:
+                            vol = None
+                    if vol is None and self._preview[0] is not None:
+                        vol = self._preview[0]
+                    if vol is None:
+                        vol = self._base_volume()
+                    if vol is None:
+                        return ("Volume: —")
+                    else:
+                        return (
+                            "Volume: %.1f mm³" % vol)
+                except Exception:
+                    pass
+            return msgs, _readout, [self._update_profile_button, self._update_ok_button]
 
         def _teardown(self, restore_hidden=True):
             """Remove the red-cap overlay on every close path (the
@@ -33566,45 +31989,46 @@ if Gui is not None and QtWidgets is not None:
             return super().accept()
 
 
+        def _snapshot_fields(self):
+            return [
+                ("custom", "body", "_snapshot_body",
+                 "_restore_body"),
+                ("custom", "tool", "_snapshot_tool",
+                 "_restore_tool"),
+                ("check", "extend", "extend_check", False),
+            ]
+
         def _snapshot_params(self):
             try:
-                if self._tool is None:
-                    tool = None
-                elif self._tool[0] == "plane":
-                    tool = ["plane", self._tool[1].Name]
-                else:
-                    tool = ["face", self._tool[1][0].Name,
-                            self._tool[1][1]]
-                return {"body": self.body.Name, "tool": tool,
-                        "extend": bool(
-                            self.extend_check.isChecked())}
+                return super()._snapshot_params()
             except Exception:
                 return {"body": None, "tool": None}
 
-        def _restore_params(self, params):
-            try:
-                tool = params.get("tool")
-                if tool and tool[0] == "plane":
-                    obj = self.doc.getObject(tool[1])
-                    if obj is not None:
-                        self._tool = ("plane", obj)
-                elif tool and tool[0] == "face":
-                    obj = self.doc.getObject(tool[1])
-                    if obj is not None:
-                        self._tool = ("face", (obj, tool[2]))
-            except Exception:
-                pass
-            try:
-                self.extend_check.setChecked(
-                    bool(params.get("extend", False)))
-            except Exception:
-                pass
+        def _snapshot_body(self):
+            return self.body.Name
 
-        def _focus_param_field(self):
-            """No numeric field in this panel — after a pick the
-            next step is OK, so there is nothing to focus (the P1
-            QA SF-4 pattern has no target here)."""
-            pass
+        def _restore_body(self, _value, _params):
+            pass  # the Body is restored by the shared state
+
+        def _snapshot_tool(self):
+            if self._tool is None:
+                return None
+            if self._tool[0] == "plane":
+                return ["plane", self._tool[1].Name]
+            return ["face", self._tool[1][0].Name,
+                    self._tool[1][1]]
+
+        def _restore_tool(self, value, _params):
+            if value and value[0] == "plane":
+                obj = self.doc.getObject(value[1])
+                if obj is not None:
+                    self._tool = ("plane", obj)
+            elif value and value[0] == "face":
+                obj = self.doc.getObject(value[1])
+                if obj is not None:
+                    self._tool = ("face", (obj, value[2]))
+
+
     class ModernSweepCommand:
         """Guided Sweep — Modern-style sweep driving
         PartDesign::AdditivePipe."""

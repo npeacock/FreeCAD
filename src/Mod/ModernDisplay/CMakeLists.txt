@@ -40,6 +40,7 @@ SET(ModernDisplay_Data_SRCS
 SET(ModernDisplay_Test_SRCS
     ModernDisplayTests/__init__.py
     ModernDisplayTests/gate_harness.py
+    ModernDisplayTests/lint_modern_display.py
     ModernDisplayTests/check_manifest.json
     ModernDisplayTests/verify_f0_gui.py
     ModernDisplayTests/verify_final_walk.py
@@ -77,6 +78,7 @@ SET(ModernDisplay_All_SRCS
     ${ModernDisplay_SRCS}
     ${ModernDisplay_Data_SRCS}
     ${ModernDisplay_Test_SRCS}
+    ${ModernDisplay_TestSketch_SRCS}
 )
 
 ADD_CUSTOM_TARGET(ModernDisplay ALL
@@ -120,6 +122,6 @@ INSTALL(
 
 INSTALL(
     FILES
-        
+        ${ModernDisplay_TestSketch_SRCS}
     DESTINATION Mod/ModernDisplay/ModernDisplayTests/sketch
 )

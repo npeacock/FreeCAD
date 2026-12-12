@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Thin guided task-panel base (R-9).
+"""Thin guided task-panel base (R-9/R-10).
 
 ``GuidedTaskPanelBase`` is the dialog shell every guided panel
 shares, with no PartDesign assumptions: it knows a document, a
@@ -17,9 +17,17 @@ What the base owns:
   throwing step never strands the rest (R-6);
 * transaction commit/abort seams and commit honesty (a failed
   commit refuses OK, dialog stays open, flag stays set);
-* pick-row plumbing: register rows with a hide policy, activate
-  a row, restore forced/hidden visibility on teardown;
-* status + apply-error reporting and OK-greying;
+* pick-row plumbing: a declarative row table (hide policy,
+  button/label, pick/unpick handlers), row activation, and
+  forced/hidden visibility restore on teardown;
+* the status template (blocked-state check, render hook,
+  status/readout writes, after-callbacks) plus apply-error
+  reporting and OK-greying;
+* snapshot/restore from a declarative field spec (combo, spin,
+  check, attribute, object/pair, custom), so panels state their
+  fields once instead of copying snapshot/restore bodies;
+* a visibility service (record/force/hide/restore + named
+  re-assert timers) shared by every pick surface;
 * the form-destroyed reap hook (external closeDialog never calls
   reject(), so the form's destruction reaps the panel);
 * the active-panel registry (ground truth for "a panel is
@@ -228,14 +236,21 @@ class GuidedTaskPanelBase:
         # F4 (D6): the last loud commit-path failure, or None.
         # While set, OK is greyed and the status line shows it.
         self._apply_error = None
-        # Pick rows: name -> hide-solid policy; the active row.
+        # Pick rows: name -> hide-solid policy (the long-standing
+        # lookup every panel reads) plus the R-10 row table with
+        # button/label/handler facts; the active row.
         self._pick_rows = {}
+        self._pick_row_specs = {}
         self._current_pick_row = None
         self._pick_filter = None
         # Visibility bookkeeping: (obj, was_visible) pairs hidden
         # or forced visible for picking; restored on teardown.
+        # Named record lists cover secondary surfaces (body
+        # sketches hidden for a solid pick, and the like).
         self._hidden_for_pick = []
         self._shown_for_pick = []
+        self._named_hidden_for_pick = {}
+        self._visibility_timers = {}
         # The workbench the panel opened from (flow return).
         self._open_wb = None
         self._switching_suspended = False
@@ -247,8 +262,16 @@ class GuidedTaskPanelBase:
     def _is_valid(self):
         return False
 
-    def _refresh_status(self):
-        pass
+    def _render_status(self):
+        """Status render hook for ``_refresh_status``: return
+        ``(messages, readout, after)`` -- messages is a list of
+        status sentences (or one string, or None to leave the
+        status), readout is the volume/readout label text (or a
+        callable producing it after the status write, or None),
+        after is a list of callables/method names run last
+        (profile-button refresh, OK-greying, offers).  Returning
+        None leaves every label untouched."""
+        return None
 
     def _sync_feature(self):
         pass
@@ -328,13 +351,52 @@ class GuidedTaskPanelBase:
         except Exception:
             return False
 
-    # -- pick-row plumbing -------------------------------------------
-    def _register_pick_row(self, name, hide_solid):
-        """Register a pick row's hide policy: True hides the
-        solid while that row is picking, False keeps it visible."""
+    # -- pick-row table ----------------------------------------------
+    def _register_pick_row(self, name, hide_solid=False, button=None,
+                           label=None, on_pick=None, on_unpick=None,
+                           on_activate=None, prompt=None,
+                           before_activate=None):
+        """Register one pick row in the shared table.
+
+        ``hide_solid`` is the row's hide policy (True hides the
+        solid while the row is picking).  ``button`` is a widget
+        or the name of the panel attribute holding it; ``label``
+        is its text or a callable(panel) -> text, refreshed by
+        ``_update_pick_row_buttons``.  ``on_pick``/``on_unpick``
+        are callables(target, sub) dispatched by
+        ``_dispatch_canvas_pick``/``_dispatch_canvas_unpick`` when
+        this row is current; ``on_activate`` runs after the row
+        becomes current via its button."""
         self._pick_rows[name] = bool(hide_solid)
+        self._pick_row_specs[name] = {
+            "name": name,
+            "hide_solid": bool(hide_solid),
+            "button": button,
+            "label": label,
+            "on_pick": on_pick,
+            "on_unpick": on_unpick,
+            "on_activate": on_activate,
+            "prompt": prompt,
+            "before_activate": before_activate,
+        }
         if self._current_pick_row is None:
             self._current_pick_row = name
+        return self._pick_row_specs[name]
+
+    def _register_pick_rows(self, rows):
+        """Register a pick-row table: an iterable of dicts (the
+        ``_register_pick_row`` keywords) or ``(name, hide_solid)``
+        pairs, in row order."""
+        for row in rows or ():
+            if isinstance(row, dict):
+                self._register_pick_row(**row)
+            else:
+                self._register_pick_row(row[0], row[1])
+
+    def _pick_row_spec(self, name=None):
+        if name is None:
+            name = self._current_pick_row
+        return self._pick_row_specs.get(name)
 
     def _set_pick_row(self, name):
         """Activate a pick row, applying its hide policy now."""
@@ -346,24 +408,229 @@ class GuidedTaskPanelBase:
         self._current_pick_row = name
         self._apply_pick_visibility()
 
+    def _pick_row_button(self, spec):
+        button = spec.get("button") if spec else None
+        if isinstance(button, str):
+            return getattr(self, button, None)
+        return button
+
+    def _update_pick_row_buttons(self):
+        """Refresh every registered row button's label from the
+        table (rows without a button/label are skipped)."""
+        for spec in self._pick_row_specs.values():
+            button = self._pick_row_button(spec)
+            label = spec.get("label")
+            if button is None or label is None:
+                continue
+            try:
+                text = label(self) if callable(label) else label
+                if text is not None:
+                    button.setText(text)
+            except Exception:
+                pass
+
+    def _connect_pick_row_button(self, name, button=None):
+        """Wire a row's button: click activates the row, then
+        runs the row's ``on_activate`` hook if it has one."""
+        spec = self._pick_row_specs.get(name)
+        if spec is None:
+            return None
+        if button is not None:
+            spec["button"] = button
+        widget = self._pick_row_button(spec)
+        if widget is None:
+            return None
+
+        widget.clicked.connect(
+            lambda _checked=False, _name=name:
+            self._activate_pick_row(_name))
+        return widget
+
+    def _activate_pick_row(self, name):
+        """Button activation for a pick row: before-hook, row
+        change, status prompt, after-hook -- the sequence every
+        per-panel button handler copy ran."""
+        spec = self._pick_row_specs.get(name) or {}
+        before = spec.get("before_activate")
+        if before is not None:
+            before()
+        self._set_pick_row(name)
+        prompt = spec.get("prompt")
+        if prompt is not None:
+            text = prompt(self) if callable(prompt) else prompt
+            if text is not None and self.status_label is not None:
+                self.status_label.setText(text)
+        hook = spec.get("on_activate")
+        if hook is not None:
+            hook()
+
+    def _on_canvas_pick(self, target, sub):
+        """Default pick handler: no row handler, nothing picked."""
+        return None
+
+    def _on_canvas_unpick(self, target, sub):
+        return None
+
+    def _dispatch_canvas_pick(self, target, sub):
+        """Route a canvas pick through the current row's handler,
+        falling back to the panel's ``_on_canvas_pick``."""
+        spec = self._pick_row_spec()
+        handler = spec.get("on_pick") if spec else None
+        if handler is not None:
+            return handler(target, sub)
+        return self._on_canvas_pick(target, sub)
+
+    def _dispatch_canvas_unpick(self, target, sub):
+        spec = self._pick_row_spec()
+        handler = spec.get("on_unpick") if spec else None
+        if handler is not None:
+            return handler(target, sub)
+        return self._on_canvas_unpick(target, sub)
+
+    # -- visibility service ------------------------------------------
+    @staticmethod
+    def _visibility_recorded(records, obj):
+        return any(o is obj for o, _was in records)
+
+    def _set_object_visibility(self, obj, visible):
+        """Set one object's visibility; True when it took."""
+        try:
+            vobj = obj.ViewObject
+            if vobj is None:
+                return False
+            vobj.Visibility = bool(visible)
+            return True
+        except Exception:
+            return False
+
+    def _force_visible_for_pick(self, obj, records=None,
+                                flush=False,
+                                reassert_recorded=False):
+        """Force ``obj`` visible for picking, recording its prior
+        state in ``records`` (default ``_shown_for_pick``) so
+        teardown restores it.  ``flush`` runs the Gui update that
+        lets a view provider's one-shot Tip enforcement fire,
+        then re-asserts (the measured P2 dance).  An already
+        recorded object is left alone unless
+        ``reassert_recorded`` -- some surfaces are re-hidden by
+        later polls and must be forced again."""
+        if obj is None:
+            return False
+        if records is None:
+            records = self._shown_for_pick
+        try:
+            vobj = obj.ViewObject
+            if vobj is None:
+                return False
+            if self._visibility_recorded(records, obj):
+                if reassert_recorded:
+                    vobj.Visibility = True
+                    return True
+                return False
+            records.append((obj, bool(vobj.Visibility)))
+            vobj.Visibility = True
+            if flush and Gui is not None:
+                try:
+                    Gui.updateGui()
+                except Exception:
+                    pass
+                vobj.Visibility = True
+            return True
+        except Exception:
+            return False
+
+    def _hide_object_for_pick(self, obj, records=None):
+        """Hide ``obj`` for picking, recording it only when it
+        was visible (restore then puts back exactly that)."""
+        if obj is None:
+            return False
+        if records is None:
+            records = self._hidden_for_pick
+        try:
+            vobj = obj.ViewObject
+            if vobj is None or not vobj.Visibility:
+                return False
+            if not self._visibility_recorded(records, obj):
+                records.append((obj, True))
+            vobj.Visibility = False
+            return True
+        except Exception:
+            return False
+
+    def _hide_objects_for_pick(self, objects, records):
+        for obj in objects or ():
+            self._hide_object_for_pick(obj, records)
+
+    def _restore_visibility_records(self, records,
+                                    default_visible=None):
+        """Restore every recorded object and clear the list in
+        place.  ``default_visible`` forces that state instead of
+        the recorded one (the hidden-solid restore)."""
+        for obj, was_visible in list(records):
+            self._set_object_visibility(
+                obj, was_visible if default_visible is None
+                else default_visible)
+        del records[:]
+
+    def _named_hidden_records(self, name):
+        return self._named_hidden_for_pick.setdefault(name, [])
+
+    def _hide_named_objects_for_pick(self, name, objects):
+        self._hide_objects_for_pick(
+            objects, self._named_hidden_records(name))
+
+    def _restore_named_hidden_for_pick(self, name):
+        records = self._named_hidden_for_pick.get(name)
+        if records:
+            self._restore_visibility_records(records)
+
+    def _start_visibility_timer(self, name, interval_ms, callback,
+                                attr=None):
+        """Start (once) a named visibility re-assert timer.
+        ``attr`` optionally mirrors the timer on a panel
+        attribute existing code/teardown already reads."""
+        if name in self._visibility_timers:
+            return self._visibility_timers[name]
+        if getattr(self, "_closed", False) \
+                or getattr(self, "_torn_down", False):
+            return None
+        if QtCore is None:
+            return None
+        try:
+            timer = QtCore.QTimer()
+            timer.setInterval(int(interval_ms))
+            timer.timeout.connect(callback)
+            timer.start()
+        except Exception:
+            if attr:
+                setattr(self, attr, None)
+            return None
+        self._visibility_timers[name] = timer
+        if attr:
+            setattr(self, attr, timer)
+        return timer
+
+    def _stop_visibility_timer(self, name, attr=None):
+        timer = self._visibility_timers.pop(name, None)
+        if attr and getattr(self, attr, None) is timer:
+            setattr(self, attr, None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+
+    def _stop_all_visibility_timers(self):
+        for name in list(self._visibility_timers):
+            self._stop_visibility_timer(name)
+
     def _restore_shown_for_pick(self):
         """Undo forced-visible picks: back to the recorded state."""
-        for obj, was_visible in self._shown_for_pick:
-            try:
-                if obj.ViewObject is not None:
-                    obj.ViewObject.Visibility = bool(was_visible)
-            except Exception:
-                pass
-        self._shown_for_pick = []
+        self._restore_visibility_records(self._shown_for_pick)
 
     def _restore_hidden_for_pick(self):
-        for obj, _was in self._hidden_for_pick:
-            try:
-                if obj.ViewObject is not None:
-                    obj.ViewObject.Visibility = True
-            except Exception:
-                pass
-        self._hidden_for_pick = []
+        self._restore_visibility_records(
+            self._hidden_for_pick, default_visible=True)
 
     # -- status / OK-greying -----------------------------------------
     def _set_status(self, text):
@@ -382,6 +649,48 @@ class GuidedTaskPanelBase:
                     and self._ok_blocked_reason() is None)
             except Exception:
                 pass
+
+    def _status_blocked(self):
+        """True when a blocked state owns the status line (the
+        apply-error state here; the PartDesign base adds the
+        broken-profile state)."""
+        return self._refresh_status_apply_error()
+
+    def _refresh_status(self):
+        """The shared status template: blocked state first, then
+        the panel's ``_render_status`` hook, then the status and
+        readout writes in that order (a readout callable runs
+        after the status write, exactly where the per-panel
+        copies computed their volume), then the after-callbacks
+        (profile button, OK-greying, offers)."""
+        if self._status_blocked():
+            return
+        result = self._render_status()
+        if result is None:
+            return
+        if isinstance(result, dict):
+            messages = result.get("messages")
+            readout = result.get("readout")
+            after = result.get("after") or ()
+        else:
+            messages = result[0] if len(result) > 0 else None
+            readout = result[1] if len(result) > 1 else None
+            after = result[2] if len(result) > 2 else ()
+        if messages is not None:
+            text = (messages if isinstance(messages, str)
+                    else " ".join(messages))
+            if self.status_label is not None:
+                self.status_label.setText(text)
+        if callable(readout):
+            readout = readout()
+        if readout is not None:
+            label = getattr(self, "volume_label", None)
+            if label is not None:
+                label.setText(readout)
+        for callback in after or ():
+            if isinstance(callback, str):
+                callback = getattr(self, callback)
+            callback()
 
     def _report_apply_error(self, detail):
         """A commit-path write failed -- say so loudly in the
@@ -419,6 +728,239 @@ class GuidedTaskPanelBase:
         except Exception:
             pass
         return False
+
+    # -- snapshot field spec -----------------------------------------
+    # A panel states its snapshot fields once, as tuples (or dicts
+    # with the same keys):
+    #   ("combo", key, widget_attr, default)
+    #   ("spin", key, widget_attr, default[, "int"|"float"])
+    #   ("check", key, widget_attr, default)
+    #   ("attr", key, attr[, default[, converter]])
+    #   ("bool_attr"/"float_attr"/"int_attr"/"list_attr", key, attr)
+    #   ("set_attr", key, attr)      sorted snapshot, int set back
+    #   ("object", key, attr)        document object by Name
+    #   ("pair", key, attr)          (object, sub) as [Name, sub]
+    #   ("pair_tuple", key, attr)    (object, sub) as (Name, sub)
+    #   ("custom", key, getter, setter)
+    #   ("call", method)             restore-only, in sequence
+    #   ("group", [spec, ...])       one restore try for the group
+    # Dict specs may add "snapshot_default" (catch a getter
+    # failure and store it), "restore_fallback" (attribute value
+    # when restore throws), "stringify" (combo findText of str),
+    # and "sub_default" (pair subname when missing/not a string),
+    # "keep_if_missing" (pair: leave the current value when the
+    # snapshot has none), and "sync_attr" (combo: also store the
+    # restored text on that attribute).
+    _SNAPSHOT_MISSING = object()
+
+    def _snapshot_fields(self):
+        """Subclass hook: the panel's snapshot field spec."""
+        return ()
+
+    @classmethod
+    def _normalise_snapshot_spec(cls, spec):
+        if isinstance(spec, dict):
+            return dict(spec)
+        kind = spec[0]
+        if kind == "group":
+            return {"kind": kind, "fields": list(spec[1])}
+        if kind == "call":
+            return {"kind": kind, "method": spec[1]}
+        out = {"kind": kind, "key": spec[1], "attr": spec[2]}
+        if len(spec) > 3:
+            out["default"] = spec[3]
+        if len(spec) > 4:
+            out["converter"] = spec[4]
+        return out
+
+    def _snapshot_one_field(self, spec):
+        kind = spec["kind"]
+        if kind == "call":
+            return self._SNAPSHOT_MISSING
+        if kind == "custom":
+            getter = spec.get("getter") or spec.get("attr")
+            if isinstance(getter, str):
+                getter = getattr(self, getter)
+            return getter()
+        value = getattr(self, spec["attr"])
+        if kind == "combo":
+            return value.currentText()
+        if kind == "spin":
+            return value.value()
+        if kind == "check":
+            return bool(value.isChecked())
+        if kind == "bool_attr":
+            return bool(value)
+        if kind == "float_attr":
+            return float(value)
+        if kind == "int_attr":
+            return int(value)
+        if kind == "list_attr":
+            return list(value)
+        if kind == "set_attr":
+            return sorted(value)
+        if kind == "object":
+            return value.Name if value is not None else None
+        if kind in ("pair", "pair_tuple"):
+            if value is None:
+                return None
+            pair = [value[0].Name, value[1]]
+            return tuple(pair) if kind == "pair_tuple" else pair
+        return value
+
+    def _snapshot_field_values(self, fields, params=None):
+        if params is None:
+            params = {}
+        for raw in fields or ():
+            spec = self._normalise_snapshot_spec(raw)
+            if spec["kind"] == "group":
+                self._snapshot_field_values(spec["fields"], params)
+                continue
+            if spec["kind"] == "call":
+                continue
+            try:
+                value = self._snapshot_one_field(spec)
+            except Exception:
+                if "snapshot_default" not in spec:
+                    raise
+                value = spec["snapshot_default"]
+            if value is not self._SNAPSHOT_MISSING:
+                params[spec["key"]] = value
+        return params
+
+    def _snapshot_params(self):
+        """Snapshot the panel's declared fields (subclasses with
+        genuinely custom state override and merge ``super()``)."""
+        return self._snapshot_field_values(self._snapshot_fields())
+
+    def _restore_one_field(self, spec, params):
+        kind = spec["kind"]
+        if kind == "call":
+            method = spec["method"]
+            if isinstance(method, str):
+                method = getattr(self, method)
+            method()
+            return
+        key = spec["key"]
+        default = spec.get("default", self._SNAPSHOT_MISSING)
+        if kind == "custom":
+            setter = spec.get("setter") or spec.get("converter")
+            if isinstance(setter, str):
+                setter = getattr(self, setter)
+            setter(params.get(key), params)
+            return
+        attr = spec["attr"]
+        if kind == "combo":
+            value = params.get(key)
+            if default is not self._SNAPSHOT_MISSING \
+                    and default is not None:
+                value = value or default
+            if value is None:
+                return
+            if spec.get("stringify"):
+                value = str(value)
+            widget = getattr(self, attr)
+            idx = widget.findText(value)
+            if idx >= 0:
+                widget.setCurrentIndex(idx)
+            if spec.get("sync_attr") and (
+                    idx >= 0 or spec.get("sync_always")):
+                setattr(self, spec["sync_attr"], value)
+            return
+        if kind == "spin":
+            converter = spec.get("converter") or float
+            if converter == "int":
+                converter = int
+            elif converter == "float":
+                converter = float
+            fallback = 0.0 if default is self._SNAPSHOT_MISSING \
+                else default
+            getattr(self, attr).setValue(
+                converter(params.get(key, fallback)))
+            return
+        if kind == "check":
+            fallback = False if default is self._SNAPSHOT_MISSING \
+                else default
+            getattr(self, attr).setChecked(
+                bool(params.get(key, fallback)))
+            return
+        if kind == "object":
+            name = params.get(key)
+            setattr(self, attr,
+                    self.doc.getObject(name) if name else None)
+            return
+        if kind in ("pair", "pair_tuple"):
+            pair = params.get(key)
+            if not pair and spec.get("keep_if_missing"):
+                return
+            restored = None
+            if pair:
+                obj = self.doc.getObject(pair[0])
+                if obj is not None:
+                    sub = pair[1] if len(pair) > 1 else ""
+                    if not isinstance(sub, str):
+                        sub = spec.get("sub_default", "")
+                    restored = (obj, sub)
+            setattr(self, attr, restored)
+            return
+        if kind == "list_attr":
+            setattr(self, attr, list(params.get(key) or []))
+            return
+        if kind == "set_attr":
+            setattr(self, attr, set(
+                int(i) for i in (params.get(key) or [])))
+            return
+        # Plain attribute kinds.
+        if key not in params \
+                and default is self._SNAPSHOT_MISSING:
+            return
+        value = params.get(
+            key, None if default is self._SNAPSHOT_MISSING
+            else default)
+        converter = spec.get("converter")
+        if kind == "bool_attr":
+            value = bool(value)
+        elif kind == "float_attr":
+            value = float(value or 0.0)
+        elif kind == "int_attr":
+            value = int(value or 0)
+        elif converter is not None:
+            if converter == "int":
+                converter = int
+            elif converter == "float":
+                converter = float
+            value = converter(value)
+        setattr(self, attr, value)
+
+    def _restore_field_values(self, fields, params):
+        params = params or {}
+        for raw in fields or ():
+            spec = self._normalise_snapshot_spec(raw)
+            try:
+                if spec["kind"] == "group":
+                    for child in spec["fields"]:
+                        self._restore_one_field(
+                            self._normalise_snapshot_spec(child),
+                            params)
+                else:
+                    self._restore_one_field(spec, params)
+            except Exception:
+                # Restore is best-effort per field/group, exactly
+                # as the copied bodies were: one bad field never
+                # blocks the rest of the panel coming back.
+                if "restore_fallback" in spec \
+                        and spec.get("attr"):
+                    try:
+                        fallback = spec["restore_fallback"]
+                        if callable(fallback):
+                            fallback = fallback()
+                        setattr(self, spec["attr"], fallback)
+                    except Exception:
+                        pass
+
+    def _restore_params(self, params):
+        """Restore the panel's declared fields."""
+        self._restore_field_values(self._snapshot_fields(), params)
 
     # -- form-destroyed reap -----------------------------------------
     def _arm_form_destroyed_hook(self):
@@ -495,6 +1037,9 @@ class GuidedTaskPanelBase:
             "remove observer", _remove_observer)
         for _name, _fn in self._teardown_extra_steps():
             self._safe_teardown_step(_name, _fn)
+        self._safe_teardown_step(
+            "stop visibility timers",
+            self._stop_all_visibility_timers)
         self._safe_teardown_step(
             "resume selection switching",
             lambda: resume_selection_switching(

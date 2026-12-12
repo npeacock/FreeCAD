@@ -20,7 +20,11 @@ they differ, this package wins and the mirror is re-synced
   "green means green": a panel that stops opening now *increases*
   the FAIL count (loud SKIP + manifest mismatch) instead of
   shrinking the denominator.
-- `verify_f0_gui.py` — shapes-phase GUI suite (25 gates).
+- `lint_modern_display.py` — R-10 gate lint (duplicate defs,
+  override signatures, CMake listing, dangerous except-pass
+  ratchet). Run standalone against the module root, or through
+  `gate_r10` in the F0 suite, which also seeds each defect.
+- `verify_f0_gui.py` — shapes-phase GUI suite (30 gates).
 - `verify_final_walk.py` — walkthrough W1–W7.
 - `verify_r2_restart.py` — R-2 cross-restart shown-list gate
   (pin in one process, verify in a second, shared HOME;
