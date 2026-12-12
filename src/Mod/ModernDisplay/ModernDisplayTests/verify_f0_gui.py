@@ -8846,6 +8846,100 @@ def gate_r8():
         shutil.rmtree(long_repo, ignore_errors=True)
 
 
+def gate_r9():
+    """R-9: thin guided-panel base + leaf events. A the PartDesign
+    base subclasses GuidedTaskPanelBase; the thin base constructs
+    from a document alone (no Body/feature/profile -- an assembly
+    panel can subclass it). B pick-row/status/teardown plumbing
+    works on a bare thin subclass. C Guided no longer imports the
+    timeline; events/panel-base are leaves; timeline services are
+    registered hooks. D the scrub hook resolves dynamically (a
+    replaced timeline function is honoured -- R-7 fail-closed
+    injection still works) and the active registries agree."""
+    import inspect
+    import ModernDisplayEvents as E
+    import ModernDisplayPanelBase as PB
+    import ModernDisplayTimeline as T
+
+    check("g_r9_a_partdesign_base_subclasses_thin",
+          issubclass(G.GuidedPanelBase, PB.GuidedTaskPanelBase)
+          and G.GuidedTaskPanelBase is PB.GuidedTaskPanelBase)
+    params = list(inspect.signature(
+        PB.GuidedTaskPanelBase.__init__).parameters)
+    check("g_r9_a_thin_ctor_doc_only",
+          params[:2] == ["self", "doc"]
+          and "body" not in params and "feature" not in params,
+          "params=%r" % (params,))
+
+    class _ThinPanel(PB.GuidedTaskPanelBase):
+        def _is_valid(self):
+            return True
+
+    thin = _ThinPanel(doc)
+    check("g_r9_a_thin_no_body_feature_profile",
+          not hasattr(thin, "body")
+          and not hasattr(thin, "feature")
+          and not hasattr(thin, "sketch"))
+    thin._register_pick_row("faces", False)
+    thin._register_pick_row("profile", True)
+    thin._set_pick_row("profile")
+    thin._set_pick_row("missing")
+    check("g_r9_b_pick_row_plumbing",
+          thin._current_pick_row == "profile"
+          and thin._pick_rows == {"faces": False, "profile": True})
+    thin._report_apply_error("settings could not be applied")
+    blocked = thin._ok_blocked_reason()
+    thin._clear_apply_error()
+    check("g_r9_b_status_and_apply_block",
+          blocked == "settings could not be applied"
+          and thin._ok_blocked_reason() is None
+          and thin._refresh_status_apply_error() is False)
+    thin.reject()
+    thin._teardown()
+    check("g_r9_b_teardown_idempotent",
+          thin._closed and thin._torn_down)
+    check("g_r9_b_reject_after_teardown", thin.reject() is True)
+
+    def _src(module):
+        with open(module.__file__) as fh:
+            return fh.read()
+
+    guided_src = _src(G)
+    check("g_r9_c_guided_no_timeline_import",
+          "import ModernDisplayTimeline" not in guided_src
+          and "from ModernDisplayTimeline" not in guided_src)
+    events_src = _src(E)
+    check("g_r9_c_events_leaf_no_modern_imports",
+          "import ModernDisplay" not in events_src
+          and "from ModernDisplay" not in events_src)
+    base_src = _src(PB)
+    check("g_r9_c_panelbase_no_guided_timeline_import",
+          "import ModernDisplayGuided" not in base_src
+          and "import ModernDisplayTimeline" not in base_src)
+    check("g_r9_c_timeline_hooks_registered",
+          all(E.has_hook(name) for name in (
+              "scrub_rollback", "refresh_timeline",
+              "seed_poll_snapshot", "roll_tip_forward")),
+          "hooks=%r" % (sorted(E._HOOKS),))
+
+    calls = []
+    orig = T.remove_from_rollback_excluded
+    T.remove_from_rollback_excluded = (
+        lambda d, f: calls.append(f.Name) or True)
+    try:
+        probe_obj = doc.Objects[0] if doc.Objects else None
+        ok = (E.scrub_rollback(doc, probe_obj)
+              if probe_obj is not None else False)
+    finally:
+        T.remove_from_rollback_excluded = orig
+    check("g_r9_d_scrub_hook_dynamic",
+          ok is True and len(calls) == 1,
+          "ok=%r calls=%r" % (ok, calls))
+    check("g_r9_d_active_registry_sync",
+          PB.get_active_panel() is G._active_panel,
+          "base=%r guided=%r" % (PB.get_active_panel(),
+                                 G._active_panel))
+
 
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the
 # verifier has 13 gates now and no longer fits in 10 minutes);
@@ -8867,7 +8961,7 @@ for _gate in (gate_r1, gate_del, gate_f13, gate_2l, gate_inc, gate_pb,
               gate_sof, gate_f2, gate_f5, gate_f6b, gate_f8, gate_f9,
               gate_f10, gate_f11, gate_f12, gate_f14, gate_f15, gate_f16,
               gate_f17, gate_f18, gate_f19, gate_r2, gate_r3, gate_r4,
-              gate_r5, gate_r6, gate_r7, gate_r8):
+              gate_r5, gate_r6, gate_r7, gate_r8, gate_r9):
     _rec.begin_gate(_gate.__name__)
     try:
         _gate()

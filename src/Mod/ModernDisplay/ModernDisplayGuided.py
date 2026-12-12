@@ -560,6 +560,9 @@ import FreeCAD as App
 import Part
 
 import ModernDisplayRegistry as _Registry
+import ModernDisplayEvents as _Events
+import ModernDisplayPanelBase as _PanelBase
+from ModernDisplayPanelBase import GuidedTaskPanelBase
 
 try:
     import Sketcher
@@ -4233,28 +4236,12 @@ def fillet_face_to_base(picked_face, base_shape, tol=1e-4):
 
 
 def _scrub_rollback_or_warn(doc, obj):
-    """Scrub ``obj`` from the timeline rollback set before deleting
-    it (F11 rule; R-7 fail-closed). Returns True only when the
-    object is provably out of the set — the caller must NOT delete
-    on False. The C++ scrub in Document::_removeObject is the
-    backstop that makes every delete path safe; this Python layer
-    is belt-and-braces and must not fail open: a scrub failure
-    warns loudly and aborts the delete."""
-    if obj is None:
-        return True
-    try:
-        import ModernDisplayTimeline as _Timeline
-        _Timeline.remove_from_rollback_excluded(doc, obj)
-        return True
-    except Exception as exc:  # noqa: BLE001 - warn, abort delete
-        try:
-            App.Console.PrintWarning(
-                "ModernDisplay: rollback scrub failed for %s (%s) "
-                "-- delete aborted\n"
-                % (getattr(obj, "Name", obj), exc))
-        except Exception:
-            pass
-        return False
+    """Scrub ``obj`` from the rollback set before deleting it
+    (F11 rule; R-7 fail-closed).  Returns True only when the
+    object is provably out of the set -- the caller must NOT
+    delete on False.  R-9: the scrub runs through the leaf
+    events service, never a timeline import."""
+    return _PanelBase.scrub_rollback_or_warn(doc, obj)
 
 
 def fillet_removed_volume(body, base, subs, radius, feature=None):
@@ -4418,7 +4405,6 @@ def chamfer_removed_volume(body, base, subs, size, feature=None,
                 pass
 
 
-
 def create_guided_chamfer(doc, body, base, subs, size=1.0,
                           chamfertype="Equal distance", size2=0.0,
                           angle=45.0, flip=False):
@@ -4454,7 +4440,6 @@ def create_guided_chamfer(doc, body, base, subs, size=1.0,
     return cham
 
 
-
 def chamfer_edge_to_base(picked_edge, base_shape, tol=1e-4):
     """Alias of ``fillet_edge_to_base`` for the Chamfer panel.
 
@@ -4474,7 +4459,6 @@ def chamfer_face_to_base(picked_face, base_shape, tol=1e-4):
     the adjacent base face planes and maps to nothing).
     """
     return fillet_face_to_base(picked_face, base_shape)
-
 
 
 def shell_face_to_base(picked_face, base_shape, tol=1e-4):
@@ -6361,7 +6345,6 @@ def create_guided_revolution(doc, body, sketch, axis_ref, angle=360.0):
     return rev
 
 
-
 # ---------------------------------------------------------------------------
 # GUI: TaskDialog + command (only when FreeCADGui is available)
 # ---------------------------------------------------------------------------
@@ -6371,88 +6354,16 @@ _active_panel = None
 
 if Gui is not None and QtWidgets is not None:
 
-    def _find_ok_button():
-        """The task view's OK button, or None.
+    # R-9: OK-button lookup lives in the thin panel base.
+    _find_ok_button = _PanelBase.find_ok_button
 
-        The button box is built by the task view from
-        getStandardButtons(); the panel finds it under the main window
-        so OK can be greyed until the input is valid (Modern's normal
-        waiting state — recording §4 C-5).
+    # R-9: selection-switching suspend/resume live in the
+    # thin panel base (assemblies panels need them too).
+    _suspend_selection_switching = (
+        _PanelBase.suspend_selection_switching)
 
-        Prefer a VISIBLE Ok button: after a sketch-edit round-trip
-        (P5) the pre-edit dialog's button box can linger invisible
-        under the main window, and findChildren() returns it first —
-        measured Dec 5 (Hole gate phase 6): the OK click then hits
-        an enabled-but-invisible button three times and the dialog
-        never closes, while accept() is never called.  Fall back to
-        the first Ok button found when none is visible, so the
-        pre-show greying (no box shown yet) keeps working.
-        """
-        try:
-            mw = Gui.getMainWindow()
-        except Exception:
-            return None
-        if mw is None:
-            return None
-        first = None
-        for box in mw.findChildren(QtWidgets.QDialogButtonBox):
-            btn = box.button(QtWidgets.QDialogButtonBox.Ok)
-            if btn is None:
-                continue
-            if first is None:
-                first = btn
-            try:
-                if btn.isVisible():
-                    return btn
-            except Exception:
-                return btn
-        return first
-
-    def _suspend_selection_switching():
-        """Suspend the piece-(c) selection-driven workbench switching
-        while the guided panel is open: picking a sketch region would
-        otherwise switch the ribbon to Sketcher mid-dialog, breaking
-        the zero-workbench-switches bar.  The observer object is
-        removed and re-added on teardown; no parameter is touched.
-
-        Logs a warning when the observer is not found (architect
-        SF-6): a silent miss here would leave the switching live
-        mid-panel — the exact failure the suspend exists to prevent —
-        with no trail.
-        """
-        try:
-            import ModernDisplayCmd as Cmd
-            obs = getattr(Cmd, "_SELECTION_OBSERVER", None)
-            if obs is None:
-                App.Console.PrintWarning(
-                    "Modern guided panel: selection observer not found "
-                    "— workbench switching stays live while the panel "
-                    "is open (architect SF-6)\n")
-                return False
-            Gui.Selection.removeObserver(obs)
-            return True
-        except Exception as exc:  # noqa: BLE001 - warn, don't crash
-            App.Console.PrintWarning(
-                "Modern guided panel: could not suspend selection "
-                "switching (%s)\n" % exc)
-            return False
-
-    def _resume_selection_switching(suspended):
-        if not suspended:
-            return
-        try:
-            import ModernDisplayCmd as Cmd
-            obs = getattr(Cmd, "_SELECTION_OBSERVER", None)
-            if obs is None:
-                App.Console.PrintWarning(
-                    "Modern guided panel: selection observer not found "
-                    "on resume — switching stays suspended\n")
-                return
-            Gui.Selection.addObserver(obs)
-        except Exception as exc:  # noqa: BLE001 - warn, don't crash
-            App.Console.PrintWarning(
-                "Modern guided panel: could not resume selection "
-                "switching (%s)\n" % exc)
+    _resume_selection_switching = (
+        _PanelBase.resume_selection_switching)
 
     _coin = None
     _coin_tried = False
@@ -7798,8 +7709,16 @@ if Gui is not None and QtWidgets is not None:
                 pass
             super().keyPressEvent(event)
 
-    class GuidedPanelBase:
-        """Shared shell for the guided Modern panels (architect SF-1).
+    class GuidedPanelBase(GuidedTaskPanelBase):
+        """PartDesign shell for the guided Modern panels (SF-1).
+
+        R-9: the generic dialog lifecycle / teardown / status /
+        pick-row plumbing lives in ``GuidedTaskPanelBase``
+        (ModernDisplayPanelBase), which assembly panels can
+        subclass without a Body/feature/profile.  This class
+        adds the PartDesign model: Body + feature identity,
+        profile sketch + regions + ShapeBinder, operation
+        combo, volume label.
 
         Owns the lifecycle every ``Modern_*`` panel repeats, so P2–P10
         subclass it instead of copy-pasting ``GuidedExtrudePanel``:
@@ -7925,36 +7844,17 @@ if Gui is not None and QtWidgets is not None:
         """
 
         def __init__(self, doc, body, feature):
-            self.doc = doc
+            # R-9: generic lifecycle state in the thin base.
+            super().__init__(doc)
             self.body = body
             self.feature = feature
             self._feature_body = body
-            self._closed = False
-            self._torn_down = False
             # The feature lives in the transaction opened by the
             # command.  If a sketch is created mid-panel the command
             # commits that transaction first (so the sketch survives
             # Cancel); then _feature_committed is True and reject()
             # removes the feature explicitly instead of aborting.
             self._feature_committed = False
-            self._leaving_for_sketch = False
-            # R-6: lifecycle outcome flags. _accepted is set only
-            # after the commit succeeds; _suppress_reap is set by
-            # the launch guard when a panel that does not own its
-            # feature (edit / sketch-return) fails to show, so its
-            # teardown aborts but never deletes. _reaped makes the
-            # reap idempotent.
-            self._accepted = False
-            self._suppress_reap = False
-            self._reaped = False
-            self._txn_open = True
-            self._applying = False
-            # F4 (D6): the last loud commit-path failure (a property
-            # write that failed — the message names the property and
-            # the value), or None. While set, OK is greyed and the
-            # status line shows the message instead of the normal
-            # status; _apply_params clears it on each fresh attempt.
-            self._apply_error = None
             # F7: bindable numeric fields — {key: descriptor} (see
             # _register_binding_field). A field is bound when its
             # feature property carries an expression; the engine owns
@@ -7979,16 +7879,12 @@ if Gui is not None and QtWidgets is not None:
             # user re-pick of the profile, which is the documented fix
             # for a broken link (it may rewrite the same region name
             # after the geometry was restored).
-            self._hidden_for_pick = []  # (obj, was_visible) hidden
-            self._shown_for_pick = []  # (obj, was_visible) forced visible
             # Piece 4 gap markers: the Coin node on the sketch root,
             # the sketch it belongs to, and the points it marks (so
             # the node is rebuilt only when the gap has moved).
             self._gap_marker_node = None
             self._gap_marker_sketch = None
             self._gap_marker_points = None
-            self._pick_rows = {}  # name -> hide_solid bool
-            self._current_pick_row = None
             self._feature_listeners = []  # callbacks(new_feature)
             # Piece 7 (ShapeBinder): the binder carrying a cross-Body
             # profile sketch into this Body (None until the user
@@ -8001,10 +7897,6 @@ if Gui is not None and QtWidgets is not None:
             # region path is untouched — a face pick replaces a
             # sketch profile and vice versa, never both at once.
             self._face_profile = None
-            # F2 (pick filter): None (off — the prior behaviour) or
-            # one of "sketch" / "face" / "edge" / "vertex". The row
-            # itself is the off-switch (D8): All is the default.
-            self._pick_filter = None
             # F3 (sketch-on-face): True while the plane picker is
             # waiting for a canvas face pick ("Pick a face in the
             # canvas…" chosen, New sketch pressed). While armed,
@@ -8025,18 +7917,13 @@ if Gui is not None and QtWidgets is not None:
             # Piece 7 (flow return): the workbench the panel opened
             # from — accept()/reject() re-assert it, so the close
             # never drops the user back to another workbench.
-            self._open_wb = None
             try:
                 import ModernDisplayCmd as _Cmd
                 self._open_wb = _Cmd._active_workbench_name()
             except Exception:
                 pass
-            # Wording of the shared "New sketch" / "Edit sketch…"
-            # messages; subclasses override before _build_form().
-            self._command_name = "Modern"
-            # Panel kind for the Piece 5 return snapshot ("extrude" /
-            # "revolve"); subclasses override before _build_form().
-            self._panel_kind = "panel"
+            # _command_name / _panel_kind default in the thin
+            # base; subclasses override before _build_form().
             self._switching_suspended = _suspend_selection_switching()
             self._observer = _GuidedPickObserver(self)
             try:
@@ -8126,44 +8013,6 @@ if Gui is not None and QtWidgets is not None:
                 except Exception:
                     pass
 
-        def _scrub_rollback(self, obj):
-            """Scrub ``obj`` from the timeline rollback set before
-            deleting it (F11 rule; R-7 fail-closed). Returns True
-            only when the object is provably out of the set —
-            every delete site checks this and does NOT delete on
-            False. (The pre-abort scrubs in the reap ignore the
-            return: aborting is not optional, and the C++ scrub in
-            _removeObject covers the rollback delete itself.)"""
-            return _scrub_rollback_or_warn(
-                getattr(self, "doc", None), obj)
-
-        def _commit_transaction(self):
-            """Commit the panel transaction. A seam (the gate
-            injects a failure here) and the single commit site for
-            accept(): raises on failure so the caller can report
-            it and keep the dialog open with _txn_open still True
-            (R-6 commit honesty — the old code swallowed the
-            failure, cleared the flag, and reported success)."""
-            self.doc.commitTransaction()
-
-        def _abort_transaction(self):
-            """Abort the panel transaction (seam, as above)."""
-            self.doc.abortTransaction()
-
-        def _is_live_panel(self):
-            """Ground truth for "this panel is the open dialog":
-            the shared global still names it, it is not closed,
-            AND a task dialog is actually showing. The global
-            alone can go stale (closeDialog need not destroy the
-            form, so the form-destroyed hook may never fire)."""
-            if getattr(self, "_closed", True):
-                return False
-            if _active_panel is not self:
-                return False
-            try:
-                return Gui.Control.activeTaskDialog() is not None
-            except Exception:
-                return False
 
         def _commit_feature_transaction(self):
             """Commit the panel's feature transaction (mid-panel sketch
@@ -8190,6 +8039,49 @@ if Gui is not None and QtWidgets is not None:
                 self._txn_open = False
                 self._feature_committed = True
             return True
+
+        # -- R-9 thin-base hooks (PartDesign specifics) --------------
+        def _is_registered_active(self):
+            return _active_panel is self
+
+        def _ok_blocked_reason(self):
+            # Piece 9: a broken profile link greys OK in every
+            # panel; F4: a loud apply failure greys it too.
+            if self._profile_broken_reason() is not None:
+                return "profile broken"
+            return self._apply_error
+
+        def _teardown_extra_steps(self):
+            # F1: stop the re-affirm timer and restore the sketch
+            # visibility found at open (Cancel leaves the model
+            # as found; accept hides profile sketches after).
+            # Piece 4: gap markers live on the sketch root.
+            return [
+                ("stop re-affirm timer",
+                 self._stop_solid_reaffirm_timer),
+                ("restore sketch visibility",
+                 self._restore_sketch_visibility_snapshot),
+                ("remove gap markers", self._remove_gap_markers),
+            ]
+
+        def _after_teardown(self):
+            global _active_panel
+            if _active_panel is self:
+                _active_panel = None
+
+        def _after_reject(self):
+            if getattr(self, "_leaving_for_sketch", False):
+                # Closed to enter sketch edit; the feature was
+                # committed on leaving and must stay, no return.
+                return
+            # Piece 7: stay in the flow -- selection on the Tip
+            # that survived, workbench re-asserted, strip refreshed.
+            try:
+                tip = (self.body.Tip if self.body is not None
+                       else None)
+            except Exception:
+                tip = None
+            self._return_to_flow(tip)
 
         # -- Piece 9: edit-session replacement guard + broken profile --
         def _edit_session_replaced_feature(self):
@@ -8263,23 +8155,7 @@ if Gui is not None and QtWidgets is not None:
             return True
 
         # -- hide solid while picking (architect SF-3) -----------------
-        def _register_pick_row(self, name, hide_solid):
-            """Register a pick row's hide policy: True hides the solid
-            while that row is picking (sketch/profile rows), False
-            keeps it visible (solid picks: P2 axis, P12 Body)."""
-            self._pick_rows[name] = bool(hide_solid)
-            if self._current_pick_row is None:
-                self._current_pick_row = name
 
-        def _set_pick_row(self, name):
-            """Activate a pick row, applying its hide policy now."""
-            if name not in self._pick_rows:
-                return
-            # F6: the overlay belongs to the previous row's value —
-            # a row change hides it (it reappears on the next pick).
-            self._hide_incanvas_input()
-            self._current_pick_row = name
-            self._apply_pick_visibility()
 
         def _apply_pick_visibility(self):
             """Apply the current pick row's hide policy."""
@@ -8352,15 +8228,6 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
-        def _restore_shown_for_pick(self):
-            """Undo _show_solid_for_pick: back to the recorded state."""
-            for obj, was_visible in self._shown_for_pick:
-                try:
-                    if obj.ViewObject is not None:
-                        obj.ViewObject.Visibility = bool(was_visible)
-                except Exception:
-                    pass
-            self._shown_for_pick = []
 
         def _body_sketches_visible(self):
             """True when at least one sketch of this Body is
@@ -8481,33 +8348,6 @@ if Gui is not None and QtWidgets is not None:
                 except Exception:
                     pass
 
-        def _arm_form_destroyed_hook(self):
-            """Connect the form's destroyed signal to teardown (F1 d).
-
-            closeDialog() never calls reject(), so a panel closed
-            from outside (harness, another command) would otherwise
-            leave the shared _active_panel global pointing at
-            deleted widgets. The form is deleted when the dialog
-            closes; the signal reaps the panel then. Idempotent:
-            _teardown() early-returns when it already ran."""
-            if self._closed or self._torn_down:
-                return
-            form = getattr(self, "form", None)
-            if form is None:
-                return
-            try:
-                form.destroyed.connect(self._on_form_destroyed)
-            except Exception:
-                pass
-
-        def _on_form_destroyed(self, _obj=None):
-            """The task dialog's form was deleted — reap the panel
-            (see _arm_form_destroyed_hook). Never raises: the
-            signal fires during Qt object destruction."""
-            try:
-                self._teardown()
-            except Exception:
-                pass
 
         def _hide_solid_for_pick(self):
             """Hide the solid under edit (the feature's BaseFeature)
@@ -8545,30 +8385,8 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
-        def _restore_hidden_for_pick(self):
-            for obj, _was in self._hidden_for_pick:
-                try:
-                    if obj.ViewObject is not None:
-                        obj.ViewObject.Visibility = True
-                except Exception:
-                    pass
-            self._hidden_for_pick = []
 
         # -- OK-greying -------------------------------------------------
-        def _update_ok_button(self):
-            btn = _find_ok_button()
-            if btn is not None:
-                try:
-                    # Piece 9: a profile link broken by a sketch edit
-                    # greys OK in every panel — the panel must not
-                    # commit a feature whose profile no longer resolves.
-                    # F4 (D6): a loud commit-path failure greys OK too.
-                    btn.setEnabled(self._is_valid()
-                                   and self._profile_broken_reason()
-                                   is None
-                                   and self._apply_error is None)
-                except Exception:
-                    pass
 
         def _chain_on(self):
             """True when this panel's Tangent Chain checkbox is on
@@ -8580,45 +8398,6 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 return False
 
-        def _report_apply_error(self, detail):
-            """F4 (D6): a property write in the commit path failed —
-            say so loudly in the status line and grey OK, instead of
-            swallowing it. ``detail`` names the property and the
-            value that failed."""
-            self._apply_error = detail
-            try:
-                self.status_label.setText(detail)
-            except Exception:
-                pass
-            self._update_ok_button()
-
-        def _clear_apply_error(self):
-            """Clear the loud commit-path failure — a fresh
-            _apply_params attempt starts clean, so a fixed input
-            does not stay refused."""
-            self._apply_error = None
-
-        def _refresh_status_apply_error(self):
-            """When a commit-path write failed, say so loudly in the
-            status line and grey OK (via _update_ok_button) — instead
-            of the panel's normal status, which would show the stale
-            values as if nothing had happened. Returns True when it
-            handled the status (the caller returns early); False
-            when there is no apply error. Mirrors
-            _refresh_status_broken."""
-            if getattr(self, "_apply_error", None) is None:
-                return False
-            try:
-                self.status_label.setText(self._apply_error)
-            except Exception:
-                pass
-            try:
-                self.volume_label.setText(
-                    "Volume: — (settings could not be applied)")
-            except Exception:
-                pass
-            self._update_ok_button()
-            return True
 
         # -- shared profile behaviour (P1 + P2) -------------------------
         # Every guided panel picks its profile the same way (recording
@@ -9586,11 +9365,7 @@ if Gui is not None and QtWidgets is not None:
                         except Exception:
                             pass
                     try:
-                        import ModernDisplayTimeline as Timeline
-                        Timeline.ensure_timeline_dock()
-                        strip = Timeline.timeline_strip()
-                        if strip is not None:
-                            strip.refresh()
+                        _Events.refresh_timeline(ensure=True)
                     except Exception:
                         pass
                 finally:
@@ -10669,12 +10444,7 @@ if Gui is not None and QtWidgets is not None:
             return True
 
         # -- shared TaskDialog protocol + preview -----------------------
-        def getStandardButtons(self):
-            return (QtWidgets.QDialogButtonBox.Ok
-                    | QtWidgets.QDialogButtonBox.Cancel)
 
-        def isAllowedAlterDocument(self):
-            return True
 
         def _on_params_changed(self, _value=None):
             if self._applying:
@@ -11570,20 +11340,6 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
         # -- teardown / OK / Cancel -------------------------------------
-        def _safe_teardown_step(self, name, fn):
-            """Run one teardown step; a failure warns and the rest
-            of teardown still runs (R-6 exception-safe teardown —
-            one throwing cosmetic step must never strand the
-            transaction, the feature, or the _active_panel global)."""
-            try:
-                fn()
-            except Exception as exc:  # noqa: BLE001 - warn, continue
-                try:
-                    App.Console.PrintWarning(
-                        "Modern guided panel: teardown step %s "
-                        "failed (%s)\n" % (name, exc))
-                except Exception:
-                    pass
 
         def _reap_uncommitted(self):
             """Remove everything this panel created but never
@@ -11749,97 +11505,6 @@ if Gui is not None and QtWidgets is not None:
                 except Exception:
                     pass
 
-        def _teardown(self, restore_hidden=True):
-            if getattr(self, "_torn_down", False):
-                return
-            self._torn_down = True
-            self._closed = True
-            # R-6: reap FIRST, before any cosmetic step can
-            # throw — every close path (OK after commit, Cancel,
-            # X, Esc, external closeDialog, form-destroyed hook,
-            # launch failure) leaves no stranded transaction and
-            # no leaked feature. Accept sets _accepted before
-            # calling this; leaving-for-sketch sets its flag;
-            # both keep their feature (see _reap_uncommitted).
-            self._safe_teardown_step("reap", self._reap_uncommitted)
-            # F6: the overlay is a child of the GL widget, not the
-            # panel form — it would outlive the panel without this.
-            self._safe_teardown_step(
-                "hide in-canvas input", self._hide_incanvas_input)
-
-            def _drop_overlay():
-                if getattr(self, "_incanvas_box", None) is not None:
-                    self._incanvas_box.deleteLater()
-                    self._incanvas_box = None
-            self._safe_teardown_step("drop overlay", _drop_overlay)
-
-            def _remove_observer():
-                observer = getattr(self, "_observer", None)
-                if observer is not None:
-                    Gui.Selection.removeObserver(observer)
-            self._safe_teardown_step(
-                "remove observer", _remove_observer)
-            # F1: stop the re-affirm timer, and restore the sketch
-            # visibility the panel found at open — Cancel (and any
-            # external close) leaves the model as the user left it.
-            # On OK the caller hides the profile sketches itself
-            # after this returns (see accept()).
-            self._safe_teardown_step(
-                "stop re-affirm timer",
-                self._stop_solid_reaffirm_timer)
-            self._safe_teardown_step(
-                "restore sketch visibility",
-                self._restore_sketch_visibility_snapshot)
-            # Piece 4: gap markers live on the sketch root, not in
-            # the document — remove them on every close path.
-            self._safe_teardown_step(
-                "remove gap markers", self._remove_gap_markers)
-            self._safe_teardown_step(
-                "resume selection switching",
-                lambda: _resume_selection_switching(
-                    getattr(self, "_switching_suspended", False)))
-            # Always un-force a shown solid: after OK the base stays
-            # hidden behind the new Tip; after Cancel the Tip revert
-            # re-shows it. (Hidden-restore is gated on restore_hidden
-            # as before.)
-            self._safe_teardown_step(
-                "restore shown solid", self._restore_shown_for_pick)
-            if restore_hidden:
-                self._safe_teardown_step(
-                    "restore hidden solid",
-                    self._restore_hidden_for_pick)
-
-            def _hide_preview():
-                feature = getattr(self, "feature", None)
-                if feature is None:
-                    return
-                # The reap may have deleted it; touching a
-                # deleted object warns (or worse).
-                try:
-                    if self.doc.getObject(feature.Name) is None:
-                        return
-                except Exception:
-                    return
-                feature.ViewObject.showPreview(False)
-            self._safe_teardown_step("hide preview", _hide_preview)
-            global _active_panel
-            if _active_panel is self:
-                _active_panel = None
-
-        def _refuse_accept(self, reason):
-            """Refuse OK with the reason said inline (R-6 commit
-            honesty): the dialog stays open, the transaction
-            state is untouched, nothing reports success."""
-            try:
-                self.status_label.setText(reason)
-            except Exception:
-                pass
-            try:
-                App.Console.PrintWarning(
-                    "Modern guided panel: %s\n" % reason)
-            except Exception:
-                pass
-            return False
 
         def accept(self):
             if self._closed:
@@ -11912,18 +11577,10 @@ if Gui is not None and QtWidgets is not None:
             # Recording never blocks OK: a failure warns and marks
             # the session incomplete (see _record_macro_action).
             self._record_macro_action()
-            if self._txn_open:
-                try:
-                    self._commit_transaction()
-                except Exception as exc:  # noqa: BLE001 - loud (R-6)
-                    # Commit honesty: report the failure, keep the
-                    # dialog open, keep _txn_open True (the
-                    # transaction state is what it was) — never
-                    # clear the flag and report success.
-                    return self._refuse_accept(
-                        "Commit failed (%s) — the feature is not "
-                        "committed; the panel is still open." % exc)
-                self._txn_open = False
+            # R-6 commit honesty via the thin base: a failed
+            # commit refuses, dialog open, flag still set.
+            if not self._commit_open_transaction_or_refuse():
+                return False
             self._accepted = True
             # Select the feature BEFORE teardown: teardown resumes the
             # piece-(c) selection switching, and selecting the feature
@@ -11947,30 +11604,6 @@ if Gui is not None and QtWidgets is not None:
             # Piece 7: stay in the flow — selection on the new
             # feature, opening workbench re-asserted, strip refreshed.
             self._return_to_flow(self.feature)
-            return True
-
-        def reject(self):
-            if getattr(self, "_torn_down", False):
-                # Already torn down (X / Esc / external close, or
-                # left for sketch edit) — teardown already reaped
-                # or deliberately kept the feature.
-                return True
-            if getattr(self, "_leaving_for_sketch", False):
-                # The panel was closed to enter sketch edit; the
-                # feature was already committed and must stay.
-                self._teardown(restore_hidden=True)
-                return True
-            # R-6: teardown reaps the uncommitted feature (abort
-            # + verify-remove) on every close path, Cancel
-            # included — no per-panel reject copies.
-            self._teardown(restore_hidden=True)
-            # Piece 7: stay in the flow — selection on the Tip that
-            # survived, opening workbench re-asserted, strip refreshed.
-            try:
-                tip = (self.body.Tip if self.body is not None else None)
-            except Exception:
-                tip = None
-            self._return_to_flow(tip)
             return True
 
 
@@ -13239,6 +12872,7 @@ if Gui is not None and QtWidgets is not None:
                 _active_panel._teardown()
             except Exception:
                 pass
+            _PanelBase.clear_active_panel(_active_panel)
             _active_panel = None
         return True
 
@@ -13384,10 +13018,12 @@ if Gui is not None and QtWidgets is not None:
                         doc.abortTransaction()
                     except Exception:
                         pass
+            _PanelBase.clear_active_panel(panel)
             if _active_panel is panel:
                 _active_panel = None
             return None
         _active_panel = panel
+        _PanelBase.set_active_panel(panel)
         try:
             show_dialog(panel)
         except Exception as exc:  # noqa: BLE001 - report, clean up
@@ -13407,6 +13043,7 @@ if Gui is not None and QtWidgets is not None:
                         doc.abortTransaction()
                     except Exception:
                         pass
+            _PanelBase.clear_active_panel(panel)
             if _active_panel is panel:
                 _active_panel = None
             return None
@@ -13707,10 +13344,7 @@ if Gui is not None and QtWidgets is not None:
         except Exception:
             pass
         try:
-            import ModernDisplayTimeline as Timeline
-            strip = Timeline.timeline_strip()
-            if strip is not None:
-                strip.refresh()
+            _Events.refresh_timeline()
         except Exception:
             pass
         if broken:
@@ -13837,7 +13471,7 @@ if Gui is not None and QtWidgets is not None:
         naming a closed panel). A guided panel is open only
         when the global names a not-closed panel AND a task
         dialog is actually showing."""
-        panel = _active_panel
+        panel = _active_panel or _PanelBase.get_active_panel()
         if panel is None or getattr(panel, "_closed", True):
             return False
         try:
@@ -27355,19 +26989,8 @@ if Gui is not None and QtWidgets is not None:
                 # base. Guarded: without the timeline the move is
                 # skipped and the panel keeps its old behaviour.
                 try:
-                    import ModernDisplayTimeline as _Timeline
-                except Exception:
-                    _Timeline = None
-                try:
-                    if (_Timeline is not None
-                            and self.body is not None
-                            and self.feature is not None
-                            and self.body.Tip is not self.feature):
-                        self.body.Tip = self.feature
-                        _Timeline._write_rollback_excluded(
-                            self.doc,
-                            _Timeline._post_tip_solids_for_doc(
-                                self.doc))
+                    _Events.roll_tip_forward(
+                        self.doc, self.body, self.feature)
                 except Exception:
                     pass
                 try:
@@ -28769,19 +28392,8 @@ if Gui is not None and QtWidgets is not None:
                 # already on the feature. accept() sets the same
                 # Tip; reject() restores the cached base.
                 try:
-                    import ModernDisplayTimeline as _Timeline
-                except Exception:
-                    _Timeline = None
-                try:
-                    if (_Timeline is not None
-                            and self.body is not None
-                            and self.feature is not None
-                            and self.body.Tip is not self.feature):
-                        self.body.Tip = self.feature
-                        _Timeline._write_rollback_excluded(
-                            self.doc,
-                            _Timeline._post_tip_solids_for_doc(
-                                self.doc))
+                    _Events.roll_tip_forward(
+                        self.doc, self.body, self.feature)
                 except Exception:
                     pass
                 try:
@@ -30838,19 +30450,8 @@ if Gui is not None and QtWidgets is not None:
                 # already on the feature. accept() sets the same
                 # Tip; reject() restores the cached base.
                 try:
-                    import ModernDisplayTimeline as _Timeline
-                except Exception:
-                    _Timeline = None
-                try:
-                    if (_Timeline is not None
-                            and self.body is not None
-                            and self.feature is not None
-                            and self.body.Tip is not self.feature):
-                        self.body.Tip = self.feature
-                        _Timeline._write_rollback_excluded(
-                            self.doc,
-                            _Timeline._post_tip_solids_for_doc(
-                                self.doc))
+                    _Events.roll_tip_forward(
+                        self.doc, self.body, self.feature)
                 except Exception:
                     pass
                 try:
@@ -32910,7 +32511,7 @@ if Gui is not None and QtWidgets is not None:
 
         def _seed_poll_snapshot(self):
             """Re-seed the timeline poll's per-solid snapshot for this
-            Body (ModernDisplayTimeline.seed_poll_snapshot) so the
+            Body (leaf-events seed_poll_snapshot service) so the
             poll never treats the panel's own in-progress Pocket as
             an out-of-strip edit. The panel edits the Pocket's scalar
             properties as the tool is picked — without a fresh seed
@@ -32925,8 +32526,7 @@ if Gui is not None and QtWidgets is not None:
             the seed. Guarded: headless (no timeline dock) is a
             no-op."""
             try:
-                import ModernDisplayTimeline as Timeline
-                Timeline.seed_poll_snapshot(self.body)
+                _Events.seed_poll_snapshot(self.body)
             except Exception:
                 pass
 
@@ -34324,8 +33924,7 @@ if Gui is not None and QtWidgets is not None:
                 # (GUI probe 5 segfault). Guarded: headless (no
                 # timeline dock) is a no-op.
                 try:
-                    import ModernDisplayTimeline as Timeline
-                    Timeline.seed_poll_snapshot(body)
+                    _Events.seed_poll_snapshot(body)
                 except Exception:
                     pass
                 # No Profile, no Type, no UpToFace yet: the panel

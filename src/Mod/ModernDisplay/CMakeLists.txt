@@ -8,6 +8,8 @@ SET(ModernDisplay_SRCS
     InitGui.py
     ModernDisplayCmd.py
     ModernDisplayRegistry.py
+    ModernDisplayEvents.py
+    ModernDisplayPanelBase.py
     ModernDisplayPalette.py
     ModernDisplayTaskStrip.py
     ModernDisplayTimeline.py

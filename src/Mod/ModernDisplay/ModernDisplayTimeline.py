@@ -1537,6 +1537,37 @@ def remove_from_rollback_excluded(doc, feature):
     return True
 
 
+def roll_tip_forward(doc, body, feature):
+    """Roll ``body``'s Tip forward to ``feature`` and maintain the
+    rollback-excluded set from the new Tip, in the caller's
+    transaction (F11: a post-Tip panel feature whose edit changed
+    only links never triggers the poll's Tip-forward, so the panel
+    moves the Tip itself before recomputing).  Returns False when
+    there is nothing to move.  Registered as the leaf-events
+    ``roll_tip_forward`` service (R-9) so guided panels never
+    import this module."""
+    if doc is None or body is None or feature is None:
+        return False
+    if body.Tip is feature:
+        return False
+    body.Tip = feature
+    _write_rollback_excluded(doc, _post_tip_solids_for_doc(doc))
+    return True
+
+
+def refresh_timeline_strip(ensure=False):
+    """Refresh the strip, optionally ensuring its dock first.
+    Registered as the leaf-events ``refresh_timeline`` service
+    (R-9).  Returns True when a strip was refreshed."""
+    if ensure:
+        ensure_timeline_dock()
+    strip = timeline_strip()
+    if strip is None:
+        return False
+    strip.refresh()
+    return True
+
+
 def reconcile_rollback_excluded(doc):
     """Re-derive the persistent exclusion set from the Tips of every
     PartDesign Body in the document (piece 5, plan §7 risk 7). The
@@ -2176,3 +2207,31 @@ def comboview_visible():
         return bool(dock.isVisible())
     except Exception:
         return None
+
+
+# R-9: register timeline services on the leaf events module so
+# guided panels call them by name and never import this module
+# (kills the Guided -> Timeline lazy-import edge).  The lambdas
+# resolve this module's globals at call time, so replacing a
+# function at runtime (the gates inject a failing scrub) is
+# honoured by the next hook call.
+try:
+    import ModernDisplayEvents as _Events
+
+    _Events.register_hooks({
+        "scrub_rollback": (
+            lambda doc, feature:
+            remove_from_rollback_excluded(doc, feature)),
+        "refresh_timeline": (
+            lambda ensure=False:
+            refresh_timeline_strip(ensure)),
+        "seed_poll_snapshot": (
+            lambda body: seed_poll_snapshot(body)),
+        "roll_tip_forward": (
+            lambda doc, body, feature:
+            roll_tip_forward(doc, body, feature)),
+    })
+except Exception:
+    # Registration must never break importing the timeline; the
+    # events module's direct scrub fallback stays fail-closed.
+    pass

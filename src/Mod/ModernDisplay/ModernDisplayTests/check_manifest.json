@@ -937,6 +937,21 @@
     "g_r8_f_scan_bounded",
     "g_r8_f_poll_cached"
    ],
+   "gate_r9": [
+    "g_r9_a_partdesign_base_subclasses_thin",
+    "g_r9_a_thin_ctor_doc_only",
+    "g_r9_a_thin_no_body_feature_profile",
+    "g_r9_b_pick_row_plumbing",
+    "g_r9_b_status_and_apply_block",
+    "g_r9_b_teardown_idempotent",
+    "g_r9_b_reject_after_teardown",
+    "g_r9_c_guided_no_timeline_import",
+    "g_r9_c_events_leaf_no_modern_imports",
+    "g_r9_c_panelbase_no_guided_timeline_import",
+    "g_r9_c_timeline_hooks_registered",
+    "g_r9_d_scrub_hook_dynamic",
+    "g_r9_d_active_registry_sync"
+   ],
    "gate_sof": [
     "g_sof_setup_block_1000",
     "g_sof_extrude_panel_open",
@@ -954,7 +969,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 896
+  "total": 909
  },
  "r2_restart_check": {
   "gates": {
