@@ -1018,6 +1018,28 @@ class Joint:
             if not ok:
                 raise Exception(joint.Label + ": Tangent joint: " + reason)
 
+        # Non-finite scalar values never reach the solver:
+        # NaN/inf coupling radii segfault recompute/solve
+        # (ASM-15 characterisation).  Reject here so the joint
+        # goes Invalid and solve() reports malformed (-5);
+        # the C++ mapping refuses the same values for direct
+        # solve() calls that skip execute.
+        scalar_props = []
+        if joint.JointType in JointUsingDistance:
+            scalar_props.append("Distance")
+        if joint.JointType in JointUsingDistance2:
+            scalar_props.append("Distance2")
+        if joint.JointType in JointUsingAngle:
+            scalar_props.append("Angle")
+        for prop in scalar_props:
+            value = getattr(getattr(joint, prop, None),
+                            "Value", None)
+            if value is not None and not math.isfinite(value):
+                raise Exception(
+                    joint.Label + ": " + prop
+                    + " must be a finite number (got "
+                    + repr(value) + ")")
+
         self.updateJCSPlacements(joint)
 
         if getattr(joint, "EnablePosition", False):

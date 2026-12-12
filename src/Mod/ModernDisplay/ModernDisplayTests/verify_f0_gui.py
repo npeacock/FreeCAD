@@ -7073,7 +7073,9 @@ def gate_r2():
                "Modern_SplitBody", "Modern_Assembly",
                "Modern_AssemblyInsert",
                "Modern_AssemblyNewComponent",
-               "Modern_AssemblyJoint", "Modern_Form",
+               "Modern_AssemblyJoint",
+               "Modern_AssemblyJointTangent",
+               "Modern_AssemblyJointRatio", "Modern_Form",
                "Modern_Versions", "Modern_Macros"]),
           "overflow=%s" % (overflow,))
     check("g_r2_b_shown_tools_not_in_overflow",

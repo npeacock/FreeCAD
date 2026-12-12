@@ -920,6 +920,10 @@ int AssemblyObject::applyCouplingJoint(
         coeff = -getJointDistance(joint) / (2.0 * std::numbers::pi);
     }
 
+    if (!std::isfinite(ratio) || !std::isfinite(coeff)) {
+        return -1;
+    }
+
     const double eps = 1e-7;
     double driverAngle = getJointAngleDeg(driverJoint);
     double followerVal = isRotationFollower ? getJointAngleDeg(followerJoint)
@@ -2923,6 +2927,13 @@ std::shared_ptr<ASMTJoint> AssemblyObject::makeMbdJointOfType(App::DocumentObjec
             return CREATE<ASMTSphericalJoint>::With();
 
         case JointType::Distance:
+            // Non-finite scalar values never reach the solver
+            // (NaN/inf coupling radii segfault solve; ASM-15).
+            // nullptr here is reported malformed (-5) by
+            // solve() before runPreDrag.
+            if (!std::isfinite(getJointDistance(joint))) {
+                return nullptr;
+            }
             return makeMbdJointDistance(joint);
 
         case JointType::Parallel:
@@ -2932,6 +2943,9 @@ std::shared_ptr<ASMTJoint> AssemblyObject::makeMbdJointOfType(App::DocumentObjec
             return CREATE<ASMTPerpendicularJoint>::With();
 
         case JointType::Angle: {
+            if (!std::isfinite(getJointAngle(joint))) {
+                return nullptr;
+            }
             double angle = fabs(Base::toRadians(getJointAngle(joint)));
             if (fmod(angle, 2 * std::numbers::pi) < Precision::Confusion()) {
                 return CREATE<ASMTParallelAxesJoint>::With();
@@ -2942,12 +2956,18 @@ std::shared_ptr<ASMTJoint> AssemblyObject::makeMbdJointOfType(App::DocumentObjec
         }
 
         case JointType::RackPinion: {
+            if (!std::isfinite(getJointDistance(joint))) {
+                return nullptr;
+            }
             auto mbdJoint = CREATE<ASMTRackPinionJoint>::With();
             mbdJoint->pitchRadius = getJointDistance(joint);
             return mbdJoint;
         }
 
         case JointType::Screw: {
+            if (!std::isfinite(getJointDistance(joint))) {
+                return nullptr;
+            }
             int slidingIndex = slidingPartIndex(joint);
             if (slidingIndex == 0) {  // invalid this joint needs a slider
                 return nullptr;
@@ -2963,6 +2983,10 @@ std::shared_ptr<ASMTJoint> AssemblyObject::makeMbdJointOfType(App::DocumentObjec
         }
 
         case JointType::Gears: {
+            if (!std::isfinite(getJointDistance(joint))
+                || !std::isfinite(getJointDistance2(joint))) {
+                return nullptr;
+            }
             auto mbdJoint = CREATE<ASMTGearJoint>::With();
             mbdJoint->radiusI = getJointDistance(joint);
             mbdJoint->radiusJ = getJointDistance2(joint);
@@ -2970,6 +2994,10 @@ std::shared_ptr<ASMTJoint> AssemblyObject::makeMbdJointOfType(App::DocumentObjec
         }
 
         case JointType::Belt: {
+            if (!std::isfinite(getJointDistance(joint))
+                || !std::isfinite(getJointDistance2(joint))) {
+                return nullptr;
+            }
             auto mbdJoint = CREATE<ASMTGearJoint>::With();
             mbdJoint->radiusI = getJointDistance(joint);
             mbdJoint->radiusJ = -getJointDistance2(joint);

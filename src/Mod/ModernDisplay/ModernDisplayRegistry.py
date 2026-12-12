@@ -155,11 +155,25 @@ COMMANDS = (
        "Geofeaturegroup", "Assembly", 2, menu=(0, 18),
        panel="assembly_new", panel_cls="GuidedAssemblyPanel",
        panel_module=_A, toggle="assembly_tools"),
-    # ASM-2: guided joint panel (core types).  Behind both the
-    # Assembly tools toggle and its own guided-joint toggle.
+    # ASM-2: guided joint panel.  Behind both the Assembly
+    # tools toggle and its own guided-joint toggle.  ASM-3 adds
+    # discoverable Tangent and Coupling ratio entries opening
+    # the same panel preselected (stock Tangent is combo-only).
     _c("Modern_AssemblyJoint", _A, "AssemblyJointCommand",
        "Joint", "Assembly_CreateJointRevolute", "Assembly", 3,
        menu=(0, 19), panel="assembly_joint",
+       panel_cls="GuidedJointPanel", panel_module=_A,
+       toggle=("assembly_tools", "guided_joint_panel")),
+    _c("Modern_AssemblyJointTangent", _A,
+       "AssemblyJointTangentCommand", "Tangent joint",
+       "Assembly_CreateJointTangent", "Assembly", 4,
+       menu=(0, 20), panel="assembly_joint_tangent",
+       panel_cls="GuidedJointPanel", panel_module=_A,
+       toggle=("assembly_tools", "guided_joint_panel")),
+    _c("Modern_AssemblyJointRatio", _A,
+       "AssemblyJointRatioCommand", "Coupling ratio",
+       "Assembly_CreateJointGears", "Assembly", 5,
+       menu=(0, 21), panel="assembly_joint_ratio",
        panel_cls="GuidedJointPanel", panel_module=_A,
        toggle=("assembly_tools", "guided_joint_panel")),
 
@@ -395,7 +409,9 @@ TOGGLES = (
        strip_setting=True,
        controls=("Modern_Assembly", "Modern_AssemblyInsert",
                  "Modern_AssemblyNewComponent",
-                 "Modern_AssemblyJoint")),
+                 "Modern_AssemblyJoint",
+                 "Modern_AssemblyJointTangent",
+                 "Modern_AssemblyJointRatio")),
     _t("guided_joint_panel", "Guided joint panel",
        "ModernStrip_GuidedJointPanel",
        "Guided joint panel: the guided Joint entry in the "
@@ -405,7 +421,10 @@ TOGGLES = (
        "GuidedJointPanel",
        ("ModernDisplayCmd", "guided_joint_panel_enabled"),
        ("ModernDisplayCmd", "set_guided_joint_panel"),
-       strip_setting=True, controls="Modern_AssemblyJoint"),
+       strip_setting=True,
+       controls=("Modern_AssemblyJoint",
+                 "Modern_AssemblyJointTangent",
+                 "Modern_AssemblyJointRatio")),
     _t("selection_switching", "Selection-driven ribbon switching",
        "ModernStrip_SelectionSwitching",
        "Selection-driven switching: selecting an object "

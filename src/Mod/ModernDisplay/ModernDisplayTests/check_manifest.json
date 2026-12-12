@@ -47,7 +47,7 @@
     "g_asm_joint_cancel_removes_preview"
    ],
    "G-ASM-JOINTPANEL": [
-    "g_asm_jointpanel_types_core_only",
+    "g_asm_jointpanel_types_all14_tagged",
     "g_asm_jointpanel_hover_jcs_preview",
     "g_asm_jointpanel_filter_refuses_inline",
     "g_asm_jointpanel_invalid_picks_refused_inline",
@@ -65,6 +65,19 @@
     "g_asm_jointpanel_close_hygiene",
     "g_asm_jointpanel_d8_guided_off_on",
     "g_asm_jointpanel_d8_assembly_off_hides_joint"
+   ],
+   "G-ASM-JOINTVOCAB": [
+    "g_asm_vocab_distance_analytic",
+    "g_asm_vocab_parallel_analytic",
+    "g_asm_vocab_perpendicular_analytic",
+    "g_asm_vocab_angle_analytic",
+    "g_asm_vocab_tangent_invalid_pair_refused",
+    "g_asm_vocab_tangent_analytic",
+    "g_asm_vocab_ratio_invalid_refused",
+    "g_asm_vocab_gears_ratio_analytic",
+    "g_asm_vocab_belt_ratio_analytic",
+    "g_asm_vocab_rackpinion_ratio_analytic",
+    "g_asm_vocab_screw_ratio_analytic"
    ],
    "G-ASM-MODERN": [
     "g_asm_modern_registry_assembly_section",
@@ -100,11 +113,10 @@
    ]
   },
   "known_failing": {
-   "fail": 18,
+   "fail": 15,
    "failing": [
     "g_asm_bom_inactive_without_assembly",
     "g_asm_bom_preview_entry",
-    "g_asm_coupling_ratio_field",
     "g_asm_diag_modern_entry",
     "g_asm_drive_guided_command",
     "g_asm_drive_position_field",
@@ -117,14 +129,12 @@
     "g_asm_quickbar_picker_assembly_group",
     "g_asm_rigid_no_selection_guides",
     "g_asm_sim_guided_entry",
-    "g_asm_snapshot_guided_entry",
-    "g_asm_tangent_command_registered",
-    "g_asm_tangent_in_palette"
+    "g_asm_snapshot_guided_entry"
    ],
-   "note": "ASM-2 landed: guided joint panel checks pass; remaining desired-behaviour checks fail until ASM-3..ASM-10 flip them; exact set required",
-   "pass": 49
+   "note": "ASM-3 landed: full 14-type vocabulary, Tangent entry and coupling ratio field pass; remaining desired-behaviour checks fail until ASM-4..ASM-10 flip them; exact set required",
+   "pass": 63
   },
-  "total": 67
+  "total": 78
  },
  "f0_gui": {
   "gates": {
@@ -958,7 +968,9 @@
     "g_r3_d_open_Modern_Assembly",
     "g_r3_d_open_Modern_AssemblyInsert",
     "g_r3_d_open_Modern_AssemblyNewComponent",
-    "g_r3_d_open_Modern_AssemblyJoint"
+    "g_r3_d_open_Modern_AssemblyJoint",
+    "g_r3_d_open_Modern_AssemblyJointTangent",
+    "g_r3_d_open_Modern_AssemblyJointRatio"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1119,7 +1131,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 930
+  "total": 932
  },
  "r2_restart_check": {
   "gates": {
@@ -1633,10 +1645,16 @@
      "s14b_strip_icon_Modern_AssemblyNewComponent",
      "s14b_strip_btn_present_Modern_AssemblyJoint",
      "s14b_strip_label_Modern_AssemblyJoint",
-     "s14b_strip_icon_Modern_AssemblyJoint"
+     "s14b_strip_icon_Modern_AssemblyJoint",
+     "s14b_strip_btn_present_Modern_AssemblyJointTangent",
+     "s14b_strip_label_Modern_AssemblyJointTangent",
+     "s14b_strip_icon_Modern_AssemblyJointTangent",
+     "s14b_strip_btn_present_Modern_AssemblyJointRatio",
+     "s14b_strip_label_Modern_AssemblyJointRatio",
+     "s14b_strip_icon_Modern_AssemblyJointRatio"
     ],
     "file": "verify_s14b_gui.py",
-    "total": 107,
+    "total": 113,
     "trusted": true
    },
    "verify_s1_gui": {
@@ -2539,7 +2557,7 @@
     "trusted": true
    }
   },
-  "trusted_total": 1214
+  "trusted_total": 1220
  },
  "version": 1,
  "walkthrough": {

@@ -11,7 +11,8 @@ simulation gating).
 
 Gate-to-piece map: G-ASM-MODERN/INSERT/ENTRY -> ASM-1 (landed),
 JOINT/JOINTPANEL -> ASM-2 (landed),
-TANGENT -> ASM-3, GROUND -> ASM-4, DRIVE -> ASM-5, DIAG -> ASM-6,
+TANGENT/JOINTVOCAB -> ASM-3 (landed), GROUND -> ASM-4,
+DRIVE -> ASM-5, DIAG -> ASM-6,
 PATTERN -> ASM-7, EXPLODE -> ASM-8, BOM/QUICK -> ASM-9,
 SIM -> ASM-10, STOCK -> regression pin.
 
@@ -573,14 +574,19 @@ def g_joint_panel():
         return all(abs(a - e) <= tol
                    for a, e in zip(vec, expected))
 
-    # Type row: core types only, nothing from the wider
-    # vocabulary as a guided option.
+    # Type row: all 14 types (ASM-3), modern-only tagged.
     panel = open_panel("Revolute")
     items = [panel.type_combo.itemText(i)
              for i in range(panel.type_combo.count())]
-    check("g_asm_jointpanel_types_core_only",
+    check("g_asm_jointpanel_types_all14_tagged",
           items == ["Fixed", "Revolute", "Slider",
-                    "Cylindrical", "Ball"],
+                    "Cylindrical", "Ball",
+                    "Distance \u2014 Modern only",
+                    "Parallel \u2014 Modern only",
+                    "Perpendicular \u2014 Modern only",
+                    "Angle \u2014 Modern only",
+                    "RackPinion", "Screw", "Gears", "Belt",
+                    "Tangent \u2014 Modern only"],
           "items=%r" % (items,))
     # Hover JCS preview through the stock view provider.
     panel._presel = (doc.Name, asm.Name, "Base.Face2")
@@ -625,7 +631,7 @@ def g_joint_panel():
     reset_mover()
 
     # Each core type by picks inside the panel, analytic.
-    for joint_type in Assembly.JOINT_TYPES:
+    for joint_type in Assembly.JOINT_CORE_TYPES:
         panel = open_panel(joint_type)
         pick_refs()
         if joint_type == "Revolute":
@@ -830,6 +836,455 @@ def g_tangent():
     check("g_asm_coupling_ratio_field", has_modern("ratio"))
 
 
+def g_joint_vocab():
+    # ASM-3 acceptance: every remaining type created via the
+    # panel on fixtures, analytic; tangent cylinder-plane axis
+    # at plane + radius exactly; gear ratio 2:1 field ->
+    # follower angle analytic; invalid ratio text (NaN / inf /
+    # negative / zero / huge) refused inline, nothing written.
+    import math
+
+    import JointObject
+    import ModernDisplayAssembly as Assembly
+    import UtilsAssembly
+
+    def near(vec, expected, tol=1e-6):
+        return all(abs(a - e) <= tol
+                   for a, e in zip(vec, expected))
+
+    def face_by_normal(obj, normal):
+        for i, face in enumerate(obj.Shape.Faces):
+            u, v = face.Surface.parameter(face.CenterOfMass)
+            n = face.normalAt(u, v)
+            if (abs(n.x - normal[0]) < 0.01
+                    and abs(n.y - normal[1]) < 0.01
+                    and abs(n.z - normal[2]) < 0.01):
+                return "Face%d" % (i + 1)
+        return None
+
+    def cyl_face(obj):
+        for i, face in enumerate(obj.Shape.Faces):
+            if face.Surface.TypeId == "Part::GeomCylinder":
+                return "Face%d" % (i + 1)
+        return None
+
+    def yaw(obj):
+        return obj.Placement.Rotation.getYawPitchRoll()[0]
+
+    def set_yaw(obj, deg):
+        b = obj.Placement.Base
+        obj.Placement = App.Placement(
+            App.Vector(b.x, b.y, b.z),
+            App.Rotation(App.Vector(0, 0, 1), deg))
+
+    def ground(group, obj, name="Ground"):
+        g = group.newObject("App::FeaturePython", name)
+        JointObject.GroundedJoint(g, obj)
+        return g
+
+    def stock_joint(group, name, type_index, ref1, ref2):
+        j = group.newObject("App::FeaturePython", name)
+        JointObject.Joint(j, type_index)
+        j.Proxy.setJointConnectors(
+            j, [[ref1[0], [ref1[1], ref1[1]]],
+                [ref2[0], [ref2[1], ref2[1]]]])
+        return j
+
+    def open_typed(joint_type):
+        Gui.runCommand("Modern_AssemblyJoint")
+        pump()
+        panel = active_panel()
+        panel.type_combo.setCurrentIndex(
+            Assembly.JOINT_TYPES.index(joint_type))
+        pump()
+        return panel
+
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+
+    # -- Distance / Parallel / Perpendicular / Angle ----------
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    base = asm.newObject("Part::Box", "Base")
+    base.Length = base.Width = base.Height = 20
+    mover = asm.newObject("Part::Box", "Mover")
+    mover.Length = mover.Width = mover.Height = 10
+    mover.Placement = App.Placement(App.Vector(40, 0, 0),
+                                    App.Rotation())
+    doc.recompute()
+    group = UtilsAssembly.getJointGroup(asm)
+    ground(group, base)
+    doc.recompute()
+    pump()
+
+    def joints_of(group_):
+        return [o for o in group_.Group
+                if hasattr(o, "JointType")]
+
+    def reset_vocab():
+        if active_panel() is not None:
+            click_cancel()
+        for joint in joints_of(group):
+            Assembly._PanelBase.scrub_rollback_or_warn(
+                doc, joint)
+            doc.removeObject(joint.Name)
+        mover.Placement = App.Placement(App.Vector(40, 0, 0),
+                                        App.Rotation())
+        doc.recompute()
+        pump()
+
+    def pick_base_mover():
+        Gui.Selection.addSelection(asm, "Base.Face2")
+        pump()
+        Gui.Selection.addSelection(asm, "Mover.Face1")
+        pump()
+
+    panel = open_typed("Distance")
+    panel.distance_spin.setValue(5.0)
+    pump()
+    pick_base_mover()
+    accepted = click_ok()
+    created = joints_of(group)
+    check("g_asm_vocab_distance_analytic",
+          accepted and len(created) == 1
+          and created[0].JointType == "Distance"
+          and abs(created[0].Distance.Value - 5.0) < 1e-9
+          and near(tuple(mover.Placement.Base),
+                   (25.0, 0.0, 0.0), 1e-4),
+          "mover=%r joints=%r"
+          % (tuple(mover.Placement.Base),
+             [(o.Name, o.JointType) for o in created]))
+    reset_vocab()
+
+    set_yaw(mover, 30.0)
+    doc.recompute()
+    panel = open_typed("Parallel")
+    pick_base_mover()
+    accepted = click_ok()
+    created = joints_of(group)
+    check("g_asm_vocab_parallel_analytic",
+          accepted and len(created) == 1
+          and created[0].JointType == "Parallel"
+          and abs(yaw(mover)) < 1e-4,
+          "yaw=%r" % (yaw(mover),))
+    reset_vocab()
+
+    panel = open_typed("Perpendicular")
+    pick_base_mover()
+    accepted = click_ok()
+    created = joints_of(group)
+    check("g_asm_vocab_perpendicular_analytic",
+          accepted and len(created) == 1
+          and created[0].JointType == "Perpendicular"
+          and abs(abs(yaw(mover)) - 90.0) < 1e-4,
+          "yaw=%r" % (yaw(mover),))
+    reset_vocab()
+
+    panel = open_typed("Angle")
+    panel.angle_spin.setValue(30.0)
+    pump()
+    pick_base_mover()
+    accepted = click_ok()
+    created = joints_of(group)
+    check("g_asm_vocab_angle_analytic",
+          accepted and len(created) == 1
+          and created[0].JointType == "Angle"
+          and abs(created[0].Angle.Value - 30.0) < 1e-9
+          and abs(yaw(mover) - 30.0) < 1e-4,
+          "yaw=%r" % (yaw(mover),))
+    reset_vocab()
+
+    # Tangent invalid pair: plane-plane refused at pick time.
+    panel = open_typed("Tangent")
+    Gui.Selection.addSelection(
+        asm, "Base." + face_by_normal(base, (0, 0, 1)))
+    pump()
+    Gui.Selection.addSelection(
+        asm, "Mover." + face_by_normal(mover, (0, 0, 1)))
+    pump()
+    check("g_asm_vocab_tangent_invalid_pair_refused",
+          panel._refs["ref2"] is None
+          and "Tangent joint" in panel.status_label.text()
+          and joints_of(group) == [panel._joint],
+          "status=%r" % (panel.status_label.text(),))
+    click_cancel()
+    _close_panel_fixture(doc)
+
+    # -- Tangent analytic: roller axis at plane + radius ------
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    block = asm.newObject("Part::Box", "Block")
+    block.Length, block.Width, block.Height = 60, 40, 10
+    roller = asm.newObject("PartDesign::Body", "Roller")
+    shaft = roller.newObject("PartDesign::AdditiveCylinder",
+                             "Shaft")
+    shaft.Radius, shaft.Height = 6, 40
+    roller.Placement = App.Placement(
+        App.Vector(0, 20, 30),
+        App.Rotation(App.Vector(0, 1, 0), 90))
+    doc.recompute()
+    group = UtilsAssembly.getJointGroup(asm)
+    ground(group, block)
+    doc.recompute()
+    pump()
+    Gui.runCommand("Modern_AssemblyJointTangent")
+    pump()
+    panel = active_panel()
+    preselected = (panel is not None
+                   and panel._joint_type() == "Tangent")
+    Gui.Selection.addSelection(
+        asm, "Block." + face_by_normal(block, (0, 0, 1)))
+    pump()
+    Gui.Selection.addSelection(
+        asm, "Roller." + cyl_face(roller))
+    pump()
+    axis_z = roller.Placement.Base.z
+    accepted = click_ok()
+    created = joints_of(group)
+    check("g_asm_vocab_tangent_analytic",
+          preselected and accepted and len(created) == 1
+          and created[0].JointType == "Tangent"
+          and abs(axis_z - 16.0) < 1e-4
+          and abs(roller.Placement.Base.z - 16.0) < 1e-4
+          and abs(roller.Placement.Base.y - 20.0) < 1e-4,
+          "axis_z=%r roller=%r"
+          % (axis_z, tuple(roller.Placement.Base)))
+    _close_panel_fixture(doc)
+
+    # -- Coupling rigs -----------------------------------------
+    def zcyl(asm_, name, x, y=20, z=10):
+        body = asm_.newObject("PartDesign::Body", name)
+        cyl = body.newObject("PartDesign::AdditiveCylinder",
+                             "Shaft")
+        cyl.Radius, cyl.Height = 6, 40
+        body.Placement = App.Placement(
+            App.Vector(x, y, z), App.Rotation())
+        return body
+
+    def gear_rig():
+        Gui.activateWorkbench("ModernDisplayWorkbench")
+        pump()
+        Gui.runCommand("Std_New")
+        pump()
+        doc_ = App.ActiveDocument
+        asm_ = Assembly.create_assembly(doc_, "Assembly")
+        Assembly.activate_object(asm_)
+        bb = asm_.newObject("Part::Box", "Base")
+        bb.Length, bb.Width, bb.Height = 200, 40, 10
+        posts = [zcyl(asm_, "Post1", 30), zcyl(asm_, "Post2", 54)]
+        gears = [zcyl(asm_, "Gear1", 30), zcyl(asm_, "Gear2", 54)]
+        doc_.recompute()
+        group_ = UtilsAssembly.getJointGroup(asm_)
+        ground(group_, bb)
+        for post in posts:
+            ground(group_, post, "GroundPost")
+        for post, gear in zip(posts, gears):
+            stock_joint(group_, "Rev", 1,
+                        (post, cyl_face(post)),
+                        (gear, cyl_face(gear)))
+        doc_.recompute()
+        pump()
+        return doc_, asm_, group_, gears
+
+    doc, asm, group, gears = gear_rig()
+    g1, g2 = gears
+    Gui.runCommand("Modern_AssemblyJointRatio")
+    pump()
+    panel = active_panel()
+    preselected = (panel is not None
+                   and panel._joint_type() == "Gears"
+                   and panel.ratio_edit.isVisible())
+    Gui.Selection.addSelection(asm, "Gear1." + cyl_face(g1))
+    pump()
+    Gui.Selection.addSelection(asm, "Gear2." + cyl_face(g2))
+    pump()
+    before = (panel._joint.Distance.Value,
+              panel._joint.Distance2.Value)
+    bad_results = {}
+    for bad in ("nan", "inf", "-2", "0", "1e308", "2:0",
+                "abc"):
+        panel.ratio_edit.setText(bad)
+        pump()
+        ok = ok_button()
+        bad_results[bad] = (
+            ok is not None and not ok.isEnabled()
+            and "nothing was written"
+            in panel.status_label.text()
+            and (panel._joint.Distance.Value,
+                 panel._joint.Distance2.Value) == before)
+    check("g_asm_vocab_ratio_invalid_refused",
+          preselected and all(bad_results.values()),
+          "before=%r bad=%r status=%r"
+          % (before, bad_results,
+             panel.status_label.text()))
+    panel.ratio_edit.setText("2:1")
+    pump()
+    written = (panel._joint.Distance.Value,
+               panel._joint.Distance2.Value)
+    accepted = click_ok()
+    created = [o for o in joints_of(group)
+               if o.JointType == "Gears"]
+    set_yaw(g1, 30.0)
+    doc.recompute()
+    rc = asm.solve()
+    check("g_asm_vocab_gears_ratio_analytic",
+          accepted and len(created) == 1
+          and written == (12.0, 6.0)
+          and rc == 0 and abs(yaw(g1) - 30.0) < 0.5
+          and abs(yaw(g2) + 60.0) < 0.5,
+          "written=%r rc=%r g1=%r g2=%r"
+          % (written, rc, yaw(g1), yaw(g2)))
+    # Belt on the same rig: same direction.
+    set_yaw(g1, 0.0)
+    doc.recompute()
+    asm.solve()
+    for joint in created:
+        Assembly._PanelBase.scrub_rollback_or_warn(doc, joint)
+        doc.removeObject(joint.Name)
+    set_yaw(g2, 0.0)
+    doc.recompute()
+    pump()
+    panel = open_typed("Belt")
+    panel.ratio_edit.setText("2:1")
+    pump()
+    Gui.Selection.addSelection(asm, "Gear1." + cyl_face(g1))
+    pump()
+    Gui.Selection.addSelection(asm, "Gear2." + cyl_face(g2))
+    pump()
+    accepted = click_ok()
+    created = [o for o in joints_of(group)
+               if o.JointType == "Belt"]
+    set_yaw(g1, 30.0)
+    doc.recompute()
+    rc = asm.solve()
+    check("g_asm_vocab_belt_ratio_analytic",
+          accepted and len(created) == 1 and rc == 0
+          and abs(yaw(g2) - 60.0) < 0.5,
+          "rc=%r g2=%r" % (rc, yaw(g2)))
+    _close_panel_fixture(doc)
+
+    # RackPinion: ratio mm/rev -> pitch radius.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    bb = asm.newObject("Part::Box", "Base")
+    bb.Length, bb.Width, bb.Height = 120, 40, 10
+    post = zcyl(asm, "Post", 30)
+    pinion = zcyl(asm, "Pinion", 30)
+    rail = asm.newObject("PartDesign::Body", "Rail")
+    rcyl = rail.newObject("PartDesign::AdditiveCylinder",
+                          "Shaft")
+    rcyl.Radius, rcyl.Height = 6, 40
+    rail.Placement = App.Placement(
+        App.Vector(10, 26, 30),
+        App.Rotation(App.Vector(0, 1, 0), 90))
+    rack = asm.newObject("PartDesign::Body", "Rack")
+    kcyl = rack.newObject("PartDesign::AdditiveCylinder",
+                          "Shaft")
+    kcyl.Radius, kcyl.Height = 6, 40
+    rack.Placement = App.Placement(
+        App.Vector(10, 26, 30),
+        App.Rotation(App.Vector(0, 1, 0), 90))
+    doc.recompute()
+    group = UtilsAssembly.getJointGroup(asm)
+    ground(group, bb)
+    ground(group, post, "GroundPost")
+    ground(group, rail, "GroundRail")
+    stock_joint(group, "RevPinion", 1,
+                (post, cyl_face(post)),
+                (pinion, cyl_face(pinion)))
+    slider = stock_joint(group, "SliderRack", 3,
+                         (rail, cyl_face(rail)),
+                         (rack, cyl_face(rack)))
+    doc.recompute()
+    pump()
+    panel = open_typed("RackPinion")
+    panel.ratio_edit.setText("37.699")
+    pump()
+    Gui.Selection.addSelection(asm, "Rack." + cyl_face(rack))
+    pump()
+    Gui.Selection.addSelection(
+        asm, "Pinion." + cyl_face(pinion))
+    pump()
+    pitch_radius = panel._joint.Distance.Value
+    accepted = click_ok()
+    created = [o for o in joints_of(group)
+               if o.JointType == "RackPinion"]
+    set_yaw(pinion, 30.0)
+    doc.recompute()
+    rc = asm.solve()
+    check("g_asm_vocab_rackpinion_ratio_analytic",
+          accepted and len(created) == 1
+          and abs(pitch_radius - 6.0) < 0.01 and rc == 0
+          and abs(UtilsAssembly.getJointDistance(slider)
+                  - 6 * math.radians(30)) < 0.05,
+          "pitch_radius=%r rc=%r dist=%r"
+          % (pitch_radius, rc,
+             UtilsAssembly.getJointDistance(slider)))
+    _close_panel_fixture(doc)
+
+    # Screw: ratio mm/rev is the thread pitch.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    bb = asm.newObject("Part::Box", "Base")
+    bb.Length, bb.Width, bb.Height = 120, 40, 10
+    post = zcyl(asm, "Post", 30)
+    screw = zcyl(asm, "Screw", 30)
+    nut = zcyl(asm, "Nut", 30)
+    doc.recompute()
+    group = UtilsAssembly.getJointGroup(asm)
+    ground(group, bb)
+    ground(group, post, "GroundPost")
+    stock_joint(group, "RevScrew", 1,
+                (post, cyl_face(post)),
+                (screw, cyl_face(screw)))
+    slider = stock_joint(group, "SliderNut", 3,
+                         (post, cyl_face(post)),
+                         (nut, cyl_face(nut)))
+    doc.recompute()
+    pump()
+    panel = open_typed("Screw")
+    panel.ratio_edit.setText("6.283")
+    pump()
+    Gui.Selection.addSelection(asm, "Screw." + cyl_face(screw))
+    pump()
+    Gui.Selection.addSelection(asm, "Nut." + cyl_face(nut))
+    pump()
+    pitch = panel._joint.Distance.Value
+    accepted = click_ok()
+    created = [o for o in joints_of(group)
+               if o.JointType == "Screw"]
+    set_yaw(screw, 30.0)
+    doc.recompute()
+    rc = asm.solve()
+    check("g_asm_vocab_screw_ratio_analytic",
+          accepted and len(created) == 1
+          and abs(pitch - 6.283) < 1e-9 and rc == 0
+          and abs(UtilsAssembly.getJointDistance(slider)
+                  + math.radians(30)) < 0.05,
+          "pitch=%r rc=%r dist=%r"
+          % (pitch, rc,
+             UtilsAssembly.getJointDistance(slider)))
+    _close_panel_fixture(doc)
+
+
 def g_ground():
     Gui.activateWorkbench("AssemblyWorkbench")
     pump()
@@ -1000,6 +1455,7 @@ def run():
     gate("G-ASM-JOINT", g_joint)
     gate("G-ASM-JOINTPANEL", g_joint_panel)
     gate("G-ASM-TANGENT", g_tangent)
+    gate("G-ASM-JOINTVOCAB", g_joint_vocab)
     gate("G-ASM-GROUND", g_ground)
     gate("G-ASM-DRIVE", g_drive)
     gate("G-ASM-DIAG", g_diag)

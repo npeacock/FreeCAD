@@ -1297,29 +1297,142 @@ class AssemblyNewComponentCommand(_AssemblyCommand):
     _pixmap = "Geofeaturegroup"
 
 # ---------------------------------------------------------------------------
-# Guided joint panel (ASM-2, core types)
+# Guided joint panel (ASM-2 core types; ASM-3 full vocabulary)
 # ---------------------------------------------------------------------------
 
-# Core types only, in panel order.  The wider vocabulary is a
-# later piece and must not appear here as guided options.
-JOINT_TYPES = ("Fixed", "Revolute", "Slider", "Cylindrical",
-               "Ball")
-# Stock JointObject.JointTypes indices (probe-verified, ASM-12:
-# Fixed 0, Revolute 1, Cylindrical 2, Slider 3, Ball 4).
+# All 14 types, in panel order: the ASM-2 core five first, then
+# the wider vocabulary.  Distance / Parallel / Perpendicular /
+# Angle / Tangent are tagged "Modern only" in the type row
+# (small tag, not a lecture); the coupling types follow.
+JOINT_CORE_TYPES = ("Fixed", "Revolute", "Slider",
+                    "Cylindrical", "Ball")
+JOINT_MODERN_ONLY_TYPES = ("Distance", "Parallel",
+                           "Perpendicular", "Angle", "Tangent")
+JOINT_COUPLING_TYPES = ("RackPinion", "Screw", "Gears", "Belt")
+JOINT_TYPES = (JOINT_CORE_TYPES
+               + ("Distance", "Parallel", "Perpendicular",
+                  "Angle")
+               + JOINT_COUPLING_TYPES
+               + ("Tangent",))
+# Stock JointObject.JointTypes indices (probe-verified, ASM-12).
 JOINT_TYPE_INDEX = {
     "Fixed": 0, "Revolute": 1, "Cylindrical": 2,
-    "Slider": 3, "Ball": 4,
+    "Slider": 3, "Ball": 4, "Distance": 5, "Parallel": 6,
+    "Perpendicular": 7, "Angle": 8, "RackPinion": 9,
+    "Screw": 10, "Gears": 11, "Belt": 12, "Tangent": 13,
 }
 # Stock field applicability (JointObject adaptUi lists): offset
-# along the joint axis, rotation about it, flip/reverse, and
-# which limit rows a type has.  Fields a type does not use are
-# disabled and never written through hidden.
+# along the joint axis, rotation about it, flip/reverse, which
+# limit rows a type has, and the scalar fields.  Fields a type
+# does not use are disabled and never written through hidden.
 JOINT_OFFSET_TYPES = ("Fixed", "Revolute")
 JOINT_ROTATION_TYPES = ("Fixed", "Slider")
 JOINT_FLIP_TYPES = ("Fixed", "Revolute", "Slider",
-                    "Cylindrical")
+                    "Cylindrical", "Distance", "Parallel")
 JOINT_LENGTH_LIMIT_TYPES = ("Slider", "Cylindrical")
 JOINT_ANGLE_LIMIT_TYPES = ("Revolute", "Cylindrical")
+JOINT_DISTANCE_TYPES = ("Distance",) + JOINT_COUPLING_TYPES
+JOINT_DISTANCE2_TYPES = ("Gears", "Belt")
+JOINT_ANGLE_TYPES = ("Angle",)
+# Coupling ratio bounds (ASM-0 hard dependency): the ratio field
+# validates finite positive numbers inside these bounds before
+# anything is written to Distance/Distance2 -- non-finite
+# coupling numbers segfault recompute/solve (ASM-15), and huge
+# finite ones hang it, so neither reaches the joint.
+JOINT_RATIO_MAX = 10000.0
+JOINT_COUPLING_VALUE_MAX = 10000.0
+
+
+def joint_type_label(joint_type):
+    """Type-row label; modern-only types carry the small tag."""
+    if joint_type in JOINT_MODERN_ONLY_TYPES:
+        return "%s \u2014 Modern only" % joint_type
+    return joint_type
+
+
+def _positive_finite(text, label):
+    import math
+    try:
+        value = float(text)
+    except Exception:
+        raise AssemblyToolsError(
+            "%s %r is not a number -- type a finite positive "
+            "number; nothing was written." % (label, text))
+    if not math.isfinite(value) or value <= 0.0:
+        raise AssemblyToolsError(
+            "%s must be a finite positive number (got %r) -- "
+            "nothing was written." % (label, text))
+    if value > JOINT_RATIO_MAX:
+        raise AssemblyToolsError(
+            "%s %r is too large (maximum %g) -- nothing was "
+            "written." % (label, text, JOINT_RATIO_MAX))
+    return value
+
+
+def parse_coupling_ratio(text, joint_type):
+    """Validated coupling ratio from panel text, or raise
+    AssemblyToolsError with a plain-words refusal.
+
+    Gears/Belt: dimensionless first:second (``2:1`` or ``2``);
+    the follower turns ratio x the driver (Gears opposite,
+    Belt same direction).  RackPinion/Screw: millimetres of
+    follower travel per driver revolution.  Every component
+    must be finite, positive and bounded -- unvalidated text
+    never reaches Distance/Distance2 (ASM-0/ASM-15)."""
+    raw = (text or "").strip()
+    if not raw:
+        raise AssemblyToolsError(
+            "Ratio is empty -- type a finite positive number "
+            "(for example 2:1); nothing was written.")
+    if joint_type in JOINT_DISTANCE2_TYPES and ":" in raw:
+        parts = raw.split(":")
+        if len(parts) != 2:
+            raise AssemblyToolsError(
+                "Ratio %r is not first:second -- type for "
+                "example 2:1; nothing was written." % raw)
+        first = _positive_finite(parts[0].strip(),
+                                 "Ratio first part")
+        second = _positive_finite(parts[1].strip(),
+                                  "Ratio second part")
+        ratio = first / second
+        if ratio > JOINT_RATIO_MAX:
+            raise AssemblyToolsError(
+                "Ratio %r is too large (maximum %g) -- "
+                "nothing was written." % (raw, JOINT_RATIO_MAX))
+        return ratio
+    if ":" in raw:
+        raise AssemblyToolsError(
+            "Ratio %r: for %s type millimetres per revolution "
+            "as one number; nothing was written."
+            % (raw, joint_type))
+    return _positive_finite(raw, "Ratio")
+
+
+def coupling_values(joint_type, ratio, radius2):
+    """(Distance, Distance2 or None) a validated ratio writes
+    through to.  Gears/Belt keep the second radius and set
+    radius 1 = ratio x radius 2; RackPinion pitch radius =
+    ratio / 2pi; Screw thread pitch = ratio.  Raises plain
+    words when the result would leave the safe bounds."""
+    import math
+    if joint_type in JOINT_DISTANCE2_TYPES:
+        second = _positive_finite(radius2, "Radius 2")
+        first = ratio * second
+        if not math.isfinite(first) \
+                or first > JOINT_COUPLING_VALUE_MAX:
+            raise AssemblyToolsError(
+                "Ratio %g with radius 2 %g mm gives radius 1 "
+                "%g mm, above the %g mm maximum -- lower the "
+                "ratio or radius 2; nothing was written."
+                % (ratio, second, first,
+                   JOINT_COUPLING_VALUE_MAX))
+        return first, second
+    if joint_type == "RackPinion":
+        return ratio / (2.0 * math.pi), None
+    if joint_type == "Screw":
+        return ratio, None
+    raise AssemblyToolsError(
+        "%s is not a coupling joint type" % (joint_type,))
 
 
 def guided_joint_panel_enabled():
@@ -1483,6 +1596,59 @@ def validate_joint_reference(assembly, ref, other=None):
     return None
 
 
+def _axis_reference_problem(ref):
+    """Plain-words refusal when a coupling reference carries no
+    rotation axis (cylindrical face or circular edge), else
+    None.  Whole components are allowed (their origin axis)."""
+    obj, subs = ref[0], ref[1] or []
+    sub = subs[0] if subs else ""
+    kind = joint_element_kind(sub)
+    if kind == "component":
+        return None
+    element = sub.split(".")[-1]
+    try:
+        shape = obj.Shape.getElement(element)
+    except Exception:
+        return "%s has no %s -- pick again." % (obj.Label, element)
+    if kind == "face" and shape.Surface.TypeId == \
+            "Part::GeomCylinder":
+        return None
+    if kind == "edge" and shape.Curve.TypeId == \
+            "Part::GeomCircle":
+        return None
+    return ("A coupling joint needs a cylindrical face or a "
+            "circular edge on each part (that gives the "
+            "rotation axis) -- %s %s has no such axis; pick "
+            "again." % (obj.Label, element))
+
+
+def validate_joint_pair(joint_type, ref1, ref2):
+    """Plain-words refusal for a reference pair under
+    ``joint_type``, or None.  Tangent pairs follow the stock
+    element rule; coupling pairs need axis references.  Invalid
+    pairs are refused at pick time, never fed to the solver."""
+    if ref1 is None or ref2 is None:
+        return None
+    if joint_type == "Tangent":
+        import types as _types
+        JointObject, _Utils = _stock_joint_helpers()
+        probe = _types.SimpleNamespace(
+            JointType="Tangent", Reference1=ref1,
+            Reference2=ref2)
+        ok, reason = JointObject.tangentElementRule(probe)
+        if not ok:
+            return ("Tangent joint: %s. Pick two faces that "
+                    "can touch -- plane, cylinder or sphere "
+                    "pairs." % reason)
+        return None
+    if joint_type in JOINT_COUPLING_TYPES:
+        for ref in (ref1, ref2):
+            problem = _axis_reference_problem(ref)
+            if problem:
+                return problem
+    return None
+
+
 def _finite(value, label):
     import math
     try:
@@ -1584,21 +1750,27 @@ class _JointPickObserver(object):
 
 
 class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
-    """Guided joint panel for the core types.
+    """Guided joint panel, all 14 types (ASM-3).
 
-    Opens empty and waits: type row, two reference rows picked
-    in the canvas (F2-style pick filter, invalid picks refused
-    inline in plain words), hover joint coordinate-system
-    preview through the stock view provider, live solve preview
-    on a transaction-owned preview joint, flip/reverse,
-    offset/rotation fields, limits group, and OK greyed until
-    two valid references solve (or are honestly reported as an
-    ungrounded island).  Cancel / X / external close reap the
-    preview joint and restore placements (R-6)."""
+    Opens empty and waits: type row (modern-only types tagged),
+    two reference rows picked in the canvas (F2-style pick
+    filter, invalid picks and invalid pairs refused inline in
+    plain words), hover joint coordinate-system preview through
+    the stock view provider, live solve preview on a
+    transaction-owned preview joint, flip/reverse,
+    offset/rotation/distance/angle fields, the coupling ratio
+    field (validated finite positive before anything is
+    written through to radii/pitch), limits group, and OK
+    greyed until two valid references solve (or are honestly
+    reported as an ungrounded island).  Cancel / X / external
+    close reap the preview joint and restore placements (R-6).
+    The Tangent and Coupling ratio entries open this panel
+    preselected."""
 
     def __init__(self, doc, assembly=None,
                  command_name="Modern Joint",
-                 panel_kind="assembly_joint"):
+                 panel_kind="assembly_joint",
+                 initial_type="Revolute"):
         super().__init__(doc, command_name=command_name,
                          panel_kind=panel_kind)
         self._refs = {"ref1": None, "ref2": None}
@@ -1614,12 +1786,16 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self._solve_blocking = False
         self._solve_text = ""
         self._presel = None
+        self._ratio_error = None
+        self._last_joint_type = initial_type
+        if initial_type not in JOINT_TYPES:
+            initial_type = "Revolute"
         self._view = None
         self._view_callback = None
         self._move_flags = None
         self._switching_suspended = \
             _PanelBase.suspend_selection_switching()
-        self._build_form()
+        self._build_form(initial_type)
         chosen = assembly or active_assembly(doc)
         if chosen is None:
             roots = assemblies(doc)
@@ -1654,7 +1830,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self._arm_form_destroyed_hook()
 
     # -- form ---------------------------------------------------------
-    def _build_form(self):
+    def _build_form(self, initial_type="Revolute"):
         form = QtWidgets.QWidget()
         form.setObjectName("ModernJointPanel")
         layout = QtWidgets.QVBoxLayout(form)
@@ -1680,9 +1856,10 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self.type_combo = QtWidgets.QComboBox()
         self.type_combo.setObjectName("ModernJointType")
         for joint_type in JOINT_TYPES:
-            self.type_combo.addItem(joint_type, joint_type)
+            self.type_combo.addItem(
+                joint_type_label(joint_type), joint_type)
         self.type_combo.setCurrentIndex(
-            JOINT_TYPES.index("Revolute"))
+            JOINT_TYPES.index(initial_type))
         self.type_combo.currentIndexChanged.connect(
             lambda _i: self._on_type_changed())
         row.addWidget(self.type_combo, 1)
@@ -1721,7 +1898,58 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         row.addStretch(1)
         layout.addLayout(row)
 
-        layout.addWidget(self._build_limits_group())
+        row = QtWidgets.QHBoxLayout()
+        self.distance_label = QtWidgets.QLabel("Distance")
+        row.addWidget(self.distance_label)
+        self.distance_spin = self._spin(
+            "ModernJointDistance", -10000.0, 10000.0, " mm",
+            handler=self._on_distance_changed)
+        self.distance_spin.setValue(5.0)
+        row.addWidget(self.distance_spin)
+        self.distance2_label = QtWidgets.QLabel("Radius 2")
+        row.addWidget(self.distance2_label)
+        self.distance2_spin = self._spin(
+            "ModernJointDistance2", 0.001, 10000.0, " mm",
+            handler=self._on_distance_changed)
+        self.distance2_spin.setValue(6.0)
+        row.addWidget(self.distance2_spin)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+        row = QtWidgets.QHBoxLayout()
+        self.angle_label = QtWidgets.QLabel("Angle")
+        row.addWidget(self.angle_label)
+        self.angle_spin = self._spin(
+            "ModernJointAngle", -360.0, 360.0, " deg")
+        self.angle_spin.setValue(30.0)
+        row.addWidget(self.angle_spin)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+        row = QtWidgets.QHBoxLayout()
+        self.ratio_label = QtWidgets.QLabel("Ratio")
+        row.addWidget(self.ratio_label)
+        self.ratio_edit = QtWidgets.QLineEdit("2:1")
+        self.ratio_edit.setObjectName("ModernJointRatio")
+        self.ratio_edit.setToolTip(
+            "Coupling ratio. Gears/Belt: first:second radius; "
+            "the follower turns ratio x the driver (Gears "
+            "opposite, Belt same direction). RackPinion/Screw: "
+            "millimetres of follower travel per driver "
+            "revolution. Written through to the radii/pitch "
+            "fields; invalid text writes nothing.")
+        self.ratio_edit.textChanged.connect(
+            self._on_ratio_changed)
+        row.addWidget(self.ratio_edit)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self.ratio_note = QtWidgets.QLabel("")
+        self.ratio_note.setObjectName("ModernJointRatioNote")
+        self.ratio_note.setWordWrap(True)
+        layout.addWidget(self.ratio_note)
+
+        self.limits_group = self._build_limits_group()
+        layout.addWidget(self.limits_group)
 
         self.guided_check = QtWidgets.QCheckBox(
             "Guided joint panel")
@@ -1741,7 +1969,8 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         layout.addStretch(1)
         self.form = form
 
-    def _spin(self, object_name, low, high, suffix):
+    def _spin(self, object_name, low, high, suffix,
+              handler=None):
         spin = QtWidgets.QDoubleSpinBox()
         spin.setObjectName(object_name)
         spin.setRange(low, high)
@@ -1749,7 +1978,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         spin.setSuffix(suffix)
         spin.setKeyboardTracking(False)
         spin.valueChanged.connect(
-            lambda _v: self._on_fields_changed())
+            lambda _v: (handler or self._on_fields_changed)())
         return spin
 
     def _build_filter_row(self):
@@ -2003,6 +2232,14 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         return self.type_combo.currentData() or "Revolute"
 
     def _field_error(self):
+        if self._joint_type() in JOINT_COUPLING_TYPES:
+            try:
+                ratio = parse_coupling_ratio(
+                    self.ratio_edit.text(), self._joint_type())
+                coupling_values(self._joint_type(), ratio,
+                                self.distance2_spin.value())
+            except AssemblyToolsError as exc:
+                return str(exc)
         for kind in ("length", "angle"):
             min_check, min_spin = self._limit_widgets[
                 kind + "_min"]
@@ -2039,6 +2276,11 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 if problem:
                     messages.append(problem)
                     break
+            if not messages:
+                problem = validate_joint_pair(
+                    self._joint_type(), ref1, ref2)
+                if problem:
+                    messages.append(problem)
         field_error = self._field_error()
         if field_error:
             messages.append(field_error)
@@ -2099,6 +2341,44 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             has_assembly and joint_type in JOINT_OFFSET_TYPES)
         self.rotation_spin.setEnabled(
             has_assembly and joint_type in JOINT_ROTATION_TYPES)
+        distance_labels = {
+            "Distance": "Distance", "Gears": "Radius 1",
+            "Belt": "Radius 1", "RackPinion": "Pitch radius",
+            "Screw": "Thread pitch"}
+        show_distance = joint_type in JOINT_DISTANCE_TYPES
+        self.distance_label.setText(
+            distance_labels.get(joint_type, "Distance"))
+        self.distance_label.setVisible(show_distance)
+        self.distance_spin.setVisible(show_distance)
+        self.distance_spin.setEnabled(
+            has_assembly and show_distance)
+        show_distance2 = joint_type in JOINT_DISTANCE2_TYPES
+        self.distance2_label.setVisible(show_distance2)
+        self.distance2_spin.setVisible(show_distance2)
+        self.distance2_spin.setEnabled(
+            has_assembly and show_distance2)
+        show_angle = joint_type in JOINT_ANGLE_TYPES
+        self.angle_label.setVisible(show_angle)
+        self.angle_spin.setVisible(show_angle)
+        self.angle_spin.setEnabled(has_assembly and show_angle)
+        show_ratio = joint_type in JOINT_COUPLING_TYPES
+        self.ratio_label.setVisible(show_ratio)
+        self.ratio_edit.setVisible(show_ratio)
+        self.ratio_edit.setEnabled(has_assembly and show_ratio)
+        self.ratio_note.setVisible(show_ratio)
+        if show_ratio:
+            self.ratio_note.setText(
+                "Ratio writes through to the radii/pitch "
+                "above (stated, never hidden). "
+                + ("Gears counter-rotate; Belt turns the same "
+                   "way. The follower turns ratio x the "
+                   "driver."
+                   if joint_type in JOINT_DISTANCE2_TYPES
+                   else "Millimetres of follower travel per "
+                        "driver revolution."))
+        self.limits_group.setVisible(
+            joint_type in JOINT_LENGTH_LIMIT_TYPES
+            or joint_type in JOINT_ANGLE_LIMIT_TYPES)
         for key, (check, spin) in self._limit_widgets.items():
             applicable = (
                 joint_type in JOINT_LENGTH_LIMIT_TYPES
@@ -2124,10 +2404,105 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self._sync_preview()
         self._refresh_all()
 
+    def _set_spin_quiet(self, spin, value):
+        spin.blockSignals(True)
+        try:
+            spin.setValue(value)
+        finally:
+            spin.blockSignals(False)
+
+    def _set_ratio_text_quiet(self, text):
+        self.ratio_edit.blockSignals(True)
+        try:
+            self.ratio_edit.setText(text)
+        finally:
+            self.ratio_edit.blockSignals(False)
+
     def _on_type_changed(self):
-        if self._joint_type() not in JOINT_FLIP_TYPES:
+        joint_type = self._joint_type()
+        previous = self._last_joint_type
+        self._last_joint_type = joint_type
+        if joint_type not in JOINT_FLIP_TYPES:
             self._flipped = False
+        if joint_type == "Distance" \
+                and self.distance_spin.value() == 0.0:
+            self._set_spin_quiet(self.distance_spin, 5.0)
+        if joint_type in JOINT_COUPLING_TYPES:
+            rotation = JOINT_DISTANCE2_TYPES
+            same_group = (
+                (previous in rotation
+                 and joint_type in rotation)
+                or (previous in ("RackPinion", "Screw")
+                    and joint_type in ("RackPinion", "Screw")))
+            if not same_group:
+                # Fresh coupling defaults, stated in the fields:
+                # ratio 2:1 on radii 12/6, rack pitch radius
+                # 10 mm, screw pitch 5 mm/rev.
+                if joint_type in rotation:
+                    self._set_spin_quiet(
+                        self.distance_spin, 12.0)
+                    self._set_spin_quiet(
+                        self.distance2_spin, 6.0)
+                    self._set_ratio_text_quiet("2:1")
+                elif joint_type == "RackPinion":
+                    self._set_spin_quiet(
+                        self.distance_spin, 10.0)
+                    self._set_ratio_text_quiet("62.832")
+                else:
+                    self._set_spin_quiet(
+                        self.distance_spin, 5.0)
+                    self._set_ratio_text_quiet("5")
+            self._ratio_error = None
         self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_distance_changed(self):
+        if getattr(self, "_closed", True):
+            return
+        self._refusal = None
+        joint_type = self._joint_type()
+        if joint_type in JOINT_COUPLING_TYPES:
+            # Radii/pitch edited directly: restate the ratio
+            # from them (the write-through runs both ways).
+            import math
+            first = self.distance_spin.value()
+            if joint_type in JOINT_DISTANCE2_TYPES:
+                second = self.distance2_spin.value()
+                if first > 0.0 and second > 0.0:
+                    self._set_ratio_text_quiet(
+                        "%g:1" % (first / second))
+            elif joint_type == "RackPinion":
+                self._set_ratio_text_quiet(
+                    "%g" % (2.0 * math.pi * first))
+            else:
+                self._set_ratio_text_quiet("%g" % first)
+            self._ratio_error = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_ratio_changed(self, text):
+        if getattr(self, "_closed", True):
+            return
+        joint_type = self._joint_type()
+        if joint_type not in JOINT_COUPLING_TYPES:
+            return
+        self._refusal = None
+        try:
+            ratio = parse_coupling_ratio(text, joint_type)
+            first, second = coupling_values(
+                joint_type, ratio,
+                self.distance2_spin.value())
+        except AssemblyToolsError as exc:
+            # Refused inline; nothing is written to the joint
+            # and the preview keeps its last valid values.
+            self._ratio_error = str(exc)
+            self._refresh_all()
+            return
+        self._ratio_error = None
+        self._set_spin_quiet(self.distance_spin, first)
+        if second is not None:
+            self._set_spin_quiet(self.distance2_spin, second)
         self._sync_preview()
         self._refresh_all()
 
@@ -2264,6 +2639,14 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         if problem:
             return self._refuse_pick(problem, doc_name,
                                      obj_name, sub)
+        if other is not None:
+            pair = ((ref, other) if row == "ref1"
+                    else (other, ref))
+            problem = validate_joint_pair(
+                self._joint_type(), pair[0], pair[1])
+            if problem:
+                return self._refuse_pick(problem, doc_name,
+                                         obj_name, sub)
         self._refs[row] = ref
         self._refusal = None
         if row == "ref1" and self._refs["ref2"] is None:
@@ -2351,6 +2734,14 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         if validate_joint_reference(self._assembly, ref, other):
             self._hide_hover_preview()
             return
+        if other is not None:
+            pair = ((ref, other)
+                    if self._current_pick_row == "ref1"
+                    else (other, ref))
+            if validate_joint_pair(self._joint_type(),
+                                   pair[0], pair[1]):
+                self._hide_hover_preview()
+                return
         try:
             placement = self._joint.Proxy.findPlacement(
                 self._joint, ref, 0)
@@ -2373,6 +2764,27 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         joint.Offset2 = App.Placement(
             App.Vector(0.0, 0.0, offset),
             App.Rotation(rotation, 0.0, 0.0))
+        if joint_type in JOINT_ANGLE_TYPES:
+            joint.Angle = _finite(self.angle_spin.value(),
+                                  "Angle")
+        if joint_type == "Distance":
+            joint.Distance = _finite(
+                self.distance_spin.value(), "Distance")
+        if joint_type in JOINT_COUPLING_TYPES:
+            # Only validated finite positive values are ever
+            # written (ASM-0 hard dependency).
+            ratio = parse_coupling_ratio(
+                self.ratio_edit.text(), joint_type)
+            first, second = coupling_values(
+                joint_type, ratio,
+                self.distance2_spin.value())
+            joint.Distance = _finite(first, "Distance")
+            if second is not None:
+                joint.Distance2 = _finite(second, "Distance2")
+            self._set_spin_quiet(self.distance_spin, first)
+            if second is not None:
+                self._set_spin_quiet(
+                    self.distance2_spin, second)
         field_error = self._field_error()
         for key, prop, applicable in (
                 ("length_min", "LengthMin",
@@ -2403,6 +2815,14 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             if joint_type == "Slider":
                 return " Joint distance %g mm." % \
                     UtilsAssembly.getJointDistance(self._joint)
+            if joint_type in ("Distance", "Tangent"):
+                return " Joint distance %g mm." % \
+                    UtilsAssembly.getJointDistance(self._joint)
+            if joint_type == "Angle":
+                return " Joint angle %g deg." % \
+                    float(self._joint.Angle.Value)
+            if joint_type in JOINT_COUPLING_TYPES:
+                return " Ratio %s." % self.ratio_edit.text()
         except Exception:
             pass
         return ""
@@ -2460,6 +2880,15 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                     "not connected to ground. OK creates the "
                     "joint; ground a part to solve.%s"
                     % (joint_type, self._solve_readout()))
+            if joint_type in JOINT_COUPLING_TYPES:
+                return True, (
+                    "The preview could not solve: a %s "
+                    "coupling joint cannot constrain parts on "
+                    "its own -- each part also needs a "
+                    "connecting joint (Revolute for the "
+                    "rotating part, Slider for the sliding "
+                    "part) with a path to ground. OK stays "
+                    "greyed." % joint_type)
             return True, (
                 "The preview could not solve: this joint's "
                 "references do not form a solvable %s joint. "
@@ -2476,6 +2905,12 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self._solve_blocking = False
         self._solve_text = ""
         if self._assembly is None or self._joint is None:
+            return
+        if self._joint_type() in JOINT_COUPLING_TYPES \
+                and self._field_error():
+            # Invalid ratio text: refuse inline, write
+            # nothing, keep the last valid preview.
+            self._solve_blocking = True
             return
         if not self._joint_name or self.doc.getObject(
                 self._joint_name) is None:
@@ -2586,7 +3021,9 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         return True
 
 
-def launch_joint_panel(doc=None, show_dialog=None):
+def launch_joint_panel(doc=None, show_dialog=None,
+                       initial_type="Revolute",
+                       panel_kind="assembly_joint"):
     """Construct + show the guided joint panel, guarded (R-6):
     opens empty and waits, even with no assembly yet (the
     status line says what to do); a construction/show failure
@@ -2610,7 +3047,8 @@ def launch_joint_panel(doc=None, show_dialog=None):
     doc.openTransaction("Modern Joint")
     panel = GuidedJointPanel.__new__(GuidedJointPanel)
     try:
-        panel.__init__(doc)
+        panel.__init__(doc, panel_kind=panel_kind,
+                       initial_type=initial_type)
     except Exception as exc:
         App.Console.PrintError(
             "Modern Joint: could not open the guided panel "
@@ -2656,16 +3094,23 @@ def launch_joint_panel(doc=None, show_dialog=None):
     return panel
 
 
-class AssemblyJointCommand(object):
-    """Modern_AssemblyJoint -- guided joint panel (core types)."""
+class _AssemblyJointCommand(object):
+    """Guided joint panel entry; subclasses preselect a type
+    (ASM-3: Tangent and Coupling ratio are discoverable
+    entries, not combo-only)."""
+
+    _initial_type = "Revolute"
+    _panel_kind = "assembly_joint"
+    _menu_text = "Joint"
+    _tooltip = ("Create a joint of any of the 14 types by "
+                "picking two references in the panel")
+    _pixmap = "Assembly_CreateJointRevolute"
 
     def GetResources(self):
         return {
-            "MenuText": "Joint",
-            "ToolTip": ("Create a Fixed, Revolute, Slider, "
-                        "Cylindrical or Ball joint by picking "
-                        "two references in the panel"),
-            "Pixmap": "Assembly_CreateJointRevolute",
+            "MenuText": self._menu_text,
+            "ToolTip": self._tooltip,
+            "Pixmap": self._pixmap,
         }
 
     def IsActive(self):
@@ -2676,4 +3121,32 @@ class AssemblyJointCommand(object):
                     and not Gui.Control.activeDialog())
 
     def Activated(self):
-        launch_joint_panel()
+        launch_joint_panel(initial_type=self._initial_type,
+                           panel_kind=self._panel_kind)
+
+
+class AssemblyJointCommand(_AssemblyJointCommand):
+    """Modern_AssemblyJoint -- guided joint panel."""
+
+
+class AssemblyJointTangentCommand(_AssemblyJointCommand):
+    """Modern_AssemblyJointTangent -- Tangent joint entry."""
+
+    _initial_type = "Tangent"
+    _panel_kind = "assembly_joint_tangent"
+    _menu_text = "Tangent joint"
+    _tooltip = ("Create a Tangent joint: pick two faces that "
+                "touch (plane, cylinder or sphere pairs)")
+    _pixmap = "Assembly_CreateJointTangent"
+
+
+class AssemblyJointRatioCommand(_AssemblyJointCommand):
+    """Modern_AssemblyJointRatio -- coupling ratio entry."""
+
+    _initial_type = "Gears"
+    _panel_kind = "assembly_joint_ratio"
+    _menu_text = "Coupling ratio"
+    _tooltip = ("Create a coupling joint (Gears, Belt, "
+                "RackPinion or Screw) with an explicit ratio "
+                "field written through to the radii/pitch")
+    _pixmap = "Assembly_CreateJointGears"

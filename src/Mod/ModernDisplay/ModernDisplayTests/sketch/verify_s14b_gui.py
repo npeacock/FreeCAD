@@ -108,6 +108,7 @@ STRIP_COMMANDS = [
     # ASM-1: guided assembly entry joined the strip (overflow).
     "Modern_Assembly", "Modern_AssemblyInsert",
     "Modern_AssemblyNewComponent", "Modern_AssemblyJoint",
+    "Modern_AssemblyJointTangent", "Modern_AssemblyJointRatio",
 ]
 
 
@@ -131,7 +132,7 @@ def run():
     # Settings popup, still strip children).  ASM-1: + Assembly
     # task, three assembly commands, Assembly tools toggle.
     # ASM-2: + Joint command, Guided joint panel toggle.
-    check("s14b_strip_button_count", len(strip_btns) == 38,
+    check("s14b_strip_button_count", len(strip_btns) == 40,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -166,7 +167,9 @@ def run():
         "Modern_Assembly": "Assembly tools",
         "Modern_AssemblyInsert": "Insert component",
         "Modern_AssemblyNewComponent": "New component",
-        "Modern_AssemblyJoint": "Joint"}
+        "Modern_AssemblyJoint": "Joint",
+        "Modern_AssemblyJointTangent": "Tangent joint",
+        "Modern_AssemblyJointRatio": "Coupling ratio"}
     for cmd in STRIP_COMMANDS:
         btn = find_button(strip, "ModernStrip_" + cmd)
         check("s14b_strip_btn_present_%s" % cmd, btn is not None)
