@@ -2789,7 +2789,10 @@ def _delete_guard_panel_active():
     try:
         import ModernDisplayGuided as Guided
 
-        return getattr(Guided, "_active_panel", None) is not None
+        # R-6 ground truth: the raw global can name a stale,
+        # already-closed panel; guided_panel_open() also
+        # requires a task dialog actually showing.
+        return bool(Guided.guided_panel_open())
     except Exception:
         return False
 

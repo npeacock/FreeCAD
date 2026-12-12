@@ -7897,6 +7897,15 @@ if Gui is not None and QtWidgets is not None:
             # removes the feature explicitly instead of aborting.
             self._feature_committed = False
             self._leaving_for_sketch = False
+            # R-6: lifecycle outcome flags. _accepted is set only
+            # after the commit succeeds; _suppress_reap is set by
+            # the launch guard when a panel that does not own its
+            # feature (edit / sketch-return) fails to show, so its
+            # teardown aborts but never deletes. _reaped makes the
+            # reap idempotent.
+            self._accepted = False
+            self._suppress_reap = False
+            self._reaped = False
             self._txn_open = True
             self._applying = False
             # F4 (D6): the last loud commit-path failure (a property
@@ -8076,6 +8085,55 @@ if Gui is not None and QtWidgets is not None:
                 except Exception:
                     pass
 
+        def _scrub_rollback(self, obj):
+            """Scrub ``obj`` from the timeline rollback set before
+            deleting it (F11: removeObject does not clean
+            Document-level link lists; a deleted object left in
+            doc.RollbackExcluded segfaults the next read). Every
+            delete in this module goes through here first."""
+            if obj is None:
+                return
+            try:
+                import ModernDisplayTimeline as _Timeline
+                _Timeline.remove_from_rollback_excluded(
+                    getattr(self, "doc", None), obj)
+            except Exception as exc:  # noqa: BLE001 - warn, delete anyway
+                try:
+                    App.Console.PrintWarning(
+                        "Modern guided panel: rollback scrub failed "
+                        "for %s (%s)\n"
+                        % (getattr(obj, "Name", obj), exc))
+                except Exception:
+                    pass
+
+        def _commit_transaction(self):
+            """Commit the panel transaction. A seam (the gate
+            injects a failure here) and the single commit site for
+            accept(): raises on failure so the caller can report
+            it and keep the dialog open with _txn_open still True
+            (R-6 commit honesty — the old code swallowed the
+            failure, cleared the flag, and reported success)."""
+            self.doc.commitTransaction()
+
+        def _abort_transaction(self):
+            """Abort the panel transaction (seam, as above)."""
+            self.doc.abortTransaction()
+
+        def _is_live_panel(self):
+            """Ground truth for "this panel is the open dialog":
+            the shared global still names it, it is not closed,
+            AND a task dialog is actually showing. The global
+            alone can go stale (closeDialog need not destroy the
+            form, so the form-destroyed hook may never fire)."""
+            if getattr(self, "_closed", True):
+                return False
+            if _active_panel is not self:
+                return False
+            try:
+                return Gui.Control.activeTaskDialog() is not None
+            except Exception:
+                return False
+
         def _commit_feature_transaction(self):
             """Commit the panel's feature transaction (mid-panel sketch
             creation).  Returns False — and logs a warning — when
@@ -8092,9 +8150,12 @@ if Gui is not None and QtWidgets is not None:
                 return False
             if self._txn_open:
                 try:
-                    self.doc.commitTransaction()
-                except Exception:
-                    pass
+                    self._commit_transaction()
+                except Exception as exc:  # noqa: BLE001 - loud (R-6)
+                    App.Console.PrintWarning(
+                        "Modern guided panel: commit failed (%s) — "
+                        "the transaction is still open\n" % exc)
+                    return False
                 self._txn_open = False
                 self._feature_committed = True
             return True
@@ -9146,6 +9207,8 @@ if Gui is not None and QtWidgets is not None:
             self._binder = None
             try:
                 if self.doc.getObject(binder.Name) is not None:
+                    # F11: scrub before delete, always.
+                    self._scrub_rollback(binder)
                     self.doc.removeObject(binder.Name)
             except Exception:
                 pass
@@ -11473,75 +11536,274 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
         # -- teardown / OK / Cancel -------------------------------------
-        def _teardown(self, restore_hidden=True):
-            if self._torn_down:
-                return
-            self._torn_down = True
-            self._closed = True
-            # F14: closeDialog() does NOT call reject() (verified live,
-            # and _leave_for_sketch_edit says so too) — the X button /
-            # Esc / an external closeDialog closes the dialog through
-            # the form-destroyed hook, which calls _teardown but never
-            # reject(). Without this, an open edit transaction is
-            # STRANDED: UndoCount grows by one per open+cancel, and
-            # the next openTransaction nests inside it. Abort here so
-            # every close path leaves no transaction behind; accept()
-            # and _leave_for_sketch_edit commit first and clear
-            # _txn_open, so this is a no-op for them. (The F11 scrub
-            # runs first, same as reject()'s abort path.)
-            if getattr(self, "_txn_open", False):
+        def _safe_teardown_step(self, name, fn):
+            """Run one teardown step; a failure warns and the rest
+            of teardown still runs (R-6 exception-safe teardown —
+            one throwing cosmetic step must never strand the
+            transaction, the feature, or the _active_panel global)."""
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001 - warn, continue
                 try:
-                    import ModernDisplayTimeline as _Timeline
-                    _Timeline.remove_from_rollback_excluded(
-                        self.doc, self.feature)
+                    App.Console.PrintWarning(
+                        "Modern guided panel: teardown step %s "
+                        "failed (%s)\n" % (name, exc))
                 except Exception:
                     pass
+
+        def _reap_uncommitted(self):
+            """Remove everything this panel created but never
+            committed (R-6, closes C-B1).
+
+            closeDialog() never calls reject() (F14, verified
+            live), so X / Esc / an external close reaches only
+            _teardown. F14 made teardown abort the transaction,
+            but the abort can be a NO-OP: the timeline poll
+            opens+commits its own transaction inside the panel's,
+            after which the outer abort removes nothing (probe-
+            verified; Pattern's old reject() docstring). Six
+            panels carried verify-remove copies in reject() — a
+            path X/Esc never takes — and the other seven leaked
+            on Cancel too when the abort was a no-op. The reap
+            lives here, once, in the base teardown every close
+            path runs:
+
+            * accepted / leaving-for-sketch / edit panels keep
+              their feature (committed, committed-on-leave, or
+              pre-existing — the edit abort restores it);
+            * otherwise: scrub (F11) + abort, then VERIFY each
+              created object is gone and remove the survivors
+              explicitly (extras first, then the feature, the
+              binder, and a panel-internal profile sketch),
+              restoring the Tip to the base solid.
+
+            Idempotent; never raises."""
+            if getattr(self, "_reaped", False):
+                return
+            self._reaped = True
+            if (getattr(self, "_accepted", False)
+                    or getattr(self, "_leaving_for_sketch", False)
+                    or getattr(self, "_suppress_reap", False)):
+                # Committed / committed-on-leave / launch-guard
+                # suppress: still abort a stranded transaction
+                # (the F14 half), never delete.
+                if getattr(self, "_txn_open", False):
+                    self._scrub_rollback(
+                        getattr(self, "feature", None))
+                    try:
+                        self._abort_transaction()
+                    except Exception:
+                        pass
+                    self._txn_open = False
+                return
+            doc = getattr(self, "doc", None)
+            if doc is None:
+                return
+            # Edit path: the feature pre-exists; abort restores
+            # it. Never delete it here.
+            if getattr(self, "_is_edit", False):
+                if getattr(self, "_txn_open", False):
+                    self._scrub_rollback(
+                        getattr(self, "feature", None))
+                    try:
+                        self._abort_transaction()
+                    except Exception as exc:  # noqa: BLE001 - loud
+                        App.Console.PrintWarning(
+                            "Modern guided panel: edit abort "
+                            "failed (%s) — the edit may not have "
+                            "been restored\n" % exc)
+                    self._txn_open = False
+                return
+            # Create path (incl. sketch-return, whose feature was
+            # committed on leaving and must go on Cancel).
+            feature = getattr(self, "feature", None)
+            extras = [o for o in list(
+                getattr(self, "_extra_features", []) or [])
+                if o is not None]
+            # Tip restore target, captured before anything is
+            # deleted: the panel's cached base, else the
+            # feature's BaseFeature.
+            restore_tip = (getattr(self, "_base_obj", None)
+                           or getattr(self, "_tip_obj", None))
+            if restore_tip is None and feature is not None:
                 try:
-                    self.doc.abortTransaction()
+                    restore_tip = feature.BaseFeature
+                except Exception:
+                    restore_tip = None
+            removed_names = set()
+            for obj in extras + [feature]:
+                if obj is not None:
+                    try:
+                        removed_names.add(obj.Name)
+                    except Exception:
+                        pass
+            # Scrub everything we may delete BEFORE the abort
+            # and any removeObject (F11 rule, always).
+            for obj in extras + [feature]:
+                self._scrub_rollback(obj)
+            if getattr(self, "_txn_open", False):
+                try:
+                    self._abort_transaction()
                 except Exception:
                     pass
                 self._txn_open = False
+            removed = False
+            # Verify-remove survivors (abort was a no-op, or the
+            # transaction was already committed mid-panel).
+            for obj in reversed(extras):
+                try:
+                    if doc.getObject(obj.Name) is not None:
+                        self._scrub_rollback(obj)
+                        doc.removeObject(obj.Name)
+                        removed = True
+                except Exception:
+                    pass
+            if getattr(self, "_extra_features", None):
+                self._extra_features = []
+            if feature is not None:
+                try:
+                    if doc.getObject(feature.Name) is not None:
+                        self._scrub_rollback(feature)
+                        doc.removeObject(feature.Name)
+                        removed = True
+                except Exception:
+                    pass
+            # A binder created mid-panel was committed too —
+            # remove it, or it lingers with no consumer.
+            self._safe_teardown_step(
+                "drop binder", self._drop_shape_binder)
+            # Split Body's panel-internal profile sketch (other
+            # panels' sketches survive Cancel by design — a
+            # sketch created mid-panel is the user's).
+            drop_sketch = getattr(
+                self, "_remove_profile_sketch", None)
+            if drop_sketch is not None:
+                self._safe_teardown_step(
+                    "drop profile sketch", drop_sketch)
+            # Restore the Tip when it pointed at a removed
+            # feature (or vanished with it).
+            body = getattr(self, "body", None)
+            if body is not None and removed_names:
+                try:
+                    tip = body.Tip
+                except Exception:
+                    tip = None
+                tip_name = None
+                if tip is not None:
+                    try:
+                        tip_name = tip.Name
+                    except Exception:
+                        tip_name = None
+                if tip is None or tip_name in removed_names:
+                    target = None
+                    if restore_tip is not None:
+                        try:
+                            if doc.getObject(
+                                    restore_tip.Name) is not None:
+                                target = restore_tip
+                        except Exception:
+                            target = None
+                    try:
+                        body.Tip = target
+                    except Exception:
+                        pass
+            if removed:
+                try:
+                    doc.recompute()
+                except Exception:
+                    pass
+
+        def _teardown(self, restore_hidden=True):
+            if getattr(self, "_torn_down", False):
+                return
+            self._torn_down = True
+            self._closed = True
+            # R-6: reap FIRST, before any cosmetic step can
+            # throw — every close path (OK after commit, Cancel,
+            # X, Esc, external closeDialog, form-destroyed hook,
+            # launch failure) leaves no stranded transaction and
+            # no leaked feature. Accept sets _accepted before
+            # calling this; leaving-for-sketch sets its flag;
+            # both keep their feature (see _reap_uncommitted).
+            self._safe_teardown_step("reap", self._reap_uncommitted)
             # F6: the overlay is a child of the GL widget, not the
             # panel form — it would outlive the panel without this.
-            # (The form-destroyed hook calls _teardown, so an
-            # external closeDialog is covered too.)
-            self._hide_incanvas_input()
-            try:
+            self._safe_teardown_step(
+                "hide in-canvas input", self._hide_incanvas_input)
+
+            def _drop_overlay():
                 if getattr(self, "_incanvas_box", None) is not None:
                     self._incanvas_box.deleteLater()
                     self._incanvas_box = None
-            except Exception:
-                pass
-            try:
-                Gui.Selection.removeObserver(self._observer)
-            except Exception:
-                pass
+            self._safe_teardown_step("drop overlay", _drop_overlay)
+
+            def _remove_observer():
+                observer = getattr(self, "_observer", None)
+                if observer is not None:
+                    Gui.Selection.removeObserver(observer)
+            self._safe_teardown_step(
+                "remove observer", _remove_observer)
             # F1: stop the re-affirm timer, and restore the sketch
             # visibility the panel found at open — Cancel (and any
             # external close) leaves the model as the user left it.
             # On OK the caller hides the profile sketches itself
             # after this returns (see accept()).
-            self._stop_solid_reaffirm_timer()
-            self._restore_sketch_visibility_snapshot()
+            self._safe_teardown_step(
+                "stop re-affirm timer",
+                self._stop_solid_reaffirm_timer)
+            self._safe_teardown_step(
+                "restore sketch visibility",
+                self._restore_sketch_visibility_snapshot)
             # Piece 4: gap markers live on the sketch root, not in
             # the document — remove them on every close path.
-            self._remove_gap_markers()
-            _resume_selection_switching(self._switching_suspended)
+            self._safe_teardown_step(
+                "remove gap markers", self._remove_gap_markers)
+            self._safe_teardown_step(
+                "resume selection switching",
+                lambda: _resume_selection_switching(
+                    getattr(self, "_switching_suspended", False)))
             # Always un-force a shown solid: after OK the base stays
             # hidden behind the new Tip; after Cancel the Tip revert
             # re-shows it. (Hidden-restore is gated on restore_hidden
             # as before.)
-            self._restore_shown_for_pick()
+            self._safe_teardown_step(
+                "restore shown solid", self._restore_shown_for_pick)
             if restore_hidden:
-                self._restore_hidden_for_pick()
-            if self.feature is not None:
+                self._safe_teardown_step(
+                    "restore hidden solid",
+                    self._restore_hidden_for_pick)
+
+            def _hide_preview():
+                feature = getattr(self, "feature", None)
+                if feature is None:
+                    return
+                # The reap may have deleted it; touching a
+                # deleted object warns (or worse).
                 try:
-                    self.feature.ViewObject.showPreview(False)
+                    if self.doc.getObject(feature.Name) is None:
+                        return
                 except Exception:
-                    pass
+                    return
+                feature.ViewObject.showPreview(False)
+            self._safe_teardown_step("hide preview", _hide_preview)
             global _active_panel
             if _active_panel is self:
                 _active_panel = None
+
+        def _refuse_accept(self, reason):
+            """Refuse OK with the reason said inline (R-6 commit
+            honesty): the dialog stays open, the transaction
+            state is untouched, nothing reports success."""
+            try:
+                self.status_label.setText(reason)
+            except Exception:
+                pass
+            try:
+                App.Console.PrintWarning(
+                    "Modern guided panel: %s\n" % reason)
+            except Exception:
+                pass
+            return False
 
         def accept(self):
             if self._closed:
@@ -11565,7 +11827,12 @@ if Gui is not None and QtWidgets is not None:
             if getattr(self, "_apply_error", None) is not None:
                 self._refresh_status()
                 return False
-            self._sync_feature()
+            try:
+                self._sync_feature()
+            except Exception as exc:  # noqa: BLE001 - loud (R-6)
+                return self._refuse_accept(
+                    "Could not apply the panel settings (%s) — "
+                    "nothing was committed." % exc)
             # F4: the accept-time sync itself may have failed loudly
             # (a param change since the last live sync) — refuse
             # before the recompute/commit below.
@@ -11574,8 +11841,10 @@ if Gui is not None and QtWidgets is not None:
                 return False
             try:
                 self.doc.recompute()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - loud (R-6)
+                return self._refuse_accept(
+                    "Recompute failed (%s) — nothing was "
+                    "committed." % exc)
             if self.feature is None or not self.feature.isValid():
                 self._refresh_status()
                 return False
@@ -11594,8 +11863,10 @@ if Gui is not None and QtWidgets is not None:
                         pass
                 try:
                     self.doc.recompute()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - loud
+                    return self._refuse_accept(
+                        "Recompute failed (%s) — nothing was "
+                        "committed." % exc)
                 if self.feature is None or not self.feature.isValid():
                     self._refresh_status()
                     return False
@@ -11607,10 +11878,17 @@ if Gui is not None and QtWidgets is not None:
             self._record_macro_action()
             if self._txn_open:
                 try:
-                    self.doc.commitTransaction()
-                except Exception:
-                    pass
+                    self._commit_transaction()
+                except Exception as exc:  # noqa: BLE001 - loud (R-6)
+                    # Commit honesty: report the failure, keep the
+                    # dialog open, keep _txn_open True (the
+                    # transaction state is what it was) — never
+                    # clear the flag and report success.
+                    return self._refuse_accept(
+                        "Commit failed (%s) — the feature is not "
+                        "committed; the panel is still open." % exc)
                 self._txn_open = False
+            self._accepted = True
             # Select the feature BEFORE teardown: teardown resumes the
             # piece-(c) selection switching, and selecting the feature
             # afterwards would switch the workbench to PartDesign.
@@ -11627,70 +11905,29 @@ if Gui is not None and QtWidgets is not None:
             # on the solid, not on the sketch (R-1). Teardown first
             # restored the open-time snapshot; the commit-hide runs
             # after it so it is not undone.
-            self._hide_profile_sketches_after_commit()
+            self._safe_teardown_step(
+                "hide profile sketches",
+                self._hide_profile_sketches_after_commit)
             # Piece 7: stay in the flow — selection on the new
             # feature, opening workbench re-asserted, strip refreshed.
             self._return_to_flow(self.feature)
             return True
 
         def reject(self):
-            if self._torn_down:
-                # Already torn down (e.g. left for sketch edit) — the
-                # feature was committed and must stay.
+            if getattr(self, "_torn_down", False):
+                # Already torn down (X / Esc / external close, or
+                # left for sketch edit) — teardown already reaped
+                # or deliberately kept the feature.
                 return True
-            if self._leaving_for_sketch:
-                # The panel was closed to enter sketch edit; the feature
-                # was already committed and must stay.
+            if getattr(self, "_leaving_for_sketch", False):
+                # The panel was closed to enter sketch edit; the
+                # feature was already committed and must stay.
                 self._teardown(restore_hidden=True)
                 return True
+            # R-6: teardown reaps the uncommitted feature (abort
+            # + verify-remove) on every close path, Cancel
+            # included — no per-panel reject copies.
             self._teardown(restore_hidden=True)
-            if self._txn_open:
-                # F11: scrub this feature from the timeline's
-                # rollback set BEFORE deleting it — removeObject
-                # does not clean Document-level link lists, and
-                # a deleted object left in doc.RollbackExcluded
-                # segfaults the next read (the mode-switch crash:
-                # the set holds a post-Tip feature until the
-                # poll's Tip-forward clears it).
-                try:
-                    import ModernDisplayTimeline as _Timeline
-                    _Timeline.remove_from_rollback_excluded(
-                        self.doc, self.feature)
-                except Exception:
-                    pass
-                try:
-                    self.doc.abortTransaction()
-                except Exception:
-                    pass
-                self._txn_open = False
-            elif self._feature_committed and self.feature is not None:
-                # Transaction was committed when a sketch was created
-                # mid-panel; remove only this panel's own feature.
-                try:
-                    if self.doc.getObject(self.feature.Name) is not None:
-                        # F11: scrub this feature from the timeline's
-                        # rollback set BEFORE deleting it — removeObject
-                        # does not clean Document-level link lists, and
-                        # a deleted object left in doc.RollbackExcluded
-                        # segfaults the next read (the mode-switch crash:
-                        # the set holds a post-Tip feature until the
-                        # poll's Tip-forward clears it).
-                        try:
-                            import ModernDisplayTimeline as _Timeline
-                            _Timeline.remove_from_rollback_excluded(
-                                self.doc, self.feature)
-                        except Exception:
-                            pass
-                        self.doc.removeObject(self.feature.Name)
-                    self.doc.recompute()
-                except Exception:
-                    pass
-                # Piece 7: a binder created mid-panel was committed
-                # too — remove it, or it lingers with no consumer.
-                self._drop_shape_binder()
-            # F1: _teardown() already restored the sketch
-            # visibility snapshot, so Cancel leaves the model exactly
-            # as the user left it.
             # Piece 7: stay in the flow — selection on the Tip that
             # survived, opening workbench re-asserted, strip refreshed.
             try:
@@ -11699,6 +11936,7 @@ if Gui is not None and QtWidgets is not None:
                 tip = None
             self._return_to_flow(tip)
             return True
+
 
     class GuidedExtrudePanel(GuidedPanelBase):
         """Python TaskDialog driving PartDesign::Pad / ::Pocket.
@@ -12970,6 +13208,190 @@ if Gui is not None and QtWidgets is not None:
             _active_panel = None
         return True
 
+    def _cleanup_failed_launch(doc, body, feature, restore_tip=None):
+        """Clean up after a panel that failed to construct/show
+        when there is no usable panel object to tear down (R-6,
+        closes C-B4): scrub (F11) + abort, verify-remove a
+        surviving created feature, restore the Tip. Never
+        raises. Edit / sketch-return launches do NOT call this
+        with a feature to delete — their feature pre-exists;
+        they abort only (see _launch_panel)."""
+        if doc is None:
+            return
+        name = None
+        if feature is not None:
+            try:
+                name = feature.Name
+            except Exception:
+                name = None
+            try:
+                import ModernDisplayTimeline as _Timeline
+                _Timeline.remove_from_rollback_excluded(doc, feature)
+            except Exception:
+                pass
+        try:
+            doc.abortTransaction()
+        except Exception:
+            pass
+        removed = False
+        if name is not None:
+            try:
+                if doc.getObject(name) is not None:
+                    try:
+                        import ModernDisplayTimeline as _Timeline
+                        _Timeline.remove_from_rollback_excluded(
+                            doc, feature)
+                    except Exception:
+                        pass
+                    doc.removeObject(name)
+                    removed = True
+            except Exception:
+                pass
+        if body is not None and name is not None:
+            try:
+                tip = body.Tip
+            except Exception:
+                tip = None
+            tip_name = None
+            if tip is not None:
+                try:
+                    tip_name = tip.Name
+                except Exception:
+                    tip_name = None
+            if tip is None or tip_name == name:
+                target = None
+                if restore_tip is not None:
+                    try:
+                        if doc.getObject(restore_tip.Name) is not None:
+                            target = restore_tip
+                    except Exception:
+                        target = None
+                try:
+                    body.Tip = target
+                except Exception:
+                    pass
+        if removed:
+            try:
+                doc.recompute()
+            except Exception:
+                pass
+
+    def _launch_panel(command_name, panel_cls, doc, body, feature,
+                      prepare=None, is_edit=False,
+                      owns_feature=True, show_dialog=None,
+                      post_show=None):
+        """Construct + show a guided panel, guarded (R-6, closes
+        C-B4). All 13 commands and the reopen path come through
+        here; previously every Activated() constructed the panel
+        and called showDialog unguarded, so an exception stranded
+        the open transaction + empty feature with the Tip already
+        advanced.
+
+        ``owns_feature``: True on the create path — a launch
+        failure reaps the created feature. False on edit /
+        sketch-return — the feature pre-exists (or was committed
+        on leaving), so a launch failure aborts the edit
+        transaction / suppresses the reap and never deletes it.
+        ``prepare(panel)`` runs after construction, before
+        showDialog (reopen: state restore + workbench). A
+        prepare failure is a launch failure. ``show_dialog`` is
+        a seam for the gate's injected failure. Returns the
+        panel, or None after reporting + cleaning up."""
+        global _active_panel
+        if show_dialog is None:
+            show_dialog = Gui.Control.showDialog
+        restore_tip = None
+        if feature is not None:
+            try:
+                restore_tip = feature.BaseFeature
+            except Exception:
+                restore_tip = None
+        # __new__ + __init__ so a constructor failure still
+        # leaves a panel object to tear down (observer removed,
+        # selection switching resumed, reap run) instead of
+        # leaking the base __init__'s registrations.
+        panel = panel_cls.__new__(panel_cls)
+        try:
+            panel.__init__(doc, body, feature)
+            if is_edit:
+                panel._is_edit = True
+                panel._txn_open = True
+                panel._feature_committed = False
+                panel._allow_mid_panel_commit = False
+            elif not owns_feature:
+                # Sketch-return: committed on leaving, no txn.
+                panel._txn_open = False
+                panel._feature_committed = True
+            if prepare is not None:
+                prepare(panel)
+        except Exception as exc:  # noqa: BLE001 - report, clean up
+            App.Console.PrintError(
+                "%s: could not open the guided panel (%s)\n"
+                % (command_name, exc))
+            if not owns_feature:
+                # Never delete a pre-existing feature because
+                # its panel failed to open.
+                try:
+                    panel._suppress_reap = True
+                except Exception:
+                    pass
+                if is_edit:
+                    try:
+                        panel._is_edit = True
+                    except Exception:
+                        pass
+            torn = False
+            try:
+                if getattr(panel, "doc", None) is not None:
+                    panel._teardown()
+                    torn = True
+            except Exception:
+                torn = False
+            if not torn:
+                if owns_feature:
+                    _cleanup_failed_launch(
+                        doc, body, feature, restore_tip)
+                elif is_edit:
+                    try:
+                        doc.abortTransaction()
+                    except Exception:
+                        pass
+            if _active_panel is panel:
+                _active_panel = None
+            return None
+        _active_panel = panel
+        try:
+            show_dialog(panel)
+        except Exception as exc:  # noqa: BLE001 - report, clean up
+            App.Console.PrintError(
+                "%s: could not show the guided panel (%s)\n"
+                % (command_name, exc))
+            if not owns_feature:
+                panel._suppress_reap = True
+            try:
+                panel._teardown()
+            except Exception:
+                if owns_feature:
+                    _cleanup_failed_launch(
+                        doc, body, feature, restore_tip)
+                elif is_edit:
+                    try:
+                        doc.abortTransaction()
+                    except Exception:
+                        pass
+            if _active_panel is panel:
+                _active_panel = None
+            return None
+        # The task view builds the OK/Cancel buttons after
+        # showDialog returns; grey OK once they exist (or the
+        # caller's post-show refresh, reopen path).
+        try:
+            QtCore.QTimer.singleShot(
+                0, post_show or panel._update_ok_button)
+        except Exception:
+            pass
+        return panel
+
     # -- Piece 5: sketch return watcher ----------------------------------
     # Armed by GuidedPanelBase._leave_for_sketch_edit with the panel's
     # state snapshot; polls getInEdit() until the sketch edit has been
@@ -13343,58 +13765,55 @@ if Gui is not None and QtWidgets is not None:
                     "transaction (%s) — cannot edit %s\n"
                     % (exc, feature.Name))
                 return False
-        global _active_panel
-        try:
-            panel = panel_cls(doc, body, feature)
-        except Exception as exc:  # noqa: BLE001 - report, don't strand
-            if edit_txn:
+        # R-6: construction + show go through the shared launch
+        # guard. owns_feature=False: a launch failure aborts the
+        # edit transaction / suppresses the reap and never
+        # deletes the pre-existing (or committed-on-leave)
+        # feature — the caller may then fall back cleanly.
+        holder = {}
+
+        def _prepare(panel):
+            holder["panel"] = panel
+            if is_edit:
+                # Piece 9: the feature this edit session opened
+                # on — the SF-4 guard predicate for a sketch
+                # leave / New sketch.
+                panel._edit_original_feature_name = snapshot["feature"]
+            try:
+                panel._restore_state(snapshot)
+            except Exception as exc:  # noqa: BLE001 - open empty
+                App.Console.PrintWarning(
+                    "Modern guided panel: state restore failed "
+                    "(%s) — the panel opens empty\n" % exc)
+            if snapshot.get("wb"):
                 try:
-                    doc.abortTransaction()
+                    Gui.activateWorkbench(snapshot["wb"])
                 except Exception:
                     pass
-            App.Console.PrintError(
-                "Modern guided panel: could not re-open the panel "
-                "(%s)\n" % exc)
-            return False
-        if is_edit:
-            panel._txn_open = True
-            panel._feature_committed = False
-            panel._allow_mid_panel_commit = False
-            panel._is_edit = True
-            # Piece 9: the feature this edit session opened on — the
-            # SF-4 guard predicate for a sketch leave / New sketch.
-            panel._edit_original_feature_name = snapshot["feature"]
-        else:
-            # The feature was committed when leaving for sketch edit;
-            # the restored session makes no transaction (see the
-            # docstring).
-            panel._txn_open = False
-            panel._feature_committed = True
-        try:
-            panel._restore_state(snapshot)
-        except Exception as exc:  # noqa: BLE001 - open empty, don't strand
-            App.Console.PrintWarning(
-                "Modern guided panel: state restore failed (%s) — the "
-                "panel opens empty\n" % exc)
-        if snapshot.get("wb"):
-            try:
-                Gui.activateWorkbench(snapshot["wb"])
-            except Exception:
-                pass
-        _active_panel = panel
-        Gui.Control.showDialog(panel)
-        try:
-            QtCore.QTimer.singleShot(0, panel._post_show_refresh)
-        except Exception:
-            pass
-        return True
+
+        panel = _launch_panel(
+            snapshot.get("command") or "Modern", panel_cls,
+            doc, body, feature, prepare=_prepare,
+            is_edit=is_edit, owns_feature=False,
+            post_show=lambda: holder["panel"]._post_show_refresh())
+        return panel is not None
 
     def guided_panel_open():
         """True when a guided panel is open (Piece 8: the timeline
         Edit must not stack a stock edit on top of one — setEdit
-        while a guided panel is open blocks, P5)."""
+        while a guided panel is open blocks, P5).
+
+        R-6 ground truth: the _active_panel global alone can go
+        stale (closeDialog need not destroy the form, so the
+        form-destroyed hook may never fire and the global keeps
+        naming a closed panel). A guided panel is open only
+        when the global names a not-closed panel AND a task
+        dialog is actually showing."""
+        panel = _active_panel
+        if panel is None or getattr(panel, "_closed", True):
+            return False
         try:
-            return _active_panel is not None and not _active_panel._closed
+            return Gui.Control.activeTaskDialog() is not None
         except Exception:
             return False
 
@@ -13431,7 +13850,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Extrude"):
                 return
             doc = ensure_document()
@@ -13448,20 +13866,12 @@ if Gui is not None and QtWidgets is not None:
                 # a region is picked; recomputing now would only log a
                 # spurious "no profile" error.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("pad"))
                 App.Console.PrintError(
                     "Modern_Extrude: could not create the Pad (%s)\n"
                     % exc)
                 raise
-            panel = GuidedExtrudePanel(doc, body, pad)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Extrude", GuidedExtrudePanel, doc, body, pad)
 
         def IsActive(self):
             return True
@@ -15482,7 +15892,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Pocket"):
                 return
             doc = ensure_document()
@@ -15501,20 +15910,12 @@ if Gui is not None and QtWidgets is not None:
                 # same direction the P1 Cut path produces there.
                 pocket.Reversed = True
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("pocket"))
                 App.Console.PrintError(
                     "Modern_Pocket: could not create the Pocket (%s)\n"
                     % exc)
                 raise
-            panel = GuidedPocketPanel(doc, body, pocket)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Pocket", GuidedPocketPanel, doc, body, pocket)
 
         def IsActive(self):
             return True
@@ -15854,9 +16255,9 @@ if Gui is not None and QtWidgets is not None:
         def _teardown(self, restore_hidden=True):
             # Never leave the body's sketches hidden after the
             # panel closes (the face row hides them while picking).
-            self._stop_face_row_timer()
-            self._remove_drag_filter()
-            self._restore_hidden_sketches_for_face()
+            self._safe_teardown_step("_stop_face_row_timer", self._stop_face_row_timer)
+            self._safe_teardown_step("_remove_drag_filter", self._remove_drag_filter)
+            self._safe_teardown_step("_restore_hidden_sketches_for_face", self._restore_hidden_sketches_for_face)
             super()._teardown(restore_hidden=restore_hidden)
 
         # -- form ---------------------------------------------------------
@@ -18295,7 +18696,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Hole"):
                 return
             doc = ensure_document()
@@ -18322,20 +18722,12 @@ if Gui is not None and QtWidgets is not None:
                 # geometry.
                 hole.Reversed = False
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("hole"))
                 App.Console.PrintError(
                     "Modern_Hole: could not create the Hole (%s)\n"
                     % exc)
                 raise
-            panel = GuidedHolePanel(doc, body, hole)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Hole", GuidedHolePanel, doc, body, hole)
 
         def IsActive(self):
             return True
@@ -18623,8 +19015,8 @@ if Gui is not None and QtWidgets is not None:
         def _teardown(self, restore_hidden=True):
             # Never leave the body's sketches hidden after the
             # panel closes (the pick row hides them while picking).
-            self._stop_pick_row_timer()
-            self._restore_hidden_sketches_for_pick()
+            self._safe_teardown_step("_stop_pick_row_timer", self._stop_pick_row_timer)
+            self._safe_teardown_step("_restore_hidden_sketches_for_pick", self._restore_hidden_sketches_for_pick)
             super()._teardown(restore_hidden=restore_hidden)
 
         # -- form -------------------------------------------------------
@@ -19098,6 +19490,7 @@ if Gui is not None and QtWidgets is not None:
                 try:
                     if fil is not None and self.doc.getObject(
                             fil.Name) is not None:
+                        self._scrub_rollback(fil)
                         self.doc.removeObject(fil.Name)
                 except Exception:
                     pass
@@ -19112,6 +19505,7 @@ if Gui is not None and QtWidgets is not None:
                 try:
                     if fil is not None and self.doc.getObject(
                             fil.Name) is not None:
+                        self._scrub_rollback(fil)
                         self.doc.removeObject(fil.Name)
                         removed = True
                 except Exception:
@@ -19978,8 +20372,15 @@ if Gui is not None and QtWidgets is not None:
                         break
                 valid = bad_set is None
             except Exception:
-                valid = True
-                bad_set = None
+                # R-6: fail closed with the honest reason — the
+                # check itself failed, not the radius.
+                try:
+                    self.status_label.setText(
+                        "Could not verify that this fillet builds "
+                        "— nothing was committed.")
+                except Exception:
+                    pass
+                return ret
             if not valid:
                 try:
                     if len(self._sets) == 1:
@@ -19999,16 +20400,6 @@ if Gui is not None and QtWidgets is not None:
                     pass
             return ret
 
-        def reject(self):
-            # F9: the session transaction was already committed
-            # (the Fillet panel never commits mid-panel itself, so
-            # this is belt-and-braces) — the extra features do not
-            # go with the abort, so they are removed by hand.
-            committed = bool(getattr(self, "_feature_committed", False))
-            ret = super().reject()
-            if committed:
-                self._remove_extra_features()
-            return ret
 
         # -- Piece 5: param snapshot / restore -------------------------
         # The panel never leaves for sketch edit, so this is dead
@@ -20121,7 +20512,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Fillet"):
                 return
             doc = ensure_document()
@@ -20138,20 +20528,12 @@ if Gui is not None and QtWidgets is not None:
                 # No Base yet, no recompute: the Fillet has no edges
                 # to round until the user picks them.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("fil"))
                 App.Console.PrintError(
                     "Modern_Fillet: could not create the Fillet (%s)\n"
                     % exc)
                 raise
-            panel = GuidedFilletPanel(doc, body, fil)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Fillet", GuidedFilletPanel, doc, body, fil)
 
         def IsActive(self):
             return True
@@ -20392,8 +20774,8 @@ if Gui is not None and QtWidgets is not None:
         def _teardown(self, restore_hidden=True):
             # Never leave the body's sketches hidden after the
             # panel closes (the pick row hides them while picking).
-            self._stop_pick_row_timer()
-            self._restore_hidden_sketches_for_pick()
+            self._safe_teardown_step("_stop_pick_row_timer", self._stop_pick_row_timer)
+            self._safe_teardown_step("_restore_hidden_sketches_for_pick", self._restore_hidden_sketches_for_pick)
             super()._teardown(restore_hidden=restore_hidden)
 
         # -- form -------------------------------------------------------
@@ -21248,7 +21630,13 @@ if Gui is not None and QtWidgets is not None:
             try:
                 valid = self.feature.isValid()
             except Exception:
-                valid = True
+                try:
+                    self.status_label.setText(
+                        "Could not verify that this chamfer builds "
+                        "— nothing was committed.")
+                except Exception:
+                    pass
+                return ret
             if not valid:
                 try:
                     self.status_label.setText(
@@ -21339,7 +21727,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Chamfer"):
                 return
             doc = ensure_document()
@@ -21360,20 +21747,12 @@ if Gui is not None and QtWidgets is not None:
                 # No Base yet, no recompute: the Chamfer has no edges
                 # to chamfer until the user picks them.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("cham"))
                 App.Console.PrintError(
                     "Modern_Chamfer: could not create the Chamfer (%s)\n"
                     % exc)
                 raise
-            panel = GuidedChamferPanel(doc, body, cham)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Chamfer", GuidedChamferPanel, doc, body, cham)
 
         def IsActive(self):
             return True
@@ -21642,9 +22021,9 @@ if Gui is not None and QtWidgets is not None:
         def _teardown(self, restore_hidden=True):
             # Never leave the body's sketches hidden after the
             # panel closes (the pick row hides them while picking).
-            self._stop_pick_row_timer()
-            self._disarm_tface_pick()
-            self._restore_hidden_sketches_for_pick()
+            self._safe_teardown_step("_stop_pick_row_timer", self._stop_pick_row_timer)
+            self._safe_teardown_step("_disarm_tface_pick", self._disarm_tface_pick)
+            self._safe_teardown_step("_restore_hidden_sketches_for_pick", self._restore_hidden_sketches_for_pick)
             super()._teardown(restore_hidden=restore_hidden)
 
         # -- form -------------------------------------------------------
@@ -22759,16 +23138,25 @@ if Gui is not None and QtWidgets is not None:
             if self._faces and self.thickness_spin.value() > 0.0:
                 try:
                     self._sync_feature()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Could not apply the panel settings "
+                        "(%s) — nothing was committed." % exc)
+                if getattr(self, "_apply_error", None) is not None:
+                    self._refresh_status()
+                    return False
                 try:
                     self.doc.recompute()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Recompute failed (%s) — nothing was "
+                        "committed." % exc)
                 try:
                     builds = self._removed_volume() is not None
-                except Exception:
-                    builds = True
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Could not verify that this shell builds "
+                        "(%s) — nothing was committed." % exc)
                 if not builds:
                     try:
                         self.status_label.setText(
@@ -22868,7 +23256,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Shell"):
                 return
             doc = ensure_document()
@@ -22896,20 +23283,12 @@ if Gui is not None and QtWidgets is not None:
                 # No Base yet, no recompute: the Thickness has no
                 # faces to remove until the user picks them.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("th"))
                 App.Console.PrintError(
                     "Modern_Shell: could not create the Thickness (%s)\n"
                     % exc)
                 raise
-            panel = GuidedShellPanel(doc, body, th)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Shell", GuidedShellPanel, doc, body, th)
 
         def IsActive(self):
             return True
@@ -23253,13 +23632,11 @@ if Gui is not None and QtWidgets is not None:
             if getattr(self, "_closed", True):
                 self._stop_vis_timer()
                 return
-            try:
-                if (_active_panel is not None
-                        and _active_panel is not self):
-                    self._stop_vis_timer()
-                    return
-            except Exception:
-                pass
+            # R-6 ground truth: stop when this panel is no
+            # longer the live dialog (stale global included).
+            if not self._is_live_panel():
+                self._stop_vis_timer()
+                return
             if self._pick_rows.get(self._current_pick_row, False):
                 return  # a hide-row is current; never force shown
             try:
@@ -23275,10 +23652,10 @@ if Gui is not None and QtWidgets is not None:
         def _teardown(self, restore_hidden=True):
             # Stop the visibility re-assert timer first: no more
             # forced visibility once the panel is gone.
-            self._stop_vis_timer()
+            self._safe_teardown_step("_stop_vis_timer", self._stop_vis_timer)
             # Never leave the body's sketches hidden after the
             # panel closes (both pick rows hide them while picking).
-            self._restore_hidden_sketches_for_pick()
+            self._safe_teardown_step("_restore_hidden_sketches_for_pick", self._restore_hidden_sketches_for_pick)
             super()._teardown(restore_hidden=restore_hidden)
 
         # -- form -------------------------------------------------------
@@ -25526,16 +25903,24 @@ if Gui is not None and QtWidgets is not None:
                     and self._size_ok()):
                 try:
                     self._sync_feature()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Could not apply the panel settings "
+                        "(%s) — nothing was committed." % exc)
+                if getattr(self, "_apply_error", None) is not None:
+                    self._refresh_status()
+                    return False
                 try:
                     self.doc.recompute()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Recompute failed (%s) — nothing was "
+                        "committed." % exc)
                 try:
                     builds, reason = self._build_failure_reason()
                 except Exception:
-                    builds, reason = True, ""
+                    builds, reason = False, ("Could not verify that this "
+                        "builds — nothing was committed.")
                 if not builds:
                     try:
                         self.status_label.setText(reason)
@@ -25561,56 +25946,6 @@ if Gui is not None and QtWidgets is not None:
                         "refused OK: %s" % (self._base_obj.Label, exc))
             return ret
 
-        def reject(self):
-            """Cancel: the base abort may not remove the feature.
-
-            The timeline strip's 500 ms poll opens+commits its own
-            "Tip forward" transaction while this panel's
-            transaction is open; FreeCAD then treats the panel's
-            transaction as committed (probe p10b_probe_txn: an
-            inner open+commit makes a later outer abort a no-op),
-            so the base abortTransaction removes nothing and the
-            pattern would leak. Verify the feature is gone after
-            the base reject and remove it explicitly when it
-            survived, restoring the Tip to the base solid. (The
-            already-torn-down / sketch-leave paths keep the
-            feature deliberately — never remove there.)
-            """
-            torn_down = bool(getattr(self, "_torn_down", False))
-            leaving = bool(getattr(self, "_leaving_for_sketch", False))
-            ret = super().reject()
-            if torn_down or leaving:
-                return ret
-            try:
-                feat = self.feature
-                if (feat is not None
-                        and self.doc.getObject(feat.Name) is not None):
-                    # F11: scrub this feature from the timeline's
-                    # rollback set BEFORE deleting it — removeObject
-                    # does not clean Document-level link lists, and
-                    # a deleted object left in doc.RollbackExcluded
-                    # segfaults the next read (the mode-switch crash:
-                    # the set holds a post-Tip feature until the
-                    # poll's Tip-forward clears it).
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, feat)
-                    except Exception:
-                        pass
-                    self.doc.removeObject(feat.Name)
-                    try:
-                        if self._base_obj is not None:
-                            self.body.Tip = self._base_obj
-                    except Exception:
-                        pass
-                    try:
-                        self.doc.recompute()
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            return ret
 
         def _snapshot_params(self):
             try:
@@ -25855,7 +26190,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Pattern"):
                 return
             doc = ensure_document()
@@ -25880,20 +26214,12 @@ if Gui is not None and QtWidgets is not None:
                 # pattern is uncomputed until a feature and a
                 # direction are picked.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("lp"))
                 App.Console.PrintError(
                     "Modern_Pattern: could not create the "
                     "LinearPattern (%s)\n" % exc)
                 raise
-            panel = GuidedPatternPanel(doc, body, lp)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Pattern", GuidedPatternPanel, doc, body, lp)
 
         def IsActive(self):
             return True
@@ -26195,13 +26521,11 @@ if Gui is not None and QtWidgets is not None:
             if getattr(self, "_closed", True):
                 self._stop_vis_timer()
                 return
-            try:
-                if (_active_panel is not None
-                        and _active_panel is not self):
-                    self._stop_vis_timer()
-                    return
-            except Exception:
-                pass
+            # R-6 ground truth: stop when this panel is no
+            # longer the live dialog (stale global included).
+            if not self._is_live_panel():
+                self._stop_vis_timer()
+                return
             if self._pick_rows.get(self._current_pick_row, False):
                 return  # a hide-row is current; never force shown
             try:
@@ -26217,10 +26541,10 @@ if Gui is not None and QtWidgets is not None:
         def _teardown(self, restore_hidden=True):
             # Stop the visibility re-assert timer first: no more
             # forced visibility once the panel is gone.
-            self._stop_vis_timer()
+            self._safe_teardown_step("_stop_vis_timer", self._stop_vis_timer)
             # Never leave the body's sketches hidden after the
             # panel closes (both pick rows hide them while picking).
-            self._restore_hidden_sketches_for_pick()
+            self._safe_teardown_step("_restore_hidden_sketches_for_pick", self._restore_hidden_sketches_for_pick)
             super()._teardown(restore_hidden=restore_hidden)
 
         # -- form -------------------------------------------------------
@@ -27245,16 +27569,24 @@ if Gui is not None and QtWidgets is not None:
                     and self._plane is not None):
                 try:
                     self._sync_feature()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Could not apply the panel settings "
+                        "(%s) — nothing was committed." % exc)
+                if getattr(self, "_apply_error", None) is not None:
+                    self._refresh_status()
+                    return False
                 try:
                     self.doc.recompute()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Recompute failed (%s) — nothing was "
+                        "committed." % exc)
                 try:
                     builds, reason = self._build_failure_reason()
                 except Exception:
-                    builds, reason = True, ""
+                    builds, reason = False, ("Could not verify that this "
+                        "builds — nothing was committed.")
                 if not builds:
                     try:
                         self.status_label.setText(reason)
@@ -27280,56 +27612,6 @@ if Gui is not None and QtWidgets is not None:
                         "refused OK: %s" % (self._base_obj.Label, exc))
             return ret
 
-        def reject(self):
-            """Cancel: the base abort may not remove the feature.
-
-            The timeline strip's 500 ms poll opens+commits its own
-            "Tip forward" transaction while this panel's
-            transaction is open; FreeCAD then treats the panel's
-            transaction as committed (probe p10b_probe_txn: an
-            inner open+commit makes a later outer abort a no-op),
-            so the base abortTransaction removes nothing and the
-            mirror would leak. Verify the feature is gone after
-            the base reject and remove it explicitly when it
-            survived, restoring the Tip to the base solid. (The
-            already-torn-down / sketch-leave paths keep the
-            feature deliberately — never remove there.)
-            """
-            torn_down = bool(getattr(self, "_torn_down", False))
-            leaving = bool(getattr(self, "_leaving_for_sketch", False))
-            ret = super().reject()
-            if torn_down or leaving:
-                return ret
-            try:
-                feat = self.feature
-                if (feat is not None
-                        and self.doc.getObject(feat.Name) is not None):
-                    # F11: scrub this feature from the timeline's
-                    # rollback set BEFORE deleting it — removeObject
-                    # does not clean Document-level link lists, and
-                    # a deleted object left in doc.RollbackExcluded
-                    # segfaults the next read (the mode-switch crash:
-                    # the set holds a post-Tip feature until the
-                    # poll's Tip-forward clears it).
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, feat)
-                    except Exception:
-                        pass
-                    self.doc.removeObject(feat.Name)
-                    try:
-                        if self._base_obj is not None:
-                            self.body.Tip = self._base_obj
-                    except Exception:
-                        pass
-                    try:
-                        self.doc.recompute()
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            return ret
 
         def _snapshot_params(self):
             try:
@@ -28753,16 +29035,24 @@ if Gui is not None and QtWidgets is not None:
             if len(self._profiles) >= 2:
                 try:
                     self._sync_feature()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Could not apply the panel settings "
+                        "(%s) — nothing was committed." % exc)
+                if getattr(self, "_apply_error", None) is not None:
+                    self._refresh_status()
+                    return False
                 try:
                     self.doc.recompute()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Recompute failed (%s) — nothing was "
+                        "committed." % exc)
                 try:
                     builds, reason = self._build_failure_reason()
                 except Exception:
-                    builds, reason = True, ""
+                    builds, reason = False, ("Could not verify that this "
+                        "builds — nothing was committed.")
                 if not builds:
                     try:
                         self.status_label.setText(reason)
@@ -28788,59 +29078,6 @@ if Gui is not None and QtWidgets is not None:
                         "refused OK: %s" % (self._base_obj.Label, exc))
             return ret
 
-        def reject(self):
-            """Cancel: the base abort may not remove the feature.
-
-            The timeline strip's 500 ms poll opens+commits its own
-            "Tip forward" transaction while this panel's
-            transaction is open; FreeCAD then treats the panel's
-            transaction as committed (probe p10b_probe_txn: an
-            inner open+commit makes a later outer abort a no-op),
-            so the base abortTransaction removes nothing and the
-            loft would leak. Verify the feature is gone after
-            the base reject and remove it explicitly when it
-            survived, restoring the Tip to the base solid (or to
-            None for a first-feature loft in an empty body). (The
-            already-torn-down / sketch-leave paths keep the
-            feature deliberately — never remove there.)
-            """
-            torn_down = bool(getattr(self, "_torn_down", False))
-            leaving = bool(getattr(self, "_leaving_for_sketch", False))
-            ret = super().reject()
-            if torn_down or leaving:
-                return ret
-            try:
-                feat = self.feature
-                if (feat is not None
-                        and self.doc.getObject(feat.Name) is not None):
-                    # F11: scrub this feature from the timeline's
-                    # rollback set BEFORE deleting it — removeObject
-                    # does not clean Document-level link lists, and
-                    # a deleted object left in doc.RollbackExcluded
-                    # segfaults the next read (the mode-switch crash:
-                    # the set holds a post-Tip feature until the
-                    # poll's Tip-forward clears it).
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, feat)
-                    except Exception:
-                        pass
-                    self.doc.removeObject(feat.Name)
-                    try:
-                        if self._base_obj is not None:
-                            self.body.Tip = self._base_obj
-                        else:
-                            self.body.Tip = None
-                    except Exception:
-                        pass
-                    try:
-                        self.doc.recompute()
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            return ret
 
         def _snapshot_params(self):
             try:
@@ -30951,16 +31188,24 @@ if Gui is not None and QtWidgets is not None:
             if self._profile is not None and self._path is not None:
                 try:
                     self._sync_feature()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Could not apply the panel settings "
+                        "(%s) — nothing was committed." % exc)
+                if getattr(self, "_apply_error", None) is not None:
+                    self._refresh_status()
+                    return False
                 try:
                     self.doc.recompute()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Recompute failed (%s) — nothing was "
+                        "committed." % exc)
                 try:
                     builds, reason = self._build_failure_reason()
                 except Exception:
-                    builds, reason = True, ""
+                    builds, reason = False, ("Could not verify that this "
+                        "builds — nothing was committed.")
                 if not builds:
                     try:
                         self.status_label.setText(reason)
@@ -30986,59 +31231,6 @@ if Gui is not None and QtWidgets is not None:
                         "refused OK: %s" % (self._base_obj.Label, exc))
             return ret
 
-        def reject(self):
-            """Cancel: the base abort may not remove the feature.
-
-            The timeline strip's 500 ms poll opens+commits its own
-            "Tip forward" transaction while this panel's
-            transaction is open; FreeCAD then treats the panel's
-            transaction as committed (probe p10b_probe_txn: an
-            inner open+commit makes a later outer abort a no-op),
-            so the base abortTransaction removes nothing and the
-            sweep would leak. Verify the feature is gone after
-            the base reject and remove it explicitly when it
-            survived, restoring the Tip to the base solid (or to
-            None for a first-feature sweep in an empty body). (The
-            already-torn-down / sketch-leave paths keep the
-            feature deliberately — never remove there.)
-            """
-            torn_down = bool(getattr(self, "_torn_down", False))
-            leaving = bool(getattr(self, "_leaving_for_sketch", False))
-            ret = super().reject()
-            if torn_down or leaving:
-                return ret
-            try:
-                feat = self.feature
-                if (feat is not None
-                        and self.doc.getObject(feat.Name) is not None):
-                    # F11: scrub this feature from the timeline's
-                    # rollback set BEFORE deleting it — removeObject
-                    # does not clean Document-level link lists, and
-                    # a deleted object left in doc.RollbackExcluded
-                    # segfaults the next read (the mode-switch crash:
-                    # the set holds a post-Tip feature until the
-                    # poll's Tip-forward clears it).
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, feat)
-                    except Exception:
-                        pass
-                    self.doc.removeObject(feat.Name)
-                    try:
-                        if self._base_obj is not None:
-                            self.body.Tip = self._base_obj
-                        else:
-                            self.body.Tip = None
-                    except Exception:
-                        pass
-                    try:
-                        self.doc.recompute()
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            return ret
 
         def _snapshot_params(self):
             try:
@@ -31185,7 +31377,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Mirror"):
                 return
             doc = ensure_document()
@@ -31209,20 +31400,12 @@ if Gui is not None and QtWidgets is not None:
                 # the mirror is uncomputed until a feature and a
                 # plane are picked.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("mir"))
                 App.Console.PrintError(
                     "Modern_Mirror: could not create the "
                     "Mirrored (%s)\n" % exc)
                 raise
-            panel = GuidedMirrorPanel(doc, body, mir)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Mirror", GuidedMirrorPanel, doc, body, mir)
 
         def IsActive(self):
             return True
@@ -31240,7 +31423,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Loft"):
                 return
             doc = ensure_document()
@@ -31263,20 +31445,12 @@ if Gui is not None and QtWidgets is not None:
                 # No Profile, no Sections yet, no recompute: the
                 # loft is uncomputed until two profiles are picked.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("loft"))
                 App.Console.PrintError(
                     "Modern_Loft: could not create the "
                     "AdditiveLoft (%s)\n" % exc)
                 raise
-            panel = GuidedLoftPanel(doc, body, loft)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Loft", GuidedLoftPanel, doc, body, loft)
 
         def IsActive(self):
             return True
@@ -32340,16 +32514,24 @@ if Gui is not None and QtWidgets is not None:
             if self._face is not None:
                 try:
                     self._sync_feature()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Could not apply the panel settings "
+                        "(%s) — nothing was committed." % exc)
+                if getattr(self, "_apply_error", None) is not None:
+                    self._refresh_status()
+                    return False
                 try:
                     self.doc.recompute()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Recompute failed (%s) — nothing was "
+                        "committed." % exc)
                 try:
                     builds, reason = self._build_failure_reason()
                 except Exception:
-                    builds, reason = True, ""
+                    builds, reason = False, ("Could not verify that this "
+                        "builds — nothing was committed.")
                 if not builds:
                     try:
                         self.status_label.setText(reason)
@@ -32367,58 +32549,6 @@ if Gui is not None and QtWidgets is not None:
                         "the refused OK: %s" % exc)
             return ret
 
-        def reject(self):
-            """Cancel: the base abort may not remove the feature.
-
-            The timeline strip's 500 ms poll opens+commits its own
-            "Tip forward" transaction while this panel's
-            transaction is open; FreeCAD then treats the panel's
-            transaction as committed (probe p10b_probe_txn: an
-            inner open+commit makes a later outer abort a no-op),
-            so the base abortTransaction removes nothing and the
-            plane would leak. Verify the feature is gone after
-            the base reject and remove it explicitly when it
-            survived, restoring the Tip to the cached solid. (The
-            already-torn-down / sketch-leave paths keep the
-            feature deliberately — never remove there; this panel
-            never leaves for sketch edit, so the leave branch is
-            dead by construction.)
-            """
-            torn_down = bool(getattr(self, "_torn_down", False))
-            leaving = bool(getattr(self, "_leaving_for_sketch", False))
-            ret = super().reject()
-            if torn_down or leaving:
-                return ret
-            try:
-                feat = self.feature
-                if (feat is not None
-                        and self.doc.getObject(feat.Name) is not None):
-                    # F11: scrub this feature from the timeline's
-                    # rollback set BEFORE deleting it — removeObject
-                    # does not clean Document-level link lists, and
-                    # a deleted object left in doc.RollbackExcluded
-                    # segfaults the next read (the mode-switch crash:
-                    # the set holds a post-Tip feature until the
-                    # poll's Tip-forward clears it).
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, feat)
-                    except Exception:
-                        pass
-                    self.doc.removeObject(feat.Name)
-                    try:
-                        if self._tip_obj is not None:
-                            self.body.Tip = self._tip_obj
-                    except Exception:
-                        pass
-                    try:
-                        self.doc.recompute()
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            return ret
 
         def _snapshot_params(self):
             try:
@@ -33736,8 +33866,8 @@ if Gui is not None and QtWidgets is not None:
             """Remove the red-cap overlay on every close path (the
             profile sketch is NOT removed here — on OK it is the
             committed Pocket's Profile)."""
-            self._remove_preview_overlay()
-            self._seed_poll_snapshot()
+            self._safe_teardown_step("_remove_preview_overlay", self._remove_preview_overlay)
+            self._safe_teardown_step("_seed_poll_snapshot", self._seed_poll_snapshot)
             super()._teardown(restore_hidden)
 
         def accept(self):
@@ -33772,16 +33902,24 @@ if Gui is not None and QtWidgets is not None:
             if self._tool is not None:
                 try:
                     self._sync_feature()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Could not apply the panel settings "
+                        "(%s) — nothing was committed." % exc)
+                if getattr(self, "_apply_error", None) is not None:
+                    self._refresh_status()
+                    return False
                 try:
                     self.doc.recompute()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - R-6
+                    return self._refuse_accept(
+                        "Recompute failed (%s) — nothing was "
+                        "committed." % exc)
                 try:
                     builds, reason = self._build_failure_reason()
                 except Exception:
-                    builds, reason = True, ""
+                    builds, reason = False, ("Could not verify that this "
+                        "builds — nothing was committed.")
                 if not builds:
                     try:
                         self.status_label.setText(reason)
@@ -33791,78 +33929,6 @@ if Gui is not None and QtWidgets is not None:
             self._remove_preview_overlay()
             return super().accept()
 
-        def reject(self):
-            """Cancel: the base abort may not remove the feature.
-
-            The timeline strip's 500 ms poll opens+commits its own
-            "Tip forward" transaction while this panel's
-            transaction is open; FreeCAD then treats the panel's
-            transaction as committed (probe p10b_probe_txn: an
-            inner open+commit makes a later outer abort a no-op),
-            so the base abortTransaction removes nothing and the
-            Pocket would leak. Verify the feature is gone after
-            the base reject and remove it explicitly when it
-            survived — and the profile sketch with it (it is panel
-            scaffolding, not user work) — restoring the Tip to the
-            cached solid. (The already-torn-down / sketch-leave
-            paths keep the feature deliberately — never remove
-            there; this panel never leaves for sketch edit, so the
-            leave branch is dead by construction.)
-            """
-            torn_down = bool(getattr(self, "_torn_down", False))
-            leaving = bool(getattr(self, "_leaving_for_sketch", False))
-            ret = super().reject()
-            if torn_down or leaving:
-                return ret
-            # The abort above already removed the feature and restored
-            # both Bodies' Tips (the retarget included) when it
-            # worked — in that case there is NOTHING left to restore:
-            # the overlay is a Coin node (not transactional) and is
-            # removed by _teardown, and the profile sketch was created
-            # inside the transaction so the abort removed it. Only
-            # when the abort was a no-op (the P10b poll quirk — the
-            # feature survived) remove the feature + sketch explicitly
-            # and restore the Tip. The Tip then goes to the feature's
-            # BaseFeature — the solid under the Pocket in its CURRENT
-            # body (after a retarget that is the NEW body's solid, not
-            # the original body's Tip — assigning the old Tip to the
-            # new body would be a cross-Body Tip, GUI probe 5).
-            try:
-                feat = self.feature
-                if (feat is not None
-                        and self.doc.getObject(feat.Name) is not None):
-                    try:
-                        base = feat.BaseFeature
-                    except Exception:
-                        base = None
-                    # F11: scrub this feature from the timeline's
-                    # rollback set BEFORE deleting it — removeObject
-                    # does not clean Document-level link lists, and
-                    # a deleted object left in doc.RollbackExcluded
-                    # segfaults the next read (the mode-switch crash:
-                    # the set holds a post-Tip feature until the
-                    # poll's Tip-forward clears it).
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, feat)
-                    except Exception:
-                        pass
-                    self.doc.removeObject(feat.Name)
-                    self._remove_profile_sketch()
-                    try:
-                        if base is not None:
-                            self.body.Tip = base
-                    except Exception:
-                        pass
-                    try:
-                        self.doc.recompute()
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            self._remove_preview_overlay()
-            return ret
 
         def _snapshot_params(self):
             try:
@@ -33919,7 +33985,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Sweep"):
                 return
             doc = ensure_document()
@@ -33945,20 +34010,12 @@ if Gui is not None and QtWidgets is not None:
                 # is uncomputed until a profile and a path are
                 # picked.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("pipe"))
                 App.Console.PrintError(
                     "Modern_Sweep: could not create the "
                     "AdditivePipe (%s)\n" % exc)
                 raise
-            panel = GuidedSweepPanel(doc, body, pipe)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Sweep", GuidedSweepPanel, doc, body, pipe)
 
         def IsActive(self):
             return True
@@ -33978,7 +34035,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_OffsetPlane"):
                 return
             doc = ensure_document()
@@ -33999,20 +34055,12 @@ if Gui is not None and QtWidgets is not None:
                 # No AttachmentSupport, no MapMode yet, no recompute:
                 # the plane is unattached until a face is picked.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("plane"))
                 App.Console.PrintError(
                     "Modern_OffsetPlane: could not create the "
                     "PartDesign::Plane (%s)\n" % exc)
                 raise
-            panel = GuidedOffsetPlanePanel(doc, body, plane)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_OffsetPlane", GuidedOffsetPlanePanel, doc, body, plane)
 
         def IsActive(self):
             return True
@@ -34089,14 +34137,11 @@ if Gui is not None and QtWidgets is not None:
         # False and the watcher never armed — GUI gate phase 6,
         # Dec 6), and the form's isVisible() is False even with the
         # dialog open (probe p12_probe_vis).
-        try:
-            opened = (Gui.Control.activeTaskDialog() is not None
-                      and _active_panel is not None
-                      and type(_active_panel).__name__
-                      == "GuidedOffsetPlanePanel"
-                      and not _active_panel._closed)
-        except Exception:
-            opened = False
+        panel = _active_panel
+        opened = (panel is not None
+                  and type(panel).__name__
+                  == "GuidedOffsetPlanePanel"
+                  and panel._is_live_panel())
         if opened:
             _split_plane_watcher = _SplitPlaneReturnWatcher()
             _split_plane_watcher.start()
@@ -34123,14 +34168,11 @@ if Gui is not None and QtWidgets is not None:
             Gui.runCommand("Modern_OffsetPlane")
         except Exception:
             pass
-        try:
-            opened = (Gui.Control.activeTaskDialog() is not None
-                      and _active_panel is not None
-                      and type(_active_panel).__name__
-                      == "GuidedOffsetPlanePanel"
-                      and not _active_panel._closed)
-        except Exception:
-            opened = False
+        panel = _active_panel
+        opened = (panel is not None
+                  and type(panel).__name__
+                  == "GuidedOffsetPlanePanel"
+                  and panel._is_live_panel())
         if not opened and attempt < 10:
             QtCore.QTimer.singleShot(
                 500,
@@ -34189,7 +34231,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_SplitBody"):
                 return
             doc = ensure_document()
@@ -34254,20 +34295,12 @@ if Gui is not None and QtWidgets is not None:
                 # No Profile, no Type, no UpToFace yet: the panel
                 # syncs them once a tool is picked.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("poc"))
                 App.Console.PrintError(
                     "Modern_SplitBody: could not create the "
                     "PartDesign::Pocket (%s)\n" % exc)
                 raise
-            panel = GuidedSplitBodyPanel(doc, body, poc)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_SplitBody", GuidedSplitBodyPanel, doc, body, poc)
 
         def IsActive(self):
             return True
@@ -34287,7 +34320,6 @@ if Gui is not None and QtWidgets is not None:
             }
 
         def Activated(self):
-            global _active_panel
             if not _open_guided_panel("Modern_Revolve"):
                 return
             doc = ensure_document()
@@ -34303,20 +34335,12 @@ if Gui is not None and QtWidgets is not None:
                 # Revolution is invalid until both are picked;
                 # recomputing now would only log spurious errors.
             except Exception as exc:  # noqa: BLE001 - abort, report
-                doc.abortTransaction()
+                _cleanup_failed_launch(doc, body, locals().get("rev"))
                 App.Console.PrintError(
                     "Modern_Revolve: could not create the Revolution "
                     "(%s)\n" % exc)
                 raise
-            panel = GuidedRevolvePanel(doc, body, rev)
-            _active_panel = panel
-            Gui.Control.showDialog(panel)
-            # The task view builds the OK/Cancel buttons after
-            # showDialog returns; grey OK once they exist.
-            try:
-                QtCore.QTimer.singleShot(0, panel._update_ok_button)
-            except Exception:
-                pass
+            _launch_panel("Modern_Revolve", GuidedRevolvePanel, doc, body, rev)
 
         def IsActive(self):
             return True

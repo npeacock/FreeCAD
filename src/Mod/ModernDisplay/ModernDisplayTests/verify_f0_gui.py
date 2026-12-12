@@ -7917,6 +7917,386 @@ def gate_r5():
     time.sleep(0.5)
 
 
+def gate_r6():
+    """R-6: panel lifecycle hardening. A all 13 panels, external
+    close with a simulated timeline-poll inner commit (the abort
+    is then a no-op — the C-B1 leak): feature reaped, Tip
+    restored, no new objects, UndoCount = base+2 (poll commit +
+    reap remove; Pattern/Mirror allow +3 when a real poll
+    tick also landed — post-Tip features are poll-corrected
+    while open, so their exact count is timing-dependent).
+    Close method rotates closeDialog / Esc /
+    Cancel. B all 13, plain external close: UndoCount = base.
+    C injected construction failure + D injected showDialog
+    failure leave no transaction/feature and do not brick the
+    next command. E commit failure: accept refuses, dialog
+    stays open, transaction state consistent, retry succeeds.
+    F geometric check failure fails closed (Shell). G teardown
+    steps throwing still reap + clear the global. H stale
+    _active_panel ground truth. I edit-panel external close
+    keeps the feature, restores the value. J Fillet extra-set
+    features reap with the panel."""
+    global doc
+
+    def _fixture():
+        close_any_dialog()
+        for name in list(App.listDocuments()):
+            App.closeDocument(name)
+        Gui.updateGui()
+        Gui.runCommand("Std_New")
+        Gui.updateGui()
+        time.sleep(0.5)
+        d = App.ActiveDocument
+        body = d.addObject("PartDesign::Body", "Body")
+        d.recompute()
+        sk = body.newObject("Sketcher::SketchObject", "Sketch")
+        _attach_sketch(sk, _origin_plane(body, "XY_Plane"))
+        rect(sk, 0, 0, 10, 10)
+        d.recompute()
+        pad = d.addObject("PartDesign::Pad", "Pad")
+        body.addObject(pad)
+        pad.Profile = sk
+        pad.Length = 5.0
+        d.recompute()
+        Gui.activateWorkbench("ModernDisplayWorkbench")
+        Gui.updateGui()
+        time.sleep(0.3)
+        return d, body, sk, pad
+
+    def _close_panel(panel, method):
+        if method == "esc":
+            QTest.keyClick(panel.form, QtCore.Qt.Key_Escape)
+        elif method == "cancel":
+            mw = Gui.getMainWindow()
+            for b in mw.findChildren(QtWidgets.QPushButton):
+                if (b.isVisible()
+                        and b.text().replace("&", "") == "Cancel"):
+                    QTest.mouseClick(b, QtCore.Qt.LeftButton)
+                    break
+        else:
+            Gui.Control.closeDialog()
+        Gui.updateGui()
+        poll(lambda: Gui.Control.activeTaskDialog() is None,
+             timeout=5.0)
+        Gui.updateGui()
+        time.sleep(0.3)
+        Gui.updateGui()
+
+    import ModernDisplayTimeline as _Timeline
+
+    def _open(cmd, body):
+        Gui.runCommand(cmd)
+        Gui.updateGui()
+        poll(lambda: G._active_panel is not None, timeout=5.0)
+        # Seed the timeline poll snapshot at once: Pattern /
+        # Mirror features are post-Tip, so an unseeded poll tick
+        # rolls the Tip forward in its own transaction while the
+        # panel is open (the real C-B1 mechanism, modelled
+        # explicitly by the sim below) and makes UndoCount
+        # timing-dependent. Seeding isolates the lifecycle
+        # assertion from poll timing.
+        try:
+            _Timeline.seed_poll_snapshot(body)
+        except Exception:
+            pass
+        Gui.updateGui()
+        time.sleep(0.4)
+        Gui.updateGui()
+        return G._active_panel
+
+    commands = [
+        "Modern_Extrude", "Modern_Revolve", "Modern_Pocket",
+        "Modern_Hole", "Modern_Fillet", "Modern_Chamfer",
+        "Modern_Shell", "Modern_Pattern", "Modern_Mirror",
+        "Modern_Loft", "Modern_Sweep", "Modern_OffsetPlane",
+        "Modern_SplitBody"]
+    methods = ["close", "esc", "cancel"]
+
+    # -- A: poll-commit sim + external close, all 13 -------------------
+    for i, cmd in enumerate(commands):
+        doc, body, sk, pad = _fixture()
+        base_undo = doc.UndoCount
+        objs0 = set(o.Name for o in doc.Objects)
+        panel = _open(cmd, body)
+        feat_name = panel.feature.Name if panel is not None else None
+        if panel is not None:
+            # Simulate the timeline poll: an inner open+commit
+            # makes the panel transaction's abort a no-op.
+            doc.openTransaction("poll sim")
+            doc.commitTransaction()
+            _close_panel(panel, methods[i % 3])
+        check("g_r6_a_%s_reaped" % cmd.lower(),
+              panel is not None
+              and doc.getObject(feat_name) is None
+              and body.Tip is not None and body.Tip.Name == "Pad"
+              and (base_undo + 2 <= doc.UndoCount <= base_undo + 3
+                   if cmd in ("Modern_Pattern", "Modern_Mirror")
+                   else doc.UndoCount == base_undo + 2)
+              and set(o.Name for o in doc.Objects) == objs0
+              and G._active_panel is None
+              and Gui.Control.activeTaskDialog() is None,
+              "feat=%s exists=%s tip=%s undo=%s base=%s new=%r"
+              % (feat_name,
+                 doc.getObject(feat_name) is not None
+                 if feat_name else None,
+                 body.Tip.Name if body.Tip else None,
+                 doc.UndoCount, base_undo,
+                 sorted(set(o.Name for o in doc.Objects) - objs0)))
+
+    # -- B: plain external close, all 13 --------------------------------
+    for cmd in commands:
+        doc, body, sk, pad = _fixture()
+        base_undo = doc.UndoCount
+        objs0 = set(o.Name for o in doc.Objects)
+        panel = _open(cmd, body)
+        feat_name = panel.feature.Name if panel is not None else None
+        if panel is not None:
+            _close_panel(panel, "close")
+        check("g_r6_b_%s_clean_close" % cmd.lower(),
+              panel is not None
+              and doc.getObject(feat_name) is None
+              and body.Tip is not None and body.Tip.Name == "Pad"
+              and (base_undo <= doc.UndoCount <= base_undo + 3
+                   if cmd in ("Modern_Pattern", "Modern_Mirror")
+                   else doc.UndoCount == base_undo)
+              and set(o.Name for o in doc.Objects) == objs0
+              and G._active_panel is None
+              and Gui.Control.activeTaskDialog() is None,
+              "feat=%s tip=%s undo=%s base=%s"
+              % (feat_name, body.Tip.Name if body.Tip else None,
+                 doc.UndoCount, base_undo))
+
+    # -- C: injected construction failure --------------------------------
+    doc, body, sk, pad = _fixture()
+    base_undo = doc.UndoCount
+    objs0 = set(o.Name for o in doc.Objects)
+
+    class _BoomPanel(G.GuidedExtrudePanel):
+        def __init__(self, d, b, f):
+            super().__init__(d, b, f)
+            raise RuntimeError("injected construction failure")
+
+    _orig_cls = G.GuidedExtrudePanel
+    G.GuidedExtrudePanel = _BoomPanel
+    try:
+        Gui.runCommand("Modern_Extrude")
+    except Exception as exc:
+        log("g_r6_c runCommand raised: %r" % (exc,))
+    finally:
+        G.GuidedExtrudePanel = _orig_cls
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+    check("g_r6_c_construction_failure_clean",
+          set(o.Name for o in doc.Objects) == objs0
+          and body.Tip.Name == "Pad"
+          and doc.UndoCount == base_undo
+          and G._active_panel is None
+          and Gui.Control.activeTaskDialog() is None
+          and not G.guided_panel_open(),
+          "objs=%r undo=%s base=%s"
+          % (sorted(set(o.Name for o in doc.Objects) - objs0),
+             doc.UndoCount, base_undo))
+    # The next command is not bricked by the failure.
+    Gui.runCommand("Modern_Extrude")
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+    panel = G._active_panel
+    check("g_r6_c_next_command_opens",
+          panel is not None and G.guided_panel_open())
+    if panel is not None:
+        _close_panel(panel, "close")
+
+    # -- D: injected showDialog failure ----------------------------------
+    doc, body, sk, pad = _fixture()
+    base_undo = doc.UndoCount
+    doc.openTransaction("Modern Pattern")
+    lp = doc.addObject("PartDesign::LinearPattern", "LinearPattern")
+    body.addObject(lp)
+    try:
+        _Timeline.seed_poll_snapshot(body)
+    except Exception:
+        pass
+
+    def _boom_show(panel):
+        raise RuntimeError("injected show failure")
+
+    launched = G._launch_panel(
+        "Modern_Pattern", G.GuidedPatternPanel, doc, body, lp,
+        show_dialog=_boom_show)
+    Gui.updateGui()
+    time.sleep(0.3)
+    Gui.updateGui()
+    check("g_r6_d_show_failure_clean",
+          launched is None
+          and doc.getObject("LinearPattern") is None
+          and body.Tip.Name == "Pad"
+          and doc.UndoCount == base_undo
+          and G._active_panel is None
+          and Gui.Control.activeTaskDialog() is None,
+          "undo=%s base=%s" % (doc.UndoCount, base_undo))
+
+    # -- E: commit failure honesty ---------------------------------------
+    doc, body, sk, pad = _fixture()
+    Gui.runCommand("Modern_Extrude")
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+    panel = G._active_panel
+    if panel is not None:
+        panel.sketch = sk
+        panel._subs = []
+        panel._sync_feature()
+        doc.recompute()
+        Gui.updateGui()
+
+        def _boom_commit():
+            raise RuntimeError("injected commit failure")
+
+        panel._commit_transaction = _boom_commit
+        ret = panel.accept()
+        check("g_r6_e_commit_failure_refuses",
+              ret is False
+              and panel._txn_open
+              and not panel._accepted
+              and not panel._closed
+              and Gui.Control.activeTaskDialog() is not None
+              and "Commit failed" in panel.status_label.text(),
+              "ret=%r txn=%r status=%r"
+              % (ret, panel._txn_open, panel.status_label.text()))
+        del panel._commit_transaction
+        ret2 = panel.accept()
+        check("g_r6_e_commit_retry_succeeds",
+              ret2 is True and panel._accepted
+              and doc.getObject(panel.feature.Name) is not None)
+        close_any_dialog()
+    else:
+        skip("g-r6-e", "Extrude panel did not open")
+
+    # -- F: geometric check fails closed (Shell) --------------------------
+    doc, body, sk, pad = _fixture()
+    Gui.runCommand("Modern_Shell")
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+    panel = G._active_panel
+    if panel is not None:
+        panel._faces = ["Face1"]
+        panel.thickness_spin.setValue(1.0)
+
+        def _boom_volume():
+            raise RuntimeError("injected verify failure")
+
+        panel._removed_volume = _boom_volume
+        ret = panel.accept()
+        check("g_r6_f_verify_failure_fails_closed",
+              ret is False
+              and not panel._accepted
+              and Gui.Control.activeTaskDialog() is not None
+              and "Could not verify" in panel.status_label.text(),
+              "ret=%r status=%r"
+              % (ret, panel.status_label.text()))
+        _close_panel(panel, "close")
+    else:
+        skip("g-r6-f", "Shell panel did not open")
+
+    # -- G: teardown steps throwing still reap -----------------------------
+    doc, body, sk, pad = _fixture()
+    base_undo = doc.UndoCount
+    Gui.runCommand("Modern_Pattern")
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+    panel = G._active_panel
+    if panel is not None:
+        feat_name = panel.feature.Name
+        doc.openTransaction("poll sim")
+        doc.commitTransaction()
+
+        def _boom_step():
+            raise RuntimeError("injected teardown failure")
+
+        panel._hide_incanvas_input = _boom_step
+        panel._remove_gap_markers = _boom_step
+        panel._restore_sketch_visibility_snapshot = _boom_step
+        _close_panel(panel, "close")
+        check("g_r6_g_teardown_exception_safe",
+              doc.getObject(feat_name) is None
+              and body.Tip.Name == "Pad"
+              and G._active_panel is None
+              and Gui.Control.activeTaskDialog() is None)
+    else:
+        skip("g-r6-g", "Pattern panel did not open")
+
+    # -- H: stale _active_panel ground truth --------------------------------
+    close_any_dialog()
+
+    class _StalePanel(object):
+        _closed = False
+
+    G._active_panel = _StalePanel()
+    try:
+        stale_open = G.guided_panel_open()
+        stale_guard = F._delete_guard_panel_active()
+    finally:
+        G._active_panel = None
+    check("g_r6_h_stale_panel_not_open",
+          stale_open is False and stale_guard is False,
+          "open=%r guard=%r" % (stale_open, stale_guard))
+
+    # -- I: edit-panel external close keeps + restores the feature ---------
+    doc, body, sk, pad = _fixture()
+    base_undo = doc.UndoCount
+    opened = G.open_guided_edit(pad)
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+    panel = G._active_panel
+    if opened and panel is not None:
+        panel.length_spin.setValue(8.0)
+        panel._sync_feature()
+        doc.recompute()
+        Gui.updateGui()
+        _close_panel(panel, "close")
+        check("g_r6_i_edit_close_restores",
+              doc.getObject("Pad") is not None
+              and abs(pad.Shape.Volume - 500.0) < 1e-6
+              and body.Tip.Name == "Pad"
+              and doc.UndoCount == base_undo
+              and G._active_panel is None,
+              "vol=%s undo=%s base=%s"
+              % (pad.Shape.Volume, doc.UndoCount, base_undo))
+    else:
+        skip("g-r6-i", "guided edit did not open")
+
+    # -- J: Fillet extra-set features reap with the panel -------------------
+    doc, body, sk, pad = _fixture()
+    Gui.runCommand("Modern_Fillet")
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+    panel = G._active_panel
+    if panel is not None:
+        extra = panel._extra_feature(1)
+        extra_name = extra.Name if extra is not None else None
+        feat_name = panel.feature.Name
+        doc.openTransaction("poll sim")
+        doc.commitTransaction()
+        _close_panel(panel, "close")
+        check("g_r6_j_fillet_extras_reaped",
+              extra_name is not None
+              and doc.getObject(feat_name) is None
+              and doc.getObject(extra_name) is None
+              and body.Tip.Name == "Pad"
+              and G._active_panel is None,
+              "feat=%s extra=%s tip=%s"
+              % (feat_name, extra_name,
+                 body.Tip.Name if body.Tip else None))
+    else:
+        skip("g-r6-j", "Fillet panel did not open")
+
+
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the
 # verifier has 13 gates now and no longer fits in 10 minutes);
 # finish() closed the documents while gate_f12 was mid-flight and
@@ -7937,7 +8317,7 @@ for _gate in (gate_r1, gate_del, gate_f13, gate_2l, gate_inc, gate_pb,
               gate_sof, gate_f2, gate_f5, gate_f6b, gate_f8, gate_f9,
               gate_f10, gate_f11, gate_f12, gate_f14, gate_f15, gate_f16,
               gate_f17, gate_f18, gate_f19, gate_r2, gate_r3, gate_r4,
-              gate_r5):
+              gate_r5, gate_r6):
     _rec.begin_gate(_gate.__name__)
     try:
         _gate()

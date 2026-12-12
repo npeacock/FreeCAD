@@ -812,6 +812,7 @@
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
+    "g_r4_a_feature_hint_truthful",
     "g_r4_a_picker_opens",
     "g_r4_a_picker_all_registered",
     "g_r4_a_picker_groups",
@@ -820,7 +821,6 @@
     "g_r4_a_pattern_persisted",
     "g_r4_a_picker_stays_open",
     "g_r4_a_pattern_checked_in_picker",
-    "g_r4_a_feature_hint_truthful",
     "g_r4_b_esc_closes_picker_only",
     "g_r4_b_rightclick_removes_pattern",
     "g_r4_b_undo_visible_after_remove",
@@ -859,6 +859,44 @@
     "g_r5_c_reset_restores_defaults",
     "g_r5_c_empty_subset_persists"
    ],
+   "gate_r6": [
+    "g_r6_a_modern_extrude_reaped",
+    "g_r6_a_modern_revolve_reaped",
+    "g_r6_a_modern_pocket_reaped",
+    "g_r6_a_modern_hole_reaped",
+    "g_r6_a_modern_fillet_reaped",
+    "g_r6_a_modern_chamfer_reaped",
+    "g_r6_a_modern_shell_reaped",
+    "g_r6_a_modern_pattern_reaped",
+    "g_r6_a_modern_mirror_reaped",
+    "g_r6_a_modern_loft_reaped",
+    "g_r6_a_modern_sweep_reaped",
+    "g_r6_a_modern_offsetplane_reaped",
+    "g_r6_a_modern_splitbody_reaped",
+    "g_r6_b_modern_extrude_clean_close",
+    "g_r6_b_modern_revolve_clean_close",
+    "g_r6_b_modern_pocket_clean_close",
+    "g_r6_b_modern_hole_clean_close",
+    "g_r6_b_modern_fillet_clean_close",
+    "g_r6_b_modern_chamfer_clean_close",
+    "g_r6_b_modern_shell_clean_close",
+    "g_r6_b_modern_pattern_clean_close",
+    "g_r6_b_modern_mirror_clean_close",
+    "g_r6_b_modern_loft_clean_close",
+    "g_r6_b_modern_sweep_clean_close",
+    "g_r6_b_modern_offsetplane_clean_close",
+    "g_r6_b_modern_splitbody_clean_close",
+    "g_r6_c_construction_failure_clean",
+    "g_r6_c_next_command_opens",
+    "g_r6_d_show_failure_clean",
+    "g_r6_e_commit_failure_refuses",
+    "g_r6_e_commit_retry_succeeds",
+    "g_r6_f_verify_failure_fails_closed",
+    "g_r6_g_teardown_exception_safe",
+    "g_r6_h_stale_panel_not_open",
+    "g_r6_i_edit_close_restores",
+    "g_r6_j_fillet_extras_reaped"
+   ],
    "gate_sof": [
     "g_sof_setup_block_1000",
     "g_sof_extrude_panel_open",
@@ -876,7 +914,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 824
+  "total": 860
  },
  "r2_restart_check": {
   "gates": {
