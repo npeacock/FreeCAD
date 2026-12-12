@@ -2783,6 +2783,49 @@ def _is_external_dependent(dep_name, dep_body, via_bodies):
     return False
 
 
+def _joint_like_kind(obj):
+    """ASM-4: "joint" / "ground" / "rigid" for a joint-like
+    object, else None (all App::FeaturePython, so discriminate
+    by property presence).  Duplicated from
+    ModernDisplayAssembly.joint_like_kind on purpose: the
+    delete guard must classify at signal time without importing
+    the assembly panels."""
+    if obj is None:
+        return None
+    if hasattr(obj, "JointType") and hasattr(obj, "Reference1"):
+        return "joint"
+    if hasattr(obj, "ObjectToGround"):
+        return "ground"
+    if hasattr(obj, "ObjectsToRigidGroup"):
+        return "rigid"
+    return None
+
+
+def _joint_like_targets(obj):
+    """Names of the components a joint-like object references
+    (read at delete-signal time, before links break)."""
+    targets = []
+    kind = _joint_like_kind(obj)
+    try:
+        if kind == "joint":
+            for ref in (obj.Reference1, obj.Reference2):
+                if ref and ref[0] is not None:
+                    targets.append(ref[0].Name)
+        elif kind == "ground":
+            if obj.ObjectToGround is not None:
+                targets.append(obj.ObjectToGround.Name)
+        elif kind == "rigid":
+            for member in obj.ObjectsToRigidGroup or []:
+                if member is not None:
+                    targets.append(member.Name)
+    except Exception as exc:  # noqa: BLE001 - warn, keep going
+        App.Console.PrintWarning(
+            "ModernDisplay: delete guard could not read joint "
+            "targets of %s (%s)\n"
+            % (getattr(obj, "Name", obj), exc))
+    return targets
+
+
 def find_delete_dependents(doc, deleted_names):
     """Headless dependency finder: objects outside `deleted_names`
     whose direct OutList hits a deleted object, filtered to external
@@ -2809,10 +2852,11 @@ def find_delete_dependents(doc, deleted_names):
         if not via:
             continue
         via_bodies = [bodies.get(o.Name) for o in via]
-        if _is_external_dependent(obj.Name, bodies.get(obj.Name),
-                                   via_bodies):
+        kind = _joint_like_kind(obj)
+        if kind is not None or _is_external_dependent(
+                obj.Name, bodies.get(obj.Name), via_bodies):
             out.append({"name": obj.Name, "label": obj.Label,
-                        "type": obj.TypeId})
+                        "type": obj.TypeId, "kind": kind})
     return out
 
 
@@ -2999,25 +3043,56 @@ def _make_delete_warning_dialog(doc, deleted, dependents, hidden):
             deleted_label = ", ".join(
                 "%s (%s)" % (d["label"], d["name"]) for d in deleted
             )
-            lines = [
-                "Deleting %s will break the following associated "
-                "features, which depend on it:" % deleted_label,
-            ]
-            for dep in dependents:
-                try:
-                    owner = doc.getObject(dep["name"])
-                    body = _body_name_of(doc, owner) if owner else None
-                except Exception:
-                    body = None
-                where = ("%s — " % body) if body else ""
-                lines.append("  %s%s (%s)" % (where, dep["label"],
-                                              dep["name"]))
-            lines.append(
-                "Remove undoes the delete and keeps the parametric "
-                "history. Delete Anyway keeps the deletion — the "
-                "broken features stay Invalid and their stale shapes "
-                "stay hidden."
-            )
+            assembly_deps = [d for d in dependents
+                             if d.get("kind")]
+            other_deps = [d for d in dependents
+                          if not d.get("kind")]
+            lines = []
+            if assembly_deps:
+                lines.append(
+                    "Deleting %s also deletes or breaks the "
+                    "following assembly joints/groups, which "
+                    "depend on it:" % deleted_label)
+                kind_labels = {"joint": "Joint",
+                               "ground": "Ground",
+                               "rigid": "Rigid group"}
+                for dep in assembly_deps:
+                    fate = ("deleted with it"
+                            if dep.get("deleted_with")
+                            else "left broken")
+                    lines.append(
+                        "  %s %s (%s) — %s"
+                        % (kind_labels.get(dep["kind"],
+                                           dep["kind"]),
+                           dep["label"], dep["name"], fate))
+            if other_deps:
+                lines.append(
+                    "Deleting %s will break the following "
+                    "associated features, which depend on it:"
+                    % deleted_label)
+                for dep in other_deps:
+                    try:
+                        owner = doc.getObject(dep["name"])
+                        body = (_body_name_of(doc, owner)
+                                if owner else None)
+                    except Exception:
+                        body = None
+                    where = ("%s — " % body) if body else ""
+                    lines.append("  %s%s (%s)"
+                                 % (where, dep["label"],
+                                    dep["name"]))
+            if assembly_deps and not other_deps:
+                lines.append(
+                    "Remove undoes the delete and restores the "
+                    "component and its joints/groups. Delete "
+                    "Anyway keeps the deletion.")
+            else:
+                lines.append(
+                    "Remove undoes the delete and keeps the "
+                    "parametric history. Delete Anyway keeps "
+                    "the deletion — the broken features stay "
+                    "Invalid and their stale shapes stay hidden."
+                )
             self._label = QtWidgets.QLabel("\n".join(lines), self)
             self._label.setWordWrap(True)
             self._status = QtWidgets.QLabel("", self)
@@ -3121,6 +3196,16 @@ class _DeleteGuardObserver(object):
             _DELETE_GUARD_RECORDS[doc_name] = record
         record["deleted"][obj.Name] = {
             "label": obj.Label, "type": obj.TypeId, "body": body_name,
+            # ASM-4: joint-like classification + outbound targets
+            # captured at signal time (links intact); the handler
+            # warns when a component and a joint-like object
+            # referencing it die in the same cascade (stock
+            # pre-deletes unsuppressed joints and grounds, which
+            # the already-deleted drop used to silence).
+            "kind": _joint_like_kind(obj),
+            "targets": _joint_like_targets(obj),
+            "assembly": bool(obj.isDerivedFrom(
+                "Assembly::AssemblyObject")),
         }
         try:
             in_list = list(obj.InList)
@@ -3131,9 +3216,12 @@ class _DeleteGuardObserver(object):
                 entry = record["dependents"].get(dep.Name)
                 if entry is None:
                     entry = {"label": dep.Label, "type": dep.TypeId,
-                             "via_bodies": set()}
+                             "via_bodies": set(),
+                             "via_names": set(),
+                             "kind": _joint_like_kind(dep)}
                     record["dependents"][dep.Name] = entry
                 entry["via_bodies"].add(body_name)
+                entry["via_names"].add(obj.Name)
             except Exception:
                 continue
         if not _DELETE_GUARD_PENDING:
@@ -3190,6 +3278,30 @@ def _delete_guard_handle_record(doc_name, record):
     # DeleteGuard toggle gate only the warning dialog below.
     _scrub_deleted_from_rollback(doc, deleted_names)
     dependents = []
+    # ASM-4 assembly dependents.  Two shapes, both silent
+    # before: (a) a component and a joint-like object
+    # referencing it in the same deleted set (stock
+    # ViewProviderAssembly pre-deletes unsuppressed joints and
+    # grounded joints, so the already-deleted drop silenced
+    # them); (b) a surviving broken joint-like dependent
+    # (suppressed joint, rigid group -- its containing group is
+    # the assembly itself, so the external-Body filter dropped
+    # it).  No warning for a joint deleted alone (its targets
+    # survive), a component without joints, or a whole-assembly
+    # cascade (everything referencing the parts dies with it).
+    assembly_deleted = any(
+        entry.get("assembly")
+        for entry in record["deleted"].values())
+    if not assembly_deleted:
+        for name, entry in record["deleted"].items():
+            if not entry.get("kind"):
+                continue
+            if any(target in deleted_names and target != name
+                   for target in entry.get("targets") or []):
+                dependents.append({
+                    "name": name, "label": entry["label"],
+                    "type": entry["type"], "kind": entry["kind"],
+                    "deleted_with": True})
     for name, entry in record["dependents"].items():
         if name in deleted_names:
             continue
@@ -3198,6 +3310,13 @@ def _delete_guard_handle_record(doc_name, record):
         except Exception:
             obj = None
         if obj is None:
+            continue
+        if entry.get("kind") and not assembly_deleted and \
+                (entry.get("via_names") or set()) & deleted_names:
+            dependents.append({
+                "name": name, "label": entry["label"],
+                "type": entry["type"], "kind": entry["kind"],
+                "deleted_with": False})
             continue
         try:
             dep_body = _body_name_of(doc, obj)

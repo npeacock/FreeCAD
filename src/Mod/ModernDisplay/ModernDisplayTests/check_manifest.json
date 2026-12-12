@@ -1,6 +1,11 @@
 {
  "asm0_gui": {
   "gates": {
+   "G-ASM-ASBUILT": [
+    "g_asm_asbuilt_fixed_byte_identical",
+    "g_asm_asbuilt_toggle_off_normal",
+    "g_asm_asbuilt_ineligible_types"
+   ],
    "G-ASM-BOM": [
     "g_asm_bom_preview_entry",
     "g_asm_bom_inactive_without_assembly"
@@ -13,6 +18,16 @@
    "G-ASM-DRIVE": [
     "g_asm_drive_guided_command",
     "g_asm_drive_position_field"
+   ],
+   "G-ASM-EDITDELETE": [
+    "g_asm_joint_edit_cancel_unchanged",
+    "g_asm_joint_edit_doubleclick",
+    "g_asm_joint_edit_toggle_off_stock",
+    "g_asm_d8_assembly_off_closes_new_panels",
+    "g_asm_delete_guard_warns_names_joint",
+    "g_asm_delete_guard_delete_anyway",
+    "g_asm_delete_guard_suppressed_survivor",
+    "g_asm_delete_guard_silent_cases"
    ],
    "G-ASM-ENTRY": [
     "g_asm_entry_d8_default_on",
@@ -32,7 +47,13 @@
     "g_asm_ground_no_selection_guides",
     "g_asm_rigid_no_selection_guides",
     "g_asm_ground_positive_path",
-    "g_asm_rigid_positive_path"
+    "g_asm_rigid_positive_path",
+    "g_asm_ground_panel_analytic",
+    "g_asm_ground_cancel_restores",
+    "g_asm_ground_doubleclick_ungrounds",
+    "g_asm_rigid_panel_analytic",
+    "g_asm_rigid_suppress_snapback",
+    "g_asm_rigid_honesty_solve_minus5"
    ],
    "G-ASM-INSERT": [
     "g_asm_insert_guided_command",
@@ -106,6 +127,11 @@
     "g_asm_stock_classify_assembly",
     "g_asm_stock_tangent_combo_only_pin"
    ],
+   "G-ASM-SUPPRESS": [
+    "g_asm_suppress_joint_panel_checkbox",
+    "g_asm_suppress_frees_and_restores",
+    "g_asm_suppress_list_panel_toggle"
+   ],
    "G-ASM-TANGENT": [
     "g_asm_tangent_command_registered",
     "g_asm_tangent_in_palette",
@@ -113,7 +139,7 @@
    ]
   },
   "known_failing": {
-   "fail": 15,
+   "fail": 13,
    "failing": [
     "g_asm_bom_inactive_without_assembly",
     "g_asm_bom_preview_entry",
@@ -121,20 +147,18 @@
     "g_asm_drive_guided_command",
     "g_asm_drive_position_field",
     "g_asm_exploded_guided_entry",
-    "g_asm_ground_no_selection_guides",
     "g_asm_interference_panel",
     "g_asm_mirror_guided_command",
     "g_asm_pattern_guided_command",
     "g_asm_quickbar_assembly_mode",
     "g_asm_quickbar_picker_assembly_group",
-    "g_asm_rigid_no_selection_guides",
     "g_asm_sim_guided_entry",
     "g_asm_snapshot_guided_entry"
    ],
-   "note": "ASM-3 landed: full 14-type vocabulary, Tangent entry and coupling ratio field pass; remaining desired-behaviour checks fail until ASM-4..ASM-10 flip them; exact set required",
-   "pass": 63
+   "note": "ASM-4 landed: guided ground/rigid/suppression, as-built mode, joint edit routing and delete guard pass; remaining desired-behaviour checks fail until ASM-5..ASM-10 flip them; exact set required",
+   "pass": 85
   },
-  "total": 78
+  "total": 98
  },
  "f0_gui": {
   "gates": {
@@ -970,7 +994,10 @@
     "g_r3_d_open_Modern_AssemblyNewComponent",
     "g_r3_d_open_Modern_AssemblyJoint",
     "g_r3_d_open_Modern_AssemblyJointTangent",
-    "g_r3_d_open_Modern_AssemblyJointRatio"
+    "g_r3_d_open_Modern_AssemblyJointRatio",
+    "g_r3_d_open_Modern_AssemblyGround",
+    "g_r3_d_open_Modern_AssemblyRigidGroup",
+    "g_r3_d_open_Modern_AssemblySuppress"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1131,7 +1158,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 932
+  "total": 935
  },
  "r2_restart_check": {
   "gates": {
@@ -1651,7 +1678,16 @@
      "s14b_strip_icon_Modern_AssemblyJointTangent",
      "s14b_strip_btn_present_Modern_AssemblyJointRatio",
      "s14b_strip_label_Modern_AssemblyJointRatio",
-     "s14b_strip_icon_Modern_AssemblyJointRatio"
+     "s14b_strip_icon_Modern_AssemblyJointRatio",
+     "s14b_strip_btn_present_Modern_AssemblyGround",
+     "s14b_strip_label_Modern_AssemblyGround",
+     "s14b_strip_icon_Modern_AssemblyGround",
+     "s14b_strip_btn_present_Modern_AssemblyRigidGroup",
+     "s14b_strip_label_Modern_AssemblyRigidGroup",
+     "s14b_strip_icon_Modern_AssemblyRigidGroup",
+     "s14b_strip_btn_present_Modern_AssemblySuppress",
+     "s14b_strip_label_Modern_AssemblySuppress",
+     "s14b_strip_icon_Modern_AssemblySuppress"
     ],
     "file": "verify_s14b_gui.py",
     "total": 113,
@@ -2557,7 +2593,7 @@
     "trusted": true
    }
   },
-  "trusted_total": 1220
+  "trusted_total": 1229
  },
  "version": 1,
  "walkthrough": {

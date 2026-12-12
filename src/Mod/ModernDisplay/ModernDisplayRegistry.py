@@ -176,6 +176,26 @@ COMMANDS = (
        menu=(0, 21), panel="assembly_joint_ratio",
        panel_cls="GuidedJointPanel", panel_module=_A,
        toggle=("assembly_tools", "guided_joint_panel")),
+    # ASM-4: guided ground / rigid group / suppression entries.
+    # Panel actions with Select rows replacing the selection-first
+    # stock commands (silent no-ops with no selection); behind the
+    # Assembly tools toggle only (no new D8 switch).
+    _c("Modern_AssemblyGround", _A, "AssemblyGroundCommand",
+       "Ground component", "Assembly_ToggleGrounded",
+       "Assembly", 6, menu=(0, 22), panel="assembly_ground",
+       panel_cls="GuidedGroundPanel", panel_module=_A,
+       toggle="assembly_tools"),
+    _c("Modern_AssemblyRigidGroup", _A,
+       "AssemblyRigidGroupCommand", "Rigid group",
+       "Assembly_CreateJointRigidGroup", "Assembly", 7,
+       menu=(0, 23), panel="assembly_rigid",
+       panel_cls="GuidedRigidGroupPanel", panel_module=_A,
+       toggle="assembly_tools"),
+    _c("Modern_AssemblySuppress", _A, "AssemblySuppressCommand",
+       "Suppress joints", "feature_suppressed", "Assembly", 8,
+       menu=(0, 24), panel="assembly_suppress",
+       panel_cls="GuidedAssemblyPanel", panel_module=_A,
+       toggle="assembly_tools"),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same
@@ -411,7 +431,10 @@ TOGGLES = (
                  "Modern_AssemblyNewComponent",
                  "Modern_AssemblyJoint",
                  "Modern_AssemblyJointTangent",
-                 "Modern_AssemblyJointRatio")),
+                 "Modern_AssemblyJointRatio",
+                 "Modern_AssemblyGround",
+                 "Modern_AssemblyRigidGroup",
+                 "Modern_AssemblySuppress")),
     _t("guided_joint_panel", "Guided joint panel",
        "ModernStrip_GuidedJointPanel",
        "Guided joint panel: the guided Joint entry in the "

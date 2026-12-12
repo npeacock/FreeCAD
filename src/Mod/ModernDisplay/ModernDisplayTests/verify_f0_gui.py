@@ -7075,7 +7075,10 @@ def gate_r2():
                "Modern_AssemblyNewComponent",
                "Modern_AssemblyJoint",
                "Modern_AssemblyJointTangent",
-               "Modern_AssemblyJointRatio", "Modern_Form",
+               "Modern_AssemblyJointRatio",
+               "Modern_AssemblyGround",
+               "Modern_AssemblyRigidGroup",
+               "Modern_AssemblySuppress", "Modern_Form",
                "Modern_Versions", "Modern_Macros"]),
           "overflow=%s" % (overflow,))
     check("g_r2_b_shown_tools_not_in_overflow",

@@ -62,11 +62,12 @@ NEW_FILE_KEY = "AssemblyNewComponentInNewFile"
 STOCK_ASSEMBLY_PARAM_GROUP = (
     "User parameter:BaseApp/Preferences/Mod/Assembly")
 
-ACTIONS = ("assembly", "insert", "new")
+ACTIONS = ("assembly", "insert", "new", "suppress")
 ACTION_LABELS = {
     "assembly": "Assembly",
     "insert": "Insert component",
     "new": "New component",
+    "suppress": "Suppress joints",
 }
 MAX_QUANTITY = 999
 
@@ -133,7 +134,9 @@ def set_assembly_tools(enabled):
     if not enabled:
         panel = _PanelBase.get_active_panel()
         if isinstance(panel, (GuidedAssemblyPanel,
-                              GuidedJointPanel)):
+                              GuidedJointPanel,
+                              GuidedGroundPanel,
+                              GuidedRigidGroupPanel)):
             _close_guided_panel(panel)
     App.Console.PrintMessage(
         "ModernDisplay: assembly tools %s.\n"
@@ -568,6 +571,7 @@ class GuidedAssemblyPanel(_PanelBase.GuidedTaskPanelBase):
         self._action = action
         self._result = None
         self._operation_done = False
+        self._suppress_checks = {}
         self._external_doc = None
         self._external_path = None
         self._switching_suspended = \
@@ -608,6 +612,8 @@ class GuidedAssemblyPanel(_PanelBase.GuidedTaskPanelBase):
         layout.addWidget(self._insert_group)
         self._new_group = self._build_new_group()
         layout.addWidget(self._new_group)
+        self._suppress_group = self._build_suppress_group()
+        layout.addWidget(self._suppress_group)
 
         self.status_label = QtWidgets.QLabel("")
         self.status_label.setObjectName("ModernAssemblyStatus")
@@ -780,6 +786,77 @@ class GuidedAssemblyPanel(_PanelBase.GuidedTaskPanelBase):
         layout.addWidget(self.save_owner_new_btn)
         return group
 
+    def _build_suppress_group(self):
+        # ASM-4: suppression list.  Only joints, rigid groups and
+        # pattern (link array) elements can be suppressed; plain
+        # components cannot, and the panel says so in plain words
+        # instead of offering a toggle that does nothing.
+        group = QtWidgets.QGroupBox("Suppress joints")
+        layout = QtWidgets.QVBoxLayout(group)
+        row, self.suppress_target = self._target_row(
+            "ModernAssemblySuppressTarget")
+        layout.addLayout(row)
+        self.suppress_target.currentIndexChanged.connect(
+            lambda _i: self._refresh_all())
+        note = QtWidgets.QLabel(
+            "Ticked items are suppressed: they stay in the "
+            "assembly but do not constrain anything until "
+            "unticked. Plain components cannot be suppressed -- "
+            "only joints, rigid groups and pattern elements can. "
+            "Changes preview live; Cancel restores them.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.suppress_list = QtWidgets.QWidget()
+        self.suppress_list.setObjectName(
+            "ModernAssemblySuppressList")
+        self._suppress_layout = QtWidgets.QVBoxLayout(
+            self.suppress_list)
+        self._suppress_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.suppress_list)
+        return group
+
+    def _fill_suppress_list(self):
+        layout = self._suppress_layout
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._suppress_checks = {}
+        assembly = self._combo_object(self.suppress_target)
+        for obj in suppressible_objects(assembly):
+            kind = joint_like_kind(obj) or "pattern element"
+            check = QtWidgets.QCheckBox(
+                "%s -- %s (%s)" % (kind, obj.Label, obj.Name))
+            check.setObjectName(
+                "ModernAssemblySuppress_" + obj.Name)
+            check.setChecked(bool(getattr(obj, "Suppressed",
+                                          False)))
+            check.toggled.connect(
+                lambda checked, name=obj.Name:
+                self._on_suppress_toggled(name, checked))
+            layout.addWidget(check)
+            self._suppress_checks[obj.Name] = check
+
+    def _on_suppress_toggled(self, name, checked):
+        # Live-applied inside the panel transaction; Cancel
+        # aborts and restores the previous suppression state.
+        obj = self.doc.getObject(name)
+        if obj is None:
+            return
+        try:
+            obj.Suppressed = bool(checked)
+            self.doc.recompute()
+        except Exception as exc:  # noqa: BLE001 - loud, in-panel
+            self._report_apply_error(
+                "Could not %s %s (%s)"
+                % ("suppress" if checked else "unsuppress",
+                   obj.Label, exc))
+            return
+        self._clear_apply_error()
+        self._refresh_status()
+        self._update_ok_button()
+
     # -- state readers --------------------------------------------------
     def _combo_object(self, combo):
         if combo is None or combo.currentIndex() < 0:
@@ -790,8 +867,9 @@ class GuidedAssemblyPanel(_PanelBase.GuidedTaskPanelBase):
         return self.doc.getObject(name)
 
     def _target_assembly(self):
-        combo = (self.insert_target if self._action == "insert"
-                 else self.new_target)
+        combo = {"insert": self.insert_target,
+                 "suppress": self.suppress_target}.get(
+                     self._action, self.new_target)
         return self._combo_object(combo)
 
     def _selected_source(self):
@@ -852,6 +930,29 @@ class GuidedAssemblyPanel(_PanelBase.GuidedTaskPanelBase):
                     "staggered +%g mm in Y between instances."
                     % (quantity, source.Label, assembly.Label,
                        spacing))
+        elif self._action == "suppress":
+            assembly = self._target_assembly()
+            if assembly is None:
+                messages.append(
+                    "Choose an assembly first -- create or "
+                    "activate one with Assembly tools, then open "
+                    "Suppress joints again.")
+            elif not suppressible_objects(assembly):
+                messages.append(
+                    "No joints, rigid groups or pattern elements "
+                    "in %s yet -- create a joint first. Plain "
+                    "components cannot be suppressed."
+                    % assembly.Label)
+            else:
+                suppressed = [obj.Label for obj in
+                              suppressible_objects(assembly)
+                              if getattr(obj, "Suppressed", False)]
+                summary = (
+                    "OK keeps the suppression choices above (%s). "
+                    "Suppressed items do not constrain anything "
+                    "until unsuppressed."
+                    % (", ".join(suppressed) + " suppressed"
+                       if suppressed else "nothing suppressed"))
         else:  # new
             assembly = self._target_assembly()
             quantity = self.new_quantity.value()
@@ -980,6 +1081,8 @@ class GuidedAssemblyPanel(_PanelBase.GuidedTaskPanelBase):
         self._assembly_group.setVisible(self._action == "assembly")
         self._insert_group.setVisible(self._action == "insert")
         self._new_group.setVisible(self._action == "new")
+        self._suppress_group.setVisible(
+            self._action == "suppress")
         creating = self.create_radio.isChecked()
         self.assembly_name.setEnabled(creating)
         self.parent_combo.setEnabled(creating)
@@ -989,6 +1092,8 @@ class GuidedAssemblyPanel(_PanelBase.GuidedTaskPanelBase):
         self._fill_activate_combo()
         self._fill_assembly_combo(self.insert_target)
         self._fill_assembly_combo(self.new_target)
+        self._fill_assembly_combo(self.suppress_target)
+        self._fill_suppress_list()
         self._fill_source_list()
         new_file = self.new_file_check.isChecked()
         self.new_file_path.setEnabled(new_file)
@@ -1068,6 +1173,11 @@ class GuidedAssemblyPanel(_PanelBase.GuidedTaskPanelBase):
                 raise AssemblyToolsError(
                     "choose what to activate first")
             return {"kind": "activate", "object": target}
+        if self._action == "suppress":
+            # Suppression was live-applied in the transaction;
+            # OK commits it as-is.
+            return {"kind": "suppress",
+                    "object": self._target_assembly()}
         if self._action == "insert":
             links = insert_components(
                 self._target_assembly(), self._selected_source(),
@@ -1201,7 +1311,13 @@ def launch_assembly_panel(action="assembly", doc=None,
     doc.openTransaction("Modern Assembly")
     panel = GuidedAssemblyPanel.__new__(GuidedAssemblyPanel)
     try:
-        panel.__init__(doc, action)
+        panel.__init__(
+            doc, action,
+            panel_kind={"assembly": "assembly",
+                        "insert": "assembly_insert",
+                        "new": "assembly_new",
+                        "suppress": "assembly_suppress"}.get(
+                            action, "assembly"))
     except Exception as exc:  # noqa: BLE001 - report, clean up
         App.Console.PrintError(
             "Modern Assembly: could not open the guided panel "
@@ -1339,6 +1455,13 @@ JOINT_ANGLE_TYPES = ("Angle",)
 # anything is written to Distance/Distance2 -- non-finite
 # coupling numbers segfault recompute/solve (ASM-15), and huge
 # finite ones hang it, so neither reaches the joint.
+# ASM-4 as-built eligibility: constrain at the current pose via
+# Offset/Detach.  Tangent must solve to contact and coupling
+# types to their ratio geometry, so as-built is refused for
+# those in plain words instead of moving the parts anyway.
+JOINT_ASBUILT_TYPES = ("Fixed", "Revolute", "Slider",
+                       "Cylindrical", "Ball", "Distance",
+                       "Parallel", "Perpendicular", "Angle")
 JOINT_RATIO_MAX = 10000.0
 JOINT_COUPLING_VALUE_MAX = 10000.0
 
@@ -1503,7 +1626,164 @@ def _is_joint_object(obj):
     return bool(obj is not None and (
         hasattr(obj, "JointType")
         or hasattr(obj, "ObjectToGround")
+        or hasattr(obj, "ObjectsToRigidGroup")
         or obj.TypeId == "Assembly::JointGroup"))
+
+
+def joint_like_kind(obj):
+    """ASM-4: "joint" / "ground" / "rigid" for a joint-like
+    object, else None.  All three are App::FeaturePython, so
+    discriminate by property presence, never by TypeId."""
+    if obj is None:
+        return None
+    if hasattr(obj, "JointType") and hasattr(obj, "Reference1"):
+        return "joint"
+    if hasattr(obj, "ObjectToGround"):
+        return "ground"
+    if hasattr(obj, "ObjectsToRigidGroup"):
+        return "rigid"
+    return None
+
+
+def joint_group_objects(assembly):
+    """Every joint-like object in the assembly's Joints group
+    (the full inventory; a suppressed joint drops out of
+    ``assembly.Joints`` but stays here)."""
+    group = existing_joint_group(assembly)
+    if group is None:
+        return []
+    return [obj for obj in group.Group
+            if joint_like_kind(obj) is not None]
+
+
+def grounded_joint_for(assembly, component):
+    """The GroundedJoint grounding ``component``, or None."""
+    if component is None:
+        return None
+    for obj in joint_group_objects(assembly):
+        if joint_like_kind(obj) == "ground" \
+                and obj.ObjectToGround is component:
+            return obj
+    return None
+
+
+def component_is_grounded(assembly, component):
+    if assembly is None or component is None:
+        return False
+    try:
+        return bool(assembly.isPartGrounded(component))
+    except Exception:
+        return grounded_joint_for(assembly, component) is not None
+
+
+def suppressible_objects(assembly):
+    """Objects the suppression panel may toggle: joints and
+    rigid groups from the Joints group, plus pattern (link
+    array) elements.  Plain components and plain links are not
+    suppressible and are never listed."""
+    if assembly is None:
+        return []
+    out = [obj for obj in joint_group_objects(assembly)
+           if joint_like_kind(obj) in ("joint", "rigid")
+           and hasattr(obj, "Suppressed")]
+    for obj in _assembly_descendants(assembly):
+        if obj.TypeId == "App::LinkElement" \
+                and hasattr(obj, "Suppressed") \
+                and obj not in out:
+            out.append(obj)
+    return out
+
+
+def assembly_containing(doc, obj):
+    """The assembly whose subtree holds ``obj``, or None."""
+    if doc is None or obj is None:
+        return None
+    for asm in assemblies(doc):
+        if obj is asm or obj in _assembly_descendants(asm):
+            return asm
+    return None
+
+
+def component_from_pick(assembly, root, sub):
+    """(component, relative_sub) for a selection root+sub, or
+    (None, "") outside the assembly.  Stock normalisation
+    first; tree picks rooted at the component itself and nested
+    objects resolve to their direct assembly child."""
+    if assembly is None or root is None:
+        return None, ""
+    _JointObject, UtilsAssembly = _stock_joint_helpers()
+    comp, new_sub = UtilsAssembly.getComponentReference(
+        assembly, root, sub or "")
+    if comp is not None:
+        return comp, new_sub
+    descendants = _assembly_descendants(assembly)
+    if root in descendants and not _is_joint_object(root):
+        return root, sub or ""
+    for child in getattr(assembly, "Group", ()) or ():
+        if root is child or root in _assembly_descendants(child):
+            return child, sub or ""
+    return None, ""
+
+
+def placement_snapshot(assembly):
+    """{name: Placement} for every component under ``assembly``
+    (joint-like objects and origin datums excluded)."""
+    snapshot = {}
+    if assembly is None:
+        return snapshot
+    for obj in _assembly_descendants(assembly):
+        if _is_joint_object(obj):
+            continue
+        if obj.TypeId.startswith(("App::Origin", "App::Plane",
+                                  "App::Line", "App::Point")):
+            continue
+        if hasattr(obj, "Placement"):
+            snapshot[obj.Name] = App.Placement(obj.Placement)
+    return snapshot
+
+
+def restore_placements(doc, snapshot):
+    for name, placement in (snapshot or {}).items():
+        obj = doc.getObject(name)
+        if obj is not None and hasattr(obj, "Placement"):
+            try:
+                obj.Placement = App.Placement(placement)
+            except Exception as exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern Assembly: could not restore %s "
+                    "placement (%s)\n" % (name, exc))
+
+
+def create_grounded_joint(assembly, component, name=None):
+    """Create a GroundedJoint for ``component`` (stock proxy +
+    view provider).  Grounding sets the component Placement
+    ReadOnly; that flag is the solver truth."""
+    JointObject, UtilsAssembly = _stock_joint_helpers()
+    group = UtilsAssembly.getJointGroup(assembly)
+    joint = group.newObject("App::FeaturePython",
+                            name or "GroundedJoint")
+    JointObject.GroundedJoint(joint, component)
+    if Gui is not None and getattr(joint, "ViewObject", None) \
+            is not None:
+        JointObject.ViewProviderGroundedJoint(joint.ViewObject)
+    joint.purgeTouched()
+    return joint
+
+
+def create_rigid_group(assembly, members, name=None):
+    """Create a RigidGroupJoint over ``members`` (member[0] is
+    the anchor; stock proxy + view provider)."""
+    JointObject, UtilsAssembly = _stock_joint_helpers()
+    group = UtilsAssembly.getJointGroup(assembly)
+    joint = group.newObject("App::FeaturePython",
+                            name or "RigidGroupJoint")
+    JointObject.RigidGroupJoint(joint, list(members))
+    if Gui is not None and getattr(joint, "ViewObject", None) \
+            is not None:
+        JointObject.ViewProviderRigidGroupJoint(
+            joint.ViewObject)
+    joint.purgeTouched()
+    return joint
 
 
 def joint_element_kind(sub):
@@ -1770,9 +2050,19 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
     def __init__(self, doc, assembly=None,
                  command_name="Modern Joint",
                  panel_kind="assembly_joint",
-                 initial_type="Revolute"):
+                 initial_type="Revolute", edit_joint=None):
         super().__init__(doc, command_name=command_name,
                          panel_kind=panel_kind)
+        # ASM-4 edit mode: the existing joint is the preview
+        # object (never created, never reaped); Cancel aborts
+        # the transaction and restores it exactly.
+        self._edit_joint = edit_joint
+        self._edit_name = (edit_joint.Name
+                           if edit_joint is not None else None)
+        if edit_joint is not None:
+            initial_type = edit_joint.JointType
+            if assembly is None:
+                assembly = assembly_containing(doc, edit_joint)
         self._refs = {"ref1": None, "ref2": None}
         self._pick_filter = None
         self._flipped = False
@@ -1801,7 +2091,9 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             roots = assemblies(doc)
             chosen = roots[0] if roots else None
         self._fill_assembly_combo(chosen)
-        self._set_assembly(chosen)
+        self._set_assembly(chosen, edit_joint=edit_joint)
+        if edit_joint is not None:
+            self._seed_from_joint(edit_joint)
         # Opens empty: a stale selection from before the panel
         # must not eat the first pick (re-adding an already
         # selected element notifies nobody) or pose as a pick
@@ -1826,6 +2118,8 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 except Exception:
                     pass
             self._install_hover()
+        if edit_joint is not None:
+            self._sync_preview()
         self._refresh_all()
         self._arm_form_destroyed_hook()
 
@@ -1950,6 +2244,32 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
 
         self.limits_group = self._build_limits_group()
         layout.addWidget(self.limits_group)
+
+        self.asbuilt_check = QtWidgets.QCheckBox(
+            "As-built (constrain at current pose)")
+        self.asbuilt_check.setObjectName("ModernJointAsBuilt")
+        self.asbuilt_check.setToolTip(
+            "As-built: the joint records where the parts already "
+            "are and nothing moves. Offset, rotation, flip and "
+            "distance/angle fields are off in this mode -- the "
+            "current pose is recorded in the joint offset.")
+        self.asbuilt_check.toggled.connect(
+            self._on_asbuilt_toggled)
+        layout.addWidget(self.asbuilt_check)
+        self.asbuilt_note = QtWidgets.QLabel("")
+        self.asbuilt_note.setObjectName("ModernJointAsBuiltNote")
+        self.asbuilt_note.setWordWrap(True)
+        layout.addWidget(self.asbuilt_note)
+
+        self.suppressed_check = QtWidgets.QCheckBox("Suppressed")
+        self.suppressed_check.setObjectName(
+            "ModernJointSuppressed")
+        self.suppressed_check.setToolTip(
+            "Suppressed: the joint stays in the assembly but "
+            "does not constrain anything until unsuppressed.")
+        self.suppressed_check.toggled.connect(
+            self._on_suppressed_toggled)
+        layout.addWidget(self.suppressed_check)
 
         self.guided_check = QtWidgets.QCheckBox(
             "Guided joint panel")
@@ -2112,6 +2432,12 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                     pass
 
     def _delete_preview_joint(self):
+        if getattr(self, "_edit_joint", None) is not None:
+            # Edit mode reuses the existing joint; reaping must
+            # never delete it (abort restores it instead).
+            self._joint = None
+            self._joint_name = None
+            return
         joint = self._joint
         name = self._joint_name
         self._joint = None
@@ -2133,7 +2459,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 "Modern Joint: preview joint delete failed "
                 "(%s)\n" % exc)
 
-    def _set_assembly(self, assembly):
+    def _set_assembly(self, assembly, edit_joint=None):
         self._restore_move_flags()
         self._assembly = assembly
         self._refs = {"ref1": None, "ref2": None}
@@ -2154,9 +2480,87 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                     self.doc, False)
             except Exception:
                 pass
-            self._joint = create_preview_joint(
-                assembly, self._joint_type())
+            if edit_joint is not None:
+                self._joint = edit_joint
+            else:
+                self._joint = create_preview_joint(
+                    assembly, self._joint_type())
             self._joint_name = self._joint.Name
+
+    def _seed_from_joint(self, joint):
+        """Edit mode: seed type/refs/fields/limits/ratio/
+        suppressed/as-built from the existing joint.  The joint
+        Label is preserved (sync never rewrites it in edit
+        mode)."""
+        for name, ref in (("ref1", joint.Reference1),
+                          ("ref2", joint.Reference2)):
+            if ref and ref[0] is not None:
+                subs = list(ref[1]) if len(ref) > 1 else []
+                if len(subs) < 2:
+                    subs = subs + subs[:1]
+                self._refs[name] = [ref[0], subs]
+        try:
+            self._set_spin_quiet(self.offset_spin,
+                                 joint.Offset2.Base.z)
+            self._set_spin_quiet(
+                self.rotation_spin,
+                joint.Offset2.Rotation.toEuler()[0])
+        except Exception:
+            pass
+        if hasattr(joint, "Distance"):
+            self._set_spin_quiet(self.distance_spin,
+                                 float(joint.Distance))
+        if hasattr(joint, "Distance2"):
+            self._set_spin_quiet(self.distance2_spin,
+                                 float(joint.Distance2))
+        if hasattr(joint, "Angle"):
+            try:
+                self._set_spin_quiet(
+                    self.angle_spin, float(joint.Angle.Value))
+            except Exception:
+                self._set_spin_quiet(self.angle_spin,
+                                     float(joint.Angle))
+        joint_type = self._joint_type()
+        if joint_type in JOINT_COUPLING_TYPES:
+            import math
+            first = float(joint.Distance)
+            if joint_type in JOINT_DISTANCE2_TYPES:
+                second = float(joint.Distance2)
+                if first > 0.0 and second > 0.0:
+                    self._set_ratio_text_quiet(
+                        "%.12g:1" % (first / second))
+            elif joint_type == "RackPinion":
+                self._set_ratio_text_quiet(
+                    "%.12g" % (2.0 * math.pi * first))
+            else:
+                self._set_ratio_text_quiet("%.12g" % first)
+        for key, prop in (("length_min", "LengthMin"),
+                          ("length_max", "LengthMax"),
+                          ("angle_min", "AngleMin"),
+                          ("angle_max", "AngleMax")):
+            check, spin = self._limit_widgets[key]
+            enabled = bool(getattr(joint, "Enable" + prop,
+                                   False))
+            check.blockSignals(True)
+            check.setChecked(enabled)
+            check.blockSignals(False)
+            if hasattr(joint, prop):
+                try:
+                    self._set_spin_quiet(
+                        spin, float(getattr(joint, prop).Value))
+                except Exception:
+                    self._set_spin_quiet(
+                        spin, float(getattr(joint, prop)))
+        for check, value in (
+                (self.suppressed_check,
+                 bool(getattr(joint, "Suppressed", False))),
+                (self.asbuilt_check,
+                 bool(getattr(joint, "Detach1", False)
+                      and getattr(joint, "Detach2", False)
+                      and joint_type in JOINT_ASBUILT_TYPES))):
+            check.blockSignals(True)
+            check.setChecked(value)
+            check.blockSignals(False)
 
     def _apply_move_flags(self):
         # Stock joint-panel view behaviour: only the preselected
@@ -2231,6 +2635,18 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
     def _joint_type(self):
         return self.type_combo.currentData() or "Revolute"
 
+    def _asbuilt(self):
+        return bool(getattr(self, "asbuilt_check", None)
+                    is not None
+                    and self.asbuilt_check.isChecked()
+                    and self._joint_type()
+                    in JOINT_ASBUILT_TYPES)
+
+    def _suppressed(self):
+        return bool(getattr(self, "suppressed_check", None)
+                    is not None
+                    and self.suppressed_check.isChecked())
+
     def _field_error(self):
         if self._joint_type() in JOINT_COUPLING_TYPES:
             try:
@@ -2292,8 +2708,10 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         if ref1 is not None and ref2 is not None \
                 and not messages:
             summary = self._solve_text or (
-                "OK creates the %s joint between %s and %s."
-                % (self._joint_type(),
+                "OK %s the %s joint between %s and %s."
+                % ("updates" if getattr(
+                       self, "_edit_joint", None) is not None
+                   else "creates", self._joint_type(),
                    joint_reference_label(ref1),
                    joint_reference_label(ref2)))
         return messages, summary
@@ -2318,7 +2736,8 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         joint_type = self._joint_type()
         has_assembly = self._assembly is not None
         self.assembly_combo.setEnabled(
-            self.assembly_combo.count() > 1)
+            self.assembly_combo.count() > 1
+            and getattr(self, "_edit_joint", None) is None)
         self.type_combo.setEnabled(has_assembly)
         for name, title in (("ref1", "First reference"),
                             ("ref2", "Second reference")):
@@ -2332,15 +2751,19 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 self._current_pick_row == name and has_assembly)
             getattr(self, name + "_clear").setEnabled(
                 has_assembly and self._refs[name] is not None)
+        asbuilt = self._asbuilt()
         self.flip_btn.setEnabled(
-            has_assembly and joint_type in JOINT_FLIP_TYPES
+            has_assembly and not asbuilt
+            and joint_type in JOINT_FLIP_TYPES
             and self._refs["ref1"] is not None
             and self._refs["ref2"] is not None)
         self.flip_btn.setChecked(self._flipped)
         self.offset_spin.setEnabled(
-            has_assembly and joint_type in JOINT_OFFSET_TYPES)
+            has_assembly and not asbuilt
+            and joint_type in JOINT_OFFSET_TYPES)
         self.rotation_spin.setEnabled(
-            has_assembly and joint_type in JOINT_ROTATION_TYPES)
+            has_assembly and not asbuilt
+            and joint_type in JOINT_ROTATION_TYPES)
         distance_labels = {
             "Distance": "Distance", "Gears": "Radius 1",
             "Belt": "Radius 1", "RackPinion": "Pitch radius",
@@ -2351,7 +2774,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self.distance_label.setVisible(show_distance)
         self.distance_spin.setVisible(show_distance)
         self.distance_spin.setEnabled(
-            has_assembly and show_distance)
+            has_assembly and show_distance and not asbuilt)
         show_distance2 = joint_type in JOINT_DISTANCE2_TYPES
         self.distance2_label.setVisible(show_distance2)
         self.distance2_spin.setVisible(show_distance2)
@@ -2360,7 +2783,8 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         show_angle = joint_type in JOINT_ANGLE_TYPES
         self.angle_label.setVisible(show_angle)
         self.angle_spin.setVisible(show_angle)
-        self.angle_spin.setEnabled(has_assembly and show_angle)
+        self.angle_spin.setEnabled(
+            has_assembly and show_angle and not asbuilt)
         show_ratio = joint_type in JOINT_COUPLING_TYPES
         self.ratio_label.setVisible(show_ratio)
         self.ratio_edit.setVisible(show_ratio)
@@ -2387,11 +2811,29 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             check.setEnabled(has_assembly and applicable)
             spin.setEnabled(has_assembly and applicable
                             and check.isChecked())
+        eligible = joint_type in JOINT_ASBUILT_TYPES
+        self.asbuilt_check.setEnabled(has_assembly and eligible)
+        if eligible:
+            self.asbuilt_note.setText(
+                "As-built constrains the parts at their current "
+                "pose -- nothing moves when the second reference "
+                "is picked. Offset, rotation, flip and "
+                "distance/angle fields are off in this mode; "
+                "the current pose is recorded in the joint "
+                "offset. Limits still apply.")
+        else:
+            self.asbuilt_note.setText(
+                "As-built is not available for %s joints: they "
+                "must solve to their contact or ratio geometry, "
+                "so the parts move to match." % joint_type)
+        self.suppressed_check.setEnabled(has_assembly)
         self._refresh_status()
         self._update_ok_button()
 
     # -- widget handlers --------------------------------------------------
     def _on_assembly_changed(self, _index):
+        if getattr(self, "_edit_joint", None) is not None:
+            return
         name = self.assembly_combo.currentData()
         assembly = self.doc.getObject(name) if name else None
         if assembly is self._assembly:
@@ -2424,6 +2866,11 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self._last_joint_type = joint_type
         if joint_type not in JOINT_FLIP_TYPES:
             self._flipped = False
+        if joint_type not in JOINT_ASBUILT_TYPES \
+                and self.asbuilt_check.isChecked():
+            self.asbuilt_check.blockSignals(True)
+            self.asbuilt_check.setChecked(False)
+            self.asbuilt_check.blockSignals(False)
         if joint_type == "Distance" \
                 and self.distance_spin.value() == 0.0:
             self._set_spin_quiet(self.distance_spin, 5.0)
@@ -2527,6 +2974,20 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
     def _on_guided_check_toggled(self, checked):
         if not checked and not getattr(self, "_closed", True):
             set_guided_joint_panel(False)
+
+    def _on_asbuilt_toggled(self, _checked):
+        if getattr(self, "_closed", True):
+            return
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_suppressed_toggled(self, _checked):
+        if getattr(self, "_closed", True):
+            return
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
 
     def _activate_pick_row(self, name):
         super()._activate_pick_row(name)
@@ -2785,6 +3246,11 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             if second is not None:
                 self._set_spin_quiet(
                     self.distance2_spin, second)
+        self._apply_limits_to_joint()
+
+    def _apply_limits_to_joint(self):
+        joint = self._joint
+        joint_type = self._joint_type()
         field_error = self._field_error()
         for key, prop, applicable in (
                 ("length_min", "LengthMin",
@@ -2830,11 +3296,13 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
     def _classify_solve(self, rc):
         """(blocking, plain-words text) for a preview solve."""
         joint_type = self._joint_type()
+        verb = ("updates" if getattr(self, "_edit_joint", None)
+                is not None else "creates")
         if rc == 0:
             return False, (
-                "Preview solved. OK creates the %s joint "
+                "Preview solved. OK %s the %s joint "
                 "between %s and %s.%s"
-                % (joint_type,
+                % (verb, joint_type,
                    joint_reference_label(self._refs["ref1"]),
                    joint_reference_label(self._refs["ref2"]),
                    self._solve_readout()))
@@ -2842,9 +3310,9 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             return False, (
                 "Nothing is grounded yet, so the solver cannot "
                 "solve the assembly. The preview shows the "
-                "joint matched up; OK creates the %s joint and "
+                "joint matched up; OK %s the %s joint and "
                 "you can ground a part afterwards.%s"
-                % (joint_type, self._solve_readout()))
+                % (verb, joint_type, self._solve_readout()))
         if rc == -5:
             # An ungrounded island / unrelated free part is a
             # warning, not a reason to block this joint; a
@@ -2877,9 +3345,10 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 return False, (
                     "The %s joint is ready, but the assembly "
                     "cannot solve as a whole yet -- a part is "
-                    "not connected to ground. OK creates the "
+                    "not connected to ground. OK %s the "
                     "joint; ground a part to solve.%s"
-                    % (joint_type, self._solve_readout()))
+                    % (verb, joint_type,
+                       self._solve_readout()))
             if joint_type in JOINT_COUPLING_TYPES:
                 return True, (
                     "The preview could not solve: a %s "
@@ -2899,6 +3368,88 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             "Pick different references or another type; OK "
             "stays greyed." % rc)
 
+    def _finish_sync_solve(self, restore_pose=False):
+        """Recompute + solve + classify for a synced preview.
+        A suppressed joint is excluded from the solve, so its
+        solve state never blocks OK; the status says so plainly.
+        ``restore_pose`` (as-built / suppressed) puts placements
+        back byte-identical after the solve readout."""
+        self.doc.recompute()
+        rc = self._assembly.solve()
+        if self._flipped and not self._asbuilt() \
+                and not self._suppressed():
+            self._joint.Proxy.flipOnePart(self._joint)
+            self.doc.recompute()
+            rc = self._assembly.solve()
+        self._solve_rc = rc
+        self._solve_blocking, self._solve_text = \
+            self._classify_solve(rc)
+        if self._suppressed():
+            verb = ("updates" if getattr(
+                        self, "_edit_joint", None) is not None
+                    else "creates")
+            self._solve_blocking = False
+            self._solve_text = (
+                "Suppressed: OK %s the %s joint between %s and "
+                "%s, but it will not constrain anything until "
+                "unsuppressed."
+                % (verb, self._joint_type(),
+                   joint_reference_label(self._refs["ref1"]),
+                   joint_reference_label(self._refs["ref2"])))
+        elif self._asbuilt() and not self._solve_blocking:
+            self._solve_text += (
+                " As-built: the parts stay exactly where they "
+                "are.")
+        if restore_pose:
+            self._restore_snapshot()
+
+    def _sync_asbuilt(self, refs):
+        """ASM-4 as-built: write Detach/Offset/Placement/refs
+        directly, bypassing setJointConnectors (which
+        pre-solves and moves the second part).  Offset2 records
+        the current relative pose, so solve holds/restores it
+        and creation moves nothing."""
+        joint = self._joint
+        _JointObject, UtilsAssembly = _stock_joint_helpers()
+        joint.Suppressed = True
+        joint.Detach1 = True
+        joint.Detach2 = True
+        if len(refs) == 2:
+            ignore_vertex = self._joint_type() in (
+                "Distance", "Tangent")
+            p1 = UtilsAssembly.findPlacement(
+                (refs[0][0], list(refs[0][1])), ignore_vertex)
+            p2 = UtilsAssembly.findPlacement(
+                (refs[1][0], list(refs[1][1])), ignore_vertex)
+            offset2 = (refs[1][0].Placement * p2).inverse() * \
+                (refs[0][0].Placement * p1)
+            joint.Offset1 = App.Placement()
+            joint.Offset2 = offset2
+            joint.Placement1 = p1
+            joint.Placement2 = p2 * offset2
+            joint.Reference1 = (refs[0][0], list(refs[0][1]))
+            joint.Reference2 = (refs[1][0], list(refs[1][1]))
+            # The offset already encodes the current pose; a
+            # non-zero Distance/Angle would double-count it and
+            # move the parts (probe-verified), so both write 0
+            # and their fields are disabled in this mode.
+            if self._joint_type() == "Distance":
+                joint.Distance = 0.0
+            if self._joint_type() == "Angle":
+                joint.Angle = 0.0
+            self._apply_limits_to_joint()
+        elif len(refs) == 1:
+            joint.Reference1 = (refs[0][0], list(refs[0][1]))
+            joint.Reference2 = None
+        else:
+            joint.Reference1 = None
+            joint.Reference2 = None
+        joint.Suppressed = self._suppressed()
+        if len(refs) == 2:
+            self._finish_sync_solve(restore_pose=True)
+        else:
+            self.doc.recompute()
+
     def _sync_preview(self):
         self._preview_error = None
         self._solve_rc = None
@@ -2914,6 +3465,12 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             return
         if not self._joint_name or self.doc.getObject(
                 self._joint_name) is None:
+            if getattr(self, "_edit_joint", None) is not None:
+                self._preview_error = (
+                    "The joint being edited no longer exists; "
+                    "Cancel and pick it again.")
+                self._solve_blocking = True
+                return
             self._joint = create_preview_joint(
                 self._assembly, self._joint_type())
             self._joint_name = self._joint.Name
@@ -2925,7 +3482,14 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             if joint.JointType != self._joint_type():
                 joint.Proxy.setJointType(joint,
                                          self._joint_type())
-            joint.Label = self._joint_type()
+            if getattr(self, "_edit_joint", None) is None:
+                joint.Label = self._joint_type()
+            if self._asbuilt():
+                self._sync_asbuilt(refs)
+                return
+            joint.Detach1 = False
+            joint.Detach2 = False
+            joint.Suppressed = self._suppressed()
             self._apply_fields_to_joint()
             joint.Proxy.setJointConnectors(joint, refs)
             # Stock may swap the references so the grounded part
@@ -2938,15 +3502,12 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                                       list(joint.Reference2[1])]
             if len(refs) == 2:
                 self._apply_fields_to_joint()
-                self.doc.recompute()
-                rc = self._assembly.solve()
-                if self._flipped:
-                    joint.Proxy.flipOnePart(joint)
-                    self.doc.recompute()
-                    rc = self._assembly.solve()
-                self._solve_rc = rc
-                self._solve_blocking, self._solve_text = \
-                    self._classify_solve(rc)
+                joint.Suppressed = self._suppressed()
+                # A suppressed preview must not move parts:
+                # setJointConnectors pre-solves regardless, so
+                # restore the pose after the solve readout.
+                self._finish_sync_solve(
+                    restore_pose=self._suppressed())
             else:
                 self.doc.recompute()
         except Exception as exc:
@@ -3021,9 +3582,750 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         return True
 
 
+# ---------------------------------------------------------------------------
+# Guided ground / rigid-group panels (ASM-4)
+# ---------------------------------------------------------------------------
+
+class _ComponentPickPanel(_PanelBase.GuidedTaskPanelBase):
+    """Shared shell for the ground/rigid panels: assembly row,
+    canvas component picking through the joint pick observer,
+    placement snapshot, transaction reap.  Subclasses own the
+    preview object and the status wording."""
+
+    _title = "Component"
+    _intro = ""
+    _form_name = "ModernComponentPanel"
+    _status_name = "ModernComponentStatus"
+    _assembly_name = "ModernComponentAssembly"
+
+    def __init__(self, doc, assembly=None,
+                 command_name="Modern Component",
+                 panel_kind="assembly_component"):
+        super().__init__(doc, command_name=command_name,
+                         panel_kind=panel_kind)
+        self._assembly = None
+        self._snapshot = {}
+        self._refusal = None
+        self._switching_suspended = \
+            _PanelBase.suspend_selection_switching()
+        self._build_form()
+        chosen = assembly or active_assembly(doc)
+        if chosen is None:
+            roots = assemblies(doc)
+            chosen = roots[0] if roots else None
+        self._fill_assembly_combo(chosen)
+        self._set_assembly(chosen)
+        if Gui is not None:
+            self._applying = True
+            try:
+                Gui.Selection.clearSelection()
+            except Exception:
+                pass
+            finally:
+                self._applying = False
+        self._observer = _JointPickObserver(self)
+        if Gui is not None:
+            try:
+                Gui.Selection.addObserver(
+                    self._observer,
+                    Gui.Selection.ResolveMode.NoResolve)
+            except Exception:
+                try:
+                    Gui.Selection.addObserver(self._observer)
+                except Exception:
+                    pass
+
+    # -- form ---------------------------------------------------------
+    def _build_form(self):
+        form = QtWidgets.QWidget()
+        form.setObjectName(self._form_name)
+        layout = QtWidgets.QVBoxLayout(form)
+        layout.addWidget(QtWidgets.QLabel(
+            "<b>%s</b>" % self._title))
+        intro = QtWidgets.QLabel(self._intro)
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Assembly"))
+        self.assembly_combo = QtWidgets.QComboBox()
+        self.assembly_combo.setObjectName(self._assembly_name)
+        self.assembly_combo.currentIndexChanged.connect(
+            self._on_assembly_changed)
+        row.addWidget(self.assembly_combo, 1)
+        layout.addLayout(row)
+        self._build_body(layout)
+        self.status_label = QtWidgets.QLabel("")
+        self.status_label.setObjectName(self._status_name)
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+        layout.addStretch(1)
+        self.form = form
+
+    def _build_body(self, layout):
+        raise NotImplementedError
+
+    def _fill_assembly_combo(self, chosen=None):
+        combo = self.assembly_combo
+        combo.blockSignals(True)
+        combo.clear()
+        chosen_index = -1
+        for asm in assemblies(self.doc):
+            combo.addItem("%s (%s)" % (asm.Label, asm.Name),
+                          asm.Name)
+            if chosen is not None and asm.Name == chosen.Name:
+                chosen_index = combo.count() - 1
+        combo.setCurrentIndex(chosen_index)
+        combo.blockSignals(False)
+
+    def _set_assembly(self, assembly):
+        self._assembly = assembly
+        self._snapshot = placement_snapshot(assembly)
+
+    def _on_assembly_changed(self, _index):
+        name = self.assembly_combo.currentData()
+        assembly = self.doc.getObject(name) if name else None
+        if assembly is self._assembly:
+            return
+        self._undo_preview()
+        restore_placements(self.doc, self._snapshot)
+        self._reset_picks()
+        self._set_assembly(assembly)
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    # -- subclass hooks -------------------------------------------------
+    def _undo_preview(self):
+        """Remove/restore the preview effect (not the picks)."""
+
+    def _reset_picks(self):
+        """Clear the picked component(s)."""
+
+    def _sync_preview(self):
+        pass
+
+    def _validation(self):
+        return [], ""
+
+    def _is_valid(self):
+        return not self._validation()[0]
+
+    def _render_status(self):
+        messages, summary = self._validation()
+        if self._refusal:
+            text = self._refusal
+            if messages:
+                text += " " + " ".join(messages)
+        else:
+            text = " ".join(messages + ([summary]
+                                         if summary else []))
+        return ([text] if text else [], None,
+                [self._update_ok_button])
+
+    def _refresh_all(self):
+        self.assembly_combo.setEnabled(
+            self.assembly_combo.count() > 1
+            and not getattr(self, "_editing", False))
+        self._refresh_body()
+        self._refresh_status()
+        self._update_ok_button()
+
+    def _refresh_body(self):
+        pass
+
+    # -- picking ----------------------------------------------------------
+    def _refuse_pick(self, text, doc_name=None, obj_name=None,
+                     sub=None):
+        self._refusal = text
+        if Gui is not None and obj_name is not None:
+            self._applying = True
+            try:
+                Gui.Selection.removeSelection(
+                    doc_name, obj_name, sub or "")
+            except Exception:
+                pass
+            finally:
+                self._applying = False
+        self._refresh_all()
+        return False
+
+    def _picked_component(self, doc_name, obj_name, sub):
+        """(component, refusal) for a canvas/tree pick."""
+        if self._assembly is None:
+            return None, (
+                "No assembly in this document -- create or "
+                "activate one with Assembly tools first.")
+        doc = App.listDocuments().get(doc_name)
+        root = doc.getObject(obj_name) if doc is not None else None
+        if root is None or doc is not self.doc:
+            return None, (
+                "That pick is in another document -- pick a "
+                "component in %s." % self._assembly.Label)
+        if _is_joint_object(root):
+            return None, (
+                "%s is not a component -- pick a part in %s."
+                % (root.Label, self._assembly.Label))
+        # Canvas picks are rooted at the assembly with the
+        # component in the sub-name ("Base.Face2"); tree picks
+        # are rooted at the component itself.  Both resolve
+        # through component_from_pick.
+        comp, _sub = component_from_pick(
+            self._assembly, root, sub)
+        if comp is None or _is_joint_object(comp) \
+                or comp is self._assembly:
+            return None, (
+                "%s is not inside %s -- pick a component in "
+                "this assembly."
+                % (root.Label, self._assembly.Label))
+        return comp, None
+
+    def _on_selection_pick(self, doc_name, obj_name, sub, pnt):
+        if self._closed or self._applying:
+            return False
+        comp, refusal = self._picked_component(
+            doc_name, obj_name, sub)
+        if comp is None:
+            return self._refuse_pick(refusal, doc_name,
+                                     obj_name, sub)
+        return self._accept_pick(comp, doc_name, obj_name, sub)
+
+    def _accept_pick(self, comp, doc_name, obj_name, sub):
+        raise NotImplementedError
+
+    def _on_selection_unpick(self, doc_name, obj_name, sub):
+        pass
+
+    def _sync_selection(self, components):
+        if Gui is None:
+            return
+        self._applying = True
+        try:
+            Gui.Selection.clearSelection()
+            for comp in components:
+                if comp is not None:
+                    Gui.Selection.addSelection(comp)
+        except Exception:
+            pass
+        finally:
+            self._applying = False
+
+    # -- accept / reap ------------------------------------------------------
+    def _result_object(self):
+        return None
+
+    def accept(self):
+        if self._closed:
+            return False
+        observer = getattr(self, "_observer", None)
+        if observer is not None:
+            observer.flush_queued()
+        self._sync_preview()
+        messages, _summary = self._validation()
+        if messages:
+            self._refusal = None
+            self._refresh_all()
+            return False
+        if not self._commit_open_transaction_or_refuse():
+            return False
+        self._accepted = True
+        result = self._result_object()
+        self._teardown()
+        if result is not None and Gui is not None:
+            try:
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(result)
+            except Exception:
+                pass
+        return True
+
+    def _reap_uncommitted(self):
+        if getattr(self, "_reaped", False):
+            return
+        self._reaped = True
+        if getattr(self, "_accepted", False):
+            return
+        if Gui is not None:
+            self._applying = True
+            try:
+                Gui.Selection.clearSelection()
+            except Exception:
+                pass
+            finally:
+                self._applying = False
+        if getattr(self, "_txn_open", False):
+            try:
+                self._abort_transaction()
+            except Exception as exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern %s: abort failed (%s)\n"
+                    % (self._title, exc))
+            self._txn_open = False
+        # Belt and braces for an externally committed/closed
+        # transaction: no preview object, no moved parts leak.
+        self._undo_preview()
+        restore_placements(self.doc, self._snapshot)
+        try:
+            self.doc.recompute()
+        except Exception as exc:  # noqa: BLE001 - warn
+            App.Console.PrintWarning(
+                "Modern %s: recompute after reap failed (%s)\n"
+                % (self._title, exc))
+
+
+class GuidedGroundPanel(_ComponentPickPanel):
+    """Guided ground/unground panel (ASM-4).
+
+    Opens empty and guides (the stock command silently does
+    nothing with no selection): pick a component, the preview
+    grounds it -- or ungrounds it when it is already grounded,
+    stated in the status line before OK.  Cancel restores the
+    previous ground state exactly."""
+
+    _title = "Ground component"
+    _intro = ("Select a component to ground it in place. "
+              "Selecting an already grounded component "
+              "ungrounds it. Nothing is committed until OK.")
+    _form_name = "ModernGroundPanel"
+    _status_name = "ModernGroundStatus"
+    _assembly_name = "ModernGroundAssembly"
+
+    def __init__(self, doc, assembly=None, component=None,
+                 command_name="Ground component",
+                 panel_kind="assembly_ground"):
+        self._component = None
+        self._was_grounded = False
+        self._preview_ground_name = None
+        self._removed_ground = None
+        super().__init__(doc, assembly=assembly,
+                         command_name=command_name,
+                         panel_kind=panel_kind)
+        if component is not None and self._assembly is not None:
+            self._set_component(component)
+        self._refresh_all()
+        self._arm_form_destroyed_hook()
+
+    def _build_body(self, layout):
+        self._register_pick_rows([
+            {"name": "component", "button": "component_btn",
+             "label": lambda _p: "Select"},
+        ])
+        row = QtWidgets.QHBoxLayout()
+        self.component_label = QtWidgets.QLabel(
+            "Component: not picked")
+        self.component_label.setObjectName(
+            "ModernGroundComponentLabel")
+        row.addWidget(self.component_label, 1)
+        self.component_btn = QtWidgets.QPushButton("Select")
+        self.component_btn.setObjectName(
+            "ModernGroundComponentSelect")
+        self.component_btn.setCheckable(True)
+        row.addWidget(self.component_btn)
+        self.component_clear = QtWidgets.QPushButton("Clear")
+        self.component_clear.setObjectName(
+            "ModernGroundComponentClear")
+        self.component_clear.clicked.connect(
+            lambda _checked=False: self._clear_component())
+        row.addWidget(self.component_clear)
+        layout.addLayout(row)
+        self._connect_pick_row_button("component",
+                                      self.component_btn)
+
+    def _reset_picks(self):
+        self._component = None
+        self._was_grounded = False
+
+    def _undo_preview(self):
+        # Remove a preview-created ground; restore a preview-
+        # removed ground (recreated under its old name -- the
+        # transaction abort on Cancel restores the original
+        # object exactly, this is for pick changes and the
+        # externally-closed-transaction belt).
+        if self._preview_ground_name:
+            name = self._preview_ground_name
+            self._preview_ground_name = None
+            obj = self.doc.getObject(name)
+            if obj is not None and self._scrub_rollback(obj):
+                try:
+                    self.doc.removeObject(name)
+                except Exception as exc:  # noqa: BLE001 - warn
+                    App.Console.PrintWarning(
+                        "Modern Ground: preview delete failed "
+                        "(%s)\n" % exc)
+        if self._removed_ground is not None:
+            name, label, comp_name = self._removed_ground
+            self._removed_ground = None
+            comp = self.doc.getObject(comp_name)
+            if comp is not None and self._assembly is not None \
+                    and grounded_joint_for(
+                        self._assembly, comp) is None:
+                joint = create_grounded_joint(
+                    self._assembly, comp, name=name)
+                joint.Label = label
+
+    def _set_component(self, comp):
+        self._undo_preview()
+        restore_placements(self.doc, self._snapshot)
+        self._component = comp
+        self._was_grounded = component_is_grounded(
+            self._assembly, comp)
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection([comp])
+        self._refresh_all()
+
+    def _clear_component(self):
+        self._undo_preview()
+        restore_placements(self.doc, self._snapshot)
+        self._reset_picks()
+        self._refusal = None
+        self._sync_selection([])
+        self._refresh_all()
+
+    def _accept_pick(self, comp, doc_name, obj_name, sub):
+        self._set_component(comp)
+        return True
+
+    def _on_selection_unpick(self, doc_name, obj_name, sub):
+        if self._closed or self._applying \
+                or self._component is None:
+            return
+        comp, _refusal = self._picked_component(
+            doc_name, obj_name, sub)
+        if comp is self._component:
+            self._clear_component()
+
+    def _sync_preview(self):
+        if self._assembly is None or self._component is None:
+            return
+        if self._preview_ground_name is not None \
+                or self._removed_ground is not None:
+            return
+        comp = self._component
+        if self.doc.getObject(comp.Name) is None:
+            return
+        existing = grounded_joint_for(self._assembly, comp)
+        if existing is not None:
+            self._removed_ground = (existing.Name,
+                                    existing.Label, comp.Name)
+            if self._scrub_rollback(existing):
+                try:
+                    self.doc.removeObject(existing.Name)
+                except Exception as exc:  # noqa: BLE001 - warn
+                    App.Console.PrintWarning(
+                        "Modern Ground: preview unground "
+                        "failed (%s)\n" % exc)
+                    self._removed_ground = None
+        else:
+            joint = create_grounded_joint(self._assembly, comp)
+            self._preview_ground_name = joint.Name
+        try:
+            self.doc.recompute()
+        except Exception as exc:  # noqa: BLE001 - warn
+            App.Console.PrintWarning(
+                "Modern Ground: preview recompute failed "
+                "(%s)\n" % exc)
+
+    def _validation(self):
+        if self._assembly is None:
+            return (["No assembly in this document -- create "
+                     "or activate one with Assembly tools "
+                     "first."], "")
+        if self._component is None:
+            return (["Select a component in the canvas to "
+                     "ground or unground it."], "")
+        if self._was_grounded:
+            summary = (
+                "OK ungrounds %s (removes its ground). Cancel "
+                "keeps it grounded." % self._component.Label)
+        else:
+            summary = (
+                "OK grounds %s in place. Cancel leaves it "
+                "ungrounded." % self._component.Label)
+        return [], summary
+
+    def _refresh_body(self):
+        has_assembly = self._assembly is not None
+        self.component_label.setText(
+            "Component: %s" % (
+                self._component.Label
+                if self._component is not None else "not picked"))
+        self.component_btn.setEnabled(has_assembly)
+        self.component_btn.setChecked(has_assembly)
+        self.component_clear.setEnabled(
+            has_assembly and self._component is not None)
+
+    def _result_object(self):
+        if self._preview_ground_name:
+            return self.doc.getObject(
+                self._preview_ground_name)
+        return self._component
+
+
+class GuidedRigidGroupPanel(_ComponentPickPanel):
+    """Guided rigid-group panel (ASM-4).
+
+    Pick components to add them as members (first member is
+    the anchor), remove/clear from the list, toggle Suppressed
+    live.  The status states the honesty limit: membership
+    locks members relative to each other, but a member still
+    needs a joint or ground to be fully constrained.  Edit
+    mode seeds from an existing group and never reaps it."""
+
+    _title = "Rigid group"
+    _intro = ("Select components in the canvas to lock them "
+              "together as one rigid group. The first member "
+              "is the anchor. Nothing is committed until OK.")
+    _form_name = "ModernRigidPanel"
+    _status_name = "ModernRigidStatus"
+    _assembly_name = "ModernRigidAssembly"
+
+    def __init__(self, doc, assembly=None, edit_group=None,
+                 command_name="Rigid group",
+                 panel_kind="assembly_rigid"):
+        self._members = []
+        self._group_name = None
+        self._editing = edit_group is not None
+        self._edit_name = (edit_group.Name
+                           if edit_group is not None else None)
+        if edit_group is not None and assembly is None:
+            assembly = assembly_containing(doc, edit_group)
+        super().__init__(doc, assembly=assembly,
+                         command_name=command_name,
+                         panel_kind=panel_kind)
+        if edit_group is not None:
+            self._group_name = edit_group.Name
+            self._members = [
+                obj.Name for obj in
+                (edit_group.ObjectsToRigidGroup or [])
+                if obj is not None]
+            self.suppressed_check.blockSignals(True)
+            self.suppressed_check.setChecked(
+                bool(getattr(edit_group, "Suppressed", False)))
+            self.suppressed_check.blockSignals(False)
+            self._sync_selection(self._member_objects())
+        self._refresh_all()
+        self._arm_form_destroyed_hook()
+
+    def _build_body(self, layout):
+        self._register_pick_rows([
+            {"name": "member", "button": "member_btn",
+             "label": lambda _p: "Select"},
+        ])
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Members"), 1)
+        self.member_btn = QtWidgets.QPushButton("Select")
+        self.member_btn.setObjectName("ModernRigidMemberSelect")
+        self.member_btn.setCheckable(True)
+        row.addWidget(self.member_btn)
+        layout.addLayout(row)
+        self.member_list = QtWidgets.QListWidget()
+        self.member_list.setObjectName("ModernRigidMemberList")
+        layout.addWidget(self.member_list)
+        row = QtWidgets.QHBoxLayout()
+        self.remove_btn = QtWidgets.QPushButton("Remove member")
+        self.remove_btn.setObjectName("ModernRigidRemoveMember")
+        self.remove_btn.clicked.connect(
+            lambda _checked=False: self._remove_member())
+        row.addWidget(self.remove_btn)
+        self.clear_btn = QtWidgets.QPushButton("Clear")
+        self.clear_btn.setObjectName("ModernRigidClearMembers")
+        self.clear_btn.clicked.connect(
+            lambda _checked=False: self._clear_members())
+        row.addWidget(self.clear_btn)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self.suppressed_check = QtWidgets.QCheckBox("Suppressed")
+        self.suppressed_check.setObjectName(
+            "ModernRigidSuppressed")
+        self.suppressed_check.setToolTip(
+            "Suppressed: the group stays in the assembly but "
+            "does not lock its members until unsuppressed "
+            "(unsuppressing snaps members back to the stored "
+            "relative pose).")
+        self.suppressed_check.toggled.connect(
+            self._on_suppressed_toggled)
+        layout.addWidget(self.suppressed_check)
+        self._connect_pick_row_button("member", self.member_btn)
+
+    def _member_objects(self):
+        return [obj for obj in
+                (self.doc.getObject(name)
+                 for name in self._members)
+                if obj is not None]
+
+    def _reset_picks(self):
+        self._members = []
+
+    def _undo_preview(self):
+        # Edit mode: the group is the user's object, never
+        # deleted by the panel (abort restores it).  Create
+        # mode: remove the preview group.
+        if self._editing:
+            return
+        if self._group_name:
+            name = self._group_name
+            self._group_name = None
+            obj = self.doc.getObject(name)
+            if obj is not None and self._scrub_rollback(obj):
+                try:
+                    self.doc.removeObject(name)
+                except Exception as exc:  # noqa: BLE001 - warn
+                    App.Console.PrintWarning(
+                        "Modern Rigid group: preview delete "
+                        "failed (%s)\n" % exc)
+
+    def _accept_pick(self, comp, doc_name, obj_name, sub):
+        if comp.Name in self._members:
+            return self._refuse_pick(
+                "%s is already a member -- pick another "
+                "component, or remove it from the list first."
+                % comp.Label, doc_name, obj_name, sub)
+        self._members.append(comp.Name)
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection(self._member_objects())
+        self._refresh_all()
+        return True
+
+    def _on_selection_unpick(self, doc_name, obj_name, sub):
+        if self._closed or self._applying:
+            return
+        comp, _refusal = self._picked_component(
+            doc_name, obj_name, sub)
+        if comp is not None and comp.Name in self._members:
+            self._members.remove(comp.Name)
+            self._sync_preview()
+            self._refresh_all()
+
+    def _remove_member(self):
+        row = self.member_list.currentRow()
+        if 0 <= row < len(self._members):
+            del self._members[row]
+            self._refusal = None
+            self._sync_preview()
+            self._sync_selection(self._member_objects())
+            self._refresh_all()
+
+    def _clear_members(self):
+        self._members = []
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection([])
+        self._refresh_all()
+
+    def _on_suppressed_toggled(self, _checked):
+        if getattr(self, "_closed", True):
+            return
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _sync_preview(self):
+        if self._assembly is None:
+            return
+        members = self._member_objects()
+        if len(members) < 2:
+            if not self._editing:
+                self._undo_preview()
+            return
+        # Capture the relative pose from the panel-open pose,
+        # not from wherever a previous preview solve dragged
+        # the members.
+        restore_placements(self.doc, self._snapshot)
+        group = (self.doc.getObject(self._group_name)
+                 if self._group_name else None)
+        if group is None:
+            if self._editing:
+                return
+            group = create_rigid_group(self._assembly, members)
+            self._group_name = group.Name
+        else:
+            current = [obj.Name for obj in
+                       (group.ObjectsToRigidGroup or [])
+                       if obj is not None]
+            if current != self._members:
+                # Plain assignment re-captures the stored
+                # relative placements (stock onChanged).
+                group.ObjectsToRigidGroup = members
+        suppressed = self.suppressed_check.isChecked()
+        if not suppressed:
+            # Deterministic preview: snap to the stored
+            # relative pose around the anchor's panel-open
+            # pose (also what unsuppressing does), instead of
+            # letting the solver drag the anchor.
+            try:
+                group.Proxy.restoreFromPlacements(group)
+            except Exception as exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern Rigid group: snap-back failed "
+                    "(%s)\n" % exc)
+        if bool(getattr(group, "Suppressed", False)) \
+                != suppressed:
+            # Unsuppressing snaps members back to the stored
+            # relative pose (stock onChanged); the preview
+            # shows that snap before OK.
+            group.Suppressed = suppressed
+        try:
+            self.doc.recompute()
+            self._solve_rc = self._assembly.solve()
+        except Exception as exc:  # noqa: BLE001 - warn
+            App.Console.PrintWarning(
+                "Modern Rigid group: preview solve failed "
+                "(%s)\n" % exc)
+            self._solve_rc = None
+
+    def _validation(self):
+        if self._assembly is None:
+            return (["No assembly in this document -- create "
+                     "or activate one with Assembly tools "
+                     "first."], "")
+        if len(self._members) < 2:
+            return (["Select at least two components in the "
+                     "canvas to lock together (%d picked)."
+                     % len(self._members)], "")
+        names = ", ".join(obj.Label
+                          for obj in self._member_objects())
+        verb = "updates" if self._editing else "creates"
+        summary = (
+            "OK %s the rigid group (%s)%s. Members are locked "
+            "relative to each other, but each member still "
+            "needs a joint or ground to be fully constrained "
+            "-- the group alone does not ground them."
+            % (verb, names,
+               ", suppressed" if
+               self.suppressed_check.isChecked() else ""))
+        return [], summary
+
+    def _refresh_body(self):
+        has_assembly = self._assembly is not None
+        current = self.member_list.currentRow()
+        self.member_list.blockSignals(True)
+        self.member_list.clear()
+        for index, obj in enumerate(self._member_objects()):
+            suffix = " (anchor)" if index == 0 else ""
+            self.member_list.addItem(
+                "%s (%s)%s" % (obj.Label, obj.Name, suffix))
+        if 0 <= current < self.member_list.count():
+            self.member_list.setCurrentRow(current)
+        self.member_list.blockSignals(False)
+        self.member_btn.setEnabled(has_assembly)
+        self.member_btn.setChecked(has_assembly)
+        self.remove_btn.setEnabled(
+            has_assembly and bool(self._members))
+        self.clear_btn.setEnabled(
+            has_assembly and bool(self._members))
+        self.suppressed_check.setEnabled(has_assembly)
+
+    def _result_object(self):
+        if self._group_name:
+            return self.doc.getObject(self._group_name)
+        return None
+
+
 def launch_joint_panel(doc=None, show_dialog=None,
                        initial_type="Revolute",
-                       panel_kind="assembly_joint"):
+                       panel_kind="assembly_joint",
+                       edit_joint=None):
     """Construct + show the guided joint panel, guarded (R-6):
     opens empty and waits, even with no assembly yet (the
     status line says what to do); a construction/show failure
@@ -3048,7 +4350,8 @@ def launch_joint_panel(doc=None, show_dialog=None,
     panel = GuidedJointPanel.__new__(GuidedJointPanel)
     try:
         panel.__init__(doc, panel_kind=panel_kind,
-                       initial_type=initial_type)
+                       initial_type=initial_type,
+                       edit_joint=edit_joint)
     except Exception as exc:
         App.Console.PrintError(
             "Modern Joint: could not open the guided panel "
@@ -3092,6 +4395,180 @@ def launch_joint_panel(doc=None, show_dialog=None,
     except Exception:
         pass
     return panel
+
+
+def _launch_component_panel(panel_cls, label, doc=None,
+                            show_dialog=None, **kwargs):
+    """Construct + show a ground/rigid panel, guarded (R-6):
+    opens and guides even with no assembly yet; a construction
+    or show failure aborts the transaction and leaves nothing
+    stranded."""
+    if Gui is None or not assembly_tools_enabled():
+        return None
+    doc = doc or App.ActiveDocument
+    if doc is None:
+        App.Console.PrintWarning(
+            "Modern %s: no document -- open or create one "
+            "first.\n" % label)
+        return None
+    if Gui.Control.activeDialog():
+        App.Console.PrintWarning(
+            "Modern %s: another panel is open -- finish or "
+            "cancel it first.\n" % label)
+        return None
+    if show_dialog is None:
+        show_dialog = Gui.Control.showDialog
+    doc.openTransaction("Modern " + label)
+    panel = panel_cls.__new__(panel_cls)
+    try:
+        panel.__init__(doc, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - report, clean up
+        App.Console.PrintError(
+            "Modern %s: could not open the guided panel (%s)\n"
+            % (label, exc))
+        torn = False
+        try:
+            if getattr(panel, "doc", None) is not None:
+                panel._teardown()
+                torn = True
+        except Exception as teardown_exc:  # noqa: BLE001 - warn
+            App.Console.PrintWarning(
+                "Modern %s: teardown after panel failure also "
+                "failed (%s)\n" % (label, teardown_exc))
+            torn = False
+        if not torn:
+            try:
+                doc.abortTransaction()
+            except Exception as abort_exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern %s: abort after panel failure also "
+                    "failed (%s)\n" % (label, abort_exc))
+        _PanelBase.clear_active_panel(panel)
+        return None
+    _PanelBase.set_active_panel(panel)
+    try:
+        show_dialog(panel)
+    except Exception as exc:  # noqa: BLE001 - report, clean up
+        App.Console.PrintError(
+            "Modern %s: could not show the guided panel (%s)\n"
+            % (label, exc))
+        try:
+            panel._teardown()
+        except Exception as teardown_exc:  # noqa: BLE001 - warn
+            App.Console.PrintWarning(
+                "Modern %s: teardown after panel failure also "
+                "failed (%s)\n" % (label, teardown_exc))
+            try:
+                doc.abortTransaction()
+            except Exception as abort_exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern %s: abort after panel failure also "
+                    "failed (%s)\n" % (label, abort_exc))
+        _PanelBase.clear_active_panel(panel)
+        return None
+    try:
+        QtCore.QTimer.singleShot(0, panel._update_ok_button)
+    except Exception:
+        pass
+    return panel
+
+
+def launch_ground_panel(doc=None, show_dialog=None,
+                        assembly=None, component=None):
+    return _launch_component_panel(
+        GuidedGroundPanel, "Ground component", doc=doc,
+        show_dialog=show_dialog, assembly=assembly,
+        component=component)
+
+
+def launch_rigid_panel(doc=None, show_dialog=None,
+                       assembly=None, edit_group=None):
+    return _launch_component_panel(
+        GuidedRigidGroupPanel, "Rigid group", doc=doc,
+        show_dialog=show_dialog, assembly=assembly,
+        edit_group=edit_group)
+
+
+def _prepare_guided_edit():
+    """True when a guided edit panel may open: no guided panel
+    is already open.  The stock solver task dialog (active
+    whenever an assembly is in edit mode) is rejected first,
+    exactly as stock editJoint does -- otherwise double-click
+    routing could never fire in real use."""
+    if Gui is None:
+        return False
+    if _PanelBase.get_active_panel() is not None:
+        return False
+    try:
+        task = Gui.Control.activeTaskDialog()
+    except Exception:
+        task = None
+    if task is not None:
+        try:
+            task.reject()
+        except Exception as exc:  # noqa: BLE001 - warn
+            App.Console.PrintWarning(
+                "Modern Assembly: could not close the stock "
+                "task dialog (%s)\n" % exc)
+            return False
+    return True
+
+
+def open_guided_joint_edit(obj):
+    """ASM-4 tree double-click routing for joints: open the
+    guided joint panel editing ``obj``.  True when the guided
+    panel opened; False leaves the caller on the stock panel
+    unchanged (toggle off, no assembly, dialog already open,
+    not a joint)."""
+    if Gui is None or joint_like_kind(obj) != "joint":
+        return False
+    if not assembly_tools_enabled() \
+            or not guided_joint_panel_enabled():
+        return False
+    if not _prepare_guided_edit():
+        return False
+    doc = obj.Document
+    if assembly_containing(doc, obj) is None:
+        return False
+    return launch_joint_panel(doc=doc, edit_joint=obj) \
+        is not None
+
+
+def open_guided_ground_edit(obj):
+    """Double-click routing for a GroundedJoint: guided ground
+    panel preselected to its component (OK ungrounds)."""
+    if Gui is None or joint_like_kind(obj) != "ground":
+        return False
+    if not assembly_tools_enabled():
+        return False
+    if not _prepare_guided_edit():
+        return False
+    doc = obj.Document
+    assembly = assembly_containing(doc, obj)
+    component = obj.ObjectToGround
+    if assembly is None or component is None:
+        return False
+    return launch_ground_panel(
+        doc=doc, assembly=assembly,
+        component=component) is not None
+
+
+def open_guided_rigid_edit(obj):
+    """Double-click routing for a RigidGroupJoint: guided
+    rigid panel seeded with its members/suppressed state."""
+    if Gui is None or joint_like_kind(obj) != "rigid":
+        return False
+    if not assembly_tools_enabled():
+        return False
+    if not _prepare_guided_edit():
+        return False
+    doc = obj.Document
+    assembly = assembly_containing(doc, obj)
+    if assembly is None:
+        return False
+    return launch_rigid_panel(
+        doc=doc, assembly=assembly,
+        edit_group=obj) is not None
 
 
 class _AssemblyJointCommand(object):
@@ -3150,3 +4627,56 @@ class AssemblyJointRatioCommand(_AssemblyJointCommand):
                 "RackPinion or Screw) with an explicit ratio "
                 "field written through to the radii/pitch")
     _pixmap = "Assembly_CreateJointGears"
+
+
+class AssemblyGroundCommand(object):
+    """Modern_AssemblyGround -- guided ground panel (ASM-4)."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Ground component",
+            "ToolTip": ("Ground a component in place, or "
+                        "unground it, by picking it in the "
+                        "panel"),
+            "Pixmap": "Assembly_ToggleGrounded",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and App.ActiveDocument is not None
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_ground_panel()
+
+
+class AssemblyRigidGroupCommand(object):
+    """Modern_AssemblyRigidGroup -- guided rigid panel."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Rigid group",
+            "ToolTip": ("Lock picked components together as "
+                        "one rigid group"),
+            "Pixmap": "Assembly_CreateJointRigidGroup",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and App.ActiveDocument is not None
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_rigid_panel()
+
+
+class AssemblySuppressCommand(_AssemblyCommand):
+    """Modern_AssemblySuppress -- suppression list panel."""
+
+    _action = "suppress"
+    _menu_text = "Suppress joints"
+    _tooltip = ("Suppress or unsuppress joints, rigid groups "
+                "and pattern elements")
+    _pixmap = "feature_suppressed"

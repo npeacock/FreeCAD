@@ -1439,6 +1439,36 @@ class Joint:
         return UtilsAssembly.arePlacementZParallel(globalJcsPlc1, globalJcsPlc2)
 
 
+def _guided_assembly_edit(vobj, opener_name, need_joint_panel):
+    """Try the guided assembly edit panel for a joint-like
+    object (double-click routing).  Runtime import only, so
+    this stock module has no static dependency on the guided
+    panels; any refusal or failure returns False and the
+    caller keeps the stock behaviour unchanged."""
+    try:
+        if not App.GuiUp:
+            return False
+        if Gui.activeWorkbench().name() != "ModernDisplayWorkbench":
+            return False
+        params = App.ParamGet(
+            "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+        )
+        if not params.GetBool("TreeDoubleClickGuidedEdit", True):
+            return False
+        if not params.GetBool("AssemblyTools", True):
+            return False
+        if need_joint_panel and not params.GetBool(
+            "GuidedJointPanel", True
+        ):
+            return False
+        import ModernDisplayAssembly
+
+        opener = getattr(ModernDisplayAssembly, opener_name)
+        return bool(opener(vobj.Object))
+    except Exception:
+        return False
+
+
 class ViewProviderJoint:
     def __init__(self, vobj):
         """Set this object to the proxy object of the actual view provider"""
@@ -1606,6 +1636,11 @@ class ViewProviderJoint:
     def editJoint(self, vobj):
         App.ActiveDocument.abortTransaction()  # Close the auto-transaction
 
+        if _guided_assembly_edit(
+            vobj, "open_guided_joint_edit", True
+        ):
+            return True
+
         task = Gui.Control.activeTaskDialog()
         if task:
             task.reject()
@@ -1638,6 +1673,16 @@ class RigidGroupJoint:
 
         joint.addExtension("App::SuppressibleExtensionPython")
 
+        # RigidPlacements first: assigning ObjectsToRigidGroup
+        # fires onChanged, which writes RigidPlacements -- the
+        # property must already exist or construction prints an
+        # AttributeError traceback.
+        joint.addProperty(
+            "App::PropertyPlacementList",
+            "RigidPlacements",
+            "RigidGroup",
+            "Relative placements for restore",
+        )
         joint.addProperty(
             "App::PropertyLinkList",
             "ObjectsToRigidGroup",
@@ -1645,13 +1690,6 @@ class RigidGroupJoint:
             QT_TRANSLATE_NOOP("App::Property", "List of references to compnents to group together"),
         )
         joint.ObjectsToRigidGroup = objects_to_rigid_group
-
-        joint.addProperty(
-            "App::PropertyPlacementList",
-            "RigidPlacements",
-            "RigidGroup",
-            "Relative placements for restore",
-        )
         joint.setPropertyStatus("RigidPlacements", "Hidden")
         joint.setPropertyStatus("RigidPlacements", "ReadOnly")
 
@@ -1777,7 +1815,14 @@ class ViewProviderRigidGroupJoint:
     def getIcon(self):
         return ":/icons/Assembly_CreateJointRigidGroup.svg"
 
+    def doubleClicked(self, vobj):
+        return _guided_assembly_edit(
+            vobj, "open_guided_rigid_edit", False
+        )
+
     def setupContextMenu(self, vobj, menu):
+        action = menu.addAction(App.Qt.translate("Assembly", "Edit Rigid Group"))
+        action.triggered.connect(lambda: self.doubleClicked(vobj))
         action = menu.addAction(App.Qt.translate("Assembly", "Update Stored Positions"))
         action.triggered.connect(lambda: self._updateStoredPositions(vobj.Object))
 
@@ -1865,6 +1910,18 @@ class ViewProviderGroundedJoint:
     def __init__(self, obj):
         """Set this object to the proxy object of the actual view provider"""
         obj.Proxy = self
+
+    def doubleClicked(self, vobj):
+        return _guided_assembly_edit(
+            vobj, "open_guided_ground_edit", False
+        )
+
+    def setupContextMenu(self, vobj, menu):
+        action = menu.addAction(
+            App.Qt.translate("Assembly", "Edit Ground")
+        )
+        action.triggered.connect(lambda: self.doubleClicked(vobj))
+        return False
 
     def attach(self, vobj):
         """Setup the scene sub-graph of the view provider, this method is mandatory"""

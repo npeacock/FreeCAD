@@ -109,6 +109,9 @@ STRIP_COMMANDS = [
     "Modern_Assembly", "Modern_AssemblyInsert",
     "Modern_AssemblyNewComponent", "Modern_AssemblyJoint",
     "Modern_AssemblyJointTangent", "Modern_AssemblyJointRatio",
+    # ASM-4: guided ground / rigid group / suppression entries.
+    "Modern_AssemblyGround", "Modern_AssemblyRigidGroup",
+    "Modern_AssemblySuppress",
 ]
 
 
@@ -132,7 +135,7 @@ def run():
     # Settings popup, still strip children).  ASM-1: + Assembly
     # task, three assembly commands, Assembly tools toggle.
     # ASM-2: + Joint command, Guided joint panel toggle.
-    check("s14b_strip_button_count", len(strip_btns) == 40,
+    check("s14b_strip_button_count", len(strip_btns) == 43,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -169,7 +172,10 @@ def run():
         "Modern_AssemblyNewComponent": "New component",
         "Modern_AssemblyJoint": "Joint",
         "Modern_AssemblyJointTangent": "Tangent joint",
-        "Modern_AssemblyJointRatio": "Coupling ratio"}
+        "Modern_AssemblyJointRatio": "Coupling ratio",
+        "Modern_AssemblyGround": "Ground component",
+        "Modern_AssemblyRigidGroup": "Rigid group",
+        "Modern_AssemblySuppress": "Suppress joints"}
     for cmd in STRIP_COMMANDS:
         btn = find_button(strip, "ModernStrip_" + cmd)
         check("s14b_strip_btn_present_%s" % cmd, btn is not None)

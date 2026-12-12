@@ -11,7 +11,8 @@ simulation gating).
 
 Gate-to-piece map: G-ASM-MODERN/INSERT/ENTRY -> ASM-1 (landed),
 JOINT/JOINTPANEL -> ASM-2 (landed),
-TANGENT/JOINTVOCAB -> ASM-3 (landed), GROUND -> ASM-4,
+TANGENT/JOINTVOCAB -> ASM-3 (landed),
+GROUND/ASBUILT/SUPPRESS/EDITDELETE -> ASM-4 (landed),
 DRIVE -> ASM-5, DIAG -> ASM-6,
 PATTERN -> ASM-7, EXPLODE -> ASM-8, BOM/QUICK -> ASM-9,
 SIM -> ASM-10, STOCK -> regression pin.
@@ -494,6 +495,133 @@ def _close_panel_fixture(doc):
     except Exception:
         pass
     Gui.activateWorkbench("AssemblyWorkbench")
+    pump()
+
+
+def _reject_stock_task():
+    """Close the stock solver task dialog (it returns after a
+    guided panel closes and blocks command activation); guided
+    panels are never touched."""
+    if active_panel() is not None:
+        return
+    try:
+        task = Gui.Control.activeTaskDialog()
+    except Exception:
+        task = None
+    if task is not None:
+        try:
+            task.reject()
+        except Exception:
+            pass
+        pump()
+
+
+def _run_modern(command):
+    _reject_stock_task()
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand(command)
+    pump()
+    return active_panel()
+
+
+def _scratch_fixture(ground_base=True):
+    """Own scratch doc: Base 20^3 at origin, Mover 10^3 at
+    (40,5,0), Third 10^3 at (70,0,0); Base grounded by the
+    stock recipe unless told otherwise.  Caller restores the
+    shared fixture with _close_panel_fixture(doc)."""
+    import JointObject
+    import ModernDisplayAssembly as Assembly
+    import UtilsAssembly
+
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    pump()
+    base = asm.newObject("Part::Box", "Base")
+    base.Length = base.Width = base.Height = 20
+    mover = asm.newObject("Part::Box", "Mover")
+    mover.Length = mover.Width = mover.Height = 10
+    mover.Placement = App.Placement(App.Vector(40, 5, 0),
+                                    App.Rotation())
+    third = asm.newObject("Part::Box", "Third")
+    third.Length = third.Width = third.Height = 10
+    third.Placement = App.Placement(App.Vector(70, 0, 0),
+                                    App.Rotation())
+    doc.recompute()
+    pump()
+    group = UtilsAssembly.getJointGroup(asm)
+    if ground_base:
+        ground = group.newObject("App::FeaturePython", "Ground")
+        JointObject.GroundedJoint(ground, base)
+        JointObject.ViewProviderGroundedJoint(
+            ground.ViewObject)
+        doc.recompute()
+        pump()
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    return doc, asm, base, mover, third, group
+
+
+def _near(vec, expected, tol=1e-6):
+    return all(abs(a - e) <= tol
+               for a, e in zip(vec, expected))
+
+
+def _delete_dialog():
+    import ModernDisplayCmd as Cmd
+    dialog = getattr(Cmd, "_DELETE_DIALOG", None)
+    if dialog is not None and dialog.isVisible():
+        return dialog
+    return None
+
+
+def _wait_delete_dialog(timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        dialog = _delete_dialog()
+        if dialog is not None:
+            return dialog
+        Gui.updateGui()
+        time.sleep(0.2)
+    return None
+
+
+def _schedule_stock_dialog_yes():
+    """Click Yes on a stock modal (Object Dependencies / Delete
+    Group Contents) when it appears; the delete itself is the
+    action under test, the stock modal is not."""
+    from PySide import QtCore
+
+    def _click():
+        mw = Gui.getMainWindow()
+        for dialog in mw.findChildren(QtWidgets.QDialog):
+            if dialog.isVisible() and dialog.windowTitle() in (
+                    "Object Dependencies",
+                    "Delete Group Contents Recursively?"):
+                for btn in dialog.findChildren(
+                        QtWidgets.QPushButton):
+                    if "Yes" in btn.text():
+                        btn.click()
+                        return
+        QtCore.QTimer.singleShot(300, _click)
+
+    QtCore.QTimer.singleShot(300, _click)
+
+
+def _delete_component(obj):
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(obj)
+    pump()
+    # Selection switching may leave Modern mode; the guard is
+    # Modern-mode only (Q-H5), so re-activate before deleting.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_Delete")
     pump()
 
 
@@ -1286,25 +1414,40 @@ def g_joint_vocab():
 
 
 def g_ground():
-    Gui.activateWorkbench("AssemblyWorkbench")
+    # ASM-4: guided ground/rigid panels guide with no selection
+    # (stock commands silently no-op); stock positive paths on
+    # the shared fixture stay pinned exactly.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
     pump()
     Gui.Selection.clearSelection()
     pump()
     before = joint_names()
-    Gui.runCommand("Assembly_ToggleGrounded")
-    pump()
+    panel = _run_modern("Modern_AssemblyGround")
+    ok = ok_button()
     check("g_asm_ground_no_selection_guides",
-          Gui.Control.activeDialog() or joint_names() != before,
-          "silent no-op today")
-    if Gui.Control.activeDialog():
-        click_cancel()
-    Gui.runCommand("Assembly_CreateJointRigidGroup")
-    pump()
+          panel is not None
+          and type(panel).__name__ == "GuidedGroundPanel"
+          and "Select a component" in panel.status_label.text()
+          and ok is not None and not ok.isEnabled()
+          and joint_names() == before,
+          "panel=%r status=%r"
+          % (type(panel).__name__ if panel else None,
+             panel.status_label.text() if panel else None))
+    click_cancel()
+    panel = _run_modern("Modern_AssemblyRigidGroup")
+    ok = ok_button()
     check("g_asm_rigid_no_selection_guides",
-          Gui.Control.activeDialog() or joint_names() != before,
-          "silent no-op today")
-    if Gui.Control.activeDialog():
-        click_cancel()
+          panel is not None
+          and type(panel).__name__ == "GuidedRigidGroupPanel"
+          and "at least two" in panel.status_label.text()
+          and ok is not None and not ok.isEnabled()
+          and joint_names() == before,
+          "panel=%r status=%r"
+          % (type(panel).__name__ if panel else None,
+             panel.status_label.text() if panel else None))
+    click_cancel()
+    Gui.activateWorkbench("AssemblyWorkbench")
+    pump()
     boxes = STATE["boxes"]
     Gui.Selection.clearSelection()
     Gui.Selection.addSelection(boxes[0])
@@ -1325,6 +1468,583 @@ def g_ground():
           "joints=%r" % (joint_names(),))
     Gui.Selection.clearSelection()
     pump()
+
+    # Analytic ground/rigid on an own scratch doc.
+    import ModernDisplayAssembly as Assembly
+
+    doc, asm, base, mover, third, group = _scratch_fixture(
+        ground_base=False)
+    panel = _run_modern("Modern_AssemblyGround")
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    preview_grounded = asm.isPartGrounded(base)
+    accepted = panel.accept() if panel is not None else False
+    pump()
+    grounds = [o for o in group.Group
+               if hasattr(o, "ObjectToGround")]
+    check("g_asm_ground_panel_analytic",
+          preview_grounded and accepted
+          and asm.isPartGrounded(base)
+          and "ReadOnly" in base.getPropertyStatus("Placement")
+          and len(grounds) == 1
+          and grounds[0].ObjectToGround is base,
+          "grounds=%r grounded=%r"
+          % ([o.Name for o in grounds],
+             asm.isPartGrounded(base)))
+    # Cancel restores: pick the grounded base (preview
+    # ungrounds), Cancel keeps the same ground object.
+    ground_name = grounds[0].Name
+    panel = _run_modern("Modern_AssemblyGround")
+    Gui.Selection.addSelection(base)
+    pump()
+    preview_ungrounded = not asm.isPartGrounded(base)
+    click_cancel()
+    check("g_asm_ground_cancel_restores",
+          preview_ungrounded and asm.isPartGrounded(base)
+          and doc.getObject(ground_name) is not None
+          and active_panel() is None,
+          "grounded=%r ground=%r"
+          % (asm.isPartGrounded(base),
+             doc.getObject(ground_name)))
+    # Double-click the ground: guided panel preselected, OK
+    # ungrounds and clears ReadOnly.
+    ground = doc.getObject(ground_name)
+    routed = ground.ViewObject.Proxy.doubleClicked(
+        ground.ViewObject)
+    pump()
+    panel = active_panel()
+    unground_status = (panel.status_label.text()
+                       if panel is not None else "")
+    accepted = panel.accept() if panel is not None else False
+    pump()
+    check("g_asm_ground_doubleclick_ungrounds",
+          routed and panel is not None
+          and "ungrounds Base" in unground_status
+          and accepted and not asm.isPartGrounded(base)
+          and "ReadOnly" not in base.getPropertyStatus(
+              "Placement")
+          and doc.getObject(ground_name) is None,
+          "routed=%r status=%r grounded=%r"
+          % (routed, unground_status,
+             asm.isPartGrounded(base)))
+    # Re-ground for the rigid checks.
+    panel = _run_modern("Modern_AssemblyGround")
+    Gui.Selection.addSelection(base)
+    pump()
+    panel.accept()
+    pump()
+
+    # Rigid group via panel: mover+third, relative pose exact,
+    # honesty note in the status.
+    rel_before = mover.Placement.inverse() * third.Placement
+    panel = _run_modern("Modern_AssemblyRigidGroup")
+    Gui.Selection.addSelection(mover)
+    pump()
+    one_ok = ok_button()
+    one_greyed = one_ok is not None and not one_ok.isEnabled()
+    Gui.Selection.addSelection(third)
+    pump()
+    honesty = ("still needs a joint or ground"
+               in panel.status_label.text())
+    accepted = panel.accept() if panel is not None else False
+    pump()
+    rigids = [o for o in group.Group
+              if hasattr(o, "ObjectsToRigidGroup")]
+    rel_after = mover.Placement.inverse() * third.Placement
+    check("g_asm_rigid_panel_analytic",
+          one_greyed and honesty and accepted
+          and len(rigids) == 1
+          and [o.Name for o in rigids[0].ObjectsToRigidGroup]
+          == [mover.Name, third.Name]
+          and _near(tuple(rel_after.Base),
+                    tuple(rel_before.Base))
+          and _near(tuple(mover.Placement.Base), (40.0, 5.0, 0.0))
+          and _near(tuple(third.Placement.Base), (70.0, 0.0, 0.0)),
+          "rigids=%r rel=%r"
+          % ([o.Name for o in rigids],
+             tuple(rel_after.Base)))
+    rigid = rigids[0]
+    # Suppress via edit double-click; displaced member does not
+    # sync; unsuppress via edit snaps the relative pose back.
+    routed = rigid.ViewObject.Proxy.doubleClicked(
+        rigid.ViewObject)
+    pump()
+    panel = active_panel()
+    seeded = (panel is not None
+              and panel._members == [mover.Name, third.Name])
+    panel.suppressed_check.setChecked(True)
+    pump()
+    panel.accept()
+    pump()
+    third.Placement = App.Placement(App.Vector(120, 40, 0),
+                                    App.Rotation())
+    doc.recompute()
+    rc_suppressed = asm.solve()
+    no_sync = _near(tuple(third.Placement.Base),
+                    (120.0, 40.0, 0.0))
+    routed2 = rigid.ViewObject.Proxy.doubleClicked(
+        rigid.ViewObject)
+    pump()
+    panel = active_panel()
+    panel.suppressed_check.setChecked(False)
+    pump()
+    panel.accept()
+    pump()
+    rel_snapped = mover.Placement.inverse() * third.Placement
+    check("g_asm_rigid_suppress_snapback",
+          routed and seeded and routed2 and no_sync
+          and not rigid.Suppressed
+          and _near(tuple(rel_snapped.Base),
+                    tuple(rel_before.Base)),
+          "rc_suppressed=%r third=%r rel=%r"
+          % (rc_suppressed, tuple(third.Placement.Base),
+             tuple(rel_snapped.Base)))
+    _close_panel_fixture(doc)
+
+    # Rigid-only honesty: members with no joint/ground still
+    # solve -5 (membership is not a grounded rigid body).
+    doc, asm, base, mover, third, group = _scratch_fixture(
+        ground_base=False)
+    panel = _run_modern("Modern_AssemblyRigidGroup")
+    Gui.Selection.addSelection(mover)
+    pump()
+    Gui.Selection.addSelection(third)
+    pump()
+    panel.accept()
+    pump()
+    doc.recompute()
+    check("g_asm_rigid_honesty_solve_minus5",
+          asm.solve() == -5,
+          "solve=%r" % (asm.solve(),))
+    _close_panel_fixture(doc)
+
+
+def g_asbuilt():
+    # ASM-4 as-built: constrain at the current pose, nothing
+    # moves on creation (byte-identical placements).
+    import ModernDisplayAssembly as Assembly
+
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    before = App.Placement(mover.Placement)
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Fixed"))
+    pump()
+    panel.asbuilt_check.setChecked(True)
+    pump()
+    fields_off = (not panel.offset_spin.isEnabled()
+                  and not panel.flip_btn.isEnabled())
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    identical_preview = mover.Placement == before
+    status = panel.status_label.text()
+    accepted = panel.accept()
+    pump()
+    joints = [o for o in group.Group if hasattr(o, "JointType")]
+    joint = joints[-1] if joints else None
+    identical_create = mover.Placement == before
+    # Third is a free part: it would make the whole-assembly
+    # solve -5 and mask the as-built restore.  Remove it for
+    # the displacement check, recreate it below.
+    Assembly._PanelBase.scrub_rollback_or_warn(doc, third)
+    doc.removeObject(third.Name)
+    doc.recompute()
+    mover.Placement = App.Placement(
+        App.Vector(90, 40, 0),
+        App.Rotation(App.Vector(0, 0, 1), 30))
+    doc.recompute()
+    rc = asm.solve()
+    check("g_asm_asbuilt_fixed_byte_identical",
+          fields_off and identical_preview and accepted
+          and identical_create and joint is not None
+          and joint.Detach1 and joint.Detach2
+          and "As-built" in status and rc == 0
+          and _near(tuple(mover.Placement.Base), (40.0, 5.0, 0.0))
+          and abs(mover.Placement.Rotation.getYawPitchRoll()[0])
+          < 1e-6,
+          "joint=%r mover=%r rc=%r"
+          % (joint.Name if joint else None,
+             tuple(mover.Placement.Base), rc))
+    third = asm.newObject("Part::Box", "Third")
+    third.Length = third.Width = third.Height = 10
+    third.Placement = App.Placement(App.Vector(70, 0, 0),
+                                    App.Rotation())
+    doc.recompute()
+    pump()
+    # Toggling as-built off restores the normal path: the
+    # preview matches the connectors up (mover moves) and
+    # Detach clears on OK.
+    mover.Placement = App.Placement(before)
+    doc.recompute()
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Fixed"))
+    pump()
+    panel.asbuilt_check.setChecked(True)
+    pump()
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Third.Face1")
+    pump()
+    third_before = App.Placement(third.Placement)
+    identical_third = third.Placement == third_before
+    panel.asbuilt_check.setChecked(False)
+    pump()
+    moved = not _near(tuple(third.Placement.Base),
+                      tuple(third_before.Base), tol=1e-6)
+    accepted = panel.accept()
+    pump()
+    joints = [o for o in group.Group if hasattr(o, "JointType")]
+    check("g_asm_asbuilt_toggle_off_normal",
+          identical_third and moved and accepted
+          and not joints[-1].Detach1
+          and not joints[-1].Detach2,
+          "third=%r detach=%r/%r"
+          % (tuple(third.Placement.Base),
+             joints[-1].Detach1, joints[-1].Detach2))
+    # Ineligible types: Tangent and coupling refuse as-built in
+    # plain words; the checkbox is disabled.
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Tangent"))
+    pump()
+    tangent_off = (not panel.asbuilt_check.isEnabled()
+                   and "not available for Tangent"
+                   in panel.asbuilt_note.text())
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Gears"))
+    pump()
+    gears_off = (not panel.asbuilt_check.isEnabled()
+                 and "not available for Gears"
+                 in panel.asbuilt_note.text())
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Fixed"))
+    pump()
+    fixed_on = panel.asbuilt_check.isEnabled()
+    click_cancel()
+    check("g_asm_asbuilt_ineligible_types",
+          tangent_off and gears_off and fixed_on,
+          "tangent=%r gears=%r fixed=%r"
+          % (tangent_off, gears_off, fixed_on))
+    _close_panel_fixture(doc)
+
+
+def g_suppress():
+    # ASM-4 suppression: joint-panel checkbox, list panel,
+    # analytic free/restore.
+    import ModernDisplayAssembly as Assembly
+
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    # No free Third: solve must report only the suppression.
+    Assembly._PanelBase.scrub_rollback_or_warn(doc, third)
+    doc.removeObject(third.Name)
+    mover.Placement = App.Placement(App.Vector(40, 0, 0),
+                                    App.Rotation())
+    doc.recompute()
+    pump()
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Fixed"))
+    pump()
+    panel.suppressed_check.setChecked(True)
+    pump()
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    ok = ok_button()
+    status = panel.status_label.text()
+    accepted = panel.accept()
+    pump()
+    joints = [o for o in group.Group if hasattr(o, "JointType")]
+    joint = joints[-1] if joints else None
+    check("g_asm_suppress_joint_panel_checkbox",
+          accepted and joint is not None and joint.Suppressed
+          and ok is not None and ok.isEnabled()
+          and status.startswith("Suppressed:")
+          and _near(tuple(mover.Placement.Base), (40.0, 0.0, 0.0)),
+          "joint=%r status=%r mover=%r"
+          % (joint.Name if joint else None, status,
+             tuple(mover.Placement.Base)))
+    # Suppressed frees the part (solve -5, displaced pose
+    # stays); unsuppressing restores the constrained pose.
+    mover.Placement = App.Placement(App.Vector(80, 20, 0),
+                                    App.Rotation())
+    doc.recompute()
+    rc_suppressed = asm.solve()
+    stayed = _near(tuple(mover.Placement.Base), (80.0, 20.0, 0.0))
+    joint.Suppressed = False
+    doc.recompute()
+    rc_live = asm.solve()
+    check("g_asm_suppress_frees_and_restores",
+          rc_suppressed == -5 and stayed and rc_live == 0
+          and _near(tuple(mover.Placement.Base), (20.0, 0.0, 0.0)),
+          "rc=%r/%r mover=%r"
+          % (rc_suppressed, rc_live,
+             tuple(mover.Placement.Base)))
+    # List panel: joint listed, plain components not listed,
+    # live toggle, Cancel restores, OK commits.
+    panel = _run_modern("Modern_AssemblySuppress")
+    listed = sorted(panel._suppress_checks) if panel else []
+    note_ok = panel is not None and any(
+        "Plain components cannot be suppressed" in label.text()
+        for label in panel.form.findChildren(QtWidgets.QLabel))
+    panel._suppress_checks[joint.Name].setChecked(True)
+    pump()
+    live = joint.Suppressed
+    click_cancel()
+    restored = not joint.Suppressed
+    panel = _run_modern("Modern_AssemblySuppress")
+    panel._suppress_checks[joint.Name].setChecked(True)
+    pump()
+    accepted = panel.accept()
+    pump()
+    check("g_asm_suppress_list_panel_toggle",
+          listed == [joint.Name] and note_ok and live
+          and restored and accepted and joint.Suppressed,
+          "listed=%r note=%r live=%r restored=%r"
+          % (listed, note_ok, live, restored))
+    _close_panel_fixture(doc)
+
+
+def g_editdelete():
+    # ASM-4 joint edit routing + delete guard extension + D8.
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayCmd as Cmd
+
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    mover.Placement = App.Placement(App.Vector(40, 0, 0),
+                                    App.Rotation())
+    doc.recompute()
+    pump()
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Revolute"))
+    pump()
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    panel.accept()
+    pump()
+    joints = [o for o in group.Group if hasattr(o, "JointType")]
+    joint = joints[-1]
+    joint.Label = "Hinge"
+    doc.recompute()
+    pump()
+    # Cancel leaves the joint and pose unchanged.
+    routed = joint.ViewObject.Proxy.doubleClicked(
+        joint.ViewObject)
+    pump()
+    panel = active_panel()
+    editing = (panel is not None
+               and type(panel).__name__ == "GuidedJointPanel"
+               and panel._edit_name == joint.Name)
+    panel.offset_spin.setValue(9.0)
+    pump()
+    click_cancel()
+    check("g_asm_joint_edit_cancel_unchanged",
+          routed and editing
+          and abs(float(joint.Offset2.Base.z)) < 1e-9
+          and _near(tuple(mover.Placement.Base), (20.0, 0.0, 0.0))
+          and joint.Label == "Hinge",
+          "routed=%r editing=%r offset=%r mover=%r"
+          % (routed, editing, joint.Offset2.Base.z,
+             tuple(mover.Placement.Base)))
+    # Change + OK updates the same object (offset 5 -> x=15).
+    routed = joint.ViewObject.Proxy.doubleClicked(
+        joint.ViewObject)
+    pump()
+    panel = active_panel()
+    panel.offset_spin.setValue(5.0)
+    pump()
+    accepted = panel.accept()
+    pump()
+    joints_after = [o for o in group.Group
+                    if hasattr(o, "JointType")]
+    check("g_asm_joint_edit_doubleclick",
+          routed and accepted
+          and [o.Name for o in joints_after] == [joint.Name]
+          and joint.Label == "Hinge"
+          and abs(float(joint.Offset2.Base.z) - 5.0) < 1e-9
+          and _near(tuple(mover.Placement.Base), (15.0, 0.0, 0.0)),
+          "joints=%r mover=%r"
+          % ([o.Name for o in joints_after],
+             tuple(mover.Placement.Base)))
+    # Guided toggle off: double-click falls back to the stock
+    # panel (no guided panel opens).
+    Cmd.set_guided_joint_panel(False)
+    pump()
+    routed = joint.ViewObject.Proxy.doubleClicked(
+        joint.ViewObject)
+    pump()
+    stock_open = (active_panel() is None
+                  and bool(Gui.Control.activeDialog()))
+    click_cancel()
+    Cmd.set_guided_joint_panel(True)
+    pump()
+    check("g_asm_joint_edit_toggle_off_stock",
+          routed and stock_open and active_panel() is None,
+          "routed=%r stock=%r" % (routed, stock_open))
+    # D8: Assembly tools off closes the ground panel and drops
+    # the new entries from the overflow; on restores them.
+    import ModernDisplayTaskStrip as Strip
+
+    def overflow():
+        strip = Strip._TASK_STRIP
+        return (strip.overflow_tool_commands()
+                if strip is not None else [])
+
+    panel = _run_modern("Modern_AssemblyGround")
+    Cmd.set_assembly_tools(False)
+    pump()
+    pump()
+    off_ok = (active_panel() is None
+              and "Modern_AssemblyGround" not in overflow()
+              and "Modern_AssemblyRigidGroup" not in overflow()
+              and "Modern_AssemblySuppress" not in overflow())
+    Cmd.set_assembly_tools(True)
+    pump()
+    check("g_asm_d8_assembly_off_closes_new_panels",
+          panel is not None and off_ok
+          and "Modern_AssemblyGround" in overflow()
+          and "Modern_AssemblyRigidGroup" in overflow()
+          and "Modern_AssemblySuppress" in overflow(),
+          "off=%r overflow=%r" % (off_ok, overflow()))
+    _close_panel_fixture(doc)
+
+    # Delete guard: jointed component warns naming the joint;
+    # Remove restores component + joint.
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Fixed"))
+    pump()
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    panel.accept()
+    pump()
+    joint = [o for o in group.Group
+             if hasattr(o, "JointType")][-1]
+    joint_name = joint.Name
+    _delete_component(mover)
+    dialog = _wait_delete_dialog()
+    label = dialog._label.text() if dialog else ""
+    removed = False
+    if dialog is not None:
+        dialog._btn_remove.click()
+        pump()
+        removed = (doc.getObject("Mover") is not None
+                   and doc.getObject(joint_name) is not None)
+    check("g_asm_delete_guard_warns_names_joint",
+          dialog is not None and joint.Name in label
+          and "deleted with it" in label and removed,
+          "label=%r removed=%r" % (label, removed))
+    # Delete Anyway: deletion stands.  (Fresh references: the
+    # undo recreated the objects.)
+    mover = doc.getObject("Mover")
+    _delete_component(mover)
+    dialog = _wait_delete_dialog()
+    anyway = False
+    if dialog is not None:
+        dialog._btn_anyway.click()
+        pump()
+        anyway = (doc.getObject("Mover") is None
+                  and doc.getObject(joint_name) is None)
+    check("g_asm_delete_guard_delete_anyway",
+          dialog is not None and anyway,
+          "dialog=%r anyway=%r" % (dialog is not None, anyway))
+    _close_panel_fixture(doc)
+
+    # Surviving suppressed joint: left broken, named; Remove
+    # restores the component and the reference.
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Fixed"))
+    pump()
+    panel.suppressed_check.setChecked(True)
+    pump()
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    panel.accept()
+    pump()
+    joint = [o for o in group.Group
+             if hasattr(o, "JointType")][-1]
+    joint_name = joint.Name
+    _delete_component(mover)
+    dialog = _wait_delete_dialog()
+    label = dialog._label.text() if dialog else ""
+    removed = False
+    if dialog is not None:
+        dialog._btn_remove.click()
+        pump()
+        restored_joint = doc.getObject(joint_name)
+        removed = (doc.getObject("Mover") is not None
+                   and restored_joint is not None
+                   and restored_joint.Reference2 is not None
+                   and restored_joint.Reference2[0].Name
+                   == "Mover")
+    check("g_asm_delete_guard_suppressed_survivor",
+          dialog is not None and joint_name in label
+          and "left broken" in label and removed,
+          "label=%r removed=%r" % (label, removed))
+    _close_panel_fixture(doc)
+
+    # Silent cases: joint alone, component without joints,
+    # guard toggle off, whole-assembly cascade.
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Fixed"))
+    pump()
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    panel.accept()
+    pump()
+    joint = [o for o in group.Group
+             if hasattr(o, "JointType")][-1]
+    _delete_component(joint)
+    joint_alone_silent = _wait_delete_dialog(timeout=1.5) is None
+    _delete_component(third)
+    no_joint_silent = _wait_delete_dialog(timeout=1.5) is None
+    # Re-joint mover, then delete with the guard off.
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Fixed"))
+    pump()
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    panel.accept()
+    pump()
+    Cmd.set_delete_guard(False)
+    pump()
+    _delete_component(mover)
+    guard_off_silent = _wait_delete_dialog(timeout=1.5) is None
+    Cmd.set_delete_guard(True)
+    pump()
+    _schedule_stock_dialog_yes()
+    _delete_component(asm)
+    pump()
+    pump()
+    assembly_silent = _wait_delete_dialog(timeout=1.5) is None
+    check("g_asm_delete_guard_silent_cases",
+          joint_alone_silent and no_joint_silent
+          and guard_off_silent and assembly_silent,
+          "joint=%r no_joint=%r off=%r assembly=%r"
+          % (joint_alone_silent, no_joint_silent,
+             guard_off_silent, assembly_silent))
+    _close_panel_fixture(doc)
 
 
 def g_drive():
@@ -1457,6 +2177,9 @@ def run():
     gate("G-ASM-TANGENT", g_tangent)
     gate("G-ASM-JOINTVOCAB", g_joint_vocab)
     gate("G-ASM-GROUND", g_ground)
+    gate("G-ASM-ASBUILT", g_asbuilt)
+    gate("G-ASM-SUPPRESS", g_suppress)
+    gate("G-ASM-EDITDELETE", g_editdelete)
     gate("G-ASM-DRIVE", g_drive)
     gate("G-ASM-DIAG", g_diag)
     gate("G-ASM-PATTERN", g_pattern)
