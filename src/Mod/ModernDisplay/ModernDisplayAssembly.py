@@ -1464,6 +1464,56 @@ JOINT_ASBUILT_TYPES = ("Fixed", "Revolute", "Slider",
                        "Parallel", "Perpendicular", "Angle")
 JOINT_RATIO_MAX = 10000.0
 JOINT_COUPLING_VALUE_MAX = 10000.0
+# ASM-5 driven position: the App mechanism (EnablePosition +
+# PositionAngle/PositionLength, corpus ASM-08) poses Revolute
+# by angle, Slider by length, Cylindrical by both.  Every other
+# type is a stock no-op there, so the panel disables drive for
+# them with the reason stated -- never a silent no-op.
+JOINT_DRIVE_ANGLE_TYPES = ("Revolute", "Cylindrical")
+JOINT_DRIVE_LENGTH_TYPES = ("Slider", "Cylindrical")
+JOINT_DRIVE_TYPES = ("Revolute", "Slider", "Cylindrical")
+
+
+def drive_ineligible_reason(joint_type):
+    """Plain-words reason a type cannot be driven by number,
+    or None when it can (ASM-5)."""
+    if joint_type in JOINT_DRIVE_TYPES:
+        return None
+    if joint_type in JOINT_COUPLING_TYPES:
+        return ("Drive by number is not available for %s "
+                "joints: they follow their ratio. Drive the "
+                "connected Revolute or Slider joint instead, "
+                "and the coupled part follows."
+                % joint_type)
+    if joint_type == "Distance":
+        return ("Drive by number is not available for "
+                "Distance joints: the Distance field above "
+                "already is the position.")
+    if joint_type == "Angle":
+        return ("Drive by number is not available for Angle "
+                "joints: the Angle field above already is "
+                "the position.")
+    return ("Drive by number is not available for %s joints: "
+            "they have no single angle or length to drive. "
+            "Revolute, Slider and Cylindrical joints can be "
+            "driven by number." % joint_type)
+
+
+def measured_drive_values(joint):
+    """(angle_deg, length_mm) measured on a joint's current
+    pose, or (None, None).  The capture-current-pose source:
+    enabling drive writes these back, so nothing jumps."""
+    if joint is None:
+        return None, None
+    try:
+        _JointObject, UtilsAssembly = _stock_joint_helpers()
+        import math
+        angle = math.degrees(
+            UtilsAssembly.getJointXYAngle(joint))
+        length = float(UtilsAssembly.getJointDistance(joint))
+        return angle, length
+    except Exception:
+        return None, None
 
 
 def joint_type_label(joint_type):
@@ -2029,6 +2079,47 @@ class _JointPickObserver(object):
         pass
 
 
+class _JointDragFilter(QtCore.QObject if QtCore else object):
+    """Qt event-filter shim for the joint panel drag mode
+    (the panel itself is not a QObject).  Delegates to the
+    panel; installed only while Drag component is on."""
+
+    def __init__(self, panel):
+        if QtCore is not None:
+            super().__init__()
+        self._panel = panel
+
+    def eventFilter(self, watched, event):
+        try:
+            return bool(self._panel._drag_event(watched,
+                                                event))
+        except Exception:
+            return False
+
+
+class _JointReturnFilter(QtCore.QObject if QtCore else object):
+    """Return in a joint-panel numeric/expression field
+    commits that field only -- it must not also fire the
+    task dialog's default OK button and close the panel
+    mid-type (the F7 binding-edit pattern)."""
+
+    def eventFilter(self, watched, event):
+        try:
+            if event.type() == QtCore.QEvent.KeyPress \
+                    and event.key() in (
+                        QtCore.Qt.Key_Return,
+                        QtCore.Qt.Key_Enter):
+                try:
+                    watched.clearFocus()
+                except Exception:
+                    pass
+                event.accept()
+                return True
+        except Exception:
+            pass
+        return False
+
+
 class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
     """Guided joint panel, all 14 types (ASM-3).
 
@@ -2050,7 +2141,8 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
     def __init__(self, doc, assembly=None,
                  command_name="Modern Joint",
                  panel_kind="assembly_joint",
-                 initial_type="Revolute", edit_joint=None):
+                 initial_type="Revolute", edit_joint=None,
+                 drive_focus=False):
         super().__init__(doc, command_name=command_name,
                          panel_kind=panel_kind)
         # ASM-4 edit mode: the existing joint is the preview
@@ -2077,6 +2169,17 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self._solve_text = ""
         self._presel = None
         self._ratio_error = None
+        # ASM-5 drive state: capture-on-enable, drag mode,
+        # in-canvas overlay, expression bindings.
+        self._drive_focus = bool(drive_focus)
+        self._drive_captured = False
+        self._drag_mode = False
+        self._drag_state = None
+        self._dragged_pose = False
+        self._binding_fields = {}
+        self._binding_error = None
+        self._incanvas_box = None
+        self._last_pick_pnt = None
         self._last_joint_type = initial_type
         if initial_type not in JOINT_TYPES:
             initial_type = "Revolute"
@@ -2086,6 +2189,12 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self._switching_suspended = \
             _PanelBase.suspend_selection_switching()
         self._build_form(initial_type)
+        self._return_filter = _JointReturnFilter()
+        for cls in (QtWidgets.QDoubleSpinBox,
+                    QtWidgets.QLineEdit):
+            for widget in self.form.findChildren(cls):
+                widget.installEventFilter(
+                    self._return_filter)
         chosen = assembly or active_assembly(doc)
         if chosen is None:
             roots = assemblies(doc)
@@ -2120,6 +2229,12 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             self._install_hover()
         if edit_joint is not None:
             self._sync_preview()
+        if self._drive_focus and not self.drive_check.isChecked() \
+                and self._joint_type() in JOINT_DRIVE_TYPES:
+            # Drive entry: pre-enable; capture-current-pose
+            # runs in the handler (or deferred to the first
+            # sync with both references picked).
+            self.drive_check.setChecked(True)
         self._refresh_all()
         self._arm_form_destroyed_hook()
 
@@ -2185,6 +2300,9 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self.offset_spin = self._spin(
             "ModernJointOffset", -10000.0, 10000.0, " mm")
         row.addWidget(self.offset_spin)
+        row.addWidget(self._expr_edit(
+            "offset", self.offset_spin, "offset",
+            "Offset2.Base.z", "mm"))
         row.addWidget(QtWidgets.QLabel("Rotation"))
         self.rotation_spin = self._spin(
             "ModernJointRotation", -360.0, 360.0, " deg")
@@ -2244,6 +2362,8 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
 
         self.limits_group = self._build_limits_group()
         layout.addWidget(self.limits_group)
+        self.drive_group = self._build_drive_group()
+        layout.addWidget(self.drive_group)
 
         self.asbuilt_check = QtWidgets.QCheckBox(
             "As-built (constrain at current pose)")
@@ -2300,6 +2420,96 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         spin.valueChanged.connect(
             lambda _v: (handler or self._on_fields_changed)())
         return spin
+
+    def _expr_edit(self, key, spin, label, path, unit):
+        """F7 expression edit beside a numeric field (ASM-5):
+        type =name to bind the joint property to a parameter,
+        a plain number to unbind and set it, empty to clear.
+        Reuses the feature-panel binding engine
+        (ModernDisplayGuided.bind_feature_to_expression)."""
+        edit = QtWidgets.QLineEdit()
+        edit.setObjectName("ModernJointExpr" + key.title()
+                           .replace("_", ""))
+        edit.setPlaceholderText("=param...")
+        edit.setMinimumWidth(90)
+        edit.setToolTip(
+            "Bind %s to a parameter: type =name or =name * 2 "
+            "and press Enter. A plain number unbinds and sets "
+            "a static value; empty clears the binding."
+            % label)
+        edit.editingFinished.connect(
+            lambda k=key: self._on_binding_edit_finished(k))
+        self._binding_fields[key] = {
+            "spin": spin, "label": label, "path": path,
+            "unit": unit, "edit": edit}
+        return edit
+
+    def _build_drive_group(self):
+        group = QtWidgets.QGroupBox("Drive by number")
+        group.setObjectName("ModernJointDrive")
+        layout = QtWidgets.QVBoxLayout(group)
+        self.drive_check = QtWidgets.QCheckBox(
+            "Drive position by number")
+        self.drive_check.setObjectName("ModernJointDriveCheck")
+        self.drive_check.setToolTip(
+            "Drive: the joint holds the angle/length below "
+            "and the solver keeps the part there. Enabling "
+            "captures the current pose first, so nothing "
+            "jumps.")
+        self.drive_check.toggled.connect(
+            self._on_drive_toggled)
+        layout.addWidget(self.drive_check)
+        row = QtWidgets.QHBoxLayout()
+        self.drive_angle_label = QtWidgets.QLabel("Angle")
+        row.addWidget(self.drive_angle_label)
+        self.drive_angle_spin = self._spin(
+            "ModernJointDriveAngle", -360.0, 360.0, " deg")
+        row.addWidget(self.drive_angle_spin)
+        row.addWidget(self._expr_edit(
+            "drive_angle", self.drive_angle_spin,
+            "drive angle", "PositionAngle", "deg"))
+        row.addStretch(1)
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        self.drive_length_label = QtWidgets.QLabel("Length")
+        row.addWidget(self.drive_length_label)
+        self.drive_length_spin = self._spin(
+            "ModernJointDriveLength", -10000.0, 10000.0,
+            " mm")
+        row.addWidget(self.drive_length_spin)
+        row.addWidget(self._expr_edit(
+            "drive_length", self.drive_length_spin,
+            "drive length", "PositionLength", "mm"))
+        row.addStretch(1)
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        self.drive_canvas_btn = QtWidgets.QPushButton(
+            "Type position in canvas")
+        self.drive_canvas_btn.setObjectName(
+            "ModernJointDriveCanvas")
+        self.drive_canvas_btn.setToolTip(
+            "Show the in-canvas numeric input for the driven "
+            "position at the last pick point. Type a number, "
+            "or =name to bind it to a parameter.")
+        self.drive_canvas_btn.clicked.connect(
+            lambda _c=False: self._show_drive_incanvas())
+        row.addWidget(self.drive_canvas_btn)
+        self.drag_btn = QtWidgets.QPushButton("Drag component")
+        self.drag_btn.setObjectName("ModernJointDrag")
+        self.drag_btn.setCheckable(True)
+        self.drag_btn.setToolTip(
+            "Drag the moving component in the canvas along "
+            "the joint; the position number follows live. "
+            "Click again to finish dragging.")
+        self.drag_btn.clicked.connect(self._on_drag_toggled)
+        row.addWidget(self.drag_btn)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self.drive_note = QtWidgets.QLabel("")
+        self.drive_note.setObjectName("ModernJointDriveNote")
+        self.drive_note.setWordWrap(True)
+        layout.addWidget(self.drive_note)
+        return group
 
     def _build_filter_row(self):
         container = QtWidgets.QWidget()
@@ -2387,6 +2597,13 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 + key.title().replace("_", ""), low, high, suffix)
             row.addWidget(check)
             row.addWidget(spin)
+            prop = {"length_min": "LengthMin",
+                    "length_max": "LengthMax",
+                    "angle_min": "AngleMin",
+                    "angle_max": "AngleMax"}[key]
+            row.addWidget(self._expr_edit(
+                key, spin, title.lower(), prop,
+                "mm" if key.startswith("length") else "deg"))
             row.addStretch(1)
             layout.addLayout(row)
             self._limit_widgets[key] = (check, spin)
@@ -2561,6 +2778,25 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             check.blockSignals(True)
             check.setChecked(value)
             check.blockSignals(False)
+        # ASM-5: seed the driven position as stored; the
+        # stored value is the capture, so opening the panel
+        # never jumps the pose.
+        drive_on = bool(getattr(joint, "EnablePosition",
+                                False))
+        self.drive_check.blockSignals(True)
+        self.drive_check.setChecked(drive_on)
+        self.drive_check.blockSignals(False)
+        self._drive_captured = drive_on
+        for spin, prop in (
+                (self.drive_angle_spin, "PositionAngle"),
+                (self.drive_length_spin, "PositionLength")):
+            if hasattr(joint, prop):
+                try:
+                    self._set_spin_quiet(
+                        spin,
+                        float(getattr(joint, prop).Value))
+                except Exception:
+                    pass
 
     def _apply_move_flags(self):
         # Stock joint-panel view behaviour: only the preselected
@@ -2620,8 +2856,23 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
 
     def _teardown_extra_steps(self):
         return [("remove joint hover", self._remove_hover),
+                ("hide drive canvas input",
+                 self._hide_incanvas_input),
+                ("stop joint drag", self._stop_drag),
                 ("restore joint pickable/move state",
                  self._restore_pickable_and_move)]
+
+    def _stop_drag(self):
+        self._drag_mode = False
+        self._drag_state = None
+        app = QtWidgets.QApplication.instance() \
+            if QtWidgets is not None else None
+        if app is not None:
+            try:
+                app.removeEventFilter(
+                    self._drag_filter_obj())
+            except Exception:
+                pass
 
     def _restore_pickable_and_move(self):
         self._restore_move_flags()
@@ -2647,6 +2898,74 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                     is not None
                     and self.suppressed_check.isChecked())
 
+    def _drive_enabled(self):
+        """Drive checkbox on AND the type can be driven AND
+        not as-built/suppressed (those disable drive with the
+        reason in the drive note)."""
+        return bool(getattr(self, "drive_check", None)
+                    is not None
+                    and self.drive_check.isChecked()
+                    and self._joint_type() in JOINT_DRIVE_TYPES
+                    and not self._asbuilt()
+                    and not self._suppressed())
+
+    def _drive_error(self):
+        """Plain-words refusal for a driven value outside the
+        enabled limits, or None.  Checked before anything is
+        written: the pose stays exactly where it was, never
+        silently clamped (ASM-5 acceptance)."""
+        if not self._drive_enabled():
+            return None
+        joint_type = self._joint_type()
+        checks = []
+        if joint_type in JOINT_DRIVE_ANGLE_TYPES:
+            checks.append(("angle", self.drive_angle_spin,
+                           "deg"))
+        if joint_type in JOINT_DRIVE_LENGTH_TYPES:
+            checks.append(("length", self.drive_length_spin,
+                           "mm"))
+        for kind, spin, unit in checks:
+            value = spin.value()
+            min_check, min_spin = self._limit_widgets[
+                kind + "_min"]
+            max_check, max_spin = self._limit_widgets[
+                kind + "_max"]
+            if min_check.isChecked() \
+                    and value < min_spin.value():
+                return ("Driven %s %g %s is below the %s "
+                        "limit %g %s -- type a value inside "
+                        "the limits, or widen them. Nothing "
+                        "was moved or written; the position "
+                        "is never clamped silently."
+                        % (kind, value, unit, kind,
+                           min_spin.value(), unit))
+            if max_check.isChecked() \
+                    and value > max_spin.value():
+                return ("Driven %s %g %s is above the %s "
+                        "limit %g %s -- type a value inside "
+                        "the limits, or widen them. Nothing "
+                        "was moved or written; the position "
+                        "is never clamped silently."
+                        % (kind, value, unit, kind,
+                           max_spin.value(), unit))
+        return None
+
+    def _capture_drive(self):
+        """Capture-current-pose: seed the drive fields from
+        the measured joint pose so enabling drive (or the
+        first sync after it) does not jump the parts."""
+        angle, length = measured_drive_values(self._joint)
+        if angle is None:
+            return False
+        if self._joint_type() in JOINT_DRIVE_ANGLE_TYPES:
+            self._set_spin_quiet(self.drive_angle_spin,
+                                 angle)
+        if self._joint_type() in JOINT_DRIVE_LENGTH_TYPES:
+            self._set_spin_quiet(self.drive_length_spin,
+                                 length)
+        self._drive_captured = True
+        return True
+
     def _field_error(self):
         if self._joint_type() in JOINT_COUPLING_TYPES:
             try:
@@ -2667,6 +2986,11 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                         "fix the limits; OK stays greyed."
                         % (kind.title(), min_spin.value(),
                            kind, max_spin.value()))
+        drive_error = self._drive_error()
+        if drive_error:
+            return drive_error
+        if getattr(self, "_binding_error", None):
+            return self._binding_error
         return None
 
     def _validation(self):
@@ -2714,6 +3038,36 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                    else "creates", self._joint_type(),
                    joint_reference_label(ref1),
                    joint_reference_label(ref2)))
+            if self._drive_enabled():
+                parts = []
+                if self._joint_type() in \
+                        JOINT_DRIVE_ANGLE_TYPES:
+                    parts.append("angle %g deg"
+                                 % self.drive_angle_spin
+                                 .value())
+                if self._joint_type() in \
+                        JOINT_DRIVE_LENGTH_TYPES:
+                    parts.append("length %g mm"
+                                 % self.drive_length_spin
+                                 .value())
+                summary += (" Driven by number: %s."
+                            % ", ".join(parts))
+                coupled = [o for o in joint_group_objects(
+                    self._assembly)
+                    if getattr(o, "JointType", None)
+                    in JOINT_COUPLING_TYPES
+                    and o is not self._joint]
+                if coupled:
+                    summary += (
+                        " Driving this joint also moves "
+                        "coupled parts through %s."
+                        % ", ".join(
+                            "%s (%s)" % (o.Label,
+                                         o.JointType)
+                            for o in coupled))
+            hints = self._binding_hints()
+            if hints:
+                summary += " " + "; ".join(hints) + "."
         return messages, summary
 
     def _is_valid(self):
@@ -2826,9 +3180,780 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 "As-built is not available for %s joints: they "
                 "must solve to their contact or ratio geometry, "
                 "so the parts move to match." % joint_type)
+        self._refresh_drive(has_assembly, joint_type)
+        self._refresh_binding_displays()
         self.suppressed_check.setEnabled(has_assembly)
         self._refresh_status()
         self._update_ok_button()
+
+    # -- ASM-5 drive / binding / canvas input / drag ------------------
+    def _refresh_drive(self, has_assembly, joint_type):
+        if not hasattr(self, "drive_check"):
+            return
+        reason = drive_ineligible_reason(joint_type)
+        eligible = reason is None
+        blocked = None
+        if eligible and self._asbuilt():
+            blocked = ("Drive by number is off while "
+                       "As-built is on: as-built records the "
+                       "current pose in the joint offset. "
+                       "Uncheck As-built to drive by number.")
+        elif eligible and self._suppressed():
+            blocked = ("Drive by number is off while the "
+                       "joint is Suppressed: a suppressed "
+                       "joint does not constrain anything. "
+                       "Uncheck Suppressed to drive by "
+                       "number.")
+        can_drive = bool(has_assembly and eligible
+                         and not blocked)
+        self.drive_check.setEnabled(can_drive)
+        show_angle = joint_type in JOINT_DRIVE_ANGLE_TYPES
+        show_length = joint_type in JOINT_DRIVE_LENGTH_TYPES
+        self.drive_angle_label.setVisible(show_angle)
+        self.drive_angle_spin.setVisible(show_angle)
+        self._binding_fields["drive_angle"]["edit"] \
+            .setVisible(show_angle)
+        self.drive_length_label.setVisible(show_length)
+        self.drive_length_spin.setVisible(show_length)
+        self._binding_fields["drive_length"]["edit"] \
+            .setVisible(show_length)
+        drive_on = can_drive and self.drive_check.isChecked()
+        self.drive_angle_spin.setEnabled(drive_on)
+        self.drive_length_spin.setEnabled(drive_on)
+        self.drive_canvas_btn.setEnabled(
+            drive_on and self._refs["ref1"] is not None
+            and self._refs["ref2"] is not None)
+        self.drag_btn.setEnabled(
+            has_assembly and eligible and not blocked
+            and self._refs["ref1"] is not None
+            and self._refs["ref2"] is not None)
+        self.drag_btn.setChecked(self._drag_mode)
+        if not eligible:
+            note = reason
+        elif blocked:
+            note = blocked
+        elif self._drag_mode:
+            note = ("Dragging: drag the moving component in "
+                    "the canvas along the joint; the "
+                    "position number follows live. Click "
+                    "Drag component again to finish.")
+        elif drive_on:
+            bits = []
+            if show_angle:
+                bits.append("angle %g deg"
+                             % self.drive_angle_spin.value())
+            if show_length:
+                bits.append("length %g mm"
+                             % self.drive_length_spin.value())
+            note = ("Driven by number: %s. The solver holds "
+                    "the part there; type a new number, use "
+                    "Type position in canvas, bind =name, "
+                    "or drag the component."
+                    % ", ".join(bits))
+        else:
+            note = ("Check Drive position by number to hold "
+                    "this joint at a typed angle/length. "
+                    "Enabling captures the current pose "
+                    "first, so nothing jumps. Drag component "
+                    "moves it by hand with the number "
+                    "following live.")
+        self.drive_note.setText(note)
+
+    # F7 binding (reuses the feature-panel engine)
+    def _binding_engine(self):
+        try:
+            import ModernDisplayGuided as Guided
+            return Guided
+        except Exception:
+            return None
+
+    def _field_binding(self, key):
+        desc = self._binding_fields.get(key)
+        if desc is None or self._joint is None:
+            return None
+        guided = self._binding_engine()
+        if guided is None:
+            return None
+        try:
+            return guided.feature_expression(
+                self._joint, desc["path"])
+        except Exception:
+            return None
+
+    def _field_binding_display(self, key):
+        expr = self._field_binding(key)
+        if not expr:
+            return ""
+        try:
+            import ModernDisplaySketch as Sketch
+            disp = Sketch.display_expression(expr, self.doc)
+        except Exception:
+            disp = str(expr)
+        return "=" + disp
+
+    def _binding_hints(self):
+        hints = []
+        for key, desc in self._binding_fields.items():
+            disp = self._field_binding_display(key)
+            if disp:
+                hints.append("%s bound to %s"
+                             % (desc["label"], disp))
+        return hints
+
+    def _refresh_binding_displays(self):
+        if not hasattr(self, "drive_check"):
+            return
+        for key, desc in list(self._binding_fields.items()):
+            spin, edit = desc["spin"], desc["edit"]
+            bound = self._field_binding(key)
+            display = (self._field_binding_display(key)
+                       if bound else "")
+            if not edit.hasFocus():
+                edit.blockSignals(True)
+                try:
+                    edit.setText(display)
+                finally:
+                    edit.blockSignals(False)
+            edit.setEnabled(spin.isEnabled())
+            spin.setReadOnly(bool(bound))
+            try:
+                spin.setButtonSymbols(
+                    QtWidgets.QAbstractSpinBox.NoButtons
+                    if bound else
+                    QtWidgets.QAbstractSpinBox.UpDownArrows)
+            except Exception:
+                pass
+            if bound and self._joint is not None:
+                # Show the evaluated value the engine owns.
+                try:
+                    value = self._joint
+                    for part in desc["path"].split("."):
+                        value = getattr(value, part)
+                    value = float(getattr(value, "Value",
+                                          value))
+                    if abs(spin.value() - value) > 1e-9:
+                        self._set_spin_quiet(spin, value)
+                except Exception:
+                    pass
+
+    def _on_binding_edit_finished(self, key):
+        if getattr(self, "_closed", True) \
+                or self._joint is None:
+            return
+        desc = self._binding_fields.get(key)
+        if desc is None:
+            return
+        text = desc["edit"].text().strip()
+        if text == self._field_binding_display(key):
+            return
+        self._binding_error = None
+        self._refusal = None
+        guided = self._binding_engine()
+        if guided is None:
+            self._binding_error = (
+                "Parameter binding is unavailable in this "
+                "session; nothing was written.")
+            self._refresh_all()
+            return
+        try:
+            if text == "":
+                guided.unbind_feature(self._joint,
+                                      desc["path"])
+            elif text.startswith("=") or any(
+                    ch.isalpha() or ch == "_"
+                    for ch in text):
+                guided.bind_feature_to_expression(
+                    self._joint, desc["path"], text,
+                    desc["unit"])
+                # A bound drive field is a driven value:
+                # capture is the binding's value now.
+                if key in ("drive_angle", "drive_length"):
+                    self._drive_captured = True
+            else:
+                value = float(text)
+                if not (desc["spin"].minimum() <= value
+                        <= desc["spin"].maximum()):
+                    raise ValueError(
+                        "%s must be between %g and %g -- %s "
+                        "is outside; nothing was written."
+                        % (desc["label"],
+                           desc["spin"].minimum(),
+                           desc["spin"].maximum(), text))
+                guided.unbind_feature(self._joint,
+                                      desc["path"])
+                self._set_spin_quiet(desc["spin"], value)
+        except Exception as exc:
+            # Loud refusal, nothing silently written (the
+            # engine restores any old binding itself).
+            self._binding_error = (
+                "Could not bind %s: %s Nothing was written."
+                % (desc["label"], exc))
+            desc["edit"].setStyleSheet(
+                "QLineEdit { border: 1px solid red; }")
+            self._refresh_all()
+            return
+        desc["edit"].setStyleSheet("")
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_drive_toggled(self, checked):
+        if getattr(self, "_closed", True):
+            return
+        self._refusal = None
+        if checked:
+            # Capture-current-pose on enable: with both
+            # references picked the measured pose seeds the
+            # fields; otherwise capture defers to the first
+            # sync with both references (see _sync_preview).
+            if self._refs["ref1"] is not None \
+                    and self._refs["ref2"] is not None:
+                self._capture_drive()
+            else:
+                self._drive_captured = False
+        self._sync_preview()
+        self._refresh_all()
+
+    # F6 in-canvas numeric input (shared overlay)
+    def _incanvas_tools(self):
+        try:
+            import ModernDisplaySketch as Sketch
+            return (Sketch.DimensionValueBox,
+                    Sketch._to_gl_local, Sketch._gl_widget,
+                    Sketch.parse_dimension_value,
+                    Sketch.parse_angle_value,
+                    Sketch.expression_is_shaped)
+        except Exception:
+            return None
+
+    def _show_drive_incanvas(self):
+        """Show the shared in-canvas input for the driven
+        position at the last pick point.  True when showing;
+        False falls back to the panel spinbox."""
+        if not self._drive_enabled():
+            return False
+        tools = self._incanvas_tools()
+        if tools is None or Gui is None:
+            return False
+        _Box, to_gl, gl_widget, _pdv, _pav, _expr = tools
+        try:
+            gl = gl_widget()
+        except Exception:
+            gl = None
+        if gl is None:
+            return False
+        fields = []
+        if self._joint_type() in JOINT_DRIVE_ANGLE_TYPES:
+            fields.append(("drive_angle", "Angle",
+                           self.drive_angle_spin.value(),
+                           "deg", True))
+        if self._joint_type() in JOINT_DRIVE_LENGTH_TYPES:
+            fields.append(("drive_length", "Length",
+                           self.drive_length_spin.value(),
+                           "mm", not fields))
+        if not fields:
+            return False
+        box = self._incanvas_box
+        if box is None:
+            try:
+                box = _Box(gl)
+                self._incanvas_box = box
+            except Exception:
+                return False
+        anchor = None
+        if self._last_pick_pnt is not None:
+            try:
+                anchor = to_gl(App.Vector(
+                    self._last_pick_pnt))
+            except Exception:
+                anchor = None
+        if anchor is None:
+            anchor = QtCore.QPoint(gl.width() // 2,
+                                   gl.height() // 2)
+        box.on_commit = self._drive_incanvas_commit
+        box.on_cancel = self._hide_incanvas_input
+        try:
+            box.show_for(
+                fields, "Drive joint by number",
+                "Type the position, Enter to commit, Esc "
+                "to cancel. =name binds a parameter.",
+                anchor, "dimension")
+        except Exception:
+            return False
+        # Bound fields show their expression, not a number.
+        for key, _label, _value, _unit, _focus in fields:
+            disp = self._field_binding_display(key)
+            if disp:
+                try:
+                    _lab, edit = box._fields[key]
+                    edit.setText(disp)
+                    edit.selectAll()
+                    box.set_hint("%s bound to %s"
+                                 % (self._binding_fields
+                                    [key]["label"], disp))
+                except Exception:
+                    pass
+        return True
+
+    def _hide_incanvas_input(self):
+        box = getattr(self, "_incanvas_box", None)
+        if box is None:
+            return
+        try:
+            box.on_commit = None
+            box.on_cancel = None
+            box.hide()
+        except Exception:
+            pass
+
+    def _drive_incanvas_refuse(self, message):
+        self._refusal = message
+        box = self._incanvas_box
+        if box is not None:
+            try:
+                for key in box._fields:
+                    box._mark_valid(key, False)
+                box.set_hint(message)
+            except Exception:
+                pass
+        self._refresh_all()
+
+    def _drive_incanvas_commit(self, values):
+        box = self._incanvas_box
+        raw = {}
+        try:
+            raw = box.read_typed_raw() if box else {}
+        except Exception:
+            raw = {}
+        tools = self._incanvas_tools()
+        shaped_fn = tools[5] if tools else None
+        # Expression-shaped text binds (F7), never a static.
+        for key, text in (raw or {}).items():
+            shaped = False
+            try:
+                shaped = bool(shaped_fn(text)) \
+                    if shaped_fn else \
+                    str(text).strip().startswith("=")
+            except Exception:
+                shaped = str(text).strip().startswith("=")
+            if shaped:
+                desc = self._binding_fields[key]
+                desc["edit"].setText(
+                    text if str(text).strip()
+                    .startswith("=") else "=" + str(text))
+                self._on_binding_edit_finished(key)
+                if self._binding_error:
+                    self._drive_incanvas_refuse(
+                        self._binding_error)
+                    return
+                self._hide_incanvas_input()
+                return
+        # Plain numbers: parse exact, refuse outside the
+        # spin range or the enabled limits, write nothing
+        # on refusal and keep the overlay open to fix it.
+        pending = {}
+        for key, text in (raw or {}).items():
+            desc = self._binding_fields[key]
+            parse = tools[4] if desc["unit"] == "deg" \
+                else tools[3]
+            value = parse(text) if parse else None
+            if value is None:
+                self._drive_incanvas_refuse(
+                    "%r is not a plain number -- type the "
+                    "%s as a number, or =name to bind a "
+                    "parameter. Nothing was written."
+                    % (text, desc["label"]))
+                return
+            spin = desc["spin"]
+            if not (spin.minimum() <= value
+                    <= spin.maximum()):
+                self._drive_incanvas_refuse(
+                    "%s must be between %g and %g -- %g is "
+                    "outside. Nothing was written."
+                    % (desc["label"], spin.minimum(),
+                       spin.maximum(), value))
+                return
+            pending[key] = float(value)
+        if not pending:
+            self._hide_incanvas_input()
+            return
+        old = {}
+        for key, value in pending.items():
+            spin = self._binding_fields[key]["spin"]
+            old[key] = spin.value()
+            self._set_spin_quiet(spin, value)
+        error = self._drive_error()
+        if error:
+            for key, value in old.items():
+                self._set_spin_quiet(
+                    self._binding_fields[key]["spin"], value)
+            self._drive_incanvas_refuse(error)
+            return
+        self._drive_captured = True
+        self._refusal = None
+        # A plain number over a bound field unbinds first.
+        guided = self._binding_engine()
+        for key in pending:
+            if guided is not None \
+                    and self._field_binding(key):
+                try:
+                    guided.unbind_feature(
+                        self._joint,
+                        self._binding_fields[key]["path"])
+                except Exception:
+                    pass
+        self._hide_incanvas_input()
+        self._sync_preview()
+        self._refresh_all()
+
+    # Drag-component affordance (own GL event filter: stock
+    # drag needs preselection, which the panel suspends)
+    def _on_drag_toggled(self, _checked=False):
+        if getattr(self, "_closed", True):
+            return
+        self._set_drag_mode(not self._drag_mode)
+
+    def _set_drag_mode(self, enabled):
+        self._drag_mode = bool(enabled)
+        self._drag_state = None
+        self._refusal = None
+        # Application-level filter: the assembly viewer's
+        # own handling consumes the canvas press before a
+        # GL-widget filter ever sees it (probe-verified);
+        # qApp filters run first.  _drag_event ignores
+        # events not aimed at the GL widget.
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            try:
+                if self._drag_mode:
+                    app.installEventFilter(
+                        self._drag_filter_obj())
+                else:
+                    app.removeEventFilter(
+                        self._drag_filter_obj())
+            except Exception:
+                pass
+        if not self._drag_mode:
+            self._finish_drag()
+        self._refresh_all()
+
+    def _drag_filter_obj(self):
+        filt = getattr(self, "_drag_filter", None)
+        if filt is None:
+            filt = _JointDragFilter(self)
+            self._drag_filter = filt
+        return filt
+
+    def _drag_gl_widget(self):
+        tools = self._incanvas_tools()
+        if tools is None:
+            return None
+        try:
+            return tools[2]()
+        except Exception:
+            return None
+
+    def _finish_drag(self):
+        """Drag end: capture the dragged pose into the drive
+        fields and the placement snapshot.  With drive on,
+        sync re-asserts exactly that pose; with drive off
+        the pose is left standing (a sync would pre-solve
+        it back to matched) and OK commits it as dragged."""
+        if self._joint is None:
+            return
+        angle, length = measured_drive_values(self._joint)
+        if angle is not None:
+            if self._joint_type() in \
+                    JOINT_DRIVE_ANGLE_TYPES:
+                self._set_spin_quiet(
+                    self.drive_angle_spin, angle)
+            if self._joint_type() in \
+                    JOINT_DRIVE_LENGTH_TYPES:
+                self._set_spin_quiet(
+                    self.drive_length_spin, length)
+            self._drive_captured = True
+        self._snapshot_placements()
+        if self._drive_enabled():
+            self._sync_preview()
+        elif self._assembly is not None:
+            # The drag posed through EnablePosition; with
+            # drive off the joint must not keep holding
+            # the number -- the pose stands on its own.
+            try:
+                if self._joint.EnablePosition:
+                    self._joint.EnablePosition = False
+            except Exception:
+                pass
+            try:
+                self._solve_rc = self._assembly.solve()
+                self._solve_blocking, self._solve_text = \
+                    self._classify_solve(self._solve_rc)
+            except Exception:
+                pass
+
+    def _drag_axis(self):
+        """(pivot, axis) of the joint in global space."""
+        _JointObject, UtilsAssembly = \
+            _stock_joint_helpers()
+        plc = UtilsAssembly.getJcsGlobalPlc(
+            self._joint.Placement1, self._joint.Reference1)
+        axis = plc.Rotation.multVec(App.Vector(0, 0, 1))
+        axis.normalize()
+        return plc.Base, axis
+
+    def _drag_ray(self, qt_pos):
+        """Cursor ray (origin, direction) for a GL-local Qt
+        point.  Coin pixel y is bottom-origin: flip against
+        the GL height (the portrait-viewport lesson -- an
+        unflipped y drags mirrored)."""
+        view = self._view
+        gl = self._drag_gl_widget()
+        if view is None or gl is None:
+            return None
+        coin = (int(qt_pos.x()),
+                int(gl.height() - qt_pos.y()))
+        try:
+            p1, p2 = view.projectPointToLine(coin)
+        except Exception:
+            return None
+        direction = p2.sub(p1)
+        if direction.Length < 1e-12:
+            return None
+        direction.normalize()
+        return p1, direction
+
+    def _drag_plane_point(self, qt_pos, pivot, axis):
+        ray = self._drag_ray(qt_pos)
+        if ray is None:
+            return None
+        origin, direction = ray
+        denom = direction.dot(axis)
+        if abs(denom) < 0.05:
+            return None
+        t = pivot.sub(origin).dot(axis) / denom
+        return origin.add(direction.multiply(t))
+
+    def _drag_axis_param(self, qt_pos, pivot, axis):
+        """Closest-point parameter of the cursor ray on the
+        joint axis line (mm along the axis from pivot)."""
+        ray = self._drag_ray(qt_pos)
+        if ray is None:
+            return None
+        origin, direction = ray
+        w0 = origin.sub(pivot)
+        b = direction.dot(axis)
+        d = direction.dot(w0)
+        e = axis.dot(w0)
+        denom = 1.0 - b * b
+        if abs(denom) < 1e-6:
+            return None
+        return (e - b * d) / denom
+
+    def _drag_event(self, watched, event):
+        if not self._drag_mode or self._closed:
+            return False
+        try:
+            etype = event.type()
+        except Exception:
+            return False
+        if etype not in (QtCore.QEvent.MouseButtonPress,
+                         QtCore.QEvent.MouseMove,
+                         QtCore.QEvent.MouseButtonRelease):
+            return False
+        gl = getattr(self, "_drag_gl", None)
+        if gl is None:
+            gl = self._drag_gl_widget()
+            self._drag_gl = gl
+        if gl is not None and watched is not gl:
+            return False
+        press = QtCore.QEvent.MouseButtonPress
+        move = QtCore.QEvent.MouseMove
+        release = QtCore.QEvent.MouseButtonRelease
+        if etype == press and event.button() == \
+                QtCore.Qt.LeftButton:
+            return self._drag_press(event)
+        if etype == move and self._drag_state is not None:
+            return self._drag_move(event)
+        if etype == release and event.button() == \
+                QtCore.Qt.LeftButton \
+                and self._drag_state is not None:
+            self._drag_state = None
+            self._finish_drag()
+            self._refresh_all()
+            return True
+        return False
+
+    def _drag_press(self, event):
+        if self._joint is None or self._assembly is None \
+                or self._refs["ref1"] is None \
+                or self._refs["ref2"] is None:
+            return False
+        # Only a press on a joint component starts a drag;
+        # other presses keep their normal canvas meaning.
+        hit = None
+        try:
+            # getObjectInfo takes GL-local Qt coords
+            # (probe-verified; getCursorPos is Coin coords
+            # and would mirror the hit test).
+            info = self._view.getObjectInfo(
+                (int(event.pos().x()),
+                 int(event.pos().y())))
+            if info:
+                hit = info.get("Object")
+        except Exception:
+            hit = None
+        names = {self._refs["ref1"][0].Name,
+                 self._refs["ref2"][0].Name}
+        if hit is not None and hit not in names:
+            self._refusal = (
+                "Drag: press on %s or %s to drag the joint; "
+                "that press was on %s."
+                % (self._refs["ref1"][0].Label,
+                   self._refs["ref2"][0].Label, hit))
+            self._refresh_all()
+            return True
+        for key in ("drive_angle", "drive_length"):
+            disp = self._field_binding_display(key)
+            if disp:
+                self._refusal = (
+                    "Drag: the %s is bound to %s, so the "
+                    "parameter owns the position -- change "
+                    "the parameter, or clear the binding "
+                    "to drag."
+                    % (self._binding_fields[key]["label"],
+                       disp))
+                self._refresh_all()
+                return True
+        try:
+            pivot, axis = self._drag_axis()
+        except Exception:
+            return False
+        angle, length = measured_drive_values(self._joint)
+        if angle is None:
+            return False
+        state = {"pivot": pivot, "axis": axis,
+                 "angle0": angle, "length0": length,
+                 "plane0": None, "param0": None,
+                 "basis": None}
+        if self._joint_type() in JOINT_DRIVE_ANGLE_TYPES:
+            point = self._drag_plane_point(
+                event.pos(), pivot, axis)
+            if point is None:
+                self._refusal = (
+                    "Drag: the joint axis points at the "
+                    "camera, so an angle drag cannot be "
+                    "read here -- orbit the view or type "
+                    "the angle.")
+                self._refresh_all()
+                return True
+            rel = point.sub(pivot)
+            if rel.Length < 1e-6:
+                return True
+            u = rel.multiply(1.0 / rel.Length)
+            state["plane0"] = point
+            state["basis"] = (u, axis.cross(u))
+        if self._joint_type() in JOINT_DRIVE_LENGTH_TYPES:
+            param = self._drag_axis_param(
+                event.pos(), pivot, axis)
+            if param is None:
+                return True
+            state["param0"] = param
+        self._drag_state = state
+        self._refusal = None
+        return True
+
+    def _drag_move(self, event):
+        state = self._drag_state
+        pivot, axis = state["pivot"], state["axis"]
+        import math
+        angle = state["angle0"]
+        length = state["length0"]
+        if state["basis"] is not None:
+            point = self._drag_plane_point(
+                event.pos(), pivot, axis)
+            if point is None:
+                return True
+            rel = point.sub(pivot)
+            u, v = state["basis"]
+            delta = math.degrees(math.atan2(
+                rel.dot(v), rel.dot(u)))
+            angle = state["angle0"] + delta
+        if state["param0"] is not None:
+            param = self._drag_axis_param(
+                event.pos(), pivot, axis)
+            if param is None:
+                return True
+            length = state["length0"] + (
+                param - state["param0"])
+        # Limits stop the drag at the stated bound, with
+        # the note saying so -- never a silent clamp.
+        note = None
+        for kind, value, unit in (
+                ("angle", angle, "deg"),
+                ("length", length, "mm")):
+            min_check, min_spin = self._limit_widgets[
+                kind + "_min"]
+            max_check, max_spin = self._limit_widgets[
+                kind + "_max"]
+            if min_check.isChecked() \
+                    and value < min_spin.value():
+                value = min_spin.value()
+                note = ("Dragging: at the %s min limit "
+                        "%g %s." % (kind, value, unit))
+            if max_check.isChecked() \
+                    and value > max_spin.value():
+                value = max_spin.value()
+                note = ("Dragging: at the %s max limit "
+                        "%g %s." % (kind, value, unit))
+            if kind == "angle":
+                angle = value
+            else:
+                length = value
+        if self._joint_type() in JOINT_DRIVE_ANGLE_TYPES:
+            self._set_spin_quiet(self.drive_angle_spin,
+                                 angle)
+        if self._joint_type() in JOINT_DRIVE_LENGTH_TYPES:
+            self._set_spin_quiet(self.drive_length_spin,
+                                 length)
+        self._drive_captured = True
+        self._dragged_pose = True
+        # Pose live through the driven mechanism itself, so
+        # coupled/downstream parts follow the same way a
+        # typed number moves them.
+        try:
+            joint = self._joint
+            if not joint.EnablePosition:
+                joint.EnablePosition = True
+            if self._joint_type() in \
+                    JOINT_DRIVE_ANGLE_TYPES \
+                    and not self._field_binding(
+                        "drive_angle"):
+                joint.PositionAngle = angle
+            if self._joint_type() in \
+                    JOINT_DRIVE_LENGTH_TYPES \
+                    and not self._field_binding(
+                        "drive_length"):
+                joint.PositionLength = length
+            self.doc.recompute()
+            if self._assembly is not None:
+                self._assembly.solve()
+        except Exception as exc:
+            self._refusal = ("Drag could not pose the "
+                             "joint (%s)." % exc)
+        measured_angle, measured_length = \
+            measured_drive_values(self._joint)
+        bits = []
+        if self._joint_type() in JOINT_DRIVE_ANGLE_TYPES \
+                and measured_angle is not None:
+            bits.append("angle %g deg" % measured_angle)
+        if self._joint_type() in JOINT_DRIVE_LENGTH_TYPES \
+                and measured_length is not None:
+            bits.append("length %g mm" % measured_length)
+        self.drive_note.setText(
+            note or ("Dragging: %s -- the number follows "
+                     "live; release to keep this pose."
+                     % ", ".join(bits)))
+        return True
+
 
     # -- widget handlers --------------------------------------------------
     def _on_assembly_changed(self, _index):
@@ -2866,6 +3991,15 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self._last_joint_type = joint_type
         if joint_type not in JOINT_FLIP_TYPES:
             self._flipped = False
+        if joint_type not in JOINT_DRIVE_TYPES \
+                and self.drive_check.isChecked():
+            self.drive_check.blockSignals(True)
+            self.drive_check.setChecked(False)
+            self.drive_check.blockSignals(False)
+        if previous not in JOINT_DRIVE_TYPES \
+                and joint_type in JOINT_DRIVE_TYPES:
+            # Capture-current-pose defers to the sync below.
+            self._drive_captured = False
         if joint_type not in JOINT_ASBUILT_TYPES \
                 and self.asbuilt_check.isChecked():
             self.asbuilt_check.blockSignals(True)
@@ -2968,6 +4102,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         if getattr(self, "_closed", True):
             return
         self._refusal = None
+        self._binding_error = None
         self._sync_preview()
         self._refresh_all()
 
@@ -3063,6 +4198,12 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
     def _on_selection_pick(self, doc_name, obj_name, sub, pnt):
         if self._closed or self._applying:
             return False
+        if getattr(self, "_drag_mode", False):
+            # Drag mode owns canvas presses; a selection
+            # change mid-drag must not re-pick a reference.
+            return False
+        if pnt is not None:
+            self._last_pick_pnt = tuple(pnt)
         if self._assembly is None:
             return self._refuse_pick(
                 "No assembly in this document -- create or "
@@ -3221,6 +4362,13 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                             "Rotation")
                     if joint_type in JOINT_ROTATION_TYPES
                     else 0.0)
+        if self._field_binding("offset"):
+            # The expression owns Offset2.Base.z; keep its
+            # evaluated value, never overwrite it static.
+            try:
+                offset = float(joint.Offset2.Base.z)
+            except Exception:
+                pass
         joint.Offset1 = App.Placement()
         joint.Offset2 = App.Placement(
             App.Vector(0.0, 0.0, offset),
@@ -3247,11 +4395,54 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 self._set_spin_quiet(
                     self.distance2_spin, second)
         self._apply_limits_to_joint()
+        self._apply_drive_to_joint()
+
+    def _apply_drive_to_joint(self):
+        """Write the driven position (ASM-5).  Only called
+        from a sync that already passed _drive_error, so an
+        outside-limits value never reaches the joint.
+        Bound fields are owned by their expression."""
+        joint = self._joint
+        if joint is None or not hasattr(
+                joint, "EnablePosition"):
+            return
+        if not self._drive_enabled() \
+                or not self._drive_captured:
+            # Not captured yet: capture-current-pose runs
+            # after the connectors pre-solve in the sync,
+            # then the second apply writes it.  Writing a
+            # stale field first would jump the pose.
+            if joint.EnablePosition:
+                joint.EnablePosition = False
+            return
+        joint_type = self._joint_type()
+        if joint_type in JOINT_DRIVE_ANGLE_TYPES \
+                and not self._field_binding("drive_angle"):
+            joint.PositionAngle = _finite(
+                self.drive_angle_spin.value(),
+                "PositionAngle")
+        if joint_type in JOINT_DRIVE_LENGTH_TYPES \
+                and not self._field_binding("drive_length"):
+            joint.PositionLength = _finite(
+                self.drive_length_spin.value(),
+                "PositionLength")
+        if not joint.EnablePosition:
+            joint.EnablePosition = True
 
     def _apply_limits_to_joint(self):
         joint = self._joint
         joint_type = self._joint_type()
-        field_error = self._field_error()
+        field_error = None
+        for kind in ("length", "angle"):
+            min_check, min_spin = self._limit_widgets[
+                kind + "_min"]
+            max_check, max_spin = self._limit_widgets[
+                kind + "_max"]
+            if min_check.isChecked() \
+                    and max_check.isChecked() \
+                    and min_spin.value() \
+                    > max_spin.value():
+                field_error = "limits inverted"
         for key, prop, applicable in (
                 ("length_min", "LengthMin",
                  joint_type in JOINT_LENGTH_LIMIT_TYPES),
@@ -3265,7 +4456,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             enabled = bool(applicable and check.isChecked()
                            and not field_error)
             setattr(joint, "Enable" + prop, enabled)
-            if enabled:
+            if enabled and not self._field_binding(key):
                 setattr(joint, prop,
                         _finite(spin.value(), prop))
 
@@ -3412,6 +4603,9 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         joint = self._joint
         _JointObject, UtilsAssembly = _stock_joint_helpers()
         joint.Suppressed = True
+        if hasattr(joint, "EnablePosition") \
+                and joint.EnablePosition:
+            joint.EnablePosition = False
         joint.Detach1 = True
         joint.Detach2 = True
         if len(refs) == 2:
@@ -3463,6 +4657,13 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             # nothing, keep the last valid preview.
             self._solve_blocking = True
             return
+        if self._drive_error():
+            # Driven outside the limits: refuse inline in
+            # plain words, write nothing, pose unchanged --
+            # never a silent clamp (ASM-5 acceptance).
+            self._solve_blocking = True
+            return
+        self._dragged_pose = False
         if not self._joint_name or self.doc.getObject(
                 self._joint_name) is None:
             if getattr(self, "_edit_joint", None) is not None:
@@ -3501,6 +4702,12 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 self._refs["ref2"] = [joint.Reference2[0],
                                       list(joint.Reference2[1])]
             if len(refs) == 2:
+                if self._drive_enabled() \
+                        and not self._drive_captured:
+                    # Capture-current-pose, deferred until
+                    # both references exist: the pre-solved
+                    # pose seeds the drive fields.
+                    self._capture_drive()
                 self._apply_fields_to_joint()
                 joint.Suppressed = self._suppressed()
                 # A suppressed preview must not move parts:
@@ -3556,7 +4763,14 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         observer = getattr(self, "_observer", None)
         if observer is not None:
             observer.flush_queued()
-        self._sync_preview()
+        if self._drag_mode:
+            self._set_drag_mode(False)
+        if not (self._dragged_pose
+                and not self._drive_enabled()):
+            # A dragged pose with drive off commits as
+            # dragged: syncing would pre-solve it back to
+            # the matched pose and lose the drag.
+            self._sync_preview()
         messages, _summary = self._validation()
         if messages:
             self._refusal = None
@@ -4325,7 +5539,7 @@ class GuidedRigidGroupPanel(_ComponentPickPanel):
 def launch_joint_panel(doc=None, show_dialog=None,
                        initial_type="Revolute",
                        panel_kind="assembly_joint",
-                       edit_joint=None):
+                       edit_joint=None, drive_focus=False):
     """Construct + show the guided joint panel, guarded (R-6):
     opens empty and waits, even with no assembly yet (the
     status line says what to do); a construction/show failure
@@ -4351,7 +5565,8 @@ def launch_joint_panel(doc=None, show_dialog=None,
     try:
         panel.__init__(doc, panel_kind=panel_kind,
                        initial_type=initial_type,
-                       edit_joint=edit_joint)
+                       edit_joint=edit_joint,
+                       drive_focus=drive_focus)
     except Exception as exc:
         App.Console.PrintError(
             "Modern Joint: could not open the guided panel "
@@ -4627,6 +5842,42 @@ class AssemblyJointRatioCommand(_AssemblyJointCommand):
                 "RackPinion or Screw) with an explicit ratio "
                 "field written through to the radii/pitch")
     _pixmap = "Assembly_CreateJointGears"
+
+
+class AssemblyDriveCommand(_AssemblyJointCommand):
+    """Modern_AssemblyDrive -- drive a joint by number
+    (ASM-5).  A selected joint opens editing it with drive
+    enabled; otherwise the panel opens drive-ready and
+    guides the picks (capture-current-pose on enable)."""
+
+    _panel_kind = "assembly_joint_drive"
+    _menu_text = "Drive joint by number"
+    _tooltip = ("Hold a Revolute, Slider or Cylindrical "
+                "joint at a typed angle/length, a bound "
+                "parameter, or a dragged pose")
+    _pixmap = "Assembly_CreateJointRevolute"
+
+    def Activated(self):
+        edit_joint = None
+        if Gui is not None:
+            try:
+                for sel in Gui.Selection.getSelection():
+                    if joint_like_kind(sel) == "joint":
+                        edit_joint = sel
+                        break
+            except Exception:
+                edit_joint = None
+        if edit_joint is not None:
+            _prepare_guided_edit()
+            launch_joint_panel(
+                doc=edit_joint.Document,
+                panel_kind=self._panel_kind,
+                edit_joint=edit_joint, drive_focus=True)
+        else:
+            launch_joint_panel(
+                initial_type="Revolute",
+                panel_kind=self._panel_kind,
+                drive_focus=True)
 
 
 class AssemblyGroundCommand(object):

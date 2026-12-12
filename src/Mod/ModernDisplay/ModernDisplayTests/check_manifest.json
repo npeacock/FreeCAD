@@ -17,7 +17,17 @@
    ],
    "G-ASM-DRIVE": [
     "g_asm_drive_guided_command",
-    "g_asm_drive_position_field"
+    "g_asm_drive_position_field",
+    "g_asm_drive_revolute_90_typed",
+    "g_asm_drive_outside_limits_refused",
+    "g_asm_drive_persists_reload",
+    "g_asm_drive_capture_and_cancel",
+    "g_asm_drive_slider_by_number",
+    "g_asm_drive_bound_parameter",
+    "g_asm_drive_incanvas_input",
+    "g_asm_drive_ineligible_plain_words",
+    "g_asm_drive_drag_live_number",
+    "g_asm_drive_d8_off_restores"
    ],
    "G-ASM-EDITDELETE": [
     "g_asm_joint_edit_cancel_unchanged",
@@ -139,13 +149,11 @@
    ]
   },
   "known_failing": {
-   "fail": 13,
+   "fail": 11,
    "failing": [
     "g_asm_bom_inactive_without_assembly",
     "g_asm_bom_preview_entry",
     "g_asm_diag_modern_entry",
-    "g_asm_drive_guided_command",
-    "g_asm_drive_position_field",
     "g_asm_exploded_guided_entry",
     "g_asm_interference_panel",
     "g_asm_mirror_guided_command",
@@ -155,10 +163,10 @@
     "g_asm_sim_guided_entry",
     "g_asm_snapshot_guided_entry"
    ],
-   "note": "ASM-4 landed: guided ground/rigid/suppression, as-built mode, joint edit routing and delete guard pass; remaining desired-behaviour checks fail until ASM-5..ASM-10 flip them; exact set required",
-   "pass": 85
+   "note": "ASM-5 landed: drive joints by number (panel field, capture, limits refusal, bound parameter, canvas input, drag) passes; remaining desired-behaviour checks fail until ASM-6..ASM-10 flip them; exact set required",
+   "pass": 97
   },
-  "total": 98
+  "total": 108
  },
  "f0_gui": {
   "gates": {
@@ -997,7 +1005,8 @@
     "g_r3_d_open_Modern_AssemblyJointRatio",
     "g_r3_d_open_Modern_AssemblyGround",
     "g_r3_d_open_Modern_AssemblyRigidGroup",
-    "g_r3_d_open_Modern_AssemblySuppress"
+    "g_r3_d_open_Modern_AssemblySuppress",
+    "g_r3_d_open_Modern_AssemblyDrive"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1158,7 +1167,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 935
+  "total": 936
  },
  "r2_restart_check": {
   "gates": {

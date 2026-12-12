@@ -196,6 +196,15 @@ COMMANDS = (
        menu=(0, 24), panel="assembly_suppress",
        panel_cls="GuidedAssemblyPanel", panel_module=_A,
        toggle="assembly_tools"),
+    # ASM-5: drive joints by number.  Same guided joint panel
+    # with the drive section enabled; behind both toggles,
+    # no new D8 switch.
+    _c("Modern_AssemblyDrive", _A, "AssemblyDriveCommand",
+       "Drive joint by number",
+       "Assembly_CreateJointRevolute", "Assembly", 9,
+       menu=(0, 25), panel="assembly_joint_drive",
+       panel_cls="GuidedJointPanel", panel_module=_A,
+       toggle=("assembly_tools", "guided_joint_panel")),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same
@@ -434,7 +443,8 @@ TOGGLES = (
                  "Modern_AssemblyJointRatio",
                  "Modern_AssemblyGround",
                  "Modern_AssemblyRigidGroup",
-                 "Modern_AssemblySuppress")),
+                 "Modern_AssemblySuppress",
+                 "Modern_AssemblyDrive")),
     _t("guided_joint_panel", "Guided joint panel",
        "ModernStrip_GuidedJointPanel",
        "Guided joint panel: the guided Joint entry in the "
@@ -447,7 +457,8 @@ TOGGLES = (
        strip_setting=True,
        controls=("Modern_AssemblyJoint",
                  "Modern_AssemblyJointTangent",
-                 "Modern_AssemblyJointRatio")),
+                 "Modern_AssemblyJointRatio",
+                 "Modern_AssemblyDrive")),
     _t("selection_switching", "Selection-driven ribbon switching",
        "ModernStrip_SelectionSwitching",
        "Selection-driven switching: selecting an object "

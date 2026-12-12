@@ -135,7 +135,8 @@ def run():
     # Settings popup, still strip children).  ASM-1: + Assembly
     # task, three assembly commands, Assembly tools toggle.
     # ASM-2: + Joint command, Guided joint panel toggle.
-    check("s14b_strip_button_count", len(strip_btns) == 43,
+    # ASM-5: + Drive joint by number command.
+    check("s14b_strip_button_count", len(strip_btns) == 44,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns

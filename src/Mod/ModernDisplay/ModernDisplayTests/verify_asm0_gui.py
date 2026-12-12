@@ -2048,8 +2048,354 @@ def g_editdelete():
 
 
 def g_drive():
-    check("g_asm_drive_guided_command", has_modern("drive"))
-    check("g_asm_drive_position_field", has_modern("position"))
+    # ASM-5: drive joints by number.  The two ASM-0 checks
+    # keep their names, strengthened from substring probes
+    # to real panel behaviour; the rest pin the acceptance
+    # analytically (typed numbers land exactly, capture on
+    # enable does not jump, outside-limits refused in plain
+    # words with pose unchanged, bound parameter drives,
+    # drag number follows live, save/reload persists).
+    import math
+
+    from PySide import QtCore
+    from PySide6.QtTest import QTest
+
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayPalette as Palette
+    import ModernDisplayRegistry as Registry
+    import ModernDisplaySketch as Sketch
+    import UtilsAssembly
+
+    def measured(joint):
+        return math.degrees(
+            UtilsAssembly.getJointXYAngle(joint))
+
+    # Guided command: registered, palette-findable, opens
+    # the panel with drive enabled and guiding.
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    hits = Palette.search_commands("drive", limit=20)
+    panel = _run_modern("Modern_AssemblyDrive")
+    check("g_asm_drive_guided_command",
+          "Modern_AssemblyDrive"
+          in list(Registry.command_names())
+          and any(h["name"] == "Modern_AssemblyDrive"
+                  for h in hits)
+          and panel is not None
+          and panel.drive_check.isChecked(),
+          "hits=%r panel=%r"
+          % ([h["name"] for h in hits], panel))
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    joint = panel._joint
+    check("g_asm_drive_position_field",
+          panel.drive_angle_spin.isEnabled()
+          and abs(panel.drive_angle_spin.value()
+                  - measured(joint)) < 1e-6
+          and abs(measured(joint)) < 1e-6
+          and joint.EnablePosition,
+          "spin=%r measured=%r enable=%r"
+          % (panel.drive_angle_spin.value(),
+             measured(joint), joint.EnablePosition))
+    # Typed 90 lands exactly (Return commits the field, not
+    # the panel).
+    panel.drive_angle_spin.setFocus()
+    panel.drive_angle_spin.selectAll()
+    QTest.keyClicks(panel.drive_angle_spin, "90")
+    QTest.keyClick(panel.drive_angle_spin,
+                   QtCore.Qt.Key_Return)
+    pump()
+    check("g_asm_drive_revolute_90_typed",
+          active_panel() is panel
+          and abs(measured(joint) - 90.0) < 1e-6
+          and abs(joint.PositionAngle.Value - 90.0) < 1e-9
+          and _near(mover.Placement.Base, (20, 0, 0), 1e-6),
+          "measured=%r pos=%r mover=%r"
+          % (measured(joint), joint.PositionAngle,
+             mover.Placement))
+    # F7 offset binding on the revolute joint.
+    Sketch.add_parameter(doc, "off", 2.0, "mm")
+    pump()
+    off_edit = panel._binding_fields["offset"]["edit"]
+    off_edit.setFocus()
+    off_edit.selectAll()
+    QTest.keyClicks(off_edit, "=off")
+    QTest.keyClick(off_edit, QtCore.Qt.Key_Return)
+    pump()
+    offset_bound = (
+        dict(joint.ExpressionEngine or {}).get(
+            ".Offset2.Base.z") == "Parameters.off"
+        and abs(measured(joint) - 90.0) < 1e-6)
+    # Outside limits: refused in plain words, pose and
+    # stored value unchanged, OK greyed, never clamped.
+    panel._limit_widgets["angle_min"][0].setChecked(True)
+    pump()
+    panel._limit_widgets["angle_min"][1].setValue(-45)
+    pump()
+    panel._limit_widgets["angle_max"][0].setChecked(True)
+    pump()
+    panel._limit_widgets["angle_max"][1].setValue(45)
+    pump()
+    ok = ok_button()
+    check("g_asm_drive_outside_limits_refused",
+          offset_bound
+          and abs(measured(joint) - 90.0) < 1e-6
+          and abs(joint.PositionAngle.Value - 90.0) < 1e-9
+          and "above the angle limit 45"
+          in panel.status_label.text()
+          and "never clamped silently"
+          in panel.status_label.text()
+          and ok is not None and not ok.isEnabled(),
+          "measured=%r status=%r"
+          % (measured(joint), panel.status_label.text()))
+    panel.drive_angle_spin.setValue(30)
+    pump()
+    panel._limit_widgets["angle_min"][0].setChecked(False)
+    pump()
+    panel._limit_widgets["angle_max"][0].setChecked(False)
+    pump()
+    panel.drive_angle_spin.setValue(90)
+    pump()
+    accepted = panel.accept()
+    pump()
+    # Save/reload persistence of the driven 90.
+    doc.saveAs("/tmp/asm5-gate-drive.FCStd")
+    App.closeDocument(doc.Name)
+    pump()
+    doc = App.openDocument("/tmp/asm5-gate-drive.FCStd")
+    pump()
+    joint = [o for o in doc.Objects
+             if hasattr(o, "JointType")][0]
+    mover = doc.getObject("Mover")
+    check("g_asm_drive_persists_reload",
+          accepted and joint.EnablePosition
+          and abs(joint.PositionAngle.Value - 90.0) < 1e-9
+          and abs(measured(joint) - 90.0) < 1e-6,
+          "enable=%r pos=%r measured=%r"
+          % (joint.EnablePosition, joint.PositionAngle,
+             measured(joint)))
+    # Capture-current-pose: Drive entry on the selected
+    # joint opens editing it; enabling/seeding does not
+    # jump the pose.  Cancel restores exactly.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(joint)
+    pump()
+    panel = _run_modern("Modern_AssemblyDrive")
+    capture_ok = (
+        panel is not None
+        and abs(measured(joint) - 90.0) < 1e-6
+        and abs(panel.drive_angle_spin.value() - 90.0) < 1e-6)
+    if panel is not None:
+        panel.drive_angle_spin.setValue(45)
+        pump()
+    moved45 = abs(measured(joint) - 45.0) < 1e-6
+    click_cancel()
+    check("g_asm_drive_capture_and_cancel",
+          capture_ok and moved45
+          and abs(measured(joint) - 90.0) < 1e-6
+          and abs(joint.PositionAngle.Value - 90.0) < 1e-9,
+          "capture=%r moved45=%r measured=%r"
+          % (capture_ok, moved45, measured(joint)))
+    _close_panel_fixture(doc)
+
+    # Slider by number + bound parameter + in-canvas input.
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Slider"))
+    pump()
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    joint = panel._joint
+    panel.drive_check.setChecked(True)
+    pump()
+    capture = abs(panel.drive_length_spin.value()) < 1e-6
+    panel.drive_length_spin.setValue(25)
+    pump()
+    check("g_asm_drive_slider_by_number",
+          capture
+          and abs(UtilsAssembly.getJointDistance(joint)
+                  - 25.0) < 1e-6
+          and _near(mover.Placement.Base, (45, 0, 0), 1e-6),
+          "capture=%r dist=%r mover=%r"
+          % (capture,
+             UtilsAssembly.getJointDistance(joint),
+             mover.Placement))
+    Sketch.add_parameter(doc, "slide", 15.0, "mm")
+    pump()
+    edit = panel._binding_fields["drive_length"]["edit"]
+    edit.setFocus()
+    edit.selectAll()
+    QTest.keyClicks(edit, "=slide")
+    QTest.keyClick(edit, QtCore.Qt.Key_Return)
+    pump()
+    bound = (dict(joint.ExpressionEngine or {}).get(
+                 "PositionLength") == "Parameters.slide"
+             and abs(UtilsAssembly.getJointDistance(joint)
+                     - 15.0) < 1e-6
+             and panel.drive_length_spin.isReadOnly()
+             and "bound to =slide"
+             in panel.status_label.text())
+    # F7 also binds limit and offset fields.
+    Sketch.add_parameter(doc, "cap", 40.0, "mm")
+    pump()
+    panel._limit_widgets["length_max"][0].setChecked(True)
+    pump()
+    for key, text in (("length_max", "=cap"),):
+        bound_edit = panel._binding_fields[key]["edit"]
+        bound_edit.setFocus()
+        bound_edit.selectAll()
+        QTest.keyClicks(bound_edit, text)
+        QTest.keyClick(bound_edit, QtCore.Qt.Key_Return)
+        pump()
+    engine = dict(joint.ExpressionEngine or {})
+    bound = bound and \
+        engine.get("LengthMax") == "Parameters.cap"
+    Sketch.set_parameter_value(doc, "slide", 35.0)
+    pump()
+    doc.recompute()
+    pump()
+    check("g_asm_drive_bound_parameter",
+          bound
+          and abs(joint.PositionLength.Value - 35.0) < 1e-9
+          and abs(UtilsAssembly.getJointDistance(joint)
+                  - 35.0) < 1e-6
+          and _near(mover.Placement.Base, (55, 0, 0), 1e-6),
+          "bound=%r len=%r mover=%r"
+          % (bound, joint.PositionLength, mover.Placement))
+    # F6 overlay: bound expression shown; typed plain
+    # number unbinds and lands exactly.
+    shown = panel._show_drive_incanvas()
+    pump()
+    overlay_text = ""
+    if shown and panel._incanvas_box is not None:
+        _lab, field = panel._incanvas_box._fields[
+            "drive_length"]
+        overlay_text = field.text()
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClicks(field, "20")
+        QTest.keyClick(field, QtCore.Qt.Key_Return)
+        pump()
+    check("g_asm_drive_incanvas_input",
+          shown and overlay_text == "=slide"
+          and abs(UtilsAssembly.getJointDistance(joint)
+                  - 20.0) < 1e-6
+          and "PositionLength" not in dict(
+              joint.ExpressionEngine or {}),
+          "shown=%r overlay=%r dist=%r engine=%r"
+          % (shown, overlay_text,
+             UtilsAssembly.getJointDistance(joint),
+             joint.ExpressionEngine))
+    panel.accept()
+    pump()
+    _close_panel_fixture(doc)
+
+    # Ineligible types: disabled with the reason stated.
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    panel = _run_modern("Modern_AssemblyJoint")
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Fixed"))
+    pump()
+    fixed_note = panel.drive_note.text()
+    fixed_disabled = not panel.drive_check.isEnabled()
+    panel.type_combo.setCurrentIndex(
+        Assembly.JOINT_TYPES.index("Gears"))
+    pump()
+    check("g_asm_drive_ineligible_plain_words",
+          fixed_disabled
+          and "no single angle or length" in fixed_note
+          and not panel.drive_check.isEnabled()
+          and "follow their ratio"
+          in panel.drive_note.text(),
+          "fixed=%r gears=%r"
+          % (fixed_note, panel.drive_note.text()))
+    click_cancel()
+    _close_panel_fixture(doc)
+
+    # Drag component: real canvas drag, number follows
+    # live, release keeps the pose, OK commits it with
+    # drive off (EnablePosition not left holding it).
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    panel = _run_modern("Modern_AssemblyJoint")
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    joint = panel._joint
+    view = Gui.getDocument(doc.Name).ActiveView
+    view.fitAll()
+    pump()
+    panel.drag_btn.click()
+    pump()
+    mw = Gui.getMainWindow()
+    gl = None
+    for widget in mw.findChildren(QtWidgets.QWidget):
+        if widget.metaObject().className() \
+                == "QOpenGLWidget" and widget.width() > 500:
+            gl = widget
+    pt = view.getPointOnScreen(App.Vector(25, 5, 5))
+    x, y = int(pt[0]), int(gl.height() - pt[1])
+    QTest.mousePress(gl, QtCore.Qt.LeftButton,
+                     QtCore.Qt.NoModifier,
+                     QtCore.QPoint(x, y))
+    pump()
+    QTest.mouseMove(gl, QtCore.QPoint(x, y - 120))
+    pump()
+    live_angle = measured(joint)
+    live_spin = panel.drive_angle_spin.value()
+    QTest.mouseRelease(gl, QtCore.Qt.LeftButton,
+                       QtCore.Qt.NoModifier,
+                       QtCore.QPoint(x, y - 120))
+    pump()
+    panel.drag_btn.click()
+    pump()
+    accepted = panel.accept()
+    pump()
+    check("g_asm_drive_drag_live_number",
+          abs(live_angle) > 5.0
+          and abs(live_spin - live_angle) < 2e-3  # spin shows 3 decimals
+          and accepted
+          and abs(measured(joint) - live_angle) < 1e-6
+          and not joint.EnablePosition,
+          "live=%r spin=%r committed=%r enable=%r"
+          % (live_angle, live_spin, measured(joint),
+             joint.EnablePosition))
+    _close_panel_fixture(doc)
+
+    # D8: guided-joint off closes the drive panel and
+    # inactivates the entry; Assembly tools off likewise.
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    panel = _run_modern("Modern_AssemblyDrive")
+    Assembly.set_guided_joint_panel(False)
+    pump()
+    pump()
+    guided_off = (
+        active_panel() is None
+        and not Gui.Command.get(
+            "Modern_AssemblyDrive").isActive())
+    Assembly.set_guided_joint_panel(True)
+    pump()
+    panel = _run_modern("Modern_AssemblyDrive")
+    Assembly.set_assembly_tools(False)
+    pump()
+    pump()
+    tools_off = (
+        active_panel() is None
+        and not Gui.Command.get(
+            "Modern_AssemblyDrive").isActive())
+    Assembly.set_assembly_tools(True)
+    pump()
+    check("g_asm_drive_d8_off_restores",
+          guided_off and tools_off,
+          "guided_off=%r tools_off=%r"
+          % (guided_off, tools_off))
+    _close_panel_fixture(doc)
 
 
 def g_diag():
