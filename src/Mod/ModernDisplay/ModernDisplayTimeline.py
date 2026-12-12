@@ -1292,29 +1292,97 @@ def repair_stale_body_shape(body):
 # Diagnostics of the last persistent-set reconciliation.
 LAST_RECONCILE = {}
 
-# Last-written persistent exclusion set per document, keyed by the
-# document's Uid (stable for the document's lifetime, never reused
-# after close — unlike the Name). _write_rollback_excluded compares
-# against this cache instead of reading the live property, and
-# rollback_excluded_names reports it when known.
+# Last-written persistent exclusion set per LIVE document, keyed by
+# the document wrapper's identity: id(doc) -> (doc, [names]). The
+# entry holds the wrapper itself, so the id cannot be recycled by a
+# different document while the entry exists, and the identity check
+# on lookup makes a recycled id harmless anyway. _write_rollback_
+# excluded compares against this cache instead of reading the live
+# property, and rollback_excluded_names reports it when known.
 #
-# WHY (F11 mode-switch segfault, diagnosed 2026-12-09): the live
-# property cannot be read safely once it holds a deleted object.
-# FreeCAD's removeObject does NOT clean Document-level link lists, so
-# a feature deleted while it is in doc.RollbackExcluded leaves a
-# dangling pointer there, and the next read segfaults inside
-# PropertyLinkList::getPyObject (it calls isAttachedToDocument() on
-# the freed object). A try/except cannot catch a segfault. The write
-# path is safe on a poisoned list: for a Document property the
-# container is the Document (not a DocumentObject), so setValues
-# skips backlink maintenance and never dereferences the old entries
-# (PropertyLinks.cpp). The cache therefore lets every reconcile heal
-# a poisoned set with a blind write instead of crashing on the read.
-# The cache is initialised from one live read on first use for a
-# document — safe then, because the set only gains entries from our
-# own writes (which populate the cache) or from a file load (where
-# missing links resolve to None, never to a dangling pointer).
+# WHY identity, not the persisted Uid (R-7, closes C-B3): Uid is
+# written to the file and read back on restore, so close/reopen or a
+# Versions restore in the same session produced a NEW document with
+# the SAME Uid and the stale cache silently suppressed the heal
+# write. A reopened document is a new wrapper (verified live), so
+# identity keying misses the cache and re-reads. An observer also
+# drops the entry when the document closes and whenever the
+# property changes outside our own writes (the C++ scrub in
+# Document::_removeObject, an in-place restore rebuilding the set
+# from the persisted names, a user script) — the next use then
+# re-reads the live set instead of trusting a stale snapshot.
+#
+# WHY the cache at all (F11 mode-switch segfault, 2026-12-09):
+# historically the live property could not be read safely once it
+# held a deleted object, because removeObject did not clean
+# Document-level link lists. R-7 fixed that in C++
+# (Document::_removeObject scrubs the Document's own link
+# properties), so a live read can no longer dangle through any
+# delete path. The cache stays as the steady-state no-churn guard
+# (wanted == cache -> no write, document never dirtied by the poll)
+# and the blind-write heal stays as belt-and-braces: the write path
+# never dereferences the old entries (for a Document property the
+# container is the Document, so setValues skips backlink
+# maintenance), so even a hypothetically poisoned set is healed by
+# writing, never read.
 _ROLLBACK_WRITTEN = {}
+_ROLLBACK_WRITING = set()
+_ROLLBACK_OBSERVER = None
+
+
+class _RollbackCacheObserver(object):
+    """Drop a document's cached set when the document closes or the
+    property changes outside our own writes (R-7 cache coherence).
+    Installed lazily on first cache use; works headless."""
+
+    def slotDeletedDocument(self, doc):
+        _ROLLBACK_WRITTEN.pop(id(doc), None)
+        _ROLLBACK_WRITING.discard(id(doc))
+
+    def slotChangedDocument(self, doc, prop):
+        if prop == "RollbackExcluded" \
+                and id(doc) not in _ROLLBACK_WRITING:
+            _ROLLBACK_WRITTEN.pop(id(doc), None)
+
+
+def _ensure_rollback_observer():
+    global _ROLLBACK_OBSERVER
+    if _ROLLBACK_OBSERVER is not None:
+        return
+    try:
+        observer = _RollbackCacheObserver()
+        App.addDocumentObserver(observer)
+        _ROLLBACK_OBSERVER = observer
+    except Exception:
+        # No observer: identity keying still prevents the
+        # close/reopen stale hit; only external-change
+        # invalidation is lost.
+        pass
+
+
+def _rollback_cache_names(doc):
+    """Cached names for this exact live document, or None."""
+    entry = _ROLLBACK_WRITTEN.get(id(doc))
+    if entry is None or entry[0] is not doc:
+        return None
+    return list(entry[1])
+
+
+def _rollback_cache_store(doc, names):
+    _ensure_rollback_observer()
+    _ROLLBACK_WRITTEN[id(doc)] = (doc, sorted(names))
+
+
+def invalidate_rollback_cache(doc=None):
+    """Forget the cached set for ``doc`` (or every document). The
+    next read/write re-reads the live property. Callers that close
+    and reopen a document do not need this — identity keying plus
+    the close observer already miss — it exists for explicit
+    restore paths and tests."""
+    if doc is None:
+        _ROLLBACK_WRITTEN.clear()
+    else:
+        _ROLLBACK_WRITTEN.pop(id(doc), None)
 
 
 def rollback_excluded_names(doc):
@@ -1325,18 +1393,16 @@ def rollback_excluded_names(doc):
     (its bounded calls still carry the per-call exclusion)."""
     if doc is None:
         return []
+    cached = _rollback_cache_names(doc)
+    if cached is not None:
+        return cached
     try:
-        uid = doc.Uid
+        names = [o.Name for o in list(doc.RollbackExcluded)
+                 if o is not None]
     except Exception:
         return []
-    if uid in _ROLLBACK_WRITTEN:
-        # Never read the live property when the cache knows it: the
-        # live read segfaults on a poisoned set (see _ROLLBACK_WRITTEN).
-        return list(_ROLLBACK_WRITTEN[uid])
-    try:
-        return [o.Name for o in list(doc.RollbackExcluded)]
-    except Exception:
-        return []
+    _rollback_cache_store(doc, names)
+    return list(names)
 
 
 def _post_tip_solids_for_doc(doc):
@@ -1373,74 +1439,102 @@ def _post_tip_solids_for_doc(doc):
     return out
 
 
-def _write_rollback_excluded(doc, objects):
+def _write_rollback_excluded(doc, objects, force=False):
     """Write the persistent set (``doc.RollbackExcluded``) to exactly
     ``objects`` (document order). No-op (returns False) when the
     property is absent (stock binary) or already equal — so steady
-    state never churns the document. Returns True when it wrote.
-    Callers that move the Tip call this inside the same transaction
-    as the Tip assignment, before any recompute runs, so no recompute
-    can ever observe Tip-moved-but-set-stale.
+    state never churns the document. ``force`` writes even when the
+    cache already equals the wanted set (the scrub-before-delete
+    path, where the live set — not the cache — is what must not
+    contain the feature). Returns True when it wrote. Callers that
+    move the Tip call this inside the same transaction as the Tip
+    assignment, before any recompute runs, so no recompute can ever
+    observe Tip-moved-but-set-stale.
 
-    The equality check compares against _ROLLBACK_WRITTEN (the
-    last-written set for this document) instead of reading the live
-    property, and the write is blind: a live read segfaults once the
-    set holds a deleted object, while the write is safe on a
-    poisoned list (see _ROLLBACK_WRITTEN) — so a reconcile heals a
-    poisoned set instead of crashing on it."""
+    The equality check compares against the identity-keyed cache
+    instead of reading the live property, and the write is blind
+    (see _ROLLBACK_WRITTEN)."""
     if doc is None:
         return False
-    try:
-        uid = doc.Uid
-    except Exception:
-        return False
     wanted = sorted(o.Name for o in objects)
-    if uid not in _ROLLBACK_WRITTEN:
-        # First use for this document: initialise the cache from one
-        # live read (safe — see _ROLLBACK_WRITTEN; a stock binary
-        # has no such property and returns False here).
+    cached = _rollback_cache_names(doc)
+    if cached is None:
+        # First use for this live document: initialise the cache
+        # from one live read (safe — the C++ scrub means no entry
+        # can dangle, and a file load resolves missing links to
+        # None; a stock binary has no such property and returns
+        # False here).
         try:
-            _ROLLBACK_WRITTEN[uid] = sorted(
-                o.Name for o in list(doc.RollbackExcluded))
+            cached = sorted(
+                o.Name for o in list(doc.RollbackExcluded)
+                if o is not None)
         except Exception:
             return False
-    if _ROLLBACK_WRITTEN[uid] == wanted:
+        _rollback_cache_store(doc, cached)
+    if cached == wanted and not force:
         return False
+    _ROLLBACK_WRITING.add(id(doc))
     try:
         doc.RollbackExcluded = list(objects)
     except Exception:
         return False
-    _ROLLBACK_WRITTEN[uid] = wanted
+    finally:
+        _ROLLBACK_WRITING.discard(id(doc))
+    _rollback_cache_store(doc, wanted)
     return True
 
 
 def remove_from_rollback_excluded(doc, feature):
     """Remove one feature from ``doc.RollbackExcluded`` BEFORE the
-    feature is deleted. Callers: guided-panel feature replacement
-    and Cancel, which delete a feature that may still be post-Tip
-    and therefore in the set. FreeCAD's removeObject does not clean
-    Document-level link lists, so deleting without this leaves a
-    dangling pointer in the set and the next read segfaults (F11
-    mode-switch crash, 2026-12-09). The read here is safe: the
-    feature is still alive at call time, and our own deletes are
-    all scrubbed first, so no earlier entry can be dangling.
-    No-op when the feature is not in the set. Returns True when it
-    removed the feature."""
-    if doc is None or feature is None:
-        return False
-    try:
-        current = list(doc.RollbackExcluded)
-    except Exception:
-        return False
+    feature is deleted, and guarantee it is gone. Returns True when
+    the feature is provably not in the set afterwards (removed, was
+    never there, or the binary has no such property). RAISES
+    RuntimeError when the scrub cannot be proven — callers must
+    then NOT delete (R-7 fail-closed; the C++ scrub in
+    _removeObject is the backstop, this is the belt-and-braces
+    layer and it must not fail open).
+
+    The read is of the live property with the feature still alive.
+    With the C++ scrub no earlier entry can be dangling, so the
+    read is safe; the write that follows is forced (blind), never
+    a cache-equality no-op, so a stale cache cannot leave the
+    feature in the live set."""
+    if feature is None:
+        return True
+    if doc is None:
+        raise RuntimeError(
+            "rollback scrub: no document for %r"
+            % (getattr(feature, "Name", feature),))
     try:
         fname = feature.Name
-    except Exception:
-        return False
+    except Exception as exc:
+        raise RuntimeError(
+            "rollback scrub: unreadable feature (%s)" % (exc,))
+    try:
+        has_prop = "RollbackExcluded" in list(doc.PropertiesList)
+    except Exception as exc:
+        raise RuntimeError(
+            "rollback scrub: cannot inspect document (%s)" % (exc,))
+    if not has_prop:
+        return True
+    try:
+        current = [o for o in list(doc.RollbackExcluded)
+                   if o is not None]
+    except Exception as exc:
+        raise RuntimeError(
+            "rollback scrub: live set unreadable (%s)" % (exc,))
     kept = [o for o in current
             if o is not feature and o.Name != fname]
     if len(kept) == len(current):
-        return False
-    return _write_rollback_excluded(doc, kept)
+        _rollback_cache_store(doc, [o.Name for o in current])
+        return True
+    if not _write_rollback_excluded(doc, kept, force=True):
+        raise RuntimeError(
+            "rollback scrub: write failed removing %s" % (fname,))
+    if fname in (_rollback_cache_names(doc) or []):
+        raise RuntimeError(
+            "rollback scrub: %s still in set after write" % (fname,))
+    return True
 
 
 def reconcile_rollback_excluded(doc):

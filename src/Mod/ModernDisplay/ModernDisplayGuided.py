@@ -4232,6 +4232,31 @@ def fillet_face_to_base(picked_face, base_shape, tol=1e-4):
     return None
 
 
+def _scrub_rollback_or_warn(doc, obj):
+    """Scrub ``obj`` from the timeline rollback set before deleting
+    it (F11 rule; R-7 fail-closed). Returns True only when the
+    object is provably out of the set — the caller must NOT delete
+    on False. The C++ scrub in Document::_removeObject is the
+    backstop that makes every delete path safe; this Python layer
+    is belt-and-braces and must not fail open: a scrub failure
+    warns loudly and aborts the delete."""
+    if obj is None:
+        return True
+    try:
+        import ModernDisplayTimeline as _Timeline
+        _Timeline.remove_from_rollback_excluded(doc, obj)
+        return True
+    except Exception as exc:  # noqa: BLE001 - warn, abort delete
+        try:
+            App.Console.PrintWarning(
+                "ModernDisplay: rollback scrub failed for %s (%s) "
+                "-- delete aborted\n"
+                % (getattr(obj, "Name", obj), exc))
+        except Exception:
+            pass
+        return False
+
+
 def fillet_removed_volume(body, base, subs, radius, feature=None):
     """Signed volume change (base - filleted) in mm^3 for a Fillet
     with ``subs`` (edge and/or face subnames) at ``radius`` on
@@ -4286,8 +4311,12 @@ def fillet_removed_volume(body, base, subs, radius, feature=None):
         if scratch:
             try:
                 doc = base.Document
-                doc.removeObject(fil.Name)
-                doc.recompute()
+                # R-7 fail-closed: scrub first; on failure the
+                # scratch feature stays (loud) rather than risk
+                # the rollback set.
+                if _scrub_rollback_or_warn(doc, fil):
+                    doc.removeObject(fil.Name)
+                    doc.recompute()
             except Exception:
                 pass
 
@@ -4379,8 +4408,12 @@ def chamfer_removed_volume(body, base, subs, size, feature=None,
         if scratch:
             try:
                 doc = base.Document
-                doc.removeObject(cham.Name)
-                doc.recompute()
+                # R-7 fail-closed: scrub first; on failure the
+                # scratch feature stays (loud) rather than risk
+                # the rollback set.
+                if _scrub_rollback_or_warn(doc, cham):
+                    doc.removeObject(cham.Name)
+                    doc.recompute()
             except Exception:
                 pass
 
@@ -4885,8 +4918,12 @@ def shell_removed_volume(body, base, subs, thickness, feature=None,
         if scratch:
             try:
                 doc = base.Document
-                doc.removeObject(th.Name)
-                doc.recompute()
+                # R-7 fail-closed: scrub first; on failure the
+                # scratch feature stays (loud) rather than risk
+                # the rollback set.
+                if _scrub_rollback_or_warn(doc, th):
+                    doc.removeObject(th.Name)
+                    doc.recompute()
             except Exception:
                 pass
 
@@ -6951,6 +6988,10 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             old_name = old.Name
+            # R-7: scrub before delete, fail-closed — a failed
+            # scrub aborts the flip, the old feature stays.
+            if not _scrub_rollback_or_warn(doc, old):
+                return None
             doc.removeObject(old_name)
             type_id = ("PartDesign::Pocket" if new_kind == "Pocket"
                        else "PartDesign::Pad")
@@ -8087,24 +8128,14 @@ if Gui is not None and QtWidgets is not None:
 
         def _scrub_rollback(self, obj):
             """Scrub ``obj`` from the timeline rollback set before
-            deleting it (F11: removeObject does not clean
-            Document-level link lists; a deleted object left in
-            doc.RollbackExcluded segfaults the next read). Every
-            delete in this module goes through here first."""
-            if obj is None:
-                return
-            try:
-                import ModernDisplayTimeline as _Timeline
-                _Timeline.remove_from_rollback_excluded(
-                    getattr(self, "doc", None), obj)
-            except Exception as exc:  # noqa: BLE001 - warn, delete anyway
-                try:
-                    App.Console.PrintWarning(
-                        "Modern guided panel: rollback scrub failed "
-                        "for %s (%s)\n"
-                        % (getattr(obj, "Name", obj), exc))
-                except Exception:
-                    pass
+            deleting it (F11 rule; R-7 fail-closed). Returns True
+            only when the object is provably out of the set —
+            every delete site checks this and does NOT delete on
+            False. (The pre-abort scrubs in the reap ignore the
+            return: aborting is not optional, and the C++ scrub in
+            _removeObject covers the rollback delete itself.)"""
+            return _scrub_rollback_or_warn(
+                getattr(self, "doc", None), obj)
 
         def _commit_transaction(self):
             """Commit the panel transaction. A seam (the gate
@@ -9207,9 +9238,9 @@ if Gui is not None and QtWidgets is not None:
             self._binder = None
             try:
                 if self.doc.getObject(binder.Name) is not None:
-                    # F11: scrub before delete, always.
-                    self._scrub_rollback(binder)
-                    self.doc.removeObject(binder.Name)
+                    # F11/R-7: scrub before delete, fail-closed.
+                    if self._scrub_rollback(binder):
+                        self.doc.removeObject(binder.Name)
             except Exception:
                 pass
 
@@ -9293,17 +9324,16 @@ if Gui is not None and QtWidgets is not None:
                 # Body's Tip reverts to the previous feature.
                 # F11: scrub this feature from the timeline's
                 # rollback set BEFORE deleting it — removeObject
-                # does not clean Document-level link lists, and
-                # a deleted object left in doc.RollbackExcluded
-                # segfaults the next read (the mode-switch crash:
+                # historically did not clean Document-level link
+                # lists (R-7: C++ now scrubs; this stays as the
+                # fail-closed belt-and-braces layer) (mode-switch crash:
                 # the set holds a post-Tip feature until the
                 # poll's Tip-forward clears it).
-                try:
-                    import ModernDisplayTimeline as _Timeline
-                    _Timeline.remove_from_rollback_excluded(
-                        self.doc, old_feature)
-                except Exception:
-                    pass
+                # R-7 fail-closed: scrub failure raises into the
+                # cleanup path below; the original stays.
+                if not self._scrub_rollback(old_feature):
+                    raise RuntimeError(
+                        "rollback scrub failed; move aborted")
                 self.doc.removeObject(old_feature.Name)
                 self.doc.recompute()
                 self._set_feature(new_feature)  # notifies listeners
@@ -9323,25 +9353,29 @@ if Gui is not None and QtWidgets is not None:
                 try:
                     # F11: scrub this feature from the timeline's
                     # rollback set BEFORE deleting it — removeObject
-                    # does not clean Document-level link lists, and
-                    # a deleted object left in doc.RollbackExcluded
-                    # segfaults the next read (the mode-switch crash:
+                    # historically did not clean Document-level
+                    # link lists (R-7: C++ now scrubs; fail-closed
+                    # belt-and-braces here) (mode-switch crash:
                     # the set holds a post-Tip feature until the
                     # poll's Tip-forward clears it).
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, new_feature)
-                    except Exception:
-                        pass
                     if own_txn:
+                        # Pre-abort scrub is warn-only (abort is
+                        # not optional; the C++ scrub covers the
+                        # rollback delete).
+                        self._scrub_rollback(new_feature)
                         self.doc.abortTransaction()
                     else:
-                        if new_feature is not None:
+                        # R-7 fail-closed per object: a failed
+                        # scrub leaves that object (loud) instead
+                        # of deleting it unscrubbed.
+                        if new_feature is not None and \
+                                self._scrub_rollback(new_feature):
                             self.doc.removeObject(new_feature.Name)
-                        if binder is not None:
+                        if binder is not None and \
+                                self._scrub_rollback(binder):
                             self.doc.removeObject(binder.Name)
-                        if new_body is not None:
+                        if new_body is not None and \
+                                self._scrub_rollback(new_body):
                             self.doc.removeObject(new_body.Name)
                 except Exception:
                     pass
@@ -11653,9 +11687,10 @@ if Gui is not None and QtWidgets is not None:
             for obj in reversed(extras):
                 try:
                     if doc.getObject(obj.Name) is not None:
-                        self._scrub_rollback(obj)
-                        doc.removeObject(obj.Name)
-                        removed = True
+                        # R-7 fail-closed: failed scrub, no delete.
+                        if self._scrub_rollback(obj):
+                            doc.removeObject(obj.Name)
+                            removed = True
                 except Exception:
                     pass
             if getattr(self, "_extra_features", None):
@@ -11663,9 +11698,10 @@ if Gui is not None and QtWidgets is not None:
             if feature is not None:
                 try:
                     if doc.getObject(feature.Name) is not None:
-                        self._scrub_rollback(feature)
-                        doc.removeObject(feature.Name)
-                        removed = True
+                        # R-7 fail-closed: failed scrub, no delete.
+                        if self._scrub_rollback(feature):
+                            doc.removeObject(feature.Name)
+                            removed = True
                 except Exception:
                     pass
             # A binder created mid-panel was committed too —
@@ -12650,17 +12686,15 @@ if Gui is not None and QtWidgets is not None:
                         pass
                     # F11: scrub this feature from the timeline's
                     # rollback set BEFORE deleting it — removeObject
-                    # does not clean Document-level link lists, and
-                    # a deleted object left in doc.RollbackExcluded
-                    # segfaults the next read (the mode-switch crash:
+                    # historically did not clean Document-level
+                    # link lists (R-7: C++ now scrubs; fail-closed
+                    # belt-and-braces here) (mode-switch crash:
                     # the set holds a post-Tip feature until the
                     # poll's Tip-forward clears it).
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, old)
-                    except Exception:
-                        pass
+                    # R-7 fail-closed: a failed scrub aborts the
+                    # replace; the old feature stays.
+                    if not self._scrub_rollback(old):
+                        return
                     self.doc.removeObject(old.Name)
             except Exception:
                 pass
@@ -13224,11 +13258,9 @@ if Gui is not None and QtWidgets is not None:
                 name = feature.Name
             except Exception:
                 name = None
-            try:
-                import ModernDisplayTimeline as _Timeline
-                _Timeline.remove_from_rollback_excluded(doc, feature)
-            except Exception:
-                pass
+            # Pre-abort scrub, warn-only (see reap): abort is not
+            # optional and the C++ scrub covers the rollback delete.
+            _scrub_rollback_or_warn(doc, feature)
         try:
             doc.abortTransaction()
         except Exception:
@@ -13237,14 +13269,10 @@ if Gui is not None and QtWidgets is not None:
         if name is not None:
             try:
                 if doc.getObject(name) is not None:
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            doc, feature)
-                    except Exception:
-                        pass
-                    doc.removeObject(name)
-                    removed = True
+                    # R-7 fail-closed: failed scrub, no delete.
+                    if _scrub_rollback_or_warn(doc, feature):
+                        doc.removeObject(name)
+                        removed = True
             except Exception:
                 pass
         if body is not None and name is not None:
@@ -14545,17 +14573,15 @@ if Gui is not None and QtWidgets is not None:
                         pass
                     # F11: scrub this feature from the timeline's
                     # rollback set BEFORE deleting it — removeObject
-                    # does not clean Document-level link lists, and
-                    # a deleted object left in doc.RollbackExcluded
-                    # segfaults the next read (the mode-switch crash:
+                    # historically did not clean Document-level
+                    # link lists (R-7: C++ now scrubs; fail-closed
+                    # belt-and-braces here) (mode-switch crash:
                     # the set holds a post-Tip feature until the
                     # poll's Tip-forward clears it).
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, old)
-                    except Exception:
-                        pass
+                    # R-7 fail-closed: a failed scrub aborts the
+                    # replace; the old feature stays.
+                    if not self._scrub_rollback(old):
+                        return
                     self.doc.removeObject(old.Name)
             except Exception:
                 pass
@@ -19486,14 +19512,20 @@ if Gui is not None and QtWidgets is not None:
             a second prune is a no-op."""
             wanted = max(0, len(self._sets) - 1)
             while len(self._extra_features) > wanted:
-                fil = self._extra_features.pop()
+                fil = self._extra_features[-1]
                 try:
-                    if fil is not None and self.doc.getObject(
-                            fil.Name) is not None:
-                        self._scrub_rollback(fil)
-                        self.doc.removeObject(fil.Name)
+                    if fil is None or self.doc.getObject(
+                            fil.Name) is None:
+                        self._extra_features.pop()
+                        continue
+                    # R-7 fail-closed: on scrub failure keep the
+                    # feature AND its tracking (the reap retries).
+                    if not self._scrub_rollback(fil):
+                        break
+                    self.doc.removeObject(fil.Name)
+                    self._extra_features.pop()
                 except Exception:
-                    pass
+                    break
 
         def _remove_extra_features(self):
             """Remove ALL extra features (the reject path, when the
@@ -19501,15 +19533,21 @@ if Gui is not None and QtWidgets is not None:
             only when something was actually removed."""
             removed = False
             while self._extra_features:
-                fil = self._extra_features.pop()
+                fil = self._extra_features[-1]
                 try:
-                    if fil is not None and self.doc.getObject(
-                            fil.Name) is not None:
-                        self._scrub_rollback(fil)
-                        self.doc.removeObject(fil.Name)
-                        removed = True
+                    if fil is None or self.doc.getObject(
+                            fil.Name) is None:
+                        self._extra_features.pop()
+                        continue
+                    # R-7 fail-closed: failed scrub keeps the
+                    # feature tracked for the reap to retry.
+                    if not self._scrub_rollback(fil):
+                        break
+                    self.doc.removeObject(fil.Name)
+                    self._extra_features.pop()
+                    removed = True
                 except Exception:
-                    pass
+                    break
             if removed:
                 try:
                     self.doc.recompute()
@@ -24411,17 +24449,15 @@ if Gui is not None and QtWidgets is not None:
                         pass
                     # F11: scrub this feature from the timeline's
                     # rollback set BEFORE deleting it — removeObject
-                    # does not clean Document-level link lists, and
-                    # a deleted object left in doc.RollbackExcluded
-                    # segfaults the next read (the mode-switch crash:
+                    # historically did not clean Document-level
+                    # link lists (R-7: C++ now scrubs; fail-closed
+                    # belt-and-braces here) (mode-switch crash:
                     # the set holds a post-Tip feature until the
                     # poll's Tip-forward clears it).
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, old)
-                    except Exception:
-                        pass
+                    # R-7 fail-closed: a failed scrub aborts the
+                    # replace; the old feature stays.
+                    if not self._scrub_rollback(old):
+                        return
                     self.doc.removeObject(old.Name)
             except Exception:
                 pass
@@ -28414,9 +28450,9 @@ if Gui is not None and QtWidgets is not None:
             SubtractiveLoft) inside the panel's transaction — the
             F8 flip pattern. The old feature is scrubbed from the
             timeline's rollback set BEFORE deleting it (F11:
-            removeObject does not clean Document-level link lists,
-            and a deleted object left in doc.RollbackExcluded
-            segfaults the next read). The new feature's Operation
+            removeObject historically did not clean Document-level
+            link lists; R-7 scrubs in C++, this is the fail-closed
+            belt-and-braces layer). The new feature's Operation
             is written by _apply_params from the resolved
             operation."""
             old = self.feature
@@ -28426,12 +28462,10 @@ if Gui is not None and QtWidgets is not None:
                         old.ViewObject.showPreview(False)
                     except Exception:
                         pass
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, old)
-                    except Exception:
-                        pass
+                    # R-7 fail-closed: a failed scrub aborts the
+                    # replace; the old feature stays.
+                    if not self._scrub_rollback(old):
+                        return
                     self.doc.removeObject(old.Name)
             except Exception:
                 pass
@@ -30645,9 +30679,9 @@ if Gui is not None and QtWidgets is not None:
             SubtractivePipe) inside the panel's transaction — the
             F8 flip pattern. The old feature is scrubbed from the
             timeline's rollback set BEFORE deleting it (F11:
-            removeObject does not clean Document-level link lists,
-            and a deleted object left in doc.RollbackExcluded
-            segfaults the next read). The new feature's Operation
+            removeObject historically did not clean Document-level
+            link lists; R-7 scrubs in C++, this is the fail-closed
+            belt-and-braces layer). The new feature's Operation
             is written by _apply_params from the resolved
             operation."""
             old = self.feature
@@ -30657,12 +30691,10 @@ if Gui is not None and QtWidgets is not None:
                         old.ViewObject.showPreview(False)
                     except Exception:
                         pass
-                    try:
-                        import ModernDisplayTimeline as _Timeline
-                        _Timeline.remove_from_rollback_excluded(
-                            self.doc, old)
-                    except Exception:
-                        pass
+                    # R-7 fail-closed: a failed scrub aborts the
+                    # replace; the old feature stays.
+                    if not self._scrub_rollback(old):
+                        return
                     self.doc.removeObject(old.Name)
             except Exception:
                 pass
@@ -33139,7 +33171,11 @@ if Gui is not None and QtWidgets is not None:
                 return
             try:
                 if self.doc.getObject(sk.Name) is not None:
-                    self.doc.removeObject(sk.Name)
+                    # R-7 fail-closed scrub before delete.
+                    if self._scrub_rollback(sk):
+                        self.doc.removeObject(sk.Name)
+                    else:
+                        self._profile_sketch = sk
             except Exception:
                 pass
 

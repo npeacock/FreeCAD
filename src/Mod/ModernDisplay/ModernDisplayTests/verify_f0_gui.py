@@ -8297,6 +8297,344 @@ def gate_r6():
         skip("g-r6-j", "Fillet panel did not open")
 
 
+def gate_r7():
+    """R-7: rollback-set safety (closes C-B2/C-B3). A direct
+    doc.removeObject of a post-Tip feature in the set: live set +
+    persisted names scrubbed by C++, read/recompute/save safe (the
+    F11 micro-test, in the GUI binary). B Std_Delete with the
+    DeleteGuard toggle OFF and a stock workbench active: the safety
+    scrub still runs (ungated), no dialog. C drag-flip delete path
+    + fail-closed flip (injected scrub failure keeps the feature).
+    D Fillet extra-feature delete path + fail-closed prune. E
+    Pattern mode switch (the F11 section-E repro): set holds the
+    LinearPattern, switch to Circular, no dangling entry, recompute
+    safe. F close/reopen heal: same persisted Uid, new live
+    identity, cache misses, Tip-forward reconcile heals (the
+    Versions-restore path is the same close+open mechanism).
+    G fail-closed mode switch (injected scrub failure keeps the
+    old feature). H undo of a delete + reconcile re-adds. I
+    external write invalidates the cache, reconcile heals."""
+    global doc
+    import ModernDisplayTimeline as _Timeline
+
+    def _fixture():
+        close_any_dialog()
+        for name in list(App.listDocuments()):
+            App.closeDocument(name)
+        Gui.updateGui()
+        Gui.runCommand("Std_New")
+        Gui.updateGui()
+        time.sleep(0.5)
+        d = App.ActiveDocument
+        body = d.addObject("PartDesign::Body", "Body")
+        d.recompute()
+        sk = body.newObject("Sketcher::SketchObject", "Sketch")
+        _attach_sketch(sk, _origin_plane(body, "XY_Plane"))
+        rect(sk, 0, 0, 10, 10)
+        d.recompute()
+        pad = d.addObject("PartDesign::Pad", "Pad")
+        body.addObject(pad)
+        pad.Profile = sk
+        pad.Length = 5.0
+        d.recompute()
+        sk2 = body.newObject("Sketcher::SketchObject", "Sketch2")
+        _attach_sketch(sk2, _origin_plane(body, "XY_Plane"))
+        rect(sk2, 2, 2, 6, 6)
+        d.recompute()
+        pad2 = d.addObject("PartDesign::Pad", "Pad2")
+        body.addObject(pad2)
+        pad2.Profile = sk2
+        pad2.BaseFeature = pad
+        pad2.Length = 3.0
+        d.recompute()
+        body.Tip = pad
+        d.recompute()
+        Gui.activateWorkbench("ModernDisplayWorkbench")
+        Gui.updateGui()
+        time.sleep(0.3)
+        try:
+            _Timeline.seed_poll_snapshot(body)
+        except Exception:
+            pass
+        _Timeline.reconcile_rollback_excluded(d)
+        return d, body, pad, pad2
+
+    def _live_names(d):
+        return sorted(o.Name for o in list(d.RollbackExcluded)
+                      if o is not None)
+
+    # -- A: direct removeObject (stock/scripted delete) -------------
+    doc, body, pad, pad2 = _fixture()
+    check("g_r7_a_setup_set_has_post_tip",
+          _live_names(doc) == ["Pad2"]
+          and body.Tip.Name == "Pad",
+          "set=%r tip=%s" % (_live_names(doc), body.Tip.Name))
+    doc.removeObject("Pad2")
+    Gui.updateGui()
+    check("g_r7_a_direct_delete_scrubs_live_set",
+          doc.getObject("Pad2") is None and _live_names(doc) == []
+          and list(doc.RollbackExcludedNames) == [],
+          "set=%r names=%r" % (_live_names(doc),
+                               list(doc.RollbackExcludedNames)))
+    doc.recompute()
+    doc.saveAs("/tmp/r7_gate_a.FCStd")
+    check("g_r7_a_recompute_save_safe",
+          _live_names(doc) == []
+          and list(doc.RollbackExcludedNames) == []
+          and _Timeline.rollback_excluded_names(doc) == [])
+
+    # -- B: Std_Delete, guard OFF + stock workbench: scrub ungated --
+    doc, body, pad, pad2 = _fixture()
+    scrub_calls = []
+    _orig_scrub = F._scrub_deleted_from_rollback
+
+    def _counting_scrub(d, names):
+        scrub_calls.append(sorted(names))
+        return _orig_scrub(d, names)
+
+    F._scrub_deleted_from_rollback = _counting_scrub
+    try:
+        F.set_delete_guard(False)
+        Gui.activateWorkbench("PartDesignWorkbench")
+        Gui.updateGui()
+        time.sleep(0.5)
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(pad2)
+        Gui.runCommand("Std_Delete")
+        Gui.updateGui()
+        time.sleep(1.0)
+        Gui.updateGui()
+    finally:
+        F._scrub_deleted_from_rollback = _orig_scrub
+        F.set_delete_guard(True)
+        Gui.activateWorkbench("ModernDisplayWorkbench")
+        Gui.updateGui()
+        time.sleep(0.3)
+    check("g_r7_b_stock_delete_scrub_ungated",
+          doc.getObject("Pad2") is None
+          and _live_names(doc) == []
+          and any("Pad2" in c for c in scrub_calls),
+          "set=%r scrub_calls=%r" % (_live_names(doc), scrub_calls))
+    check("g_r7_b_no_dialog_guard_off_stock",
+          find_delete_warning_dialog() is None)
+    doc.recompute()
+    check("g_r7_b_recompute_safe", _live_names(doc) == [])
+
+    # -- C: drag-flip path + fail-closed flip ------------------------
+    doc, body, pad, pad2 = _fixture()
+    flipped = G._flip_drag_feature(doc, body, pad2, "Pocket", 2.0)
+    Gui.updateGui()
+    check("g_r7_c_drag_flip_scrubs",
+          flipped is not None
+          and flipped.TypeId == "PartDesign::Pocket"
+          and "Pad2" not in _live_names(doc),
+          "flipped=%r set=%r" % (flipped, _live_names(doc)))
+    doc.recompute()
+    check("g_r7_c_recompute_safe", True)
+    # Fail-closed: injected scrub failure aborts the flip.
+    doc, body, pad, pad2 = _fixture()
+    _orig_remove = _Timeline.remove_from_rollback_excluded
+
+    def _boom_scrub(d, feature):
+        raise RuntimeError("injected scrub failure")
+
+    _Timeline.remove_from_rollback_excluded = _boom_scrub
+    try:
+        flipped = G._flip_drag_feature(doc, body, pad2, "Pocket", 2.0)
+    finally:
+        _Timeline.remove_from_rollback_excluded = _orig_remove
+    check("g_r7_c_flip_fail_closed",
+          flipped is None
+          and doc.getObject("Pad2") is not None
+          and doc.getObject("Pad2").TypeId == "PartDesign::Pad",
+          "flipped=%r" % (flipped,))
+
+    # -- D: Fillet extra-feature path + fail-closed ------------------
+    doc, body, pad, pad2 = _fixture()
+    body.Tip = pad2
+    doc.recompute()
+    _Timeline.reconcile_rollback_excluded(doc)
+    Gui.runCommand("Modern_Fillet")
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+    panel = G._active_panel
+    extra = panel._extra_feature(1) if panel is not None else None
+    extra_name = extra.Name if extra is not None else None
+    if extra is not None:
+        doc.RollbackExcluded = [extra]
+        _Timeline._rollback_cache_store(doc, [extra_name])
+        panel._remove_extra_features()
+        Gui.updateGui()
+    check("g_r7_d_extra_fillet_scrubs",
+          panel is not None and extra_name is not None
+          and doc.getObject(extra_name) is None
+          and extra_name not in _live_names(doc),
+          "extra=%s set=%r" % (extra_name, _live_names(doc)))
+    extra2 = panel._extra_feature(1) if panel is not None else None
+    extra2_name = extra2.Name if extra2 is not None else None
+    if extra2 is not None:
+        _Timeline.remove_from_rollback_excluded = _boom_scrub
+        try:
+            panel._remove_extra_features()
+        finally:
+            _Timeline.remove_from_rollback_excluded = _orig_remove
+    check("g_r7_d_extra_fillet_fail_closed",
+          extra2_name is not None
+          and doc.getObject(extra2_name) is not None
+          and len(panel._extra_features) >= 1,
+          "extra2=%s tracked=%r"
+          % (extra2_name,
+             [o.Name for o in panel._extra_features]
+             if panel is not None else None))
+    close_any_dialog()
+    Gui.updateGui()
+    time.sleep(0.3)
+
+    # -- E: Pattern mode switch (F11 section-E repro) ----------------
+    doc, body, pad, pad2 = _fixture()
+    body.Tip = pad2
+    doc.recompute()
+    Gui.runCommand("Modern_Pattern")
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+    panel = G._active_panel
+    # F11 section-E state: the Tip stayed behind the panel feature
+    # (poll seed race), so the feature is post-Tip and in the set.
+    body.Tip = pad2
+    doc.recompute()
+    try:
+        _Timeline.seed_poll_snapshot(body)
+    except Exception:
+        pass
+    _Timeline.reconcile_rollback_excluded(doc)
+    lin_name = panel.feature.Name if panel is not None else None
+    check("g_r7_e_setup_set_has_linear",
+          panel is not None and lin_name in _live_names(doc),
+          "lin=%s set=%r" % (lin_name, _live_names(doc)))
+    if panel is not None:
+        _f11_combo_set(panel.mode_combo, "Circular")
+        Gui.updateGui()
+        time.sleep(0.5)
+        Gui.updateGui()
+    check("g_r7_e_mode_switch_no_dangling",
+          panel is not None
+          and panel._mode == "circ"
+          and doc.getObject(lin_name) is None
+          and lin_name not in _live_names(doc),
+          "mode=%s set=%r"
+          % (getattr(panel, "_mode", None), _live_names(doc)))
+    doc.recompute()
+    time.sleep(1.2)
+    Gui.updateGui()
+    check("g_r7_e_recompute_poll_safe",
+          lin_name not in _live_names(doc)
+          and _Timeline.rollback_excluded_names(doc)
+          == _live_names(doc))
+    close_any_dialog()
+    Gui.updateGui()
+    time.sleep(0.3)
+    check("g_r7_e_close_reaps_clean",
+          G._active_panel is None
+          and Gui.Control.activeTaskDialog() is None
+          and all(doc.getObject(n) is not None
+                  for n in _live_names(doc)),
+          "set=%r" % (_live_names(doc),))
+
+    # -- F: close/reopen heal (same Uid, new identity) ---------------
+    doc, body, pad, pad2 = _fixture()
+    doc.saveAs("/tmp/r7_gate_f.FCStd")
+    uid = doc.Uid
+    App.closeDocument(doc.Name)
+    Gui.updateGui()
+    doc = App.openDocument("/tmp/r7_gate_f.FCStd")
+    Gui.updateGui()
+    time.sleep(0.3)
+    # Cache is either absent (identity miss) or already re-derived
+    # from the live set by a poll tick — never the stale pre-close
+    # entry suppressing the heal (the C-B3 defect).
+    check("g_r7_f_reopen_same_uid_no_stale_cache",
+          doc.Uid == uid
+          and _Timeline._rollback_cache_names(doc) in (None, ["Pad2"])
+          and _live_names(doc) == ["Pad2"],
+          "uid_same=%s cache=%r set=%r"
+          % (doc.Uid == uid,
+             _Timeline._rollback_cache_names(doc), _live_names(doc)))
+    body = doc.getObject("Body")
+    try:
+        _Timeline.seed_poll_snapshot(body)
+    except Exception:
+        pass
+    body.Tip = doc.getObject("Pad2")
+    _Timeline.reconcile_rollback_excluded(doc)
+    check("g_r7_f_reopen_heal_not_suppressed",
+          _live_names(doc) == []
+          and _Timeline.rollback_excluded_names(doc) == [],
+          "set=%r" % (_live_names(doc),))
+
+    # -- G: fail-closed mode switch ----------------------------------
+    doc, body, pad, pad2 = _fixture()
+    body.Tip = pad2
+    doc.recompute()
+    Gui.runCommand("Modern_Pattern")
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+    panel = G._active_panel
+    lin_name = panel.feature.Name if panel is not None else None
+    if panel is not None:
+        _Timeline.remove_from_rollback_excluded = _boom_scrub
+        try:
+            panel._replace_feature("circ")
+        finally:
+            _Timeline.remove_from_rollback_excluded = _orig_remove
+        Gui.updateGui()
+    check("g_r7_g_replace_fail_closed",
+          panel is not None
+          and doc.getObject(lin_name) is not None
+          and panel.feature is not None
+          and panel.feature.Name == lin_name,
+          "lin=%s feature=%s"
+          % (lin_name,
+             panel.feature.Name if panel is not None
+             and panel.feature is not None else None))
+    close_any_dialog()
+    Gui.updateGui()
+    time.sleep(0.3)
+
+    # -- H: undo delete + reconcile re-adds --------------------------
+    doc, body, pad, pad2 = _fixture()
+    doc.openTransaction("Delete")
+    doc.removeObject("Pad2")
+    doc.commitTransaction()
+    Gui.updateGui()
+    check("g_r7_h_delete_scrubs",
+          doc.getObject("Pad2") is None and _live_names(doc) == [])
+    doc.undo()
+    Gui.updateGui()
+    try:
+        _Timeline.seed_poll_snapshot(body)
+    except Exception:
+        pass
+    _Timeline.reconcile_rollback_excluded(doc)
+    check("g_r7_h_undo_reconcile_readds",
+          doc.getObject("Pad2") is not None
+          and _live_names(doc) == ["Pad2"],
+          "set=%r" % (_live_names(doc),))
+
+    # -- I: external write invalidates cache -------------------------
+    doc.RollbackExcluded = []
+    check("g_r7_i_external_write_invalidates",
+          _Timeline._rollback_cache_names(doc) is None
+          and _Timeline.rollback_excluded_names(doc) == [])
+    _Timeline.reconcile_rollback_excluded(doc)
+    check("g_r7_i_reconcile_heals",
+          _live_names(doc) == ["Pad2"],
+          "set=%r" % (_live_names(doc),))
+
+
+
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the
 # verifier has 13 gates now and no longer fits in 10 minutes);
 # finish() closed the documents while gate_f12 was mid-flight and
@@ -8317,7 +8655,7 @@ for _gate in (gate_r1, gate_del, gate_f13, gate_2l, gate_inc, gate_pb,
               gate_sof, gate_f2, gate_f5, gate_f6b, gate_f8, gate_f9,
               gate_f10, gate_f11, gate_f12, gate_f14, gate_f15, gate_f16,
               gate_f17, gate_f18, gate_f19, gate_r2, gate_r3, gate_r4,
-              gate_r5, gate_r6):
+              gate_r5, gate_r6, gate_r7):
     _rec.begin_gate(_gate.__name__)
     try:
         _gate()

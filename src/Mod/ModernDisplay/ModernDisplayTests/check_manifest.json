@@ -897,6 +897,30 @@
     "g_r6_i_edit_close_restores",
     "g_r6_j_fillet_extras_reaped"
    ],
+   "gate_r7": [
+    "g_r7_a_setup_set_has_post_tip",
+    "g_r7_a_direct_delete_scrubs_live_set",
+    "g_r7_a_recompute_save_safe",
+    "g_r7_b_stock_delete_scrub_ungated",
+    "g_r7_b_no_dialog_guard_off_stock",
+    "g_r7_b_recompute_safe",
+    "g_r7_c_drag_flip_scrubs",
+    "g_r7_c_recompute_safe",
+    "g_r7_c_flip_fail_closed",
+    "g_r7_d_extra_fillet_scrubs",
+    "g_r7_d_extra_fillet_fail_closed",
+    "g_r7_e_setup_set_has_linear",
+    "g_r7_e_mode_switch_no_dangling",
+    "g_r7_e_recompute_poll_safe",
+    "g_r7_e_close_reaps_clean",
+    "g_r7_f_reopen_same_uid_no_stale_cache",
+    "g_r7_f_reopen_heal_not_suppressed",
+    "g_r7_g_replace_fail_closed",
+    "g_r7_h_delete_scrubs",
+    "g_r7_h_undo_reconcile_readds",
+    "g_r7_i_external_write_invalidates",
+    "g_r7_i_reconcile_heals"
+   ],
    "gate_sof": [
     "g_sof_setup_block_1000",
     "g_sof_extrude_panel_open",
@@ -914,7 +938,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 860
+  "total": 882
  },
  "r2_restart_check": {
   "gates": {

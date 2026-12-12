@@ -2533,8 +2533,11 @@ class ToggleComboViewCommand:
 # stock silent delete exactly.
 # Timeline rule (F11): every feature delete must scrub the rollback
 # set — Std_Delete is not our delete, so the guard scrubs AFTER the
-# fact, cache-only (Timeline._ROLLBACK_WRITTEN + blind write, never
-# a live read of a possibly poisoned set).
+# fact, cache-only (identity-keyed cache + blind write, never a
+# live read). R-7: the C++ scrub in Document::_removeObject makes
+# the set safe on every delete path; this scrub keeps the Python
+# cache coherent, and it runs UNGATED — the warning dialog may be
+# gated on workbench/toggle, the safety scrub may not.
 
 _DELETE_GUARD_OBSERVER = None
 _DELETE_DIALOG = None
@@ -2545,7 +2548,8 @@ _DELETE_GUARD_PENDING = False
 def delete_guard_enabled():
     """Delete protection on/off (persisted user parameter, default ON).
     The guard observer and the strip toggle read this; off restores the
-    stock silent delete exactly (no dialog, no hiding, no scrub)."""
+    stock silent delete exactly (no dialog, no hiding). The
+    rollback-set safety scrub is NOT gated by this (R-7)."""
     try:
         return _moderndisplay_param_group().GetBool(_Registry.toggle("delete_guard")["param"], True)
     except Exception:
@@ -2806,22 +2810,19 @@ def _delete_guard_dialog_open():
 
 def _scrub_deleted_from_rollback(doc, deleted_names):
     """Remove deleted objects from the timeline rollback set, cache
-    only (F11 rule, applied to a delete we did not perform). The
-    live property is NEVER read here: once the set holds a deleted
-    object the read segfaults (F11 micro-test 2). When the cache does
-    not know this document the scrub is skipped — the poll's reconcile
-    heals the set on its next tick (the accepted F11 residual window).
-    Returns True when it wrote."""
+    only (F11 rule, applied to a delete we did not perform; R-7:
+    runs ungated from workbench/toggle). The live property is never
+    read here — the identity-keyed cache is the source, and the
+    write is blind. When the cache does not know this live document
+    the scrub is skipped: the C++ scrub already removed the deleted
+    objects from the live set, and the poll's reconcile re-derives
+    membership on its next tick. Returns True when it wrote."""
     try:
         import ModernDisplayTimeline as Timeline
     except Exception:
         return False
     try:
-        uid = doc.Uid
-    except Exception:
-        return False
-    try:
-        known = Timeline._ROLLBACK_WRITTEN.get(uid)
+        known = Timeline._rollback_cache_names(doc)
     except Exception:
         known = None
     if known is None:
@@ -3138,8 +3139,9 @@ def _delete_guard_handle_record(doc_name, record):
     except Exception:
         mode_on = False
     guard_on = delete_guard_enabled()
-    if mode_on and guard_on:
-        _scrub_deleted_from_rollback(doc, deleted_names)
+    # R-7: the safety scrub is ungated — workbench and the
+    # DeleteGuard toggle gate only the warning dialog below.
+    _scrub_deleted_from_rollback(doc, deleted_names)
     dependents = []
     for name, entry in record["dependents"].items():
         if name in deleted_names:
@@ -3196,7 +3198,8 @@ def install_delete_guard():
     """Install the delete-guard document observer once per session
     (GUI only). It stays installed for the session; the persisted
     Mod/ModernDisplay/DeleteGuard parameter (default ON) and the
-    active workbench gate whether it acts. Returns True if newly
+    active workbench gate the warning dialog only — the rollback
+    safety scrub always runs (R-7). Returns True if newly
     installed, False if already installed or no GUI is available."""
     global _DELETE_GUARD_OBSERVER
     if _DELETE_GUARD_OBSERVER is not None:

@@ -3833,6 +3833,49 @@ void Document::_removeObject(DocumentObject* pcObject, RemoveObjectOptions optio
         TipName.setValue("");
     }
 
+    // Scrub the Document's own link properties (Tip,
+    // RollbackExcluded, and any dynamic link property added to the
+    // Document itself). breakDependency above only walks the link
+    // properties of the document OBJECTS; a Document-level link
+    // list kept a dangling pointer to a deleted object, and the
+    // next read of it (recompute, save, or the Python getter,
+    // which calls isAttachedToDocument() on every entry)
+    // dereferenced freed memory. breakLink with clear=false
+    // removes exactly the references to pcObject and leaves every
+    // other entry untouched. Document properties are not
+    // transaction participants (onBeforeChange records nothing;
+    // only DocumentObject property changes are booked), so this
+    // scrub is not undone when the deletion is undone -- the same
+    // semantics the Tip clearing above has always had. Callers
+    // that maintain membership (the rollback set) re-derive it
+    // from live state, so an undone delete heals on the next
+    // reconcile instead of resurrecting a stale entry.
+    {
+        std::vector<Property*> docProps;
+        getPropertyList(docProps);
+        for (auto* prop : docProps) {
+            if (auto* linkProp = freecad_cast<PropertyLinkBase*>(prop)) {
+                linkProp->breakLink(pcObject, false);
+            }
+        }
+        // Keep the persisted companion name list coherent with the
+        // link list scrubbed above (save() rewrites it from the
+        // live list, but a reader between delete and save must
+        // not see the deleted object named as still excluded).
+        const auto& excludedNames = RollbackExcludedNames.getValues();
+        if (std::find(excludedNames.begin(), excludedNames.end(),
+                      pcObject->getNameInDocument()) != excludedNames.end()) {
+            std::vector<std::string> keptNames;
+            keptNames.reserve(excludedNames.size());
+            for (const auto& name : excludedNames) {
+                if (name != pcObject->getNameInDocument()) {
+                    keptNames.push_back(name);
+                }
+            }
+            RollbackExcludedNames.setValues(keptNames);
+        }
+    }
+
     // remove from map
     pcObject->setStatus(ObjectStatus::Remove, false);  // Unset the bit to be on the safe side
     d->objectIdMap.erase(pcObject->_Id);
