@@ -1,4 +1,114 @@
 {
+ "asm0_gui": {
+  "gates": {
+   "G-ASM-BOM": [
+    "g_asm_bom_preview_entry",
+    "g_asm_bom_inactive_without_assembly"
+   ],
+   "G-ASM-DIAG": [
+    "g_asm_diag_modern_entry",
+    "g_asm_interference_panel",
+    "g_asm_diag_hidden_stock_pin"
+   ],
+   "G-ASM-DRIVE": [
+    "g_asm_drive_guided_command",
+    "g_asm_drive_position_field"
+   ],
+   "G-ASM-EXPLODE": [
+    "g_asm_exploded_guided_entry",
+    "g_asm_snapshot_guided_entry",
+    "g_asm_snapshot_stock_creates"
+   ],
+   "G-ASM-GROUND": [
+    "g_asm_ground_no_selection_guides",
+    "g_asm_rigid_no_selection_guides",
+    "g_asm_ground_positive_path",
+    "g_asm_rigid_positive_path"
+   ],
+   "G-ASM-INSERT": [
+    "g_asm_insert_guided_command",
+    "g_asm_insert_quantity_field",
+    "g_asm_insert_ok_greyed_until_valid",
+    "g_asm_insert_cancel_clean"
+   ],
+   "G-ASM-JOINT": [
+    "g_asm_joint_guided_command",
+    "g_asm_joint_ok_greyed_under_two_refs",
+    "g_asm_joint_invalid_accept_refused_visibly",
+    "g_asm_joint_cancel_removes_preview"
+   ],
+   "G-ASM-MODERN": [
+    "g_asm_modern_registry_assembly_section",
+    "g_asm_modern_registry_commands",
+    "g_asm_modern_strip_assembly_task",
+    "g_asm_modern_palette_without_stock",
+    "g_asm_modern_stock_not_needed_for_entry"
+   ],
+   "G-ASM-PATTERN": [
+    "g_asm_pattern_guided_command",
+    "g_asm_mirror_guided_command"
+   ],
+   "G-ASM-QUICK": [
+    "g_asm_quickbar_assembly_mode",
+    "g_asm_quickbar_picker_assembly_group"
+   ],
+   "G-ASM-SIM": [
+    "g_asm_sim_guided_entry",
+    "g_asm_sim_inactive_without_motion_joint",
+    "g_asm_sim_active_with_revolute"
+   ],
+   "G-ASM-STOCK": [
+    "g_asm_stock_wb_activates",
+    "g_asm_stock_toolbars",
+    "g_asm_stock_commands_registered",
+    "g_asm_stock_classify_assembly",
+    "g_asm_stock_tangent_combo_only_pin"
+   ],
+   "G-ASM-TANGENT": [
+    "g_asm_tangent_command_registered",
+    "g_asm_tangent_in_palette",
+    "g_asm_coupling_ratio_field"
+   ]
+  },
+  "known_failing": {
+   "fail": 30,
+   "failing": [
+    "g_asm_bom_inactive_without_assembly",
+    "g_asm_bom_preview_entry",
+    "g_asm_coupling_ratio_field",
+    "g_asm_diag_modern_entry",
+    "g_asm_drive_guided_command",
+    "g_asm_drive_position_field",
+    "g_asm_exploded_guided_entry",
+    "g_asm_ground_no_selection_guides",
+    "g_asm_insert_guided_command",
+    "g_asm_insert_ok_greyed_until_valid",
+    "g_asm_insert_quantity_field",
+    "g_asm_interference_panel",
+    "g_asm_joint_guided_command",
+    "g_asm_joint_invalid_accept_refused_visibly",
+    "g_asm_joint_ok_greyed_under_two_refs",
+    "g_asm_mirror_guided_command",
+    "g_asm_modern_palette_without_stock",
+    "g_asm_modern_registry_assembly_section",
+    "g_asm_modern_registry_commands",
+    "g_asm_modern_stock_not_needed_for_entry",
+    "g_asm_modern_strip_assembly_task",
+    "g_asm_pattern_guided_command",
+    "g_asm_quickbar_assembly_mode",
+    "g_asm_quickbar_picker_assembly_group",
+    "g_asm_rigid_no_selection_guides",
+    "g_asm_sim_guided_entry",
+    "g_asm_snapshot_guided_entry",
+    "g_asm_stock_classify_assembly",
+    "g_asm_tangent_command_registered",
+    "g_asm_tangent_in_palette"
+   ],
+   "note": "ASM-0 baseline: desired-behaviour checks fail until ASM-1..ASM-10 flip them; exact set required",
+   "pass": 12
+  },
+  "total": 42
+ },
  "f0_gui": {
   "gates": {
    "gate_2l": [

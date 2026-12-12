@@ -9,7 +9,7 @@ fine -- that is the R-1 gate-trust contract.
 
 Usage:
   python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
-      [--suite f0|walkthrough|sketch|sketch-all|r2|r4|all] [--only NAME] \
+      [--suite f0|walkthrough|sketch|sketch-all|r2|r4|asm0|all] [--only NAME] \
       [--repeat N] [--timeout SECONDS] [--log-dir DIR]
 
 Exit code 0 only when every selected script is green and
@@ -46,6 +46,10 @@ SUITES = {
             "r4_restart_pin"),
            ("verify_r4_restart_check", "verify_r4_restart.py",
             "r4_restart_check")],
+    # ASM-0 assembly baseline: desired-behaviour checks with an
+    # exact known-failing set in the manifest (flips per ASM
+    # piece); any change better or worse is loud.
+    "asm0": [("verify_asm0_gui", "verify_asm0_gui.py", "asm0_gui")],
 }
 
 # Restart suites share one HOME per suite per repeat; the phase
@@ -84,7 +88,10 @@ def sketch_scripts(manifest, trusted_only=True):
 def sketch_spec(manifest, section):
     if section.startswith("sketch:"):
         return manifest["sketch"]["scripts"][section.split(":", 1)[1]]
-    return {}
+    # Non-sketch sections may also carry an exact known-failing
+    # baseline (ASM-0); the same ratchet applies.
+    spec = manifest.get(section, {})
+    return spec if isinstance(spec, dict) else {}
 
 
 def expected_names(manifest, section):
@@ -219,7 +226,7 @@ def main(argv=None):
                     help="path to the FreeCAD GUI binary")
     ap.add_argument("--suite", default="all",
                     choices=["f0", "walkthrough", "sketch", "sketch-all",
-                         "r2", "r4", "all"])
+                         "r2", "r4", "asm0", "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -241,9 +248,11 @@ def main(argv=None):
         selected += SUITES["r2"]
     if args.suite in ("r4", "all"):
         selected += SUITES["r4"]
+    if args.suite in ("asm0", "all"):
+        selected += SUITES["asm0"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
-                + SUITES["r2"] + SUITES["r4"]
+                + SUITES["r2"] + SUITES["r4"] + SUITES["asm0"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:

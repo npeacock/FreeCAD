@@ -46,6 +46,7 @@ SET(ModernDisplay_Test_SRCS
     ModernDisplayTests/verify_final_walk.py
     ModernDisplayTests/verify_r2_restart.py
     ModernDisplayTests/verify_r4_restart.py
+    ModernDisplayTests/verify_asm0_gui.py
     ModernDisplayTests/run_gui_gates.py
     ModernDisplayTests/update_manifest.py
     ModernDisplayTests/README.md

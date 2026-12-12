@@ -33,6 +33,12 @@ they differ, this package wins and the mirror is re-synced
   (pin Pattern + Ellipse via the Add… picker in one process,
   verify both subsets on the bar in a second, shared HOME;
   `--suite r4`).
+- `verify_asm0_gui.py` — ASM-0 assembly baseline (13 gates,
+  42 checks). Desired-behaviour checks: 12 pin-pass stock rows,
+  30 exact known-failing gap rows recorded in the manifest;
+  ASM-1…ASM-10 flip their rows green and update the manifest in
+  the same commit. Any other change, better or worse, fails the
+  runner (`--suite asm0`, also part of `--suite all`).
 - `sketch/verify_s*_gui.py` — preserved sketch-phase GUI gates
   (18 scripts). All eighteen are trusted (1223 checks,
   `--suite sketch`); the sketch-gate triage (2026-12-11) fixed
@@ -63,6 +69,8 @@ python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
     --suite r2              # cross-restart shown-list gate
 python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
     --suite r4              # cross-restart quick-bar gate
+python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
+    --suite asm0            # assembly baseline, exact known-fail
 ```
 
 Headless corpora (shapes/sketch/TNP/rollback cases) stay in the
