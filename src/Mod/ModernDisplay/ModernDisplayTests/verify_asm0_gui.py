@@ -10,7 +10,7 @@ must not regress (stock workbench activation, panel Cancel hygiene,
 simulation gating).
 
 Gate-to-piece map: G-ASM-MODERN/INSERT/ENTRY -> ASM-1 (landed),
-JOINT -> ASM-2,
+JOINT/JOINTPANEL -> ASM-2 (landed),
 TANGENT -> ASM-3, GROUND -> ASM-4, DRIVE -> ASM-5, DIAG -> ASM-6,
 PATTERN -> ASM-7, EXPLODE -> ASM-8, BOM/QUICK -> ASM-9,
 SIM -> ASM-10, STOCK -> regression pin.
@@ -403,50 +403,415 @@ def g_entry():
     Cmd.set_assembly_tools(False)
     pump()
     mw = Gui.getMainWindow()
+    # Strip visibility follows on its poll tick; wait for it
+    # rather than measuring mid-refresh.
+    for _ in range(10):
+        strip_btn = mw.findChild(
+            QtWidgets.QPushButton, "ModernStrip_Modern_Assembly")
+        task_btns = [b for b in mw.findChildren(
+            QtWidgets.QPushButton)
+            if b.text() == "Assembly" and b.isCheckable()]
+        if ((strip_btn is None or not strip_btn.isVisible())
+                and task_btns
+                and not any(b.isVisible() for b in task_btns)):
+            break
+        pump()
     strip_btn = mw.findChild(QtWidgets.QPushButton,
                              "ModernStrip_Modern_Assembly")
     task_btns = [b for b in mw.findChildren(QtWidgets.QPushButton)
                  if b.text() == "Assembly" and b.isCheckable()]
     hits = [h["name"] for h in
             Palette.search_commands("assembly", limit=20)]
-    off_ok = ((strip_btn is None or not strip_btn.isVisible())
-              and task_btns
-              and not any(b.isVisible() for b in task_btns)
-              and "Modern_Assembly" not in hits
-              and Cmd.classify_object(asm) is None)
+    off_parts = {
+        "strip_hidden": (strip_btn is None
+                         or not strip_btn.isVisible()),
+        "task_hidden": bool(task_btns) and not any(
+            b.isVisible() for b in task_btns),
+        "palette_off": "Modern_Assembly" not in hits,
+        "classify_off": Cmd.classify_object(asm) is None,
+        "task_visible": [b.isVisible() for b in task_btns],
+    }
+    off_ok = all(off_parts[k] for k in
+                 ("strip_hidden", "task_hidden", "palette_off",
+                  "classify_off"))
     Cmd.set_assembly_tools(True)
     pump()
     check("g_asm_entry_d8_off_restores_prior_mode",
           off_ok and Cmd.classify_object(asm) == "AssemblyWorkbench",
-          "off=%r hits=%r" % (off_ok, hits))
+          "off=%r parts=%r" % (off_ok, off_parts))
 
 
 def g_joint():
+    # ASM-2: the guided joint panel (retargeted from the stock
+    # panel proxy ASM-0 pinned; same check names/meanings).
     check("g_asm_joint_guided_command", has_modern("joint"))
-    Gui.activateWorkbench("AssemblyWorkbench")
+    Gui.activateWorkbench("ModernDisplayWorkbench")
     pump()
     Gui.Selection.clearSelection()
     pump()
     before = joint_names()
-    Gui.runCommand("Assembly_CreateJointFixed")
+    Gui.runCommand("Modern_AssemblyJoint")
     pump()
+    panel = active_panel()
     ok = ok_button()
     check("g_asm_joint_ok_greyed_under_two_refs",
-          ok is not None and not ok.isEnabled(),
-          "ok=%r" % (ok.isEnabled() if ok else None,))
-    import JointObject
-    task = JointObject.activeTask
-    accepted = task.accept() if task is not None else None
+          panel is not None and ok is not None
+          and not ok.isEnabled(),
+          "panel=%r ok=%r" % (panel,
+                               ok.isEnabled() if ok else None))
+    accepted = panel.accept() if panel is not None else None
     pump()
+    ok = ok_button()
     check("g_asm_joint_invalid_accept_refused_visibly",
           accepted is False and ok is not None
-          and not ok.isEnabled(),
-          "accepted=%r" % (accepted,))
+          and not ok.isEnabled()
+          and "Select the first reference"
+          in panel.status_label.text(),
+          "accepted=%r status=%r"
+          % (accepted,
+             panel.status_label.text() if panel else None))
     click_cancel()
     check("g_asm_joint_cancel_removes_preview",
           joint_names() == before
-          and JointObject.activeTask is None
+          and active_panel() is None
           and not Gui.Control.activeDialog())
+
+
+def _close_panel_fixture(doc):
+    """Restore the shared fixture as the active assembly."""
+    if active_panel() is not None:
+        click_cancel()
+    try:
+        App.closeDocument(doc.Name)
+    except Exception:
+        pass
+    Gui.setActiveDocument(STATE["doc"].Name)
+    pump()
+    import ModernDisplayAssembly as Assembly
+    try:
+        Assembly.activate_object(STATE["asm"])
+    except Exception:
+        pass
+    Gui.activateWorkbench("AssemblyWorkbench")
+    pump()
+
+
+def g_joint_panel():
+    # ASM-2 acceptance: core types created by picks inside the
+    # panel on a grounded hinge fixture, placements/angles
+    # analytic (Base 20^3 grounded, Mover 10^3 at x=40; picks
+    # Base.Face2 / Mover.Face1 at the origin-side vertices, so
+    # the matched mover lands at (20,0,0) with angle 0).
+    import math
+
+    import JointObject
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayCmd as Cmd
+    import ModernDisplayPalette as Palette
+    import UtilsAssembly
+
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    pump()
+    base = asm.newObject("Part::Box", "Base")
+    base.Length = 20
+    base.Width = 20
+    base.Height = 20
+    mover = asm.newObject("Part::Box", "Mover")
+    mover.Length = 10
+    mover.Width = 10
+    mover.Height = 10
+    mover.Placement = App.Placement(App.Vector(40, 0, 0),
+                                    App.Rotation())
+    outside = doc.addObject("Part::Box", "Outside")
+    doc.recompute()
+    pump()
+    group = UtilsAssembly.getJointGroup(asm)
+    ground = group.newObject("App::FeaturePython", "Ground")
+    JointObject.GroundedJoint(ground, base)
+    doc.recompute()
+    pump()
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+
+    def joints():
+        return [o for o in group.Group
+                if hasattr(o, "JointType")]
+
+    def reset_mover():
+        if active_panel() is not None:
+            click_cancel()
+        for joint in joints():
+            Assembly._PanelBase.scrub_rollback_or_warn(doc, joint)
+            doc.removeObject(joint.Name)
+        mover.Placement = App.Placement(App.Vector(40, 0, 0),
+                                        App.Rotation())
+        doc.recompute()
+        pump()
+
+    def open_panel(joint_type):
+        Gui.runCommand("Modern_AssemblyJoint")
+        pump()
+        panel = active_panel()
+        panel.type_combo.setCurrentIndex(
+            Assembly.JOINT_TYPES.index(joint_type))
+        pump()
+        return panel
+
+    def pick_refs():
+        Gui.Selection.addSelection(asm, "Base.Face2")
+        pump()
+        Gui.Selection.addSelection(asm, "Mover.Face1")
+        pump()
+
+    def near(vec, expected, tol=1e-6):
+        return all(abs(a - e) <= tol
+                   for a, e in zip(vec, expected))
+
+    # Type row: core types only, nothing from the wider
+    # vocabulary as a guided option.
+    panel = open_panel("Revolute")
+    items = [panel.type_combo.itemText(i)
+             for i in range(panel.type_combo.count())]
+    check("g_asm_jointpanel_types_core_only",
+          items == ["Fixed", "Revolute", "Slider",
+                    "Cylindrical", "Ball"],
+          "items=%r" % (items,))
+    # Hover JCS preview through the stock view provider.
+    panel._presel = (doc.Name, asm.Name, "Base.Face2")
+    panel._on_mouse_move({})
+    pump()
+    preview = panel._joint.ViewObject.Proxy.switch_JCS_preview
+    check("g_asm_jointpanel_hover_jcs_preview",
+          preview.whichChild.getValue() != -1,
+          "whichChild=%r" % (preview.whichChild.getValue(),))
+    # F2 filter: Faces refuses an edge pick inline.
+    panel._filter_buttons["face"].click()
+    pump()
+    Gui.Selection.addSelection(asm, "Base.Edge1")
+    pump()
+    filter_refused = (
+        panel._refs["ref1"] is None
+        and "Pick filter is set to faces"
+        in panel.status_label.text())
+    panel._filter_buttons["all"].click()
+    pump()
+    check("g_asm_jointpanel_filter_refuses_inline",
+          filter_refused,
+          "status=%r" % (panel.status_label.text(),))
+    # Invalid picks: outside the assembly, then same component.
+    Gui.Selection.addSelection(outside, "Face1")
+    pump()
+    outside_refused = (
+        panel._refs["ref1"] is None
+        and "not inside" in panel.status_label.text())
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Base.Face1")
+    pump()
+    same_refused = (
+        panel._refs["ref2"] is None
+        and "two different components"
+        in panel.status_label.text())
+    check("g_asm_jointpanel_invalid_picks_refused_inline",
+          outside_refused and same_refused,
+          "outside=%r same=%r" % (outside_refused, same_refused))
+    click_cancel()
+    reset_mover()
+
+    # Each core type by picks inside the panel, analytic.
+    for joint_type in Assembly.JOINT_TYPES:
+        panel = open_panel(joint_type)
+        pick_refs()
+        if joint_type == "Revolute":
+            angle = math.degrees(
+                UtilsAssembly.getJointXYAngle(panel._joint))
+            hinge_ok = (near(tuple(mover.Placement.Base),
+                             (20.0, 0.0, 0.0))
+                        and abs(angle) < 1e-6
+                        and panel._solve_rc == 0)
+            panel.flip_btn.click()
+            pump()
+            yaw = mover.Placement.Rotation.getYawPitchRoll()[0]
+            flipped = abs(abs(yaw) - 180.0) < 1e-6
+            panel.flip_btn.click()
+            pump()
+            yaw = mover.Placement.Rotation.getYawPitchRoll()[0]
+            check("g_asm_jointpanel_flip_reverse",
+                  flipped and abs(yaw) < 1e-6,
+                  "yaw=%r" % (yaw,))
+            panel.offset_spin.setValue(5.0)
+            pump()
+            check("g_asm_jointpanel_offset_analytic",
+                  near(tuple(mover.Placement.Base),
+                       (15.0, 0.0, 0.0)),
+                  "mover=%r" % (tuple(mover.Placement.Base),))
+            panel.offset_spin.setValue(0.0)
+            pump()
+            for key in ("angle_min", "angle_max"):
+                limit_check, limit_spin = \
+                    panel._limit_widgets[key]
+                limit_check.setChecked(True)
+                limit_spin.setValue(30.0)
+                pump()
+            angle = math.degrees(
+                UtilsAssembly.getJointXYAngle(panel._joint))
+            check("g_asm_jointpanel_limits_angle_analytic",
+                  abs(angle - 30.0) < 1e-4
+                  and panel._joint.EnableAngleMin
+                  and panel._joint.EnableAngleMax,
+                  "angle=%r" % (angle,))
+        if joint_type == "Fixed":
+            panel.rotation_spin.setValue(90.0)
+            pump()
+            roll = mover.Placement.Rotation.getYawPitchRoll()[2]
+            check("g_asm_jointpanel_rotation_field",
+                  panel.rotation_spin.isEnabled()
+                  and abs(abs(roll) - 90.0) < 1e-6,
+                  "roll=%r" % (roll,))
+            panel.rotation_spin.setValue(0.0)
+            pump()
+        if joint_type == "Slider":
+            for key in ("length_min", "length_max"):
+                limit_check, limit_spin = \
+                    panel._limit_widgets[key]
+                limit_check.setChecked(True)
+                limit_spin.setValue(5.0)
+                pump()
+            check("g_asm_jointpanel_limits_length_analytic",
+                  near(tuple(mover.Placement.Base),
+                       (25.0, 0.0, 0.0))
+                  and abs(UtilsAssembly.getJointDistance(
+                      panel._joint) - 5.0) < 1e-6,
+                  "mover=%r" % (tuple(mover.Placement.Base),))
+        accepted = click_ok()
+        created = joints()
+        analytic = (
+            accepted and len(created) == 1
+            and created[0].JointType == joint_type
+            and created[0].Reference1[0] is base
+            and created[0].Reference2[0] is mover)
+        if joint_type == "Revolute":
+            analytic = analytic and hinge_ok
+        elif joint_type == "Slider":
+            analytic = analytic and near(
+                tuple(mover.Placement.Base), (25.0, 0.0, 0.0))
+        else:
+            analytic = analytic and near(
+                tuple(mover.Placement.Base), (20.0, 0.0, 0.0))
+        check("g_asm_jointpanel_%s_analytic"
+              % ("revolute_hinge" if joint_type == "Revolute"
+                 else joint_type.lower()), analytic,
+              "joints=%r mover=%r"
+              % ([(o.Name, o.JointType) for o in created],
+                 tuple(mover.Placement.Base)))
+        reset_mover()
+
+    # Cancel hygiene: no leaked joint/transaction, pose restored.
+    panel = open_panel("Revolute")
+    pick_refs()
+    moved = near(tuple(mover.Placement.Base), (20.0, 0.0, 0.0))
+    click_cancel()
+    check("g_asm_jointpanel_cancel_hygiene",
+          moved and not joints()
+          and near(tuple(mover.Placement.Base), (40.0, 0.0, 0.0))
+          and active_panel() is None
+          and not Gui.Control.activeDialog(),
+          "joints=%r mover=%r"
+          % ([o.Name for o in joints()],
+             tuple(mover.Placement.Base)))
+    # X / external close hygiene (closeDialog never rejects).
+    panel = open_panel("Revolute")
+    pick_refs()
+    Gui.Control.closeDialog()
+    pump()
+    time.sleep(0.5)
+    pump()
+    check("g_asm_jointpanel_close_hygiene",
+          not joints()
+          and near(tuple(mover.Placement.Base), (40.0, 0.0, 0.0))
+          and active_panel() is None
+          and not Gui.Control.activeDialog(),
+          "joints=%r mover=%r"
+          % ([o.Name for o in joints()],
+             tuple(mover.Placement.Base)))
+
+    # D8: guided joint panel off hides only the guided entry;
+    # stock joint commands stay.  On restores it.
+    import ModernDisplayTaskStrip as Strip
+
+    def overflow():
+        strip = Strip._TASK_STRIP
+        return (strip.overflow_tool_commands()
+                if strip is not None else [])
+
+    # The panel's own "Guided joint panel" checkbox closes the
+    # panel and reaps the preview when unchecked.
+    panel = open_panel("Revolute")
+    pick_refs()
+    panel.guided_check.setChecked(False)
+    pump()
+    checkbox_parts = {
+        "panel_gone": active_panel() is None,
+        "joints_gone": not joints(),
+        "mover_restored": near(
+            tuple(mover.Placement.Base), (40.0, 0.0, 0.0)),
+        "dialog_gone": not Gui.Control.activeDialog(),
+        "mover": tuple(mover.Placement.Base),
+        "joint_names": [o.Name for o in joints()],
+    }
+    checkbox_closed = all(
+        checkbox_parts[k] for k in
+        ("panel_gone", "joints_gone", "mover_restored",
+         "dialog_gone"))
+    Cmd.set_guided_joint_panel(False)
+    pump()
+    hits = [h["name"] for h in
+            Palette.search_commands("joint", limit=50)]
+    off_parts = {
+        "checkbox_closed": checkbox_closed,
+        "enabled_off": not Assembly.guided_joint_panel_enabled(),
+        "palette_off": "Modern_AssemblyJoint" not in hits,
+        "overflow_off": "Modern_AssemblyJoint" not in overflow(),
+        "command_inactive": not Gui.Command.get(
+            "Modern_AssemblyJoint").isActive(),
+        "stock_active": Gui.Command.get(
+            "Assembly_CreateJointFixed").isActive(),
+    }
+    guided_off = all(off_parts.values())
+    Cmd.set_guided_joint_panel(True)
+    pump()
+    hits = [h["name"] for h in
+            Palette.search_commands("joint", limit=50)]
+    check("g_asm_jointpanel_d8_guided_off_on",
+          guided_off
+          and "Modern_AssemblyJoint" in hits
+          and "Modern_AssemblyJoint" in overflow(),
+          "off=%r parts=%r checkbox=%r"
+          % (guided_off, off_parts, checkbox_parts))
+    # D8: Assembly tools off removes the joint entry too, even
+    # with the guided toggle on; on restores both.
+    Cmd.set_assembly_tools(False)
+    pump()
+    hits = [h["name"] for h in
+            Palette.search_commands("joint", limit=50)]
+    assembly_off = (
+        Assembly.guided_joint_panel_enabled()
+        and "Modern_AssemblyJoint" not in hits
+        and "Modern_AssemblyJoint" not in overflow()
+        and "Modern_Assembly" not in overflow())
+    Cmd.set_assembly_tools(True)
+    pump()
+    check("g_asm_jointpanel_d8_assembly_off_hides_joint",
+          assembly_off
+          and "Modern_AssemblyJoint" in overflow(),
+          "off=%r" % (assembly_off,))
+    _close_panel_fixture(doc)
 
 
 def g_tangent():
@@ -633,6 +998,7 @@ def run():
     build_fixture()
     gate("G-ASM-INSERT", g_insert)
     gate("G-ASM-JOINT", g_joint)
+    gate("G-ASM-JOINTPANEL", g_joint_panel)
     gate("G-ASM-TANGENT", g_tangent)
     gate("G-ASM-GROUND", g_ground)
     gate("G-ASM-DRIVE", g_drive)

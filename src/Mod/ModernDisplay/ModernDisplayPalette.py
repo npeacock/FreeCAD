@@ -58,22 +58,30 @@ def _entries():
         _form_on = True
     # ASM-1: same D8 treatment for the Assembly tools -- off
     # drops the guided assembly commands from the palette.
+    # ASM-2: the guided joint entry also drops when only its
+    # own toggle is off.
     try:
         _assembly_on = App.ParamGet(_Registry.PARAM_GROUP).GetBool(
             _Registry.toggle("assembly_tools")["param"], True)
     except Exception:
         _assembly_on = True
+    try:
+        _joint_on = App.ParamGet(_Registry.PARAM_GROUP).GetBool(
+            _Registry.toggle("guided_joint_panel")["param"], True)
+    except Exception:
+        _joint_on = True
     out = []
     for name in Gui.Command.listAll():
         _entry = _Registry.command(name)
-        _is_form = ((_entry is not None
-                     and _entry["toggle"] == "form_tools")
+        _toggles = _entry["toggles"] if _entry is not None else ()
+        _is_form = ("form_tools" in _toggles
                     or name.startswith("Forms_"))
         if _is_form and not _form_on:
             continue
-        _is_assembly = (_entry is not None
-                        and _entry["toggle"] == "assembly_tools")
+        _is_assembly = "assembly_tools" in _toggles
         if _is_assembly and not _assembly_on:
+            continue
+        if "guided_joint_panel" in _toggles and not _joint_on:
             continue
         try:
             cmd = Gui.Command.get(name)

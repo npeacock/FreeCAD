@@ -46,6 +46,26 @@
     "g_asm_joint_invalid_accept_refused_visibly",
     "g_asm_joint_cancel_removes_preview"
    ],
+   "G-ASM-JOINTPANEL": [
+    "g_asm_jointpanel_types_core_only",
+    "g_asm_jointpanel_hover_jcs_preview",
+    "g_asm_jointpanel_filter_refuses_inline",
+    "g_asm_jointpanel_invalid_picks_refused_inline",
+    "g_asm_jointpanel_rotation_field",
+    "g_asm_jointpanel_fixed_analytic",
+    "g_asm_jointpanel_flip_reverse",
+    "g_asm_jointpanel_offset_analytic",
+    "g_asm_jointpanel_limits_angle_analytic",
+    "g_asm_jointpanel_revolute_hinge_analytic",
+    "g_asm_jointpanel_limits_length_analytic",
+    "g_asm_jointpanel_slider_analytic",
+    "g_asm_jointpanel_cylindrical_analytic",
+    "g_asm_jointpanel_ball_analytic",
+    "g_asm_jointpanel_cancel_hygiene",
+    "g_asm_jointpanel_close_hygiene",
+    "g_asm_jointpanel_d8_guided_off_on",
+    "g_asm_jointpanel_d8_assembly_off_hides_joint"
+   ],
    "G-ASM-MODERN": [
     "g_asm_modern_registry_assembly_section",
     "g_asm_modern_registry_commands",
@@ -80,7 +100,7 @@
    ]
   },
   "known_failing": {
-   "fail": 21,
+   "fail": 18,
    "failing": [
     "g_asm_bom_inactive_without_assembly",
     "g_asm_bom_preview_entry",
@@ -91,9 +111,6 @@
     "g_asm_exploded_guided_entry",
     "g_asm_ground_no_selection_guides",
     "g_asm_interference_panel",
-    "g_asm_joint_guided_command",
-    "g_asm_joint_invalid_accept_refused_visibly",
-    "g_asm_joint_ok_greyed_under_two_refs",
     "g_asm_mirror_guided_command",
     "g_asm_pattern_guided_command",
     "g_asm_quickbar_assembly_mode",
@@ -104,10 +121,10 @@
     "g_asm_tangent_command_registered",
     "g_asm_tangent_in_palette"
    ],
-   "note": "ASM-1 landed: G-ASM-MODERN/INSERT/ENTRY + classify pass; remaining desired-behaviour checks fail until ASM-2..ASM-10 flip them; exact set required",
-   "pass": 28
+   "note": "ASM-2 landed: guided joint panel checks pass; remaining desired-behaviour checks fail until ASM-3..ASM-10 flip them; exact set required",
+   "pass": 49
   },
-  "total": 49
+  "total": 67
  },
  "f0_gui": {
   "gates": {
@@ -940,7 +957,8 @@
     "g_r3_d_open_Modern_Macros",
     "g_r3_d_open_Modern_Assembly",
     "g_r3_d_open_Modern_AssemblyInsert",
-    "g_r3_d_open_Modern_AssemblyNewComponent"
+    "g_r3_d_open_Modern_AssemblyNewComponent",
+    "g_r3_d_open_Modern_AssemblyJoint"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1101,7 +1119,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 929
+  "total": 930
  },
  "r2_restart_check": {
   "gates": {
@@ -1612,10 +1630,13 @@
      "s14b_strip_icon_Modern_AssemblyInsert",
      "s14b_strip_btn_present_Modern_AssemblyNewComponent",
      "s14b_strip_label_Modern_AssemblyNewComponent",
-     "s14b_strip_icon_Modern_AssemblyNewComponent"
+     "s14b_strip_icon_Modern_AssemblyNewComponent",
+     "s14b_strip_btn_present_Modern_AssemblyJoint",
+     "s14b_strip_label_Modern_AssemblyJoint",
+     "s14b_strip_icon_Modern_AssemblyJoint"
     ],
     "file": "verify_s14b_gui.py",
-    "total": 104,
+    "total": 107,
     "trusted": true
    },
    "verify_s1_gui": {
@@ -2518,7 +2539,7 @@
     "trusted": true
    }
   },
-  "trusted_total": 1211
+  "trusted_total": 1214
  },
  "version": 1,
  "walkthrough": {

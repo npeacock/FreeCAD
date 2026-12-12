@@ -191,14 +191,33 @@ def command_available(command):
     neither shown on the bar nor pin-able from the picker until
     the toggle is turned back on.  State toggles that do not
     control a command's visibility never hide it."""
-    toggle = _Registry.toggle_for_command(command)
-    if not _Registry.toggle_controls_command(toggle, command):
-        return True
-    try:
-        return bool(_param_group().GetBool(
-            toggle["param"], toggle.get("default", True)))
-    except Exception:
-        return True
+    # ASM-2: every controlling toggle must be on (the guided
+    # joint entry sits behind two).
+    for toggle in _Registry.toggles_for_command(command):
+        if not _Registry.toggle_controls_command(toggle, command):
+            continue
+        try:
+            if not _param_group().GetBool(
+                    toggle["param"], toggle.get("default", True)):
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def off_toggle_label(command):
+    """Label of the first controlling D8 toggle that is off for
+    ``command`` (ASM-2: there may be two), or a generic phrase."""
+    for toggle in _Registry.toggles_for_command(command):
+        if not _Registry.toggle_controls_command(toggle, command):
+            continue
+        try:
+            if not _param_group().GetBool(
+                    toggle["param"], toggle.get("default", True)):
+                return toggle["label"]
+        except Exception:
+            pass
+    return "its Settings toggle"
 
 
 def visible_commands_for_mode(mode):
@@ -629,9 +648,7 @@ class _QuickBarWidget(object):
                         return ("Click or right-click to unpin %s "
                                 "from this view." % label)
                     if not command_available(command):
-                        toggle = _Registry.toggle_for_command(command)
-                        toggle_label = (toggle["label"] if toggle
-                                        else "its Settings toggle")
+                        toggle_label = off_toggle_label(command)
                         return ("%s is off — turn on %s in strip "
                                 "Settings to pin it."
                                 % (label, toggle_label))
@@ -727,9 +744,7 @@ class _QuickBarWidget(object):
                             % (label, self._mode))
                         return True
                     if not command_available(command):
-                        toggle = _Registry.toggle_for_command(command)
-                        toggle_label = (toggle["label"] if toggle
-                                        else "its Settings toggle")
+                        toggle_label = off_toggle_label(command)
                         self._set_status(
                             "%s is off — turn on %s in strip "
                             "Settings to pin it."

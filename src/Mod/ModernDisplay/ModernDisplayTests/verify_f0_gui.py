@@ -7004,6 +7004,7 @@ def gate_r2():
     F.set_macros_panel(True)
     F.set_form_tools(True)
     F.set_assembly_tools(True)
+    F.set_guided_joint_panel(True)
     F.set_instant3d(True)
     Gui.activateWorkbench("ModernDisplayWorkbench")
     Gui.updateGui()
@@ -7071,7 +7072,8 @@ def gate_r2():
                "Modern_Sweep", "Modern_OffsetPlane",
                "Modern_SplitBody", "Modern_Assembly",
                "Modern_AssemblyInsert",
-               "Modern_AssemblyNewComponent", "Modern_Form",
+               "Modern_AssemblyNewComponent",
+               "Modern_AssemblyJoint", "Modern_Form",
                "Modern_Versions", "Modern_Macros"]),
           "overflow=%s" % (overflow,))
     check("g_r2_b_shown_tools_not_in_overflow",
@@ -7201,7 +7203,8 @@ def gate_r2():
                     "ModernStrip_MacrosPanel",
                     "ModernStrip_QuickBar",
                     "ModernStrip_FormTools",
-                    "ModernStrip_AssemblyTools")
+                    "ModernStrip_AssemblyTools",
+                    "ModernStrip_GuidedJointPanel")
     toggles = [mw.findChild(QtWidgets.QPushButton, name)
                for name in toggle_names]
     check("g_r2_f_toggles_reachable",
@@ -7255,6 +7258,7 @@ def gate_r3():
     F.set_macros_panel(True)
     F.set_form_tools(True)
     F.set_assembly_tools(True)
+    F.set_guided_joint_panel(True)
     Gui.activateWorkbench("ModernDisplayWorkbench")
     Gui.updateGui()
     time.sleep(0.8)

@@ -698,13 +698,15 @@ class TaskStrip:
         Macros / Form): an off tool is neither shown nor in the
         overflow — Settings is where it comes back.  R-3: which
         toggle gates which tool derives from the registry."""
-        toggle = _Registry.toggle_for_command(command)
-        if toggle is None:
-            return True
-        try:
-            return bool(self._toggle_fn(toggle, "getter")())
-        except Exception:
-            return True
+        # ASM-2: a tool may sit behind two toggles (guided
+        # joint); every one must be on for it to show.
+        for toggle in _Registry.toggles_for_command(command):
+            try:
+                if not self._toggle_fn(toggle, "getter")():
+                    return False
+            except Exception:
+                pass
+        return True
 
     def _apply_shown(self, force=False):
         """Lay out the row from the current mode's shown list.

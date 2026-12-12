@@ -40,6 +40,11 @@ def _c(name, module, cls, label, icon="", section=None, strip_order=0,
        menu=None, panel=None, panel_cls=None,
        panel_module="ModernDisplayGuided", edit_types=(),
        toggle=None, shown=(), quick=()):
+    # ASM-2: a command may sit behind two D8 toggles (the guided
+    # joint entry needs Assembly tools AND the guided joint
+    # panel); ``toggle`` stays the first for older readers.
+    toggles = ((toggle,) if isinstance(toggle, str)
+               else tuple(toggle or ()))
     return {
         "name": name,
         "module": module,
@@ -53,7 +58,8 @@ def _c(name, module, cls, label, icon="", section=None, strip_order=0,
         "panel_cls": panel_cls,    # panel class name
         "panel_module": panel_module,  # module defining panel_cls
         "edit_types": tuple(edit_types),
-        "toggle": toggle,          # toggle id gating visibility
+        "toggle": toggles[0] if toggles else None,
+        "toggles": toggles,        # every toggle gating visibility
         "shown": tuple(shown),     # ((mode, order), ...) strip defaults
         "quick": tuple(quick),     # ((mode, order), ...) quick-bar defaults
     }
@@ -149,6 +155,13 @@ COMMANDS = (
        "Geofeaturegroup", "Assembly", 2, menu=(0, 18),
        panel="assembly_new", panel_cls="GuidedAssemblyPanel",
        panel_module=_A, toggle="assembly_tools"),
+    # ASM-2: guided joint panel (core types).  Behind both the
+    # Assembly tools toggle and its own guided-joint toggle.
+    _c("Modern_AssemblyJoint", _A, "AssemblyJointCommand",
+       "Joint", "Assembly_CreateJointRevolute", "Assembly", 3,
+       menu=(0, 19), panel="assembly_joint",
+       panel_cls="GuidedJointPanel", panel_module=_A,
+       toggle=("assembly_tools", "guided_joint_panel")),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same
@@ -371,8 +384,8 @@ TOGGLES = (
        strip_setting=True, controls="Modern_Form"),
     _t("assembly_tools", "Show Assembly tools",
        "ModernStrip_AssemblyTools",
-       "Assembly tools: guided assembly entry, insert and "
-       "new-component panels in the strip. Off hides the "
+       "Assembly tools: guided assembly entry, insert, "
+       "new-component and joint panels in the strip. Off hides the "
        "Assembly section and task and restores the earlier "
        "modern mode; the stock Assembly workbench is "
        "untouched.",
@@ -381,7 +394,18 @@ TOGGLES = (
        ("ModernDisplayCmd", "set_assembly_tools"),
        strip_setting=True,
        controls=("Modern_Assembly", "Modern_AssemblyInsert",
-                 "Modern_AssemblyNewComponent")),
+                 "Modern_AssemblyNewComponent",
+                 "Modern_AssemblyJoint")),
+    _t("guided_joint_panel", "Guided joint panel",
+       "ModernStrip_GuidedJointPanel",
+       "Guided joint panel: the guided Joint entry in the "
+       "Assembly section. Off hides only that entry and "
+       "closes its panel; the stock Assembly workbench and "
+       "its joint commands are untouched.",
+       "GuidedJointPanel",
+       ("ModernDisplayCmd", "guided_joint_panel_enabled"),
+       ("ModernDisplayCmd", "set_guided_joint_panel"),
+       strip_setting=True, controls="Modern_AssemblyJoint"),
     _t("selection_switching", "Selection-driven ribbon switching",
        "ModernStrip_SelectionSwitching",
        "Selection-driven switching: selecting an object "
@@ -613,12 +637,20 @@ def strip_toggles():
     return tuple(t for t in TOGGLES if t["strip_setting"])
 
 
-def toggle_for_command(name):
-    """Toggle entry gating ``name``'s visibility, or None."""
+def toggles_for_command(name):
+    """Every toggle entry gating ``name``'s visibility (ASM-2:
+    the guided joint entry has two; most tools have one)."""
     entry = _BY_NAME.get(name)
-    if entry is None or not entry["toggle"]:
-        return None
-    return _TOGGLE_BY_ID.get(entry["toggle"])
+    if entry is None:
+        return ()
+    return tuple(_TOGGLE_BY_ID[tid] for tid in entry["toggles"]
+                 if tid in _TOGGLE_BY_ID)
+
+
+def toggle_for_command(name):
+    """First toggle entry gating ``name``'s visibility, or None."""
+    toggles = toggles_for_command(name)
+    return toggles[0] if toggles else None
 
 
 def coverage_errors():
@@ -642,9 +674,10 @@ def coverage_errors():
         if entry["panel"] and entry["section"] is None:
             errors.append("%s: panel not strip-reachable"
                           % entry["name"])
-        if entry["toggle"] and entry["toggle"] not in _TOGGLE_BY_ID:
-            errors.append("%s: unknown toggle %r"
-                          % (entry["name"], entry["toggle"]))
+        for tid in entry["toggles"]:
+            if tid not in _TOGGLE_BY_ID:
+                errors.append("%s: unknown toggle %r"
+                              % (entry["name"], tid))
         for field in ("shown", "quick"):
             for mode, _order in entry[field]:
                 if mode not in MODES:

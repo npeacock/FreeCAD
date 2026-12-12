@@ -107,7 +107,7 @@ STRIP_COMMANDS = [
     "Modern_Pattern", "Modern_Mirror", "Modern_Loft", "Modern_Sweep",
     # ASM-1: guided assembly entry joined the strip (overflow).
     "Modern_Assembly", "Modern_AssemblyInsert",
-    "Modern_AssemblyNewComponent",
+    "Modern_AssemblyNewComponent", "Modern_AssemblyJoint",
 ]
 
 
@@ -130,7 +130,8 @@ def run():
     # R-2: + More + Settings buttons (toggles moved into the
     # Settings popup, still strip children).  ASM-1: + Assembly
     # task, three assembly commands, Assembly tools toggle.
-    check("s14b_strip_button_count", len(strip_btns) == 36,
+    # ASM-2: + Joint command, Guided joint panel toggle.
+    check("s14b_strip_button_count", len(strip_btns) == 38,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -145,6 +146,7 @@ def run():
         "ModernStrip_VersionsPanel", "ModernStrip_MacrosPanel",
         "ModernStrip_QuickBar", "ModernStrip_FormTools",
         "ModernStrip_AssemblyTools",
+        "ModernStrip_GuidedJointPanel",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -163,7 +165,8 @@ def run():
         "Modern_SplitBody": "Split Body",
         "Modern_Assembly": "Assembly tools",
         "Modern_AssemblyInsert": "Insert component",
-        "Modern_AssemblyNewComponent": "New component"}
+        "Modern_AssemblyNewComponent": "New component",
+        "Modern_AssemblyJoint": "Joint"}
     for cmd in STRIP_COMMANDS:
         btn = find_button(strip, "ModernStrip_" + cmd)
         check("s14b_strip_btn_present_%s" % cmd, btn is not None)
@@ -181,8 +184,9 @@ def run():
     check("s14b_strip_task_labels",
           task_texts == ["Assembly", "Delete guard",
                          "Double-click edit",
-                         "Form tools", "Instant3D", "Part",
-                         "S-key quick bar", "Show Assembly tools",
+                         "Form tools", "Guided joint panel",
+                         "Instant3D", "Part", "S-key quick bar",
+                         "Show Assembly tools",
                          "Show Macros",
                          "Show Versions", "Sketch", "Solid",
                          "Surface"],

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""ModernDisplay guided assembly entry (ASM-1) -- Gui Python only.
+"""ModernDisplay guided assembly entry + joint panel -- Gui Python.
 
 One guided panel, in the shapes pattern, for the assembly entry
 flows: create or activate an assembly, insert components
@@ -17,12 +17,12 @@ checkbox is a persisted preference
 default later flips a preference, not this design.  External
 insertion is equally available from the same source list.
 
-D8 off-switch: the strip "Assembly tools" toggle, persisted as
-the ``AssemblyTools`` user parameter, default ON.  Off hides the
-Assembly strip section, task, menu/palette/quick-bar entries and
-assembly classification, and closes this panel -- Modern Display
-mode looks exactly as before ASM-1; the stock Assembly workbench
-is untouched either way.
+D8 off-switches: the strip "Show Assembly tools" toggle
+(persisted ``AssemblyTools``, default ON) hides the whole
+assembly surface and closes both panels -- Modern Display mode
+looks exactly as before ASM-1.  ASM-2 adds the "Guided joint
+panel" toggle (default ON): off hides only the guided Joint
+entry; the stock Assembly workbench is untouched either way.
 
 Nothing mutates the document before OK.  Accept runs the action
 inside the panel transaction, verifies the result, then commits;
@@ -91,6 +91,38 @@ def assembly_tools_enabled():
         return True
 
 
+def _close_guided_panel(panel):
+    """Reject a guided panel AND close its task dialog.
+
+    ``reject()`` alone reaps/tears down but does not tell
+    Gui.Control to drop the dialog (the framework does that
+    only for its own Cancel button), so a programmatic close
+    -- D8 toggle off, the panel's own checkbox -- would leave
+    a dead dialog registered and stock commands inactive.
+    Deferred one event-loop turn so a widget whose signal is
+    currently emitting (the checkbox) is not destroyed inside
+    its own handler."""
+    try:
+        panel.reject()
+    except Exception:
+        pass
+    if Gui is None:
+        return
+
+    def _close():
+        try:
+            if Gui.Control.activeDialog():
+                Gui.Control.closeDialog()
+        except Exception:
+            pass
+
+    try:
+        from PySide import QtCore
+        QtCore.QTimer.singleShot(0, _close)
+    except Exception:
+        _close()
+
+
 def set_assembly_tools(enabled):
     """Set the Assembly tools toggle and persist it (D8).  Off
     closes the guided panel; the strip section/task, palette and
@@ -100,11 +132,9 @@ def set_assembly_tools(enabled):
     App.saveParameter()
     if not enabled:
         panel = _PanelBase.get_active_panel()
-        if isinstance(panel, GuidedAssemblyPanel):
-            try:
-                panel.reject()
-            except Exception:
-                pass
+        if isinstance(panel, (GuidedAssemblyPanel,
+                              GuidedJointPanel)):
+            _close_guided_panel(panel)
     App.Console.PrintMessage(
         "ModernDisplay: assembly tools %s.\n"
         % ("ON" if enabled else "OFF"))
@@ -1265,3 +1295,1385 @@ class AssemblyNewComponentCommand(_AssemblyCommand):
     _tooltip = ("Create a new component in this document "
                 "(guided default) or in a new file")
     _pixmap = "Geofeaturegroup"
+
+# ---------------------------------------------------------------------------
+# Guided joint panel (ASM-2, core types)
+# ---------------------------------------------------------------------------
+
+# Core types only, in panel order.  The wider vocabulary is a
+# later piece and must not appear here as guided options.
+JOINT_TYPES = ("Fixed", "Revolute", "Slider", "Cylindrical",
+               "Ball")
+# Stock JointObject.JointTypes indices (probe-verified, ASM-12:
+# Fixed 0, Revolute 1, Cylindrical 2, Slider 3, Ball 4).
+JOINT_TYPE_INDEX = {
+    "Fixed": 0, "Revolute": 1, "Cylindrical": 2,
+    "Slider": 3, "Ball": 4,
+}
+# Stock field applicability (JointObject adaptUi lists): offset
+# along the joint axis, rotation about it, flip/reverse, and
+# which limit rows a type has.  Fields a type does not use are
+# disabled and never written through hidden.
+JOINT_OFFSET_TYPES = ("Fixed", "Revolute")
+JOINT_ROTATION_TYPES = ("Fixed", "Slider")
+JOINT_FLIP_TYPES = ("Fixed", "Revolute", "Slider",
+                    "Cylindrical")
+JOINT_LENGTH_LIMIT_TYPES = ("Slider", "Cylindrical")
+JOINT_ANGLE_LIMIT_TYPES = ("Revolute", "Cylindrical")
+
+
+def guided_joint_panel_enabled():
+    """ASM-2: is the guided joint panel on? (D8, default ON)."""
+    try:
+        return _param_group().GetBool(
+            _Registry.toggle("guided_joint_panel")["param"], True)
+    except Exception:
+        return True
+
+
+def set_guided_joint_panel(enabled):
+    """Set the guided joint panel toggle and persist it (D8).
+    Off hides only the guided Joint entry and closes its panel;
+    the stock Assembly workbench is untouched."""
+    _param_group().SetBool(
+        _Registry.toggle("guided_joint_panel")["param"],
+        bool(enabled))
+    App.saveParameter()
+    if not enabled:
+        panel = _PanelBase.get_active_panel()
+        if isinstance(panel, GuidedJointPanel):
+            _close_guided_panel(panel)
+    App.Console.PrintMessage(
+        "ModernDisplay: guided joint panel %s.\n"
+        % ("ON" if enabled else "OFF"))
+    return bool(enabled)
+
+
+def _stock_joint_helpers():
+    """(JointObject, UtilsAssembly), imported lazily: the stock
+    Assembly modules register with that workbench, and this
+    module must stay importable headless without them loaded."""
+    import JointObject
+    import UtilsAssembly
+    return JointObject, UtilsAssembly
+
+
+def existing_joint_group(assembly):
+    """The assembly's Joints group, or None (never creates)."""
+    if assembly is None:
+        return None
+    for obj in assembly.OutList:
+        if obj.TypeId == "Assembly::JointGroup":
+            return obj
+    return None
+
+
+def _assembly_descendants(assembly):
+    """Every object under ``assembly`` (Group, recursively)."""
+    out = []
+    seen = set()
+
+    def walk(group):
+        for obj in getattr(group, "Group", None) or ():
+            if obj.Name in seen:
+                continue
+            seen.add(obj.Name)
+            out.append(obj)
+            walk(obj)
+
+    if assembly is not None:
+        walk(assembly)
+    return out
+
+
+def _is_joint_object(obj):
+    return bool(obj is not None and (
+        hasattr(obj, "JointType")
+        or hasattr(obj, "ObjectToGround")
+        or obj.TypeId == "Assembly::JointGroup"))
+
+
+def joint_element_kind(sub):
+    """Pick kind for a reference sub-name: face / edge / vertex /
+    component (whole component or datum) / other."""
+    element = (sub or "").split(".")[-1]
+    for prefix, kind in (("Face", "face"), ("Edge", "edge"),
+                         ("Vertex", "vertex")):
+        if element.startswith(prefix) \
+                and element[len(prefix):].isdigit():
+            return kind
+    if not element or element in ("X", "Y", "Z", "Point",
+                                  "Line", "Plane"):
+        return "component"
+    return "other"
+
+
+def joint_reference_label(ref):
+    if not ref or ref[0] is None:
+        return "not picked"
+    obj, subs = ref[0], ref[1] if len(ref) > 1 else []
+    element = (subs[0].split(".")[-1] if subs and subs[0]
+               else "")
+    if element:
+        return "%s %s" % (obj.Label, element)
+    return obj.Label
+
+
+def _element_exists(obj, element):
+    try:
+        shape = obj.Shape
+    except Exception:
+        return False
+    if shape is None or shape.isNull():
+        return False
+    try:
+        found = shape.getElement(element)
+    except Exception:
+        return False
+    return found is not None and not found.isNull()
+
+
+def validate_joint_reference(assembly, ref, other=None):
+    """Plain-words refusal for one joint reference, or None when
+    it is usable.  ``ref`` is the stock link-sub form
+    ``[component, [element_sub, vertex_sub]]``.  Invalid picks
+    are refused here, inline -- never fed to the solver."""
+    if assembly is None:
+        return ("Choose an assembly first -- create or "
+                "activate one with Assembly tools.")
+    if not ref or len(ref) != 2 or ref[0] is None:
+        return "That pick did not name a component."
+    obj, subs = ref[0], ref[1] or []
+    if obj.Document is not assembly.Document:
+        return ("%s is in another document -- pick a component "
+                "in %s." % (obj.Label, assembly.Label))
+    if obj is assembly or _is_joint_object(obj):
+        return ("%s is not a component -- pick a face, edge, "
+                "vertex or whole component of a part."
+                % obj.Label)
+    if obj not in _assembly_descendants(assembly):
+        return ("%s is not inside %s -- pick a component in "
+                "this assembly." % (obj.Label, assembly.Label))
+    sub = subs[0] if subs else ""
+    if "?" in sub:
+        return ("That reference is broken (%s) -- pick the "
+                "element again." % sub)
+    kind = joint_element_kind(sub)
+    if kind == "other":
+        return ("That pick (%s) is not a face, edge, vertex or "
+                "whole component." % (sub or obj.Label))
+    element = sub.split(".")[-1] if sub else ""
+    if element and kind != "component" \
+            and not _element_exists(obj, element):
+        return ("%s has no %s -- that element no longer exists; "
+                "pick again." % (obj.Label, element))
+    if len(subs) > 1 and subs[1]:
+        vertex = subs[1].split(".")[-1]
+        if "?" in subs[1]:
+            return "That reference is broken -- pick again."
+        if joint_element_kind(subs[1]) in ("face", "edge",
+                                           "vertex") \
+                and not _element_exists(obj, vertex):
+            return ("%s has no %s -- pick again."
+                    % (obj.Label, vertex))
+    if other and other[0] is obj:
+        return ("Both references are on %s -- a joint needs two "
+                "different components; pick the second "
+                "reference on another part." % obj.Label)
+    return None
+
+
+def _finite(value, label):
+    import math
+    try:
+        number = float(value)
+    except Exception:
+        raise AssemblyToolsError(
+            "%s %r is not a number" % (label, value))
+    if not math.isfinite(number):
+        raise AssemblyToolsError(
+            "%s must be a finite number" % label)
+    return number
+
+
+def create_preview_joint(assembly, joint_type):
+    """Create the (transaction-owned) preview joint object in
+    the assembly's Joints group, stock proxy + view provider.
+    The panel owns it until OK commits or Cancel reaps it."""
+    if joint_type not in JOINT_TYPE_INDEX:
+        raise AssemblyToolsError(
+            "%r is not a guided joint type" % (joint_type,))
+    JointObject, UtilsAssembly = _stock_joint_helpers()
+    group = UtilsAssembly.getJointGroup(assembly)
+    joint = group.newObject("App::FeaturePython", "Joint")
+    joint.Label = joint_type
+    JointObject.Joint(joint, JOINT_TYPE_INDEX[joint_type])
+    if Gui is not None and getattr(joint, "ViewObject", None) \
+            is not None:
+        JointObject.ViewProviderJoint(joint.ViewObject)
+    joint.purgeTouched()
+    return joint
+
+
+class _JointPickObserver(object):
+    """Selection observer for the joint panel: canvas/tree picks
+    become reference picks, preselection feeds the hover joint
+    coordinate-system preview.  Pick dispatch is deferred out of
+    the pick traversal (the shapes-panel pattern); echoes of the
+    panel's own selection writes are dropped at queue time."""
+
+    def __init__(self, panel):
+        self._panel = panel
+        self._queue = []
+        self._scheduled = False
+
+    def _queue_notification(self, kind, doc, obj, sub, pnt):
+        panel = self._panel
+        if panel is None or getattr(panel, "_closed", True):
+            return
+        if getattr(panel, "_applying", False):
+            return
+        self._queue.append((kind, doc, obj, sub, pnt))
+        if not self._scheduled:
+            self._scheduled = True
+            try:
+                QtCore.QTimer.singleShot(0, self._process_queued)
+            except Exception:
+                self._process_queued()
+
+    def _process_queued(self):
+        self._scheduled = False
+        panel = self._panel
+        if panel is None or getattr(panel, "_closed", True):
+            self._queue = []
+            return
+        while self._queue:
+            kind, doc, obj, sub, pnt = self._queue.pop(0)
+            try:
+                if kind == "pick":
+                    panel._on_selection_pick(doc, obj, sub, pnt)
+                else:
+                    panel._on_selection_unpick(doc, obj, sub)
+            except Exception:
+                import traceback as _tb
+                App.Console.PrintWarning(
+                    "Modern Joint: dropping failed %s (%r):\n%s\n"
+                    % (kind, obj, _tb.format_exc()))
+
+    def flush_queued(self):
+        self._process_queued()
+
+    def addSelection(self, doc, obj, sub, pnt):
+        self._queue_notification(
+            "pick", doc, obj, sub if isinstance(sub, str) else "",
+            pnt)
+
+    def removeSelection(self, doc, obj, sub, pnt=None):
+        self._queue_notification(
+            "unpick", doc, obj,
+            sub if isinstance(sub, str) else "", None)
+
+    def setPreselection(self, doc, obj, sub):
+        panel = self._panel
+        if panel is not None and not getattr(panel, "_closed",
+                                             True):
+            panel._presel = (doc, obj, sub)
+
+    def clearSelection(self, doc):
+        pass
+
+
+class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
+    """Guided joint panel for the core types.
+
+    Opens empty and waits: type row, two reference rows picked
+    in the canvas (F2-style pick filter, invalid picks refused
+    inline in plain words), hover joint coordinate-system
+    preview through the stock view provider, live solve preview
+    on a transaction-owned preview joint, flip/reverse,
+    offset/rotation fields, limits group, and OK greyed until
+    two valid references solve (or are honestly reported as an
+    ungrounded island).  Cancel / X / external close reap the
+    preview joint and restore placements (R-6)."""
+
+    def __init__(self, doc, assembly=None,
+                 command_name="Modern Joint",
+                 panel_kind="assembly_joint"):
+        super().__init__(doc, command_name=command_name,
+                         panel_kind=panel_kind)
+        self._refs = {"ref1": None, "ref2": None}
+        self._pick_filter = None
+        self._flipped = False
+        self._joint = None
+        self._joint_name = None
+        self._assembly = None
+        self._snapshot = {}
+        self._refusal = None
+        self._preview_error = None
+        self._solve_rc = None
+        self._solve_blocking = False
+        self._solve_text = ""
+        self._presel = None
+        self._view = None
+        self._view_callback = None
+        self._move_flags = None
+        self._switching_suspended = \
+            _PanelBase.suspend_selection_switching()
+        self._build_form()
+        chosen = assembly or active_assembly(doc)
+        if chosen is None:
+            roots = assemblies(doc)
+            chosen = roots[0] if roots else None
+        self._fill_assembly_combo(chosen)
+        self._set_assembly(chosen)
+        # Opens empty: a stale selection from before the panel
+        # must not eat the first pick (re-adding an already
+        # selected element notifies nobody) or pose as a pick
+        # made inside the panel.
+        if Gui is not None:
+            self._applying = True
+            try:
+                Gui.Selection.clearSelection()
+            except Exception:
+                pass
+            finally:
+                self._applying = False
+        self._observer = _JointPickObserver(self)
+        if Gui is not None:
+            try:
+                Gui.Selection.addObserver(
+                    self._observer,
+                    Gui.Selection.ResolveMode.NoResolve)
+            except Exception:
+                try:
+                    Gui.Selection.addObserver(self._observer)
+                except Exception:
+                    pass
+            self._install_hover()
+        self._refresh_all()
+        self._arm_form_destroyed_hook()
+
+    # -- form ---------------------------------------------------------
+    def _build_form(self):
+        form = QtWidgets.QWidget()
+        form.setObjectName("ModernJointPanel")
+        layout = QtWidgets.QVBoxLayout(form)
+        layout.addWidget(QtWidgets.QLabel("<b>Joint</b>"))
+        intro = QtWidgets.QLabel(
+            "Pick a joint type, then select a reference on each "
+            "of two components in the canvas. The preview solves "
+            "live; nothing is committed until OK.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Assembly"))
+        self.assembly_combo = QtWidgets.QComboBox()
+        self.assembly_combo.setObjectName("ModernJointAssembly")
+        self.assembly_combo.currentIndexChanged.connect(
+            self._on_assembly_changed)
+        row.addWidget(self.assembly_combo, 1)
+        layout.addLayout(row)
+
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Type"))
+        self.type_combo = QtWidgets.QComboBox()
+        self.type_combo.setObjectName("ModernJointType")
+        for joint_type in JOINT_TYPES:
+            self.type_combo.addItem(joint_type, joint_type)
+        self.type_combo.setCurrentIndex(
+            JOINT_TYPES.index("Revolute"))
+        self.type_combo.currentIndexChanged.connect(
+            lambda _i: self._on_type_changed())
+        row.addWidget(self.type_combo, 1)
+        layout.addLayout(row)
+
+        layout.addWidget(self._build_filter_row())
+        self._register_pick_rows([
+            {"name": "ref1", "button": "ref1_btn",
+             "label": lambda _p: "Select"},
+            {"name": "ref2", "button": "ref2_btn",
+             "label": lambda _p: "Select"},
+        ])
+        layout.addWidget(self._build_ref_row(
+            "ref1", "First reference", "ModernJointRef1"))
+        layout.addWidget(self._build_ref_row(
+            "ref2", "Second reference", "ModernJointRef2"))
+
+        row = QtWidgets.QHBoxLayout()
+        self.flip_btn = QtWidgets.QPushButton("Flip / reverse")
+        self.flip_btn.setObjectName("ModernJointFlip")
+        self.flip_btn.setCheckable(True)
+        self.flip_btn.clicked.connect(self._on_flip_clicked)
+        row.addWidget(self.flip_btn)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Offset"))
+        self.offset_spin = self._spin(
+            "ModernJointOffset", -10000.0, 10000.0, " mm")
+        row.addWidget(self.offset_spin)
+        row.addWidget(QtWidgets.QLabel("Rotation"))
+        self.rotation_spin = self._spin(
+            "ModernJointRotation", -360.0, 360.0, " deg")
+        row.addWidget(self.rotation_spin)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+        layout.addWidget(self._build_limits_group())
+
+        self.guided_check = QtWidgets.QCheckBox(
+            "Guided joint panel")
+        self.guided_check.setObjectName("ModernJointGuidedCheck")
+        self.guided_check.setChecked(True)
+        self.guided_check.setToolTip(
+            "Off hides the guided Joint entry and closes this "
+            "panel; the stock joint commands stay available.")
+        self.guided_check.toggled.connect(
+            self._on_guided_check_toggled)
+        layout.addWidget(self.guided_check)
+
+        self.status_label = QtWidgets.QLabel("")
+        self.status_label.setObjectName("ModernJointStatus")
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+        layout.addStretch(1)
+        self.form = form
+
+    def _spin(self, object_name, low, high, suffix):
+        spin = QtWidgets.QDoubleSpinBox()
+        spin.setObjectName(object_name)
+        spin.setRange(low, high)
+        spin.setDecimals(3)
+        spin.setSuffix(suffix)
+        spin.setKeyboardTracking(False)
+        spin.valueChanged.connect(
+            lambda _v: self._on_fields_changed())
+        return spin
+
+    def _build_filter_row(self):
+        container = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QtWidgets.QLabel("Pick:"))
+        self._filter_group = QtWidgets.QButtonGroup(container)
+        self._filter_group.setExclusive(True)
+        self._filter_buttons = {}
+        for key, label, tip in (
+                ("all", "All",
+                 "Faces, edges, vertices and whole components "
+                 "are all pickable."),
+                ("face", "Faces",
+                 "Only faces are pickable; other picks are "
+                 "refused in the status line."),
+                ("edge", "Edges",
+                 "Only edges are pickable; other picks are "
+                 "refused in the status line."),
+                ("vertex", "Vertices",
+                 "Only vertices are pickable; other picks are "
+                 "refused in the status line."),
+                ("component", "Components",
+                 "Only whole components are pickable; element "
+                 "picks are refused in the status line.")):
+            btn = QtWidgets.QPushButton(label)
+            btn.setObjectName("ModernJointFilter" + key.title())
+            btn.setCheckable(True)
+            btn.setToolTip(tip)
+            btn.clicked.connect(
+                lambda _checked=False, k=key:
+                self._on_filter_changed(k))
+            self._filter_group.addButton(btn)
+            self._filter_buttons[key] = btn
+            layout.addWidget(btn)
+        layout.addStretch(1)
+        self._filter_buttons["all"].setChecked(True)
+        return container
+
+    def _build_ref_row(self, name, title, prefix):
+        container = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        label = QtWidgets.QLabel("%s: not picked" % title)
+        label.setObjectName(prefix + "Label")
+        layout.addWidget(label, 1)
+        btn = QtWidgets.QPushButton("Select")
+        btn.setObjectName(prefix + "Select")
+        btn.setCheckable(True)
+        layout.addWidget(btn)
+        clear = QtWidgets.QPushButton("Clear")
+        clear.setObjectName(prefix + "Clear")
+        clear.clicked.connect(
+            lambda _checked=False, n=name: self._clear_ref(n))
+        layout.addWidget(clear)
+        setattr(self, name + "_label", label)
+        setattr(self, name + "_btn", btn)
+        setattr(self, name + "_clear", clear)
+        self._connect_pick_row_button(name, btn)
+        return container
+
+    def _build_limits_group(self):
+        group = QtWidgets.QGroupBox("Limits")
+        group.setObjectName("ModernJointLimits")
+        layout = QtWidgets.QVBoxLayout(group)
+        self._limit_widgets = {}
+        for key, title, suffix, low, high in (
+                ("length_min", "Length min", " mm",
+                 -10000.0, 10000.0),
+                ("length_max", "Length max", " mm",
+                 -10000.0, 10000.0),
+                ("angle_min", "Angle min", " deg",
+                 -360.0, 360.0),
+                ("angle_max", "Angle max", " deg",
+                 -360.0, 360.0)):
+            row = QtWidgets.QHBoxLayout()
+            check = QtWidgets.QCheckBox(title)
+            check.setObjectName(
+                "ModernJointLimit" + key.title().replace("_", "")
+                + "Check")
+            check.toggled.connect(
+                lambda _c: self._on_fields_changed())
+            spin = self._spin(
+                "ModernJointLimit"
+                + key.title().replace("_", ""), low, high, suffix)
+            row.addWidget(check)
+            row.addWidget(spin)
+            row.addStretch(1)
+            layout.addLayout(row)
+            self._limit_widgets[key] = (check, spin)
+        return group
+
+    # -- assembly / preview joint lifecycle -----------------------------
+    def _fill_assembly_combo(self, chosen=None):
+        combo = self.assembly_combo
+        combo.blockSignals(True)
+        combo.clear()
+        chosen_index = -1
+        for asm in assemblies(self.doc):
+            combo.addItem("%s (%s)" % (asm.Label, asm.Name),
+                          asm.Name)
+            if chosen is not None and asm.Name == chosen.Name:
+                chosen_index = combo.count() - 1
+        combo.setCurrentIndex(chosen_index)
+        combo.blockSignals(False)
+
+    def _snapshot_placements(self):
+        self._snapshot = {}
+        if self._assembly is None:
+            return
+        for obj in _assembly_descendants(self._assembly):
+            if _is_joint_object(obj):
+                continue
+            if obj.TypeId.startswith(("App::Origin",
+                                      "App::Plane",
+                                      "App::Line",
+                                      "App::Point")):
+                continue
+            if hasattr(obj, "Placement"):
+                self._snapshot[obj.Name] = App.Placement(
+                    obj.Placement)
+
+    def _restore_snapshot(self):
+        for name, placement in (self._snapshot or {}).items():
+            obj = self.doc.getObject(name)
+            if obj is not None and hasattr(obj, "Placement"):
+                try:
+                    obj.Placement = App.Placement(placement)
+                except Exception:
+                    pass
+
+    def _delete_preview_joint(self):
+        joint = self._joint
+        name = self._joint_name
+        self._joint = None
+        self._joint_name = None
+        if joint is None or not name:
+            return
+        try:
+            if self.doc.getObject(name) is None:
+                return
+        except Exception:
+            return
+        # Scrub-first delete rule (F11/R-7).
+        if not self._scrub_rollback(joint):
+            return
+        try:
+            self.doc.removeObject(name)
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "Modern Joint: preview joint delete failed "
+                "(%s)\n" % exc)
+
+    def _set_assembly(self, assembly):
+        self._restore_move_flags()
+        self._assembly = assembly
+        self._refs = {"ref1": None, "ref2": None}
+        self._flipped = False
+        if hasattr(self, "flip_btn"):
+            self.flip_btn.setChecked(False)
+        self._snapshot_placements()
+        if assembly is not None:
+            try:
+                assembly.ensureIdentityPlacements()
+            except Exception:
+                pass
+            self._apply_move_flags()
+            try:
+                _JointObject, UtilsAssembly = \
+                    _stock_joint_helpers()
+                UtilsAssembly.setJointsPickableState(
+                    self.doc, False)
+            except Exception:
+                pass
+            self._joint = create_preview_joint(
+                assembly, self._joint_type())
+            self._joint_name = self._joint.Name
+
+    def _apply_move_flags(self):
+        # Stock joint-panel view behaviour: only the preselected
+        # component drags while picking.  Restored on teardown.
+        try:
+            vobj = self._assembly.ViewObject
+            self._move_flags = (vobj.MoveOnlyPreselected,
+                                vobj.MoveInCommand)
+            vobj.MoveOnlyPreselected = True
+            vobj.MoveInCommand = False
+        except Exception:
+            self._move_flags = None
+
+    def _restore_move_flags(self):
+        if self._assembly is not None \
+                and self._move_flags is not None:
+            try:
+                vobj = self._assembly.ViewObject
+                vobj.MoveOnlyPreselected, \
+                    vobj.MoveInCommand = self._move_flags
+            except Exception:
+                pass
+        self._move_flags = None
+
+    def _install_hover(self):
+        try:
+            gui_doc = Gui.getDocument(self.doc.Name)
+            self._view = gui_doc.ActiveView
+            if self._view is not None:
+                self._view_callback = self._view.addEventCallback(
+                    "SoLocation2Event", self._on_mouse_move)
+        except Exception:
+            self._view = None
+            self._view_callback = None
+
+    def _remove_hover(self):
+        if self._view is not None \
+                and self._view_callback is not None:
+            try:
+                self._view.removeEventCallback(
+                    "SoLocation2Event", self._view_callback)
+            except Exception:
+                pass
+        self._view_callback = None
+        self._hide_hover_preview()
+
+    def _hide_hover_preview(self):
+        joint = self._joint
+        if joint is None or not self._joint_name:
+            return
+        try:
+            if self.doc.getObject(self._joint_name) is None:
+                return
+            joint.ViewObject.Proxy.showPreviewJCS(False)
+        except Exception:
+            pass
+
+    def _teardown_extra_steps(self):
+        return [("remove joint hover", self._remove_hover),
+                ("restore joint pickable/move state",
+                 self._restore_pickable_and_move)]
+
+    def _restore_pickable_and_move(self):
+        self._restore_move_flags()
+        try:
+            _JointObject, UtilsAssembly = _stock_joint_helpers()
+            UtilsAssembly.setJointsPickableState(self.doc, True)
+        except Exception:
+            pass
+
+    # -- state readers --------------------------------------------------
+    def _joint_type(self):
+        return self.type_combo.currentData() or "Revolute"
+
+    def _field_error(self):
+        for kind in ("length", "angle"):
+            min_check, min_spin = self._limit_widgets[
+                kind + "_min"]
+            max_check, max_spin = self._limit_widgets[
+                kind + "_max"]
+            if min_check.isChecked() and max_check.isChecked() \
+                    and min_spin.value() > max_spin.value():
+                return ("%s min (%g) is above %s max (%g) -- "
+                        "fix the limits; OK stays greyed."
+                        % (kind.title(), min_spin.value(),
+                           kind, max_spin.value()))
+        return None
+
+    def _validation(self):
+        messages = []
+        if self._assembly is None:
+            messages.append(
+                "No assembly in this document -- create or "
+                "activate one with Assembly tools, then open "
+                "Joint again.")
+            return messages, ""
+        ref1, ref2 = self._refs["ref1"], self._refs["ref2"]
+        if ref1 is None:
+            messages.append(
+                "Select the first reference in the canvas.")
+        if ref2 is None:
+            messages.append(
+                "Select the second reference, on a different "
+                "component.")
+        if ref1 is not None and ref2 is not None:
+            for ref, other in ((ref1, ref2), (ref2, ref1)):
+                problem = validate_joint_reference(
+                    self._assembly, ref, other)
+                if problem:
+                    messages.append(problem)
+                    break
+        field_error = self._field_error()
+        if field_error:
+            messages.append(field_error)
+        if self._preview_error:
+            messages.append(self._preview_error)
+        elif self._solve_blocking and self._solve_text:
+            messages.append(self._solve_text)
+        summary = ""
+        if ref1 is not None and ref2 is not None \
+                and not messages:
+            summary = self._solve_text or (
+                "OK creates the %s joint between %s and %s."
+                % (self._joint_type(),
+                   joint_reference_label(ref1),
+                   joint_reference_label(ref2)))
+        return messages, summary
+
+    def _is_valid(self):
+        return not self._validation()[0]
+
+    def _render_status(self):
+        messages, summary = self._validation()
+        if self._refusal:
+            text = self._refusal
+            if messages:
+                text += " " + " ".join(messages)
+        else:
+            text = " ".join(messages + ([summary]
+                                         if summary else []))
+        return ([text] if text else [], None,
+                [self._update_ok_button])
+
+    # -- refresh --------------------------------------------------------
+    def _refresh_all(self):
+        joint_type = self._joint_type()
+        has_assembly = self._assembly is not None
+        self.assembly_combo.setEnabled(
+            self.assembly_combo.count() > 1)
+        self.type_combo.setEnabled(has_assembly)
+        for name, title in (("ref1", "First reference"),
+                            ("ref2", "Second reference")):
+            label = getattr(self, name + "_label")
+            label.setText("%s: %s" % (
+                title,
+                joint_reference_label(self._refs[name])))
+            btn = getattr(self, name + "_btn")
+            btn.setEnabled(has_assembly)
+            btn.setChecked(
+                self._current_pick_row == name and has_assembly)
+            getattr(self, name + "_clear").setEnabled(
+                has_assembly and self._refs[name] is not None)
+        self.flip_btn.setEnabled(
+            has_assembly and joint_type in JOINT_FLIP_TYPES
+            and self._refs["ref1"] is not None
+            and self._refs["ref2"] is not None)
+        self.flip_btn.setChecked(self._flipped)
+        self.offset_spin.setEnabled(
+            has_assembly and joint_type in JOINT_OFFSET_TYPES)
+        self.rotation_spin.setEnabled(
+            has_assembly and joint_type in JOINT_ROTATION_TYPES)
+        for key, (check, spin) in self._limit_widgets.items():
+            applicable = (
+                joint_type in JOINT_LENGTH_LIMIT_TYPES
+                if key.startswith("length")
+                else joint_type in JOINT_ANGLE_LIMIT_TYPES)
+            check.setEnabled(has_assembly and applicable)
+            spin.setEnabled(has_assembly and applicable
+                            and check.isChecked())
+        self._refresh_status()
+        self._update_ok_button()
+
+    # -- widget handlers --------------------------------------------------
+    def _on_assembly_changed(self, _index):
+        name = self.assembly_combo.currentData()
+        assembly = self.doc.getObject(name) if name else None
+        if assembly is self._assembly:
+            return
+        self._hide_hover_preview()
+        self._delete_preview_joint()
+        self._restore_snapshot()
+        self._set_assembly(assembly)
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_type_changed(self):
+        if self._joint_type() not in JOINT_FLIP_TYPES:
+            self._flipped = False
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_filter_changed(self, key):
+        self._pick_filter = None if key == "all" else key
+        self._refusal = None
+        self._refresh_all()
+
+    def _on_flip_clicked(self, _checked=False):
+        self._flipped = bool(self.flip_btn.isChecked())
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_fields_changed(self):
+        if getattr(self, "_closed", True):
+            return
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_guided_check_toggled(self, checked):
+        if not checked and not getattr(self, "_closed", True):
+            set_guided_joint_panel(False)
+
+    def _activate_pick_row(self, name):
+        super()._activate_pick_row(name)
+        self._refusal = None
+        self._refresh_all()
+
+    def _clear_ref(self, name):
+        self._refs[name] = None
+        self._refusal = None
+        self._set_pick_row(name)
+        self._sync_selection()
+        self._sync_preview()
+        self._refresh_all()
+
+    # -- picking ----------------------------------------------------------
+    def _component_reference(self, root, sub):
+        """(component, relative_sub) for a selection root+sub, or
+        (None, "") when the pick is outside the assembly.  Stock
+        normalisation first; tree picks rooted at the component
+        itself are the fallback."""
+        _JointObject, UtilsAssembly = _stock_joint_helpers()
+        comp, new_sub = UtilsAssembly.getComponentReference(
+            self._assembly, root, sub or "")
+        if comp is not None:
+            return comp, new_sub
+        descendants = _assembly_descendants(self._assembly)
+        if root in descendants and not _is_joint_object(root):
+            return root, sub or ""
+        # A nested object (Body feature, link target): its
+        # component is the direct assembly child containing it.
+        for child in getattr(self._assembly, "Group", ()) or ():
+            if root is child or root in _assembly_descendants(
+                    child):
+                return child, sub or ""
+        return None, ""
+
+    def _ref_from_pick(self, root, sub, pnt):
+        comp, new_sub = self._component_reference(root, sub)
+        if comp is None:
+            return None, None
+        ref = [comp, [new_sub]]
+        kind = joint_element_kind(new_sub)
+        if kind in ("face", "edge") and pnt is not None:
+            _JointObject, UtilsAssembly = _stock_joint_helpers()
+            try:
+                point = App.Vector(pnt[0], pnt[1], pnt[2])
+                vertex = UtilsAssembly.findElementClosestVertex(
+                    ref, point)
+                if vertex:
+                    ref = UtilsAssembly.addVertexToReference(
+                        ref, vertex)
+            except Exception:
+                pass
+        if len(ref[1]) < 2:
+            ref[1].append(new_sub)
+        return ref, kind
+
+    def _refuse_pick(self, text, doc_name=None, obj_name=None,
+                     sub=None):
+        self._refusal = text
+        if Gui is not None and obj_name is not None:
+            self._applying = True
+            try:
+                Gui.Selection.removeSelection(
+                    doc_name, obj_name, sub or "")
+            except Exception:
+                pass
+            finally:
+                self._applying = False
+        self._refresh_all()
+        return False
+
+    def _on_selection_pick(self, doc_name, obj_name, sub, pnt):
+        if self._closed or self._applying:
+            return False
+        if self._assembly is None:
+            return self._refuse_pick(
+                "No assembly in this document -- create or "
+                "activate one with Assembly tools first.",
+                doc_name, obj_name, sub)
+        doc = App.listDocuments().get(doc_name)
+        root = doc.getObject(obj_name) if doc is not None else None
+        if root is None or doc is not self.doc:
+            return self._refuse_pick(
+                "That pick is in another document -- pick a "
+                "component in %s." % self._assembly.Label,
+                doc_name, obj_name, sub)
+        ref, kind = self._ref_from_pick(root, sub, pnt)
+        if ref is None:
+            return self._refuse_pick(
+                "%s is not inside %s -- pick a component in "
+                "this assembly."
+                % (root.Label, self._assembly.Label),
+                doc_name, obj_name, sub)
+        if self._pick_filter is not None \
+                and kind != self._pick_filter:
+            names = {"face": "faces", "edge": "edges",
+                     "vertex": "vertices",
+                     "component": "whole components"}
+            return self._refuse_pick(
+                "Pick filter is set to %s -- that %s pick is "
+                "filtered out. Switch the filter to All to "
+                "pick it."
+                % (names[self._pick_filter], kind),
+                doc_name, obj_name, sub)
+        row = self._current_pick_row or "ref1"
+        other = self._refs["ref2" if row == "ref1" else "ref1"]
+        problem = validate_joint_reference(
+            self._assembly, ref, other)
+        if problem:
+            return self._refuse_pick(problem, doc_name,
+                                     obj_name, sub)
+        self._refs[row] = ref
+        self._refusal = None
+        if row == "ref1" and self._refs["ref2"] is None:
+            self._current_pick_row = "ref2"
+        self._hide_hover_preview()
+        self._sync_selection()
+        self._sync_preview()
+        self._refresh_all()
+        return True
+
+    def _on_selection_unpick(self, doc_name, obj_name, sub):
+        if self._closed or self._applying \
+                or self._assembly is None:
+            return
+        doc = App.listDocuments().get(doc_name)
+        root = doc.getObject(obj_name) if doc is not None else None
+        if root is None:
+            return
+        comp, new_sub = self._component_reference(root, sub)
+        if comp is None:
+            return
+        for name in ("ref1", "ref2"):
+            ref = self._refs[name]
+            if ref and ref[0] is comp \
+                    and (ref[1][0] if ref[1] else "") == new_sub:
+                self._refs[name] = None
+                self._current_pick_row = name
+                self._sync_preview()
+                self._refresh_all()
+                return
+
+    def _sync_selection(self):
+        if Gui is None:
+            return
+        _JointObject, UtilsAssembly = _stock_joint_helpers()
+        self._applying = True
+        try:
+            Gui.Selection.clearSelection()
+            for name in ("ref1", "ref2"):
+                ref = self._refs[name]
+                if ref is None:
+                    continue
+                sub = UtilsAssembly.addTipNameToSub(ref)
+                if sub:
+                    Gui.Selection.addSelection(ref[0], sub)
+                else:
+                    Gui.Selection.addSelection(ref[0])
+        except Exception:
+            pass
+        finally:
+            self._applying = False
+
+    # -- hover preview ------------------------------------------------------
+    def _on_mouse_move(self, _info):
+        if self._closed or self._joint is None \
+                or self._assembly is None:
+            return
+        if self._refs["ref1"] is not None \
+                and self._refs["ref2"] is not None:
+            self._hide_hover_preview()
+            return
+        if not self._presel:
+            self._hide_hover_preview()
+            return
+        doc_name, obj_name, sub = self._presel
+        doc = App.listDocuments().get(doc_name)
+        root = doc.getObject(obj_name) if doc is not None else None
+        if root is None or doc is not self.doc or not sub:
+            self._hide_hover_preview()
+            return
+        point = None
+        try:
+            cursor = self._view.getCursorPos()
+            info = self._view.getObjectInfo(cursor)
+            if info:
+                point = (info["x"], info["y"], info["z"])
+        except Exception:
+            point = None
+        ref, _kind = self._ref_from_pick(root, sub, point)
+        if ref is None:
+            self._hide_hover_preview()
+            return
+        other = self._refs["ref2" if self._current_pick_row
+                           == "ref1" else "ref1"]
+        if validate_joint_reference(self._assembly, ref, other):
+            self._hide_hover_preview()
+            return
+        try:
+            placement = self._joint.Proxy.findPlacement(
+                self._joint, ref, 0)
+            self._joint.ViewObject.Proxy.showPreviewJCS(
+                True, placement, ref)
+        except Exception:
+            self._hide_hover_preview()
+
+    # -- live solve preview ---------------------------------------------------
+    def _apply_fields_to_joint(self):
+        joint = self._joint
+        joint_type = self._joint_type()
+        offset = (_finite(self.offset_spin.value(), "Offset")
+                  if joint_type in JOINT_OFFSET_TYPES else 0.0)
+        rotation = (_finite(self.rotation_spin.value(),
+                            "Rotation")
+                    if joint_type in JOINT_ROTATION_TYPES
+                    else 0.0)
+        joint.Offset1 = App.Placement()
+        joint.Offset2 = App.Placement(
+            App.Vector(0.0, 0.0, offset),
+            App.Rotation(rotation, 0.0, 0.0))
+        field_error = self._field_error()
+        for key, prop, applicable in (
+                ("length_min", "LengthMin",
+                 joint_type in JOINT_LENGTH_LIMIT_TYPES),
+                ("length_max", "LengthMax",
+                 joint_type in JOINT_LENGTH_LIMIT_TYPES),
+                ("angle_min", "AngleMin",
+                 joint_type in JOINT_ANGLE_LIMIT_TYPES),
+                ("angle_max", "AngleMax",
+                 joint_type in JOINT_ANGLE_LIMIT_TYPES)):
+            check, spin = self._limit_widgets[key]
+            enabled = bool(applicable and check.isChecked()
+                           and not field_error)
+            setattr(joint, "Enable" + prop, enabled)
+            if enabled:
+                setattr(joint, prop,
+                        _finite(spin.value(), prop))
+
+    def _solve_readout(self):
+        joint_type = self._joint_type()
+        _JointObject, UtilsAssembly = _stock_joint_helpers()
+        try:
+            if joint_type in ("Revolute", "Cylindrical"):
+                import math
+                angle = math.degrees(
+                    UtilsAssembly.getJointXYAngle(self._joint))
+                return " Joint angle %g deg." % angle
+            if joint_type == "Slider":
+                return " Joint distance %g mm." % \
+                    UtilsAssembly.getJointDistance(self._joint)
+        except Exception:
+            pass
+        return ""
+
+    def _classify_solve(self, rc):
+        """(blocking, plain-words text) for a preview solve."""
+        joint_type = self._joint_type()
+        if rc == 0:
+            return False, (
+                "Preview solved. OK creates the %s joint "
+                "between %s and %s.%s"
+                % (joint_type,
+                   joint_reference_label(self._refs["ref1"]),
+                   joint_reference_label(self._refs["ref2"]),
+                   self._solve_readout()))
+        if rc == -6:
+            return False, (
+                "Nothing is grounded yet, so the solver cannot "
+                "solve the assembly. The preview shows the "
+                "joint matched up; OK creates the %s joint and "
+                "you can ground a part afterwards.%s"
+                % (joint_type, self._solve_readout()))
+        if rc == -5:
+            # An ungrounded island / unrelated free part is a
+            # warning, not a reason to block this joint; a
+            # malformed preview joint on grounded parts blocks.
+            malformed = []
+            try:
+                malformed = list(
+                    self._assembly.getLastMalformedConstraints())
+            except Exception:
+                pass
+            group = existing_joint_group(self._assembly)
+            index = -1
+            if group is not None and self._joint is not None:
+                names = [o.Name for o in group.Group]
+                if self._joint.Name in names:
+                    index = names.index(self._joint.Name)
+            connected = []
+            for name in ("ref1", "ref2"):
+                ref = self._refs[name]
+                try:
+                    connected.append(bool(
+                        ref and self._assembly.isPartConnected(
+                            ref[0])))
+                except Exception:
+                    connected.append(False)
+            if self._joint is not None \
+                    and self._joint.isValid() \
+                    and (index not in malformed
+                         or not any(connected)):
+                return False, (
+                    "The %s joint is ready, but the assembly "
+                    "cannot solve as a whole yet -- a part is "
+                    "not connected to ground. OK creates the "
+                    "joint; ground a part to solve.%s"
+                    % (joint_type, self._solve_readout()))
+            return True, (
+                "The preview could not solve: this joint's "
+                "references do not form a solvable %s joint. "
+                "Pick different references or another type; "
+                "OK stays greyed." % joint_type)
+        return True, (
+            "The preview could not solve (solver code %s). "
+            "Pick different references or another type; OK "
+            "stays greyed." % rc)
+
+    def _sync_preview(self):
+        self._preview_error = None
+        self._solve_rc = None
+        self._solve_blocking = False
+        self._solve_text = ""
+        if self._assembly is None or self._joint is None:
+            return
+        if not self._joint_name or self.doc.getObject(
+                self._joint_name) is None:
+            self._joint = create_preview_joint(
+                self._assembly, self._joint_type())
+            self._joint_name = self._joint.Name
+        refs = [self._refs[name] for name in ("ref1", "ref2")
+                if self._refs[name] is not None]
+        try:
+            self._restore_snapshot()
+            joint = self._joint
+            if joint.JointType != self._joint_type():
+                joint.Proxy.setJointType(joint,
+                                         self._joint_type())
+            joint.Label = self._joint_type()
+            self._apply_fields_to_joint()
+            joint.Proxy.setJointConnectors(joint, refs)
+            # Stock may swap the references so the grounded part
+            # is first; keep the rows telling the truth.
+            if len(refs) == 2 and joint.Reference1 \
+                    and joint.Reference2:
+                self._refs["ref1"] = [joint.Reference1[0],
+                                      list(joint.Reference1[1])]
+                self._refs["ref2"] = [joint.Reference2[0],
+                                      list(joint.Reference2[1])]
+            if len(refs) == 2:
+                self._apply_fields_to_joint()
+                self.doc.recompute()
+                rc = self._assembly.solve()
+                if self._flipped:
+                    joint.Proxy.flipOnePart(joint)
+                    self.doc.recompute()
+                    rc = self._assembly.solve()
+                self._solve_rc = rc
+                self._solve_blocking, self._solve_text = \
+                    self._classify_solve(rc)
+            else:
+                self.doc.recompute()
+        except Exception as exc:
+            self._preview_error = (
+                "The preview could not solve (%s). Pick "
+                "different references or another type; OK "
+                "stays greyed." % exc)
+            App.Console.PrintWarning(
+                "Modern Joint: preview failed (%s)\n" % exc)
+
+    # -- accept / reap --------------------------------------------------------
+    def _reap_uncommitted(self):
+        if getattr(self, "_reaped", False):
+            return
+        self._reaped = True
+        if getattr(self, "_accepted", False):
+            return
+        self._hide_hover_preview()
+        if Gui is not None:
+            self._applying = True
+            try:
+                Gui.Selection.clearSelection()
+            except Exception:
+                pass
+            finally:
+                self._applying = False
+        if getattr(self, "_txn_open", False):
+            try:
+                self._abort_transaction()
+            except Exception as exc:
+                App.Console.PrintWarning(
+                    "Modern Joint: abort failed (%s)\n" % exc)
+            self._txn_open = False
+        # Belt and braces for an externally committed/closed
+        # transaction: no preview joint, no moved parts leak.
+        self._delete_preview_joint()
+        self._restore_snapshot()
+        try:
+            self.doc.recompute()
+        except Exception:
+            pass
+
+    def accept(self):
+        if self._closed:
+            return False
+        observer = getattr(self, "_observer", None)
+        if observer is not None:
+            observer.flush_queued()
+        self._sync_preview()
+        messages, _summary = self._validation()
+        if messages:
+            self._refusal = None
+            self._refresh_all()
+            return False
+        if not self._commit_open_transaction_or_refuse():
+            return False
+        self._accepted = True
+        joint = self._joint
+        self._hide_hover_preview()
+        if joint is not None and Gui is not None:
+            try:
+                joint.ViewObject.Visibility = False
+            except Exception:
+                pass
+        self._teardown()
+        if joint is not None and Gui is not None:
+            try:
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(joint)
+            except Exception:
+                pass
+        return True
+
+
+def launch_joint_panel(doc=None, show_dialog=None):
+    """Construct + show the guided joint panel, guarded (R-6):
+    opens empty and waits, even with no assembly yet (the
+    status line says what to do); a construction/show failure
+    aborts the transaction and leaves nothing stranded."""
+    if Gui is None or not assembly_tools_enabled() \
+            or not guided_joint_panel_enabled():
+        return None
+    doc = doc or App.ActiveDocument
+    if doc is None:
+        App.Console.PrintWarning(
+            "Modern Joint: no document -- open or create one "
+            "first.\n")
+        return None
+    if Gui.Control.activeDialog():
+        App.Console.PrintWarning(
+            "Modern Joint: another panel is open -- finish or "
+            "cancel it first.\n")
+        return None
+    if show_dialog is None:
+        show_dialog = Gui.Control.showDialog
+    doc.openTransaction("Modern Joint")
+    panel = GuidedJointPanel.__new__(GuidedJointPanel)
+    try:
+        panel.__init__(doc)
+    except Exception as exc:
+        App.Console.PrintError(
+            "Modern Joint: could not open the guided panel "
+            "(%s)\n" % exc)
+        torn = False
+        try:
+            if getattr(panel, "doc", None) is not None:
+                panel._teardown()
+                torn = True
+        except Exception:
+            torn = False
+        if not torn:
+            try:
+                doc.abortTransaction()
+            except Exception as abort_exc:
+                App.Console.PrintWarning(
+                    "Modern Joint: abort after panel failure "
+                    "also failed (%s)\n" % abort_exc)
+        _PanelBase.clear_active_panel(panel)
+        return None
+    _PanelBase.set_active_panel(panel)
+    try:
+        show_dialog(panel)
+    except Exception as exc:
+        App.Console.PrintError(
+            "Modern Joint: could not show the guided panel "
+            "(%s)\n" % exc)
+        try:
+            panel._teardown()
+        except Exception:
+            try:
+                doc.abortTransaction()
+            except Exception as abort_exc:
+                App.Console.PrintWarning(
+                    "Modern Joint: abort after panel failure "
+                    "also failed (%s)\n" % abort_exc)
+        _PanelBase.clear_active_panel(panel)
+        return None
+    try:
+        QtCore.QTimer.singleShot(0, panel._update_ok_button)
+    except Exception:
+        pass
+    return panel
+
+
+class AssemblyJointCommand(object):
+    """Modern_AssemblyJoint -- guided joint panel (core types)."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Joint",
+            "ToolTip": ("Create a Fixed, Revolute, Slider, "
+                        "Cylindrical or Ball joint by picking "
+                        "two references in the panel"),
+            "Pixmap": "Assembly_CreateJointRevolute",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and guided_joint_panel_enabled()
+                    and App.ActiveDocument is not None
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_joint_panel()

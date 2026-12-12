@@ -2702,6 +2702,26 @@ def set_assembly_tools(enabled):
     return Assembly.set_assembly_tools(enabled)
 
 
+def guided_joint_panel_enabled():
+    """ASM-2: is the guided joint panel on? (D8, default ON).
+    Canonical state in ModernDisplayAssembly; strip wrapper."""
+    try:
+        import ModernDisplayAssembly as Assembly
+
+        return Assembly.guided_joint_panel_enabled()
+    except Exception:
+        return True
+
+
+def set_guided_joint_panel(enabled):
+    """Set the guided joint panel toggle (D8).  Off hides only
+    the guided Joint entry and closes its panel; the stock
+    Assembly workbench joint commands are untouched."""
+    import ModernDisplayAssembly as Assembly
+
+    return Assembly.set_guided_joint_panel(enabled)
+
+
 def set_form_tools(enabled):
     """Set the Form tools toggle and persist it (D8). Off removes
     the strip Form entry, closes the guided Form panel, and drops
