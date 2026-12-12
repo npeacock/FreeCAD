@@ -319,6 +319,7 @@ def click_checkbox(box):
     so the cause is a QTest/checkbox quirk, not an overlay.)"""
     try:
         box.show()
+        palette().ensure_visible(box)
         Gui.updateGui()
         time.sleep(0.2)
         QTest.mouseClick(box, QtCore.Qt.LeftButton,
@@ -656,6 +657,7 @@ def main():
           and is_tilted(),
           "ori=%r" % (cam_orientation(),))
     t0 = time.time()
+    pal.ensure_visible(pal.look_at_btn)
     QTest.mouseClick(pal.look_at_btn, QtCore.Qt.LeftButton,
                      QtCore.Qt.NoModifier)
     check("s14_lookat_face_on",
@@ -718,6 +720,9 @@ def main():
     check("s14_centreline_prompt",
           "centreline" in create_prompt().lower(),
           "prompt=%r" % (create_prompt(),))
+    # Snap off: at the R-5 1080p-fit zoom the grid-snap radius
+    # pulls y=95 onto the y=100 grid line (measured).
+    S.set_snap(False)
     click_at_noclear(v(-90, 95))
     check("s14_centreline_box",
           poll(box_visible, timeout=3.0),
@@ -744,6 +749,7 @@ def main():
     check("s14_centreline_time_le_7s", time.time() - t0 <= 7.0,
           "t=%.2fs" % (time.time() - t0))
     esc_tool()
+    S.set_snap(True)
     check("s14_centreline_esc_ends", tool_active() is None)
     check("s14_final_solve_ok", sk.solve() == 0)
 

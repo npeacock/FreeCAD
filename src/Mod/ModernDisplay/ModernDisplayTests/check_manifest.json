@@ -840,6 +840,25 @@
     "g_r4_d_d8_hidden_tool_not_pinable",
     "g_r4_d_d8_tool_pinable_when_on"
    ],
+   "gate_r5": [
+    "g_r5_a_palette_present",
+    "g_r5_a_palette_min_height_fits",
+    "g_r5_a_window_fits_1080",
+    "g_r5_a_finish_visible_without_scrolling",
+    "g_r5_a_scroll_area_present",
+    "g_r5_b_registry_tools_27",
+    "g_r5_b_all_tool_buttons_present",
+    "g_r5_b_shown_subset_defaults",
+    "g_r5_b_more_count_truthful",
+    "g_r5_b_more_reveals_all",
+    "g_r5_c_rightclick_pins_ellipse",
+    "g_r5_c_pin_persisted",
+    "g_r5_c_pin_feedback_visible",
+    "g_r5_c_ellipse_tool_launches",
+    "g_r5_c_rightclick_unpins_ellipse",
+    "g_r5_c_reset_restores_defaults",
+    "g_r5_c_empty_subset_persists"
+   ],
    "gate_sof": [
     "g_sof_setup_block_1000",
     "g_sof_extrude_panel_open",
@@ -857,7 +876,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 807
+  "total": 824
  },
  "r2_restart_check": {
   "gates": {

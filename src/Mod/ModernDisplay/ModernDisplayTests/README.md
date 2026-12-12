@@ -20,7 +20,7 @@ they differ, this package wins and the mirror is re-synced
   "green means green": a panel that stops opening now *increases*
   the FAIL count (loud SKIP + manifest mismatch) instead of
   shrinking the denominator.
-- `verify_f0_gui.py` — shapes-phase GUI suite (24 gates).
+- `verify_f0_gui.py` — shapes-phase GUI suite (25 gates).
 - `verify_final_walk.py` — walkthrough W1–W7.
 - `verify_r2_restart.py` — R-2 cross-restart shown-list gate
   (pin in one process, verify in a second, shared HOME;

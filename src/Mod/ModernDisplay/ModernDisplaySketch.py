@@ -9261,6 +9261,59 @@ SKETCH_PALETTE_DOCK_TITLE = "Sketch Palette — Modern"
 _PALETTE_WIDGET = None
 _PALETTE_DOCK = None
 
+# R-5: the palette's shown tool subset (Neal's shown-subset model,
+# same as the strip and quick bar).  Persisted as a comma list;
+# "-" is the explicit empty subset, an unset/empty value means the
+# registry defaults.  Stale or hand-edited names are sanitised out.
+_SKETCH_PALETTE_TOOLS_PARAM = "SketchPaletteTools"
+
+
+def _sanitised_palette_tools(names):
+    known = set(name for _label, name, _icon
+                in _Registry.sketch_palette_tools())
+    out = []
+    for name in names or ():
+        if name in known and name not in out:
+            out.append(name)
+    return tuple(out)
+
+
+def sketch_palette_shown_tools():
+    """The palette's shown tool commands, in shown order."""
+    try:
+        grp = App.ParamGet(S8B_PARAM_GROUP)
+        raw = grp.GetString(_SKETCH_PALETTE_TOOLS_PARAM, "")
+    except Exception:
+        raw = ""
+    if not raw:
+        return _Registry.sketch_palette_default_shown()
+    if raw.strip() == "-":
+        return ()
+    return _sanitised_palette_tools(
+        part.strip() for part in raw.split(","))
+
+
+def set_sketch_palette_shown_tools(names):
+    """Persist the palette's shown subset; returns the stored tuple."""
+    shown = _sanitised_palette_tools(names)
+    try:
+        grp = App.ParamGet(S8B_PARAM_GROUP)
+        grp.SetString(_SKETCH_PALETTE_TOOLS_PARAM,
+                      ",".join(shown) if shown else "-")
+        try:
+            App.saveParameter()
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return sketch_palette_shown_tools()
+
+
+def reset_sketch_palette_shown_tools():
+    """Restore the registry default shown subset."""
+    return set_sketch_palette_shown_tools(
+        _Registry.sketch_palette_default_shown())
+
 
 if QtWidgets is not None:
 
@@ -9302,9 +9355,20 @@ if QtWidgets is not None:
 
         # -- layout ---------------------------------------------------------
         def _build(self):
-            layout = QtWidgets.QVBoxLayout(self)
-            layout.setContentsMargins(8, 8, 8, 8)
-            # Status readout (live).
+            # R-5: status stays pinned at the top and Finish Sketch
+            # pinned at the bottom; everything between scrolls, so
+            # the palette fits a 1080p window instead of forcing it
+            # taller than the screen (minimum height was 1236 px).
+            # Keep the dock at its pre-scroll readable width: with
+            # only a height minimum the dock shrank to 322 px and
+            # the 354 px content clipped horizontally (measured:
+            # constraint labels and checkbox indicators off-viewport,
+            # clicks lost).  380 = content + margins + scrollbar.
+            self.setMinimumWidth(380)
+            outer_layout = QtWidgets.QVBoxLayout(self)
+            outer_layout.setContentsMargins(8, 8, 8, 8)
+            outer_layout.setSpacing(6)
+            # Status readout (live, pinned).
             self.status_label = QtWidgets.QLabel("No sketch in edit", self)
             self.status_label.setObjectName("ModernSketchStatusLabel")
             font = self.status_label.font()
@@ -9312,11 +9376,26 @@ if QtWidgets is not None:
             font.setPointSize(font.pointSize() + 2)
             self.status_label.setFont(font)
             self.status_label.setWordWrap(True)
-            layout.addWidget(self.status_label)
+            outer_layout.addWidget(self.status_label)
             self.detail_label = QtWidgets.QLabel("", self)
             self.detail_label.setObjectName("ModernSketchDetailLabel")
             self.detail_label.setWordWrap(True)
-            layout.addWidget(self.detail_label)
+            outer_layout.addWidget(self.detail_label)
+            self.scroll_area = QtWidgets.QScrollArea(self)
+            self.scroll_area.setObjectName("ModernSketchPaletteScroll")
+            self.scroll_area.setWidgetResizable(True)
+            self.scroll_area.setFrameShape(QtWidgets.QFrame.NoFrame)
+            self.scroll_area.setHorizontalScrollBarPolicy(
+                QtCore.Qt.ScrollBarAlwaysOff)
+            self.scroll_area.setMinimumHeight(0)
+            self.scroll_content = QtWidgets.QWidget(self.scroll_area)
+            self.scroll_content.setObjectName(
+                "ModernSketchPaletteScrollContent")
+            layout = QtWidgets.QVBoxLayout(self.scroll_content)
+            layout.setContentsMargins(0, 0, 4, 0)
+            layout.setSpacing(6)
+            self.scroll_area.setWidget(self.scroll_content)
+            outer_layout.addWidget(self.scroll_area, 1)
             # Origin-snap prompt (E9): visible while the sketch is empty.
             self.origin_hint = QtWidgets.QLabel(
                 "First geometry: snap the first point to the origin "
@@ -9356,6 +9435,101 @@ if QtWidgets is not None:
             grid_snap_row.addWidget(self.snap_check)
             grid_snap_row.addStretch(1)
             layout.addLayout(grid_snap_row)
+            # R-5 Tools section: every create / modify / dimension
+            # tool reachable in sketch context (H-S2: 21 of 29 were
+            # command-palette-only while sketching).  Shown subset
+            # first, the rest behind More tools; right-click pins or
+            # unpins (persisted), Reset restores the defaults.
+            self.tools_group = QtWidgets.QGroupBox("Tools", self)
+            self.tools_group.setObjectName("ModernSketchTools")
+            self._tools_layout = QtWidgets.QVBoxLayout(self.tools_group)
+            self.tools_hint = QtWidgets.QLabel(
+                "Shown tools — More tools for the rest. "
+                "Right-click a tool to pin or unpin it.",
+                self.tools_group)
+            self.tools_hint.setObjectName("ModernSketchToolsHint")
+            self.tools_hint.setWordWrap(True)
+            self._tools_layout.addWidget(self.tools_hint)
+            # Pin/unpin/reset feedback lives here, not detail_label:
+            # the 250 ms poll rewrites detail_label with the geometry
+            # readout and would clobber it (the R-4 lesson).
+            self.tools_status = QtWidgets.QLabel("", self.tools_group)
+            self.tools_status.setObjectName("ModernSketchToolsStatus")
+            self.tools_status.setWordWrap(True)
+            self._tools_layout.addWidget(self.tools_status)
+            self._tools_shown_grid = QtWidgets.QGridLayout()
+            self._tools_layout.addLayout(self._tools_shown_grid)
+            self.tools_empty_label = QtWidgets.QLabel(
+                "No tools shown — open More tools and right-click "
+                "one to pin it.", self.tools_group)
+            self.tools_empty_label.setObjectName(
+                "ModernSketchToolsEmpty")
+            self.tools_empty_label.setWordWrap(True)
+            self._tools_layout.addWidget(self.tools_empty_label)
+            _tools_row = QtWidgets.QHBoxLayout()
+            self.tools_more_btn = QtWidgets.QPushButton(
+                "More tools", self.tools_group)
+            self.tools_more_btn.setObjectName("ModernSketchToolsMore")
+            self.tools_more_btn.setCheckable(True)
+            self.tools_more_btn.setToolTip(
+                "Show every other sketch tool. Right-click one to "
+                "pin it into the shown list.")
+            self.tools_more_btn.toggled.connect(
+                self._on_tools_more_toggled)
+            _tools_row.addWidget(self.tools_more_btn)
+            self.tools_reset_btn = QtWidgets.QPushButton(
+                "Reset", self.tools_group)
+            self.tools_reset_btn.setObjectName("ModernSketchToolsReset")
+            self.tools_reset_btn.setToolTip(
+                "Restore the default shown tools.")
+            self.tools_reset_btn.clicked.connect(
+                self._on_tools_reset)
+            _tools_row.addWidget(self.tools_reset_btn)
+            _tools_row.addStretch(1)
+            self._tools_layout.addLayout(_tools_row)
+            self._tools_overflow = QtWidgets.QWidget(self.tools_group)
+            self._tools_overflow.setObjectName(
+                "ModernSketchToolsOverflow")
+            self._tools_overflow_grid = QtWidgets.QGridLayout(
+                self._tools_overflow)
+            self._tools_overflow_grid.setContentsMargins(0, 0, 0, 0)
+            self._tools_layout.addWidget(self._tools_overflow)
+            self._tools_overflow.hide()
+            self._tool_buttons = {}
+            for _label, _name, _icon in \
+                    _Registry.sketch_palette_tools():
+                # Short button text for the narrow dock; the tooltip
+                # keeps the full registry label.
+                _short = _label
+                if _short.startswith("Sketch "):
+                    _short = _short[len("Sketch "):]
+                _short = {
+                    "Toggle Dimension Driving": "Driving toggle",
+                    "Rectangular Pattern": "Rect. pattern",
+                    "Circular Pattern": "Circ. pattern",
+                }.get(_short, _short)
+                _btn = QtWidgets.QPushButton(_short, self.tools_group)
+                _btn.setObjectName("ModernSketchTool_%s" % _name)
+                _btn.setToolTip(
+                    "%s — right-click to pin or unpin it in the "
+                    "shown tools." % _label)
+                _ticon = _s14b_icon(_icon)
+                if _ticon is not None:
+                    _btn.setIcon(_ticon)
+                _btn.setMinimumWidth(0)
+                _btn.setSizePolicy(
+                    QtWidgets.QSizePolicy.Expanding,
+                    QtWidgets.QSizePolicy.Fixed)
+                _btn.setContextMenuPolicy(
+                    QtCore.Qt.CustomContextMenu)
+                _btn.clicked.connect(
+                    lambda _checked=False, n=_name:
+                    self._on_tool_button(n))
+                _btn.customContextMenuRequested.connect(
+                    lambda _pos, n=_name: self._on_tool_pin_toggle(n))
+                self._tool_buttons[_name] = _btn
+            self._refresh_tool_buttons()
+            layout.addWidget(self.tools_group)
             # S7 Constraints section: one row per Modern constraint
             # (plan §S7 DoD). Emulations carry their label in the
             # button text — never hidden; Curvature is disabled with
@@ -9573,7 +9747,8 @@ if QtWidgets is not None:
             self._view_layout.addWidget(self.sketch3d_check)
             layout.addWidget(self.view_group)
             layout.addStretch(1)
-            # Finish Sketch (returns to the flow via P5/P9).
+            # Finish Sketch (returns to the flow via P5/P9), pinned
+            # below the scroll area so it is always visible (R-5).
             self.finish_btn = QtWidgets.QPushButton("Finish Sketch", self)
             self.finish_btn.setObjectName("ModernSketchFinishButton")
             # S14b: text + icon (stock Sketcher_CloseSketch).
@@ -9583,7 +9758,95 @@ if QtWidgets is not None:
             self.finish_btn.setToolTip(
                 "Close the sketch and return to the feature flow.")
             self.finish_btn.clicked.connect(self._on_finish)
-            layout.addWidget(self.finish_btn)
+            outer_layout.addWidget(self.finish_btn)
+
+        def ensure_visible(self, widget):
+            """Scroll ``widget`` into the palette viewport (R-5).
+
+            The palette sections live in a scroll area now; callers
+            that click a section widget (the gates, future guided
+            flows) scroll first, exactly as a user would.  Returns
+            True when the widget is in the scroll content."""
+            try:
+                if widget is None or not self.scroll_area.isAncestorOf(
+                        widget):
+                    return False
+                self.scroll_area.ensureWidgetVisible(widget, 60, 60)
+                Gui.updateGui()
+                QtWidgets.QApplication.processEvents()
+                return True
+            except Exception:
+                return False
+
+        # -- R-5 Tools section ---------------------------------------------
+        def _refresh_tool_buttons(self):
+            """Re-grid the tool buttons: shown subset first, the
+            rest in the overflow, both from the registry list."""
+            shown = sketch_palette_shown_tools()
+            for grid in (self._tools_shown_grid,
+                         self._tools_overflow_grid):
+                while grid.count():
+                    grid.takeAt(0)
+            shown_set = set(shown)
+            for index, name in enumerate(shown):
+                btn = self._tool_buttons[name]
+                btn.setParent(self.tools_group)
+                self._tools_shown_grid.addWidget(
+                    btn, index // 2, index % 2)
+                btn.show()
+            overflow = [name for _label, name, _icon
+                        in _Registry.sketch_palette_tools()
+                        if name not in shown_set]
+            for index, name in enumerate(overflow):
+                btn = self._tool_buttons[name]
+                btn.setParent(self._tools_overflow)
+                self._tools_overflow_grid.addWidget(
+                    btn, index // 2, index % 2)
+                btn.show()
+            self.tools_empty_label.setVisible(not shown)
+            expanded = self.tools_more_btn.isChecked()
+            self._tools_overflow.setVisible(expanded)
+            self.tools_more_btn.setText(
+                "Fewer tools" if expanded
+                else "More tools (%d)" % len(overflow))
+
+        def _on_tools_more_toggled(self, _checked):
+            self._refresh_tool_buttons()
+
+        def _on_tools_reset(self):
+            reset_sketch_palette_shown_tools()
+            self._refresh_tool_buttons()
+            self.tools_status.setText(
+                "Shown tools reset to the defaults.")
+
+        def _on_tool_pin_toggle(self, name):
+            shown = list(sketch_palette_shown_tools())
+            entry = _Registry.command(name)
+            label = entry["label"] if entry else name
+            if name in shown:
+                shown.remove(name)
+                set_sketch_palette_shown_tools(shown)
+                self._refresh_tool_buttons()
+                self.tools_status.setText(
+                    "Unpinned %s — find it under More tools." % label)
+            else:
+                shown.append(name)
+                set_sketch_palette_shown_tools(shown)
+                self._refresh_tool_buttons()
+                self.tools_status.setText(
+                    "Pinned %s to the shown tools." % label)
+
+        def _on_tool_button(self, name):
+            entry = _Registry.command(name)
+            label = entry["label"] if entry else name
+            try:
+                Gui.runCommand(name)
+            except Exception as exc:  # noqa: BLE001 - say it, don't die
+                self.tools_status.setText(
+                    "Could not start %s: %s" % (label, exc))
+                App.Console.PrintWarning(
+                    "ModernDisplay: sketch tool %s failed (%s)\n"
+                    % (name, exc))
 
         # -- Feature Options API (the shell S3+ plugs tools into) ---------
         def show_feature_options(self, tool_name, widget=None, note=None,
@@ -13264,6 +13527,11 @@ if QtWidgets is not None:
             layout.setContentsMargins(0, 0, 0, 0)
             entries = QtWidgets.QTableWidget(0, 6, widget)
             entries.setObjectName("ModernSketchAssumptionEntries")
+            # R-5: never widen the palette scroll content past the
+            # viewport (the table's size hint is 640 px).
+            entries.setMinimumWidth(0)
+            entries.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
+                                  QtWidgets.QSizePolicy.Expanding)
             entries.setHorizontalHeaderLabels(
                 ["Assumption", "Undo", "No", "No+", "No++", "No+++"])
             try:
@@ -13284,6 +13552,9 @@ if QtWidgets is not None:
                 "ModernSketchSuppressedLabel")
             layout.addWidget(suppressed_label)
             suppressed = QtWidgets.QTableWidget(0, 3, widget)
+            suppressed.setMinimumWidth(0)
+            suppressed.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
+                                     QtWidgets.QSizePolicy.Expanding)
             suppressed.setObjectName("ModernSketchSuppressedRules")
             suppressed.setHorizontalHeaderLabels(
                 ["Rule", "Scope", ""])
@@ -13488,6 +13759,9 @@ if QtWidgets is not None:
             layout.setContentsMargins(0, 0, 0, 0)
             table = QtWidgets.QTableWidget(0, 5, widget)
             table.setObjectName("ModernSketchParametersTable")
+            table.setMinimumWidth(0)
+            table.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
+                                QtWidgets.QSizePolicy.Expanding)
             table.setHorizontalHeaderLabels(
                 ["Name", "Value", "Unit", "Expression", "Comment"])
             try:

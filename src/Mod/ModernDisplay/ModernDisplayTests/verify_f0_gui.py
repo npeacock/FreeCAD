@@ -7718,6 +7718,203 @@ def gate_r4():
     time.sleep(0.5)
 
 
+def gate_r5():
+    """R-5: sketch palette fits + holds its tools.  A at 1920x1080
+    the palette minimum height fits, the window is not forced
+    taller than the screen, Finish Sketch is visible without
+    scrolling (pinned below the scroll area).  B every in-context
+    sketch tool has a palette button: shown subset by default, the
+    rest behind More tools.  C right-click pin/unpin persists with
+    visible feedback, a pinned tool launches from the palette,
+    Reset restores defaults, the empty subset persists."""
+    global doc
+    import ModernDisplayRegistry as R
+    import ModernDisplaySketch as S
+    from PySide import QtGui
+
+    mw = Gui.getMainWindow()
+
+    def _right_click(button):
+        if button is None:
+            return False
+        QtWidgets.QApplication.sendEvent(
+            button,
+            QtGui.QContextMenuEvent(
+                QtGui.QContextMenuEvent.Mouse, QtCore.QPoint(5, 5)))
+        Gui.updateGui()
+        QTest.qWait(400)
+        Gui.updateGui()
+        return True
+
+    def _tool_btn(pal, name):
+        return pal.findChild(QtWidgets.QPushButton,
+                             "ModernSketchTool_%s" % name)
+
+    # -- setup: fresh doc + sketch in edit, default shown subset ------
+    close_any_dialog()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    Gui.updateGui()
+    Gui.runCommand("Std_New")
+    Gui.updateGui()
+    time.sleep(0.5)
+    doc = App.ActiveDocument
+    body = doc.addObject("PartDesign::Body", "Body")
+    doc.recompute()
+    sk = body.newObject("Sketcher::SketchObject", "Sketch")
+    _attach_sketch(sk, _origin_plane(body, "XY_Plane"))
+    rect(sk, 0, 0, 10, 10)
+    doc.recompute()
+    S.reset_sketch_palette_shown_tools()
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.ActiveDocument.setEdit(sk.Name)
+    Gui.updateGui()
+    time.sleep(1.0)
+    Gui.updateGui()
+    mw.resize(1920, 1080)
+    Gui.updateGui()
+    QTest.qWait(500)
+    Gui.updateGui()
+    pal = S.sketch_palette()
+    if pal is not None:
+        pal.tools_more_btn.setChecked(False)
+        pal._refresh_tool_buttons()
+        pal.scroll_area.verticalScrollBar().setValue(0)
+        Gui.updateGui()
+        QTest.qWait(300)
+        Gui.updateGui()
+    check("g_r5_a_palette_present",
+          pal is not None and pal.isVisible())
+    if pal is None:
+        skip('g-r5', 'sketch palette did not appear')
+        return
+    check("g_r5_a_palette_min_height_fits",
+          pal.minimumSizeHint().height() <= 400,
+          "min_h=%d" % pal.minimumSizeHint().height())
+    check("g_r5_a_window_fits_1080",
+          mw.height() <= 1080 and mw.minimumSizeHint().height() <= 1080,
+          "mw_h=%d min_h=%d" % (mw.height(),
+                                mw.minimumSizeHint().height()))
+    fin_pos = pal.finish_btn.mapTo(mw, QtCore.QPoint(0, 0))
+    check("g_r5_a_finish_visible_without_scrolling",
+          pal.finish_btn.isVisible()
+          and fin_pos.y() + pal.finish_btn.height() <= mw.height()
+          and pal.scroll_area.verticalScrollBar().value() == 0
+          and not pal.scroll_area.isAncestorOf(pal.finish_btn),
+          "finish_bottom=%d mw_h=%d"
+          % (fin_pos.y() + pal.finish_btn.height(), mw.height()))
+    check("g_r5_a_scroll_area_present",
+          pal.scroll_area.verticalScrollBar().maximum() > 0,
+          "scroll_max=%d"
+          % pal.scroll_area.verticalScrollBar().maximum())
+
+    # -- B: every tool has a button; shown subset + overflow ----------
+    tools = [name for _label, name, _icon in R.sketch_palette_tools()]
+    check("g_r5_b_registry_tools_27",
+          len(tools) == 27 and len(set(tools)) == 27
+          and R.coverage_errors() == [],
+          "tools=%d coverage=%r" % (len(tools), R.coverage_errors()))
+    buttons = dict((name, _tool_btn(pal, name)) for name in tools)
+    check("g_r5_b_all_tool_buttons_present",
+          all(btn is not None for btn in buttons.values()),
+          "missing=%r" % [n for n, b in buttons.items() if b is None])
+    defaults = list(R.sketch_palette_default_shown())
+    visible = [name for name in tools
+               if buttons[name] is not None
+               and buttons[name].isVisible()]
+    check("g_r5_b_shown_subset_defaults",
+          sorted(visible) == sorted(defaults)
+          and list(S.sketch_palette_shown_tools()) == defaults,
+          "visible=%r defaults=%r" % (visible, defaults))
+    check("g_r5_b_more_count_truthful",
+          pal.tools_more_btn.text() == "More tools (%d)"
+          % (len(tools) - len(defaults)),
+          "more=%r" % pal.tools_more_btn.text())
+    QTest.mouseClick(pal.tools_more_btn, QtCore.Qt.LeftButton)
+    Gui.updateGui()
+    QTest.qWait(400)
+    Gui.updateGui()
+    visible = [name for name in tools
+               if buttons[name] is not None
+               and buttons[name].isVisible()]
+    check("g_r5_b_more_reveals_all",
+          sorted(visible) == sorted(tools)
+          and pal.tools_more_btn.text() == "Fewer tools",
+          "visible=%d of %d" % (len(visible), len(tools)))
+
+    # -- C: pin / launch / unpin / reset / empty ----------------------
+    ellipse = buttons["Modern_Ellipse"]
+    pal.scroll_area.ensureWidgetVisible(ellipse)
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    _right_click(ellipse)
+    check("g_r5_c_rightclick_pins_ellipse",
+          "Modern_Ellipse" in S.sketch_palette_shown_tools()
+          and ellipse.isVisible())
+    grp = App.ParamGet(S.S8B_PARAM_GROUP)
+    check("g_r5_c_pin_persisted",
+          "Modern_Ellipse" in grp.GetString(
+              S._SKETCH_PALETTE_TOOLS_PARAM, ""))
+    check("g_r5_c_pin_feedback_visible",
+          "Pinned Ellipse" in pal.tools_status.text(),
+          "status=%r" % pal.tools_status.text())
+    pal.scroll_area.verticalScrollBar().setValue(0)
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    QTest.mouseClick(ellipse, QtCore.Qt.LeftButton)
+    Gui.updateGui()
+    QTest.qWait(500)
+    Gui.updateGui()
+    check("g_r5_c_ellipse_tool_launches",
+          pal.options_group.isVisible()
+          and "Ellipse" in pal.options_group.title(),
+          "options=%r visible=%r"
+          % (pal.options_group.title(), pal.options_group.isVisible()))
+    QTest.keyClick(mw, QtCore.Qt.Key_Escape)
+    Gui.updateGui()
+    QTest.qWait(400)
+    Gui.updateGui()
+    pal.scroll_area.verticalScrollBar().setValue(0)
+    Gui.updateGui()
+    _right_click(ellipse)
+    check("g_r5_c_rightclick_unpins_ellipse",
+          "Modern_Ellipse" not in S.sketch_palette_shown_tools()
+          and "Unpinned Ellipse" in pal.tools_status.text(),
+          "status=%r" % pal.tools_status.text())
+    pal.scroll_area.ensureWidgetVisible(ellipse)
+    Gui.updateGui()
+    _right_click(ellipse)
+    pal.scroll_area.verticalScrollBar().setValue(0)
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    QTest.mouseClick(pal.tools_reset_btn, QtCore.Qt.LeftButton)
+    Gui.updateGui()
+    QTest.qWait(400)
+    Gui.updateGui()
+    check("g_r5_c_reset_restores_defaults",
+          list(S.sketch_palette_shown_tools()) == defaults
+          and "reset" in pal.tools_status.text(),
+          "shown=%r status=%r"
+          % (S.sketch_palette_shown_tools(), pal.tools_status.text()))
+    S.set_sketch_palette_shown_tools(())
+    pal._refresh_tool_buttons()
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    check("g_r5_c_empty_subset_persists",
+          S.sketch_palette_shown_tools() == ()
+          and grp.GetString(S._SKETCH_PALETTE_TOOLS_PARAM, "") == "-"
+          and pal.tools_empty_label.isVisible())
+    S.reset_sketch_palette_shown_tools()
+    pal.tools_more_btn.setChecked(False)
+    pal._refresh_tool_buttons()
+    Gui.updateGui()
+    time.sleep(0.5)
 
 
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the
@@ -7739,7 +7936,8 @@ F.set_selection_switching(False)
 for _gate in (gate_r1, gate_del, gate_f13, gate_2l, gate_inc, gate_pb,
               gate_sof, gate_f2, gate_f5, gate_f6b, gate_f8, gate_f9,
               gate_f10, gate_f11, gate_f12, gate_f14, gate_f15, gate_f16,
-              gate_f17, gate_f18, gate_f19, gate_r2, gate_r3, gate_r4):
+              gate_f17, gate_f18, gate_f19, gate_r2, gate_r3, gate_r4,
+              gate_r5):
     _rec.begin_gate(_gate.__name__)
     try:
         _gate()

@@ -578,6 +578,7 @@ def main():
     btn = find_button(palette(), "ModernSketchParametersAdd")
     check("s9b_add_button_present", btn is not None)
     if btn is not None:
+        palette().ensure_visible(btn)
         QTest.mouseClick(btn, QtCore.Qt.LeftButton)
     filled = poll(lambda: state.get("clicked") is True, timeout=5.0)
     disarm(state)
@@ -631,6 +632,7 @@ def main():
     btn = find_button(palette(), "ModernSketchParametersEdit")
     check("s9b_edit_button_present", btn is not None)
     if btn is not None:
+        palette().ensure_visible(btn)
         QTest.mouseClick(btn, QtCore.Qt.LeftButton)
     filled = poll(lambda: state.get("clicked") is True, timeout=5.0)
     disarm(state)
@@ -657,6 +659,7 @@ def main():
          "ModernParameterDialogValue": "20"}, state)
     btn = find_button(palette(), "ModernSketchParametersAdd")
     if btn is not None:
+        palette().ensure_visible(btn)
         QTest.mouseClick(btn, QtCore.Qt.LeftButton)
     poll(lambda: state.get("clicked") is True, timeout=5.0)
     disarm(state)
@@ -731,6 +734,7 @@ def main():
     arm_msgbox_clicker("Yes", state)
     btn = find_button(palette(), "ModernSketchParametersDelete")
     if btn is not None:
+        palette().ensure_visible(btn)
         QTest.mouseClick(btn, QtCore.Qt.LeftButton)
     confirmed = poll(lambda: state.get("clicked") is True, timeout=5.0)
     disarm(state)
@@ -753,6 +757,7 @@ def main():
          "ModernParameterDialogExpression": "=width * 2"}, state)
     btn = find_button(palette(), "ModernSketchParametersAdd")
     if btn is not None:
+        palette().ensure_visible(btn)
         QTest.mouseClick(btn, QtCore.Qt.LeftButton)
     poll(lambda: state.get("clicked") is True, timeout=5.0)
     disarm(state)

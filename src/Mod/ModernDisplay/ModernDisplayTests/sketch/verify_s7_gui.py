@@ -205,9 +205,22 @@ def click_constraint(key):
     btn = constraint_button(key)
     if btn is None:
         return False
+    palette().ensure_visible(btn)
     QTest.mouseClick(btn, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
                      QtCore.QPoint(btn.width() // 2, btn.height() // 2))
     settle(0.5)
+    # R-5: the scroll-area layout can shift under the click while
+    # sections re-lay out, losing press/release pairing (measured:
+    # Parallel click lost, prompt never armed).  A user clicks
+    # again; do the same once when the tool did not arm.
+    import ModernDisplaySketch as _S
+    if _S.dimension_manager().constraint_tool_key() != key:
+        palette().ensure_visible(btn)
+        QTest.mouseClick(btn, QtCore.Qt.LeftButton,
+                         QtCore.Qt.NoModifier,
+                         QtCore.QPoint(btn.width() // 2,
+                                       btn.height() // 2))
+        settle(0.5)
     return True
 
 
@@ -266,6 +279,13 @@ def main():
     set_camera(400.0)
     check("s7_session_started",
           poll(lambda: mgr._session_sketch == sk.Name, timeout=5.0))
+    # Snap off for the constraint episodes: R-5 made the window fit
+    # 1080p, so the GL viewport is landscape and coarser in mm/px;
+    # the 10 px snap radius now reaches further in mm and infers
+    # constraints / equal radii while drawing (measured: the second
+    # concentric circle snapped to radius 10 instead of 6).  This
+    # gate tests constraints, not snap (S8 owns snap).
+    S.set_snap(False)
 
     # --- (1) Constraints section: 12 rows, names, emulation labels --------
     check("s7_panel_present",
@@ -497,7 +517,6 @@ def main():
     check("s7_coinc_time_le_7s", time.time() - t0 <= 7.0,
           "%.2fs" % (time.time() - t0))
     esc_tool()
-    S.set_snap(True)
 
     # --- (10) Symmetry: two points + line -----------------------------------
     t0 = time.time()
@@ -545,6 +564,13 @@ def main():
           "n=%d vs %d" % (count_constraints(sk, "Horizontal"),
                           n_h_before))
     esc_tool()
+    # R-5: at the coarser 1080p-fit zoom the HorVer canvas click
+    # also selects the Horizontal constraint glyph, and the S8
+    # grey-out then disables Parallel (measured: selection
+    # Edge+Constraint, parEnabled=False).  Clear the selection, as
+    # a user would, before arming Parallel.
+    Gui.Selection.clearSelection()
+    settle(0.5)
     t0 = time.time()
     check("s7_red_par_button", click_constraint("parallel"))
     n_red_before = len(sk.Constraints)

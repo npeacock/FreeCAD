@@ -475,6 +475,10 @@ def main():
           poll(lambda: mgr._create is None, timeout=5.0))
 
     # --- (4) Slot center-to-center: live Length/Width + click place ---------
+    # R-5: snap off -- at the coarser 1080p-fit zoom the pixel
+    # snap radius reaches further in mm and pulls these exact
+    # placements onto grid/point candidates (measured).
+    S.set_snap(False)
     t_sl = time.time()
     area_before = face_area(sk)
     lines_before = len(lines(sk))
@@ -626,6 +630,7 @@ def main():
     check("s5_c2e_esc_ends",
           poll(lambda: mgr._create is None, timeout=5.0))
 
+    S.set_snap(True)
     # --- (8) Slot variant switch resets partial state --------------------------
     Gui.runCommand("Modern_Slot")
     settle(0.8)

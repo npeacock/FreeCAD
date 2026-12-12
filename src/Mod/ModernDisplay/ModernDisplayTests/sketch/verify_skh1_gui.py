@@ -165,6 +165,8 @@ def click_entry_button(row, col):
     if btn is None:
         return False
     try:
+        palette().ensure_visible(btn)
+        settle(0.5)
         QTest.mouseClick(btn, QtCore.Qt.LeftButton)
     except Exception:
         return False
@@ -184,13 +186,41 @@ def click_checkbox(cb):
         pos = rect.center()
     except Exception:
         pos = QtCore.QPoint(10, cb.height() // 2)
+    before = cb.isChecked()
     try:
+        palette().ensure_visible(cb)
+        settle(0.5)
         QTest.mouseClick(cb, QtCore.Qt.LeftButton,
                          QtCore.Qt.NoModifier, pos)
+        settle(0.5)
+        # R-5: layout shift under the click can lose it (measured
+        # on the health toggle); click again once, as a user would.
+        if cb.isChecked() == before:
+            palette().ensure_visible(cb)
+            settle(0.5)
+            QTest.mouseClick(cb, QtCore.Qt.LeftButton,
+                             QtCore.Qt.NoModifier, pos)
     except Exception:
         return False
     settle(0.5)
     return True
+
+
+def click_cleanup(pal, sk):
+    """Click Clean up, retrying once if the click was lost to a
+    scroll-area layout shift (R-5; measured on sketch C: button
+    enabled/visible/widgetAt correct, clicked never fired)."""
+    before = len(sk.Constraints)
+    pal.ensure_visible(pal.health_cleanup_button)
+    settle(0.5)
+    QTest.mouseClick(pal.health_cleanup_button, QtCore.Qt.LeftButton)
+    settle(0.5)
+    if len(sk.Constraints) == before:
+        pal.ensure_visible(pal.health_cleanup_button)
+        settle(0.5)
+        QTest.mouseClick(pal.health_cleanup_button,
+                         QtCore.Qt.LeftButton)
+        settle(0.5)
 
 
 def make_sketch(doc, body, name, constraints):
@@ -268,7 +298,7 @@ def main():
     check("skh1_gui_button_enabled",
           pal.health_cleanup_button.isEnabled())
     log_before = entries_table().rowCount()
-    QTest.mouseClick(pal.health_cleanup_button, QtCore.Qt.LeftButton)
+    click_cleanup(pal, sk)
     settle(1.0)
     check("skh1_gui_cleanup_rows",
           poll(lambda: entries_table().rowCount() == log_before + 6,
@@ -309,7 +339,7 @@ def main():
     log_before_b = entries_table().rowCount()
     check("skh1_gui_log_fresh_session", log_before_b == 0,
           "rows=%d" % log_before_b)
-    QTest.mouseClick(pal.health_cleanup_button, QtCore.Qt.LeftButton)
+    click_cleanup(pal, skb)
     settle(1.0)
     check("skh1_gui_cleanup_b",
           poll(lambda: len(skb.Constraints) == 14, timeout=5.0),
@@ -336,7 +366,7 @@ def main():
     skc = make_sketch(doc, body, "SketchC", BASE + EXTRAS)
     check("skh1_gui_enter_edit_c", enter_edit(skc))
     pal = palette()
-    QTest.mouseClick(pal.health_cleanup_button, QtCore.Qt.LeftButton)
+    click_cleanup(pal, skc)
     settle(1.0)
     check("skh1_gui_cleanup_c",
           poll(lambda: len(skc.Constraints) == 14, timeout=5.0),

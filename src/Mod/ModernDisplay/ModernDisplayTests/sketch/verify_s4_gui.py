@@ -503,6 +503,10 @@ def main():
           poll(lambda: mgr._create is None, timeout=5.0))
 
     # --- (5) Circle 3-point: circumcircle -----------------------------------
+    # R-5: snap off -- at the coarser 1080p-fit zoom the pixel
+    # snap radius reaches further in mm and pulls these exact
+    # placements onto grid/point candidates (measured).
+    S.set_snap(False)
     t_c3 = time.time()
     Gui.runCommand("Modern_Circle")
     settle(0.8)
@@ -535,6 +539,7 @@ def main():
     check("s4_c3_esc_ends",
           poll(lambda: mgr._create is None, timeout=5.0))
 
+    S.set_snap(True)
     # --- (6) Two lines, then Circle 2-tangent -------------------------------
     # Line 1: (0,0)-(60,0). Line 2: (0,0)-(0,60). Both via Modern_Line.
     Gui.runCommand("Modern_Line")

@@ -446,6 +446,35 @@ def quickbar_defaults(mode):
     return _mode_defaults(mode, "quick")
 
 
+# R-5 sketch-palette tools.  The palette is the in-context home for
+# every create / modify / dimension tool: the shown subset is the
+# sketch quick-bar defaults, and the overflow reveals the rest, so
+# no sketch tool needs the command palette while sketching.  New
+# sketch (entry, not an in-edit tool) and Clean up sketch (already
+# the Sketch health section) are deliberately excluded.
+_SKETCH_PALETTE_EXCLUDED = ("Modern_CreateSketch",
+                            "Modern_SketchCleanup")
+
+
+def sketch_palette_tools():
+    """((label, command, icon), ...) for every in-context sketch
+    tool, in menu order.  Pure derivation over the registry."""
+    entries = [e for e in COMMANDS
+               if e["module"] == _S and e["menu"] is not None
+               and e["menu"][0] == 1
+               and e["name"] not in _SKETCH_PALETTE_EXCLUDED]
+    entries.sort(key=lambda e: e["menu"])
+    return tuple((e["label"], e["name"], e["icon"]) for e in entries)
+
+
+def sketch_palette_default_shown():
+    """Default shown subset for the sketch palette: the sketch
+    quick-bar defaults, in quick-bar order."""
+    tools = set(name for _label, name, _icon in sketch_palette_tools())
+    return tuple(name for name in quickbar_defaults("sketch")
+                 if name in tools)
+
+
 # R-4 picker grouping.  Strip sections keep their names; sketch
 # commands without a strip section form "Sketch tools"; the
 # remaining preference/setup commands form "Setup".  Group order
@@ -591,6 +620,18 @@ def coverage_errors():
             errors.append(
                 "quick bar %s picker does not list every "
                 "registered command exactly once" % mode)
+    palette_tools = [name for _label, name, _icon
+                     in sketch_palette_tools()]
+    if len(palette_tools) != len(set(palette_tools)):
+        errors.append("duplicate sketch palette tools")
+    for name in palette_tools:
+        if name not in known:
+            errors.append("sketch palette tool unregistered %s" % name)
+    for name in sketch_palette_default_shown():
+        if name not in palette_tools:
+            errors.append(
+                "sketch palette default %s is not a palette tool"
+                % name)
     toggle_ids = [t["id"] for t in TOGGLES]
     if len(toggle_ids) != len(set(toggle_ids)):
         errors.append("duplicate toggle ids")

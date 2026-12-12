@@ -299,6 +299,7 @@ def click_entry_button(row, col):
     if btn is None:
         return False
     try:
+        palette().ensure_visible(btn)
         QTest.mouseClick(btn, QtCore.Qt.LeftButton)
     except Exception:
         return False
@@ -327,6 +328,7 @@ def click_suppressed_reenable(row):
     except Exception:
         return False
     try:
+        palette().ensure_visible(btn)
         QTest.mouseClick(btn, QtCore.Qt.LeftButton)
     except Exception:
         return False
