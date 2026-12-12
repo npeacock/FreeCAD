@@ -810,6 +810,36 @@
     "g_r3_d_open_Modern_Versions",
     "g_r3_d_open_Modern_Macros"
    ],
+   "gate_r4": [
+    "g_r4_a_add_button_present",
+    "g_r4_a_picker_opens",
+    "g_r4_a_picker_all_registered",
+    "g_r4_a_picker_groups",
+    "g_r4_a_pattern_unpinned_initially",
+    "g_r4_a_pattern_rightclick_pins",
+    "g_r4_a_pattern_persisted",
+    "g_r4_a_picker_stays_open",
+    "g_r4_a_pattern_checked_in_picker",
+    "g_r4_a_feature_hint_truthful",
+    "g_r4_b_esc_closes_picker_only",
+    "g_r4_b_rightclick_removes_pattern",
+    "g_r4_b_undo_visible_after_remove",
+    "g_r4_b_undo_restores_pattern",
+    "g_r4_b_reset_restores_defaults",
+    "g_r4_b_undo_visible_after_reset",
+    "g_r4_b_undo_reset_restores_custom",
+    "g_r4_c_sketch_mode",
+    "g_r4_c_sketch_hint_truthful",
+    "g_r4_c_sketch_picker_opens",
+    "g_r4_c_ellipse_leftclick_pins",
+    "g_r4_c_ellipse_persisted_sketch_only",
+    "g_r4_c_picker_stays_open",
+    "g_r4_d_remove_last_leaves_empty",
+    "g_r4_d_undo_restores_last",
+    "g_r4_d_full_bar_refuses_pin",
+    "g_r4_d_d8_hidden_tool_not_pinable",
+    "g_r4_d_d8_tool_pinable_when_on"
+   ],
    "gate_sof": [
     "g_sof_setup_block_1000",
     "g_sof_extrude_panel_open",
@@ -827,7 +857,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 779
+  "total": 807
  },
  "r2_restart_check": {
   "gates": {
@@ -853,6 +883,34 @@
    ]
   },
   "total": 5
+ },
+ "r4_restart_check": {
+  "gates": {
+   "gate_r4_restart": [
+    "g_r4r_bar_present",
+    "g_r4r_pattern_survived_restart",
+    "g_r4r_remove_after_restart",
+    "g_r4r_undo_after_restart",
+    "g_r4r_sketch_mode",
+    "g_r4r_ellipse_survived_restart",
+    "g_r4r_reset_restores_defaults"
+   ]
+  },
+  "total": 7
+ },
+ "r4_restart_pin": {
+  "gates": {
+   "gate_r4_restart": [
+    "g_r4r_bar_present",
+    "g_r4r_defaults_before_pin",
+    "g_r4r_pattern_pinned_via_picker",
+    "g_r4r_pattern_persisted_in_parameter",
+    "g_r4r_sketch_mode",
+    "g_r4r_ellipse_pinned_via_picker",
+    "g_r4r_ellipse_persisted_in_parameter"
+   ]
+  },
+  "total": 7
  },
  "sketch": {
   "known_failing_total": 0,

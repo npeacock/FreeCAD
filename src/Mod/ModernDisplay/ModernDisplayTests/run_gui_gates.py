@@ -9,7 +9,7 @@ fine -- that is the R-1 gate-trust contract.
 
 Usage:
   python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
-      [--suite f0|walkthrough|sketch|sketch-all|all] [--only NAME] \
+      [--suite f0|walkthrough|sketch|sketch-all|r2|r4|all] [--only NAME] \
       [--repeat N] [--timeout SECONDS] [--log-dir DIR]
 
 Exit code 0 only when every selected script is green and
@@ -39,7 +39,29 @@ SUITES = {
             "r2_restart_pin"),
            ("verify_r2_restart_check", "verify_r2_restart.py",
             "r2_restart_check")],
+    # R-4 cross-restart: same shared-HOME pattern for the quick
+    # bar's per-mode shown subsets (pin via Add… picker in
+    # process 1, verify on the bar in process 2).
+    "r4": [("verify_r4_restart_pin", "verify_r4_restart.py",
+            "r4_restart_pin"),
+           ("verify_r4_restart_check", "verify_r4_restart.py",
+            "r4_restart_check")],
 }
+
+# Restart suites share one HOME per suite per repeat; the phase
+# travels in the named environment variable.
+RESTART_SUITES = {
+    "r2_restart": "MODERN_R2_PHASE",
+    "r4_restart": "MODERN_R4_PHASE",
+}
+
+
+def restart_spec(section):
+    """(home key, phase env var) for a restart section, or None."""
+    for prefix, env_name in RESTART_SUITES.items():
+        if section.startswith(prefix + "_"):
+            return prefix, env_name
+    return None
 
 
 def load_manifest():
@@ -197,7 +219,7 @@ def main(argv=None):
                     help="path to the FreeCAD GUI binary")
     ap.add_argument("--suite", default="all",
                     choices=["f0", "walkthrough", "sketch", "sketch-all",
-                         "r2", "all"])
+                         "r2", "r4", "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -217,9 +239,11 @@ def main(argv=None):
         selected += sketch_scripts(manifest, trusted_only=False)
     if args.suite in ("r2", "all"):
         selected += SUITES["r2"]
+    if args.suite in ("r4", "all"):
+        selected += SUITES["r4"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
-                + SUITES["r2"]
+                + SUITES["r2"] + SUITES["r4"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:
@@ -228,23 +252,25 @@ def main(argv=None):
     os.makedirs(args.log_dir, exist_ok=True)
     ok = True
     for repeat_idx in range(1, args.repeat + 1):
-        # The r2 phases share one HOME per repeat: pin in the
-        # first process, verify after a real restart in the
-        # second.  Everything else gets a fresh HOME.
-        r2_home = None
-        if any(section.startswith("r2_restart")
-               for _n, _r, section in selected):
-            r2_home = tempfile.mkdtemp(
-                prefix="modern-gate-r2-home-")
+        # Restart-suite phases share one HOME per suite per
+        # repeat: pin in the first process, verify after a real
+        # restart in the second.  Everything else gets a fresh
+        # HOME.
+        restart_homes = {}
         try:
             for name, relpath, section in selected:
-                if section.startswith("r2_restart"):
+                spec = restart_spec(section)
+                if spec is not None:
+                    home_key, env_name = spec
+                    if home_key not in restart_homes:
+                        restart_homes[home_key] = tempfile.mkdtemp(
+                            prefix="modern-gate-%s-home-" % home_key)
                     phase = section.rsplit("_", 1)[1]
                     passed = run_one(
                         args.freecad, name, relpath, section,
                         manifest, args.timeout, args.log_dir,
-                        repeat_idx, home=r2_home,
-                        extra_env={"MODERN_R2_PHASE": phase})
+                        repeat_idx, home=restart_homes[home_key],
+                        extra_env={env_name: phase})
                 else:
                     passed = run_one(
                         args.freecad, name, relpath, section,
@@ -253,8 +279,8 @@ def main(argv=None):
                 if not passed:
                     ok = False
         finally:
-            if r2_home is not None:
-                shutil.rmtree(r2_home, ignore_errors=True)
+            for home in restart_homes.values():
+                shutil.rmtree(home, ignore_errors=True)
     print("MODERN_GUI_GATES %s scripts=%d repeat=%d"
           % ("PASS" if ok else "FAIL", len(selected), args.repeat))
     return 0 if ok else 1

@@ -7361,6 +7361,365 @@ def gate_r3():
     time.sleep(0.5)
 
 
+def gate_r4():
+    """R-4: quick-bar customisation that works (shown-subset model
+    at the cursor).  A Add… picker lists every registered command
+    grouped from the registry; right-click pins Pattern to the
+    feature set, picker stays open, hint tells the truth.  B Esc
+    closes the picker only; right-click remove + Undo; Reset +
+    Undo.  C sketch set: Ellipse pinned by left-click in the
+    picker, sketch-only persistence, truthful hint.  D removing
+    the last tool leaves an empty subset (Undo restores it), a
+    full bar refuses another pin in plain words, and a D8-hidden
+    tool cannot be pinned until its toggle is back on."""
+    global doc
+    import ModernDisplayQuickBar as Q
+    import ModernDisplayRegistry as R
+    from PySide import QtGui
+
+    mw = Gui.getMainWindow()
+
+    def _open_picker(bar):
+        add = bar.findChild(QtWidgets.QPushButton,
+                            "ModernQuickBarAdd")
+        if add is None:
+            return None
+        QTest.mouseClick(add, QtCore.Qt.LeftButton)
+        Gui.updateGui()
+        QTest.qWait(500)
+        Gui.updateGui()
+        return bar.picker_menu()
+
+    def _submenu(menu, title):
+        if menu is None:
+            return None, None
+        for action in menu.actions():
+            if action.menu() is not None and action.text() == title:
+                return action, action.menu()
+        return None, None
+
+    def _open_submenu(menu, title):
+        action, submenu = _submenu(menu, title)
+        if action is None or submenu is None:
+            return None
+        rect = menu.actionGeometry(action)
+        QTest.mouseMove(menu, rect.center())
+        Gui.updateGui()
+        QTest.qWait(700)
+        Gui.updateGui()
+        if not submenu.isVisible():
+            menu.setActiveAction(action)
+            QTest.keyClick(menu, QtCore.Qt.Key_Right)
+            Gui.updateGui()
+            QTest.qWait(500)
+            Gui.updateGui()
+        if not submenu.isVisible():
+            action.trigger()
+            Gui.updateGui()
+            QTest.qWait(500)
+            Gui.updateGui()
+        return submenu
+
+    def _click_picker(menu, group, command, button):
+        submenu = _open_submenu(menu, group)
+        if submenu is None or not submenu.isVisible():
+            return False
+        action = None
+        for candidate in submenu.actions():
+            if candidate.data() == command:
+                action = candidate
+        if action is None:
+            return False
+        rect = submenu.actionGeometry(action)
+        QTest.mouseClick(submenu, button, QtCore.Qt.NoModifier,
+                         rect.center())
+        Gui.updateGui()
+        QTest.qWait(400)
+        Gui.updateGui()
+        return True
+
+    def _picker_commands(menu):
+        out = []
+        if menu is None:
+            return out
+        for action in menu.actions():
+            if action.menu() is not None:
+                out.extend(a.data() for a in action.menu().actions()
+                           if a.data())
+        return out
+
+    def _right_click_button(button):
+        if button is None:
+            return False
+        QtWidgets.QApplication.sendEvent(
+            button,
+            QtGui.QContextMenuEvent(
+                QtGui.QContextMenuEvent.Mouse, QtCore.QPoint(5, 5)))
+        Gui.updateGui()
+        QTest.qWait(400)
+        Gui.updateGui()
+        return True
+
+    def _button(bar, name):
+        return bar.findChild(QtWidgets.QPushButton, name)
+
+    # -- setup: fresh doc + sketch, default subsets -------------------
+    close_any_dialog()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    Gui.updateGui()
+    Gui.runCommand("Std_New")
+    Gui.updateGui()
+    time.sleep(0.5)
+    doc = App.ActiveDocument
+    body = doc.addObject("PartDesign::Body", "Body")
+    doc.recompute()
+    sk = body.newObject("Sketcher::SketchObject", "Sketch")
+    _attach_sketch(sk, _origin_plane(body, "XY_Plane"))
+    rect(sk, 0, 0, 10, 10)
+    doc.recompute()
+    Gui.updateGui()
+    Q.reset_commands("feature")
+    Q.reset_commands("sketch")
+    Q.clear_undo()
+    F.set_quick_bar(True)
+    F.set_versions_panel(True)
+    F.set_macros_panel(True)
+    F.set_form_tools(True)
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+
+    # -- A: feature picker pins Pattern --------------------------------
+    bar = Q.show_quick_bar(
+        mw.mapToGlobal(QtCore.QPoint(500, 300)), mode="feature")
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    add = _button(bar, "ModernQuickBarAdd") if bar else None
+    check("g_r4_a_add_button_present",
+          bar is not None and bar.isVisible()
+          and add is not None and add.isVisible())
+    if bar is None:
+        skip('g-r4', 'quick bar did not appear')
+        return
+    check("g_r4_a_feature_hint_truthful",
+          "Add…" in bar.status_text()
+          and "drag from the strip" not in bar.status_text(),
+          "hint=%r" % bar.status_text())
+    menu = _open_picker(bar)
+    check("g_r4_a_picker_opens",
+          menu is not None and menu.isVisible())
+    picker = _picker_commands(menu)
+    check("g_r4_a_picker_all_registered",
+          sorted(picker) == sorted(R.command_names()),
+          "picker=%d registered=%d"
+          % (len(picker), len(R.command_names())))
+    groups = [a.text() for a in menu.actions()
+              if a.menu() is not None] if menu is not None else []
+    check("g_r4_a_picker_groups",
+          groups[:1] == ["Solid"]
+          and "Sketch tools" in groups and "Setup" in groups,
+          "groups=%s" % (groups,))
+    pattern_action = bar.picker_action("Modern_Pattern")
+    check("g_r4_a_pattern_unpinned_initially",
+          "Modern_Pattern" not in bar.commands_shown()
+          and pattern_action is not None
+          and not pattern_action.isChecked())
+    clicked = _click_picker(
+        menu, "Solid", "Modern_Pattern", QtCore.Qt.RightButton)
+    check("g_r4_a_pattern_rightclick_pins",
+          clicked and "Modern_Pattern" in bar.commands_shown(),
+          "shown=%s" % (bar.commands_shown(),))
+    check("g_r4_a_pattern_persisted",
+          "Modern_Pattern" in Q.commands_for_mode("feature"))
+    check("g_r4_a_picker_stays_open",
+          menu is not None and menu.isVisible())
+    pattern_action = bar.picker_action("Modern_Pattern")
+    check("g_r4_a_pattern_checked_in_picker",
+          pattern_action is not None and pattern_action.isChecked())
+
+    # -- B: Esc, remove + Undo, Reset + Undo ---------------------------
+    QTest.keyClick(mw, QtCore.Qt.Key_Escape)
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    check("g_r4_b_esc_closes_picker_only",
+          not Q.quick_bar_picker_visible() and bar.isVisible())
+    _right_click_button(bar.button_for("Modern_Pattern"))
+    check("g_r4_b_rightclick_removes_pattern",
+          "Modern_Pattern" not in bar.commands_shown()
+          and "Modern_Pattern" not in Q.commands_for_mode("feature"),
+          "shown=%s" % (bar.commands_shown(),))
+    undo = _button(bar, "ModernQuickBarUndo")
+    check("g_r4_b_undo_visible_after_remove",
+          undo is not None and undo.isVisible()
+          and "Removed Pattern" in bar.status_text(),
+          "status=%r" % bar.status_text())
+    if undo is not None:
+        QTest.mouseClick(undo, QtCore.Qt.LeftButton)
+        Gui.updateGui()
+        QTest.qWait(300)
+        Gui.updateGui()
+    check("g_r4_b_undo_restores_pattern",
+          "Modern_Pattern" in bar.commands_shown()
+          and "Modern_Pattern" in Q.commands_for_mode("feature"))
+    reset = _button(bar, "ModernQuickBarReset")
+    if reset is not None:
+        QTest.mouseClick(reset, QtCore.Qt.LeftButton)
+        Gui.updateGui()
+        QTest.qWait(300)
+        Gui.updateGui()
+    check("g_r4_b_reset_restores_defaults",
+          bar.commands_shown() == list(Q.DEFAULT_FEATURE_COMMANDS)
+          and Q.commands_for_mode("feature")
+          == list(Q.DEFAULT_FEATURE_COMMANDS))
+    undo = _button(bar, "ModernQuickBarUndo")
+    check("g_r4_b_undo_visible_after_reset",
+          undo is not None and undo.isVisible()
+          and "Reset the feature set" in bar.status_text(),
+          "status=%r" % bar.status_text())
+    if undo is not None:
+        QTest.mouseClick(undo, QtCore.Qt.LeftButton)
+        Gui.updateGui()
+        QTest.qWait(300)
+        Gui.updateGui()
+    check("g_r4_b_undo_reset_restores_custom",
+          "Modern_Pattern" in bar.commands_shown()
+          and "Modern_Pattern" in Q.commands_for_mode("feature"))
+
+    # -- C: sketch picker pins Ellipse ---------------------------------
+    Q.hide_quick_bar()
+    Gui.ActiveDocument.getObject(sk.Name).doubleClicked()
+    Gui.updateGui()
+    time.sleep(0.8)
+    Gui.updateGui()
+    check("g_r4_c_sketch_mode",
+          poll(lambda: Q.current_mode() == "sketch", timeout=5.0),
+          "mode=%s" % Q.current_mode())
+    bar = Q.show_quick_bar(mw.mapToGlobal(QtCore.QPoint(500, 300)))
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    check("g_r4_c_sketch_hint_truthful",
+          bar is not None and Q.quick_bar_mode() == "sketch"
+          and "Add…" in bar.status_text()
+          and "drag from the strip" not in bar.status_text(),
+          "hint=%r" % (bar.status_text() if bar else None,))
+    menu = _open_picker(bar)
+    check("g_r4_c_sketch_picker_opens",
+          menu is not None and menu.isVisible())
+    clicked = _click_picker(
+        menu, "Sketch tools", "Modern_Ellipse",
+        QtCore.Qt.LeftButton)
+    check("g_r4_c_ellipse_leftclick_pins",
+          clicked and "Modern_Ellipse" in bar.commands_shown(),
+          "shown=%s" % (bar.commands_shown(),))
+    check("g_r4_c_ellipse_persisted_sketch_only",
+          "Modern_Ellipse" in Q.commands_for_mode("sketch")
+          and "Modern_Ellipse" not in Q.commands_for_mode("feature")
+          and "Modern_Pattern" in Q.commands_for_mode("feature"))
+    check("g_r4_c_picker_stays_open",
+          menu is not None and menu.isVisible())
+    Q.hide_quick_bar()
+    close_any_dialog()
+    Gui.updateGui()
+    time.sleep(0.5)
+    Gui.updateGui()
+
+    # -- D: empty subset, full bar, D8-hidden tool ---------------------
+    Q.set_commands_for_mode("feature", ["Modern_Pattern"])
+    Q.clear_undo()
+    bar = Q.show_quick_bar(
+        mw.mapToGlobal(QtCore.QPoint(500, 300)), mode="feature")
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    _right_click_button(bar.button_for("Modern_Pattern"))
+    add = _button(bar, "ModernQuickBarAdd")
+    check("g_r4_d_remove_last_leaves_empty",
+          bar.commands_shown() == []
+          and Q.commands_for_mode("feature") == []
+          and add is not None and add.isVisible(),
+          "shown=%s persisted=%s"
+          % (bar.commands_shown(), Q.commands_for_mode("feature")))
+    undo = _button(bar, "ModernQuickBarUndo")
+    if undo is not None and undo.isVisible():
+        QTest.mouseClick(undo, QtCore.Qt.LeftButton)
+        Gui.updateGui()
+        QTest.qWait(300)
+        Gui.updateGui()
+    check("g_r4_d_undo_restores_last",
+          bar.commands_shown() == ["Modern_Pattern"]
+          and Q.commands_for_mode("feature") == ["Modern_Pattern"])
+
+    Q.set_commands_for_mode(
+        "feature", list(R.command_names()[:Q.MAX_COMMANDS]))
+    Q.clear_undo()
+    bar = Q.show_quick_bar(
+        mw.mapToGlobal(QtCore.QPoint(500, 300)), mode="feature")
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    menu = _open_picker(bar)
+    clicked = _click_picker(
+        menu, "Sketch", "Modern_CreateSketch",
+        QtCore.Qt.LeftButton)
+    check("g_r4_d_full_bar_refuses_pin",
+          clicked
+          and len(Q.commands_for_mode("feature")) == Q.MAX_COMMANDS
+          and "Modern_CreateSketch"
+          not in Q.commands_for_mode("feature")
+          and "full" in bar.status_text(),
+          "status=%r" % bar.status_text())
+    QTest.keyClick(mw, QtCore.Qt.Key_Escape)
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+
+    Q.reset_commands("feature")
+    Q.clear_undo()
+    F.set_versions_panel(False)
+    bar = Q.show_quick_bar(
+        mw.mapToGlobal(QtCore.QPoint(500, 300)), mode="feature")
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    menu = _open_picker(bar)
+    clicked = _click_picker(
+        menu, "History", "Modern_Versions", QtCore.Qt.LeftButton)
+    versions_action = bar.picker_action("Modern_Versions")
+    check("g_r4_d_d8_hidden_tool_not_pinable",
+          clicked and versions_action is not None
+          and not versions_action.isEnabled()
+          and "Modern_Versions" not in Q.commands_for_mode("feature")
+          and "off" in bar.status_text(),
+          "status=%r" % bar.status_text())
+    QTest.keyClick(mw, QtCore.Qt.Key_Escape)
+    Gui.updateGui()
+    QTest.qWait(300)
+    Gui.updateGui()
+    F.set_versions_panel(True)
+    menu = _open_picker(bar)
+    versions_action = bar.picker_action("Modern_Versions")
+    check("g_r4_d_d8_tool_pinable_when_on",
+          menu is not None and menu.isVisible()
+          and versions_action is not None
+          and versions_action.isEnabled())
+
+    Q.hide_quick_bar()
+    Q.reset_commands("feature")
+    Q.reset_commands("sketch")
+    Q.clear_undo()
+    F.set_versions_panel(True)
+    F.set_quick_bar(True)
+    close_any_dialog()
+    time.sleep(0.5)
+
+
+
+
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the
 # verifier has 13 gates now and no longer fits in 10 minutes);
 # finish() closed the documents while gate_f12 was mid-flight and
@@ -7380,7 +7739,7 @@ F.set_selection_switching(False)
 for _gate in (gate_r1, gate_del, gate_f13, gate_2l, gate_inc, gate_pb,
               gate_sof, gate_f2, gate_f5, gate_f6b, gate_f8, gate_f9,
               gate_f10, gate_f11, gate_f12, gate_f14, gate_f15, gate_f16,
-              gate_f17, gate_f18, gate_f19, gate_r2, gate_r3):
+              gate_f17, gate_f18, gate_f19, gate_r2, gate_r3, gate_r4):
     _rec.begin_gate(_gate.__name__)
     try:
         _gate()

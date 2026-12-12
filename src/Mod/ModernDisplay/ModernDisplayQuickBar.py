@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""ModernDisplay quick command bar (F18) — Gui-layer Python only.
+"""ModernDisplay quick command bar (F18 + R-4) — Gui-layer Python only.
 
 Press S and a small bar of the user's own commands pops up at the
-cursor: one set for feature work, another while a sketch is in edit.
-The sets are customised by dragging a command button from the task
-strip onto the bar (right-click a bar button to remove it, Reset
-restores the defaults) and persist as user parameters.
+cursor: one shown subset for feature work, another while a sketch
+is in edit.  Add… opens a picker over every registered command
+(registry-derived groups, both modes); click or right-click a
+picker row to pin/unpin it, right-click a shown button to remove
+it, and Reset restores the defaults.  Remove and Reset offer Undo
+in the bar.  Dragging a strip button onto the bar still works.
+Each mode's subset persists as a user parameter.
 
 The confirmation corner rides in the same piece: press D while a
 guided panel is open or a sketch is in edit and the green check
@@ -45,6 +48,11 @@ FEATURE_KEY = "QuickBarFeatureCommands"
 SKETCH_KEY = "QuickBarSketchCommands"
 MIME_TYPE = "application/x-modern-display-command"
 MAX_COMMANDS = 16
+# Persisted form of a deliberately empty shown subset (empty text
+# means "nothing saved yet" and falls back to the defaults, the
+# same convention as the task strip's shown lists).
+EMPTY_COMMANDS = "-"
+_REGISTERED_COMMANDS = frozenset(_Registry.command_names())
 
 # R-3: default sets derive from the registry (membership + order
 # stated once per command there).
@@ -57,6 +65,8 @@ _DEFAULTS = {
 }
 _KEYS = {"feature": FEATURE_KEY, "sketch": SKETCH_KEY}
 _COMMAND_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+# One pending Undo per mode (session state; see remember_undo).
+_UNDO = {}
 
 
 # ---------------------------------------------------------------------------
@@ -69,8 +79,11 @@ def _param_group():
 
 def parse_command_list(text, defaults):
     """A persisted comma list -> a clean command list.  Empty or
-    unusable text falls back to ``defaults``; duplicates and names
-    that cannot be command names are dropped, order is kept."""
+    unusable text falls back to ``defaults``; the ``-`` sentinel
+    is a deliberately empty subset; duplicates and names that
+    cannot be command names are dropped, order is kept."""
+    if (text or "").strip() == EMPTY_COMMANDS:
+        return []
     out = []
     for item in (text or "").split(","):
         name = item.strip()
@@ -85,8 +98,8 @@ def parse_command_list(text, defaults):
 
 
 def format_command_list(commands):
-    """Command list -> the persisted comma form."""
-    return ",".join(commands)
+    """Command list -> the persisted comma form (``-`` if empty)."""
+    return ",".join(commands) if commands else EMPTY_COMMANDS
 
 
 def _check_mode(mode):
@@ -95,34 +108,55 @@ def _check_mode(mode):
     return mode
 
 
+def _registered_only(commands):
+    """Registered commands only, de-duplicated, capped.  The
+    registry is the picker's data source, so a stale or hand-
+    edited persisted name cannot resurrect a hidden tool."""
+    out = []
+    for command in commands:
+        if command in _REGISTERED_COMMANDS and command not in out:
+            out.append(command)
+            if len(out) >= MAX_COMMANDS:
+                break
+    return out
+
+
 def commands_for_mode(mode):
-    """The user's command list for ``mode`` ("feature" / "sketch"),
-    defaults when nothing usable is persisted."""
+    """The user's shown subset for ``mode`` ("feature" / "sketch"),
+    defaults when nothing usable is persisted.  A deliberately
+    empty subset stays empty (Add… / Reset remain on the bar)."""
     _check_mode(mode)
     try:
         text = _param_group().GetString(_KEYS[mode], "")
     except Exception:
         text = ""
-    return parse_command_list(text, _DEFAULTS[mode])
+    if (text or "").strip() == EMPTY_COMMANDS:
+        return []
+    cleaned = _registered_only(
+        parse_command_list(text, _DEFAULTS[mode]))
+    return cleaned or list(_DEFAULTS[mode])
 
 
 def set_commands_for_mode(mode, commands):
-    """Persist ``commands`` for ``mode`` (cleaned the same way the
-    reader cleans).  Returns the stored list."""
+    """Persist ``commands`` for ``mode`` (registered commands only;
+    an empty list stays empty).  Returns the stored list.  A direct
+    set invalidates any pending Undo for the mode; the bar's own
+    change paths record Undo after calling this."""
     _check_mode(mode)
-    cleaned = parse_command_list(
-        format_command_list(list(commands)), _DEFAULTS[mode])
+    cleaned = _registered_only(list(commands))
     _param_group().SetString(_KEYS[mode], format_command_list(cleaned))
     App.saveParameter()
+    _UNDO.pop(mode, None)
     return cleaned
 
 
 def add_command_to_mode(mode, command):
-    """Append ``command`` to the mode's set.  Returns True when it
-    was added, False when it was already there, unusable, or the
-    bar is full — the caller reports, nothing fails silently."""
+    """Pin ``command`` into the mode's subset.  Returns True when
+    it was added, False when it was already there, unregistered,
+    or the bar is full — the caller reports, nothing fails
+    silently."""
     _check_mode(mode)
-    if not command or not _COMMAND_NAME.match(command):
+    if command not in _REGISTERED_COMMANDS:
         return False
     commands = commands_for_mode(mode)
     if command in commands or len(commands) >= MAX_COMMANDS:
@@ -132,25 +166,88 @@ def add_command_to_mode(mode, command):
 
 
 def remove_command_from_mode(mode, command):
-    """Remove ``command`` from the mode's set.  Returns True when
-    something was removed.  Removing the last command restores the
-    defaults (an empty bar is never persisted)."""
+    """Unpin ``command`` from the mode's subset.  Returns True
+    when something was removed.  Removing the last command leaves
+    an empty subset (the strip's shown-list convention), never a
+    surprise reset to defaults."""
     _check_mode(mode)
     commands = commands_for_mode(mode)
     if command not in commands:
         return False
     commands.remove(command)
-    if commands:
-        set_commands_for_mode(mode, commands)
-    else:
-        reset_commands(mode)
+    set_commands_for_mode(mode, commands)
     return True
 
 
 def reset_commands(mode):
-    """Restore the mode's default set.  Returns the defaults."""
+    """Restore the mode's default subset.  Returns the defaults."""
     _check_mode(mode)
     return set_commands_for_mode(mode, list(_DEFAULTS[mode]))
+
+
+def command_available(command):
+    """False when ``command`` is hidden by its own D8 toggle
+    (Versions / Macros / Form / Clean up sketch): it is then
+    neither shown on the bar nor pin-able from the picker until
+    the toggle is turned back on.  State toggles that do not
+    control a command's visibility never hide it."""
+    toggle = _Registry.toggle_for_command(command)
+    if toggle is None or toggle.get("controls") != command:
+        return True
+    try:
+        return bool(_param_group().GetBool(
+            toggle["param"], toggle.get("default", True)))
+    except Exception:
+        return True
+
+
+def visible_commands_for_mode(mode):
+    """Shown subset with D8-hidden tools filtered out (the pinned
+    list itself is preserved while a toggle is off)."""
+    return [command for command in commands_for_mode(mode)
+            if command_available(command)]
+
+
+# Undo is recorded by the bar's change paths (picker pin/unpin,
+# right-click remove, drag add, Reset).  It is session state, not
+# persisted: the subset itself is what survives a restart.
+def remember_undo(mode, previous, message):
+    """Record ``previous`` as the subset Undo restores for
+    ``mode``, with the plain-words ``message`` the bar shows."""
+    _check_mode(mode)
+    previous = _registered_only(list(previous))
+    if previous == commands_for_mode(mode):
+        _UNDO.pop(mode, None)
+        return False
+    _UNDO[mode] = (previous, message)
+    return True
+
+
+def undo_state(mode):
+    """(previous subset, message) pending for ``mode``, or None."""
+    _check_mode(mode)
+    state = _UNDO.get(mode)
+    if state is None or state[0] == commands_for_mode(mode):
+        return None
+    return state
+
+
+def undo_last_change(mode):
+    """Restore the subset recorded by remember_undo.  Returns the
+    restored list, or None when nothing is pending."""
+    state = undo_state(mode)
+    if state is None:
+        return None
+    return set_commands_for_mode(mode, list(state[0]))
+
+
+def clear_undo(mode=None):
+    """Drop pending Undo (one mode, or both when ``mode`` is None)."""
+    if mode is None:
+        _UNDO.clear()
+    else:
+        _check_mode(mode)
+        _UNDO.pop(mode, None)
 
 
 def quick_bar_enabled():
@@ -239,6 +336,11 @@ def _fallback_label(command):
 
 
 def _command_label(command):
+    # Registry short label first (the strip's labels; no internal
+    # command names in button text or tooltips).
+    entry = _Registry.command(command)
+    if entry is not None and entry.get("label"):
+        return entry["label"]
     try:
         import ModernDisplayCmd
 
@@ -316,6 +418,47 @@ class _QuickBarWidget(object):
                     self._bar._on_remove(self._command)
                     event.accept()
 
+            class _PickerFilter(QtCore.QObject):
+                """Mouse handling for the Add… picker: click or
+                right-click a row pins/unpins it and the picker
+                stays open (Neal's shown-subset model).  The
+                release is consumed too, or QMenu would trigger
+                the action a second time on mouse-up."""
+
+                def __init__(self, bar):
+                    super().__init__(bar)
+                    self._bar = bar
+                    self._pressed_command = None
+
+                def eventFilter(self, obj, event):
+                    if event.type() not in (
+                            QtCore.QEvent.MouseButtonPress,
+                            QtCore.QEvent.MouseButtonRelease):
+                        return False
+                    if event.button() not in (
+                            QtCore.Qt.LeftButton,
+                            QtCore.Qt.RightButton):
+                        return False
+                    action = None
+                    try:
+                        action = obj.actionAt(event.pos())
+                    except Exception:
+                        action = None
+                    command = (action.data()
+                               if action is not None else None)
+                    if not command:
+                        self._pressed_command = None
+                        return False
+                    if event.type() == QtCore.QEvent.MouseButtonPress:
+                        self._pressed_command = command
+                        self._bar._toggle_picker_command(command)
+                    elif self._pressed_command != command:
+                        self._pressed_command = None
+                        return False
+                    else:
+                        self._pressed_command = None
+                    return True
+
             class QuickBar(QtWidgets.QWidget):
                 def __init__(self, parent):
                     super().__init__(parent)
@@ -327,21 +470,47 @@ class _QuickBarWidget(object):
                     self.setAcceptDrops(True)
                     self._mode = "feature"
                     self._buttons = {}
+                    self._status_message = None
+                    self._status_mode = None
                     outer = QtWidgets.QVBoxLayout(self)
                     outer.setContentsMargins(6, 4, 6, 4)
                     outer.setSpacing(4)
-                    self._row = QtWidgets.QHBoxLayout()
-                    self._row.setSpacing(4)
-                    outer.addLayout(self._row)
+                    # Eight per row: a full 16-tool subset wraps
+                    # instead of forcing a screen-wide bar.
+                    self._grid = QtWidgets.QGridLayout()
+                    self._grid.setSpacing(4)
+                    outer.addLayout(self._grid)
                     hint_row = QtWidgets.QHBoxLayout()
+                    hint_row.setSpacing(4)
                     self._hint = QtWidgets.QLabel("", self)
                     self._hint.setObjectName("ModernQuickBarHint")
-                    hint_row.addWidget(self._hint)
-                    hint_row.addStretch(1)
+                    self._hint.setWordWrap(True)
+                    self._hint.setMaximumWidth(560)
+                    hint_row.addWidget(self._hint, 1)
+                    self._add_button = QtWidgets.QPushButton(
+                        "Add…", self)
+                    self._add_button.setObjectName(
+                        "ModernQuickBarAdd")
+                    self._add_button.setToolTip(
+                        "Pin or unpin tools for this view. "
+                        "Every registered command is listed.")
+                    self._add_button.clicked.connect(
+                        lambda _checked=False: self._show_picker())
+                    hint_row.addWidget(self._add_button)
+                    self._undo_button = QtWidgets.QPushButton(
+                        "Undo", self)
+                    self._undo_button.setObjectName(
+                        "ModernQuickBarUndo")
+                    self._undo_button.setToolTip(
+                        "Restore the previous command set.")
+                    self._undo_button.clicked.connect(
+                        lambda _checked=False: self._on_undo())
+                    hint_row.addWidget(self._undo_button)
                     reset = QtWidgets.QPushButton("Reset", self)
                     reset.setObjectName("ModernQuickBarReset")
                     reset.setToolTip(
-                        "Restore this mode's default command set.")
+                        "Restore this view's default command set. "
+                        "Undo can bring your set back.")
                     reset.clicked.connect(self._on_reset)
                     hint_row.addWidget(reset)
                     close = QtWidgets.QPushButton("×", self)
@@ -350,23 +519,65 @@ class _QuickBarWidget(object):
                     close.clicked.connect(lambda: hide_quick_bar())
                     hint_row.addWidget(close)
                     outer.addLayout(hint_row)
+                    self._picker_menu = QtWidgets.QMenu(self)
+                    self._picker_menu.setObjectName(
+                        "ModernQuickBarPickerMenu")
+                    self._picker_menu.setToolTipsVisible(True)
+                    self._picker_filter = _PickerFilter(self)
+                    self._picker_menu.installEventFilter(
+                        self._picker_filter)
+                    self._picker_actions = {}
+                    self._picker_hint_action = None
                     self.setStyleSheet(
                         "#ModernQuickBar { border: 1px solid palette("
                         "mid); border-radius: 6px; background: "
                         "palette(window); }")
 
                 # -- content -------------------------------------------
+                def _default_hint(self):
+                    return (
+                        "%s commands — Add… for all tools, "
+                        "right-click to remove"
+                        % ("Sketch" if self._mode == "sketch"
+                           else "Feature"))
+
+                def _refresh_hint(self):
+                    state = undo_state(self._mode)
+                    if state is not None:
+                        self._hint.setText(state[1])
+                    elif (self._status_message
+                            and self._status_mode == self._mode):
+                        self._hint.setText(self._status_message)
+                    else:
+                        self._hint.setText(self._default_hint())
+                    self._undo_button.setVisible(state is not None)
+
+                def _set_status(self, message):
+                    self._status_message = message
+                    self._status_mode = self._mode
+                    self._refresh_hint()
+                    self.adjustSize()
+
+                def clear_transient_status(self):
+                    self._status_message = None
+                    self._status_mode = None
+
+                def status_text(self):
+                    return self._hint.text()
+
                 def rebuild(self, mode):
                     self._mode = mode
-                    while self._row.count():
-                        item = self._row.takeAt(0)
+                    while self._grid.count():
+                        item = self._grid.takeAt(0)
                         widget = item.widget()
                         if widget is not None:
+                            widget.hide()
                             widget.deleteLater()
                     self._buttons = {}
-                    for command in commands_for_mode(mode):
-                        button = _BarButton(
-                            _command_label(command), self, command)
+                    for index, command in enumerate(
+                            visible_commands_for_mode(mode)):
+                        label = _command_label(command)
+                        button = _BarButton(label, self, command)
                         button.setObjectName(
                             "ModernQuickBar_" + command)
                         button.setProperty("modernCommand", command)
@@ -374,19 +585,18 @@ class _QuickBarWidget(object):
                         if icon is not None:
                             button.setIcon(icon)
                         button.setToolTip(
-                            "Run %s. Right-click to remove it from "
-                            "the bar." % command)
+                            "Run %s. Right-click to remove it "
+                            "from the bar." % label)
                         button.clicked.connect(
                             lambda _c=False, cmd=command:
                                 self._on_run(cmd))
-                        self._row.addWidget(button)
+                        self._grid.addWidget(
+                            button, index // 8, index % 8)
                         self._buttons[command] = button
-                    self._hint.setText(
-                        "%s commands — drag from the strip to add, "
-                        "right-click to remove"
-                        % ("Sketch" if mode == "sketch"
-                           else "Feature"))
+                    self._refresh_hint()
                     self.adjustSize()
+                    if self.isVisible():
+                        _clamp_to_screen(self, self.pos())
 
                 def commands_shown(self):
                     return list(self._buttons.keys())
@@ -394,22 +604,217 @@ class _QuickBarWidget(object):
                 def button_for(self, command):
                     return self._buttons.get(command)
 
+                def picker_menu(self):
+                    return self._picker_menu
+
+                def picker_action(self, command):
+                    return self._picker_actions.get(command)
+
+                def picker_visible(self):
+                    try:
+                        return self._picker_menu.isVisible()
+                    except Exception:
+                        return False
+
+                def hide_picker(self):
+                    try:
+                        self._picker_menu.hide()
+                    except Exception:
+                        pass
+
+                # -- Add… picker ---------------------------------------
+                def _picker_tooltip(self, command, shown):
+                    label = _command_label(command)
+                    if shown:
+                        return ("Click or right-click to unpin %s "
+                                "from this view." % label)
+                    if not command_available(command):
+                        toggle = _Registry.toggle_for_command(command)
+                        toggle_label = (toggle["label"] if toggle
+                                        else "its Settings toggle")
+                        return ("%s is off — turn on %s in strip "
+                                "Settings to pin it."
+                                % (label, toggle_label))
+                    return ("Click or right-click to pin %s to "
+                            "this view." % label)
+
+                def _refresh_picker_actions(self):
+                    shown = set(commands_for_mode(self._mode))
+                    for command, action in (
+                            self._picker_actions.items()):
+                        is_shown = command in shown
+                        action.setChecked(is_shown)
+                        action.setEnabled(
+                            is_shown or command_available(command))
+                        action.setToolTip(
+                            self._picker_tooltip(command, is_shown))
+                    if self._picker_hint_action is not None:
+                        state = undo_state(self._mode)
+                        if state is not None:
+                            text = state[1]
+                        elif (self._status_message
+                                and self._status_mode == self._mode):
+                            text = self._status_message
+                        elif len(shown) >= MAX_COMMANDS:
+                            text = ("Quick bar is full (%d tools) — "
+                                    "unpin one to add another"
+                                    % MAX_COMMANDS)
+                        else:
+                            text = ("Click or right-click to "
+                                    "pin/unpin — saved immediately")
+                        self._picker_hint_action.setText(text)
+
+                def _rebuild_picker(self):
+                    menu = self._picker_menu
+                    menu.clear()
+                    self._picker_actions = {}
+                    self._picker_hint_action = menu.addAction("")
+                    self._picker_hint_action.setEnabled(False)
+                    shown = set(commands_for_mode(self._mode))
+                    for group, entries in (
+                            _Registry.quickbar_picker_groups(
+                                self._mode)):
+                        submenu = menu.addMenu(group)
+                        submenu.setObjectName(
+                            "ModernQuickBarPicker_"
+                            + re.sub(r"[^A-Za-z0-9]+", "_", group))
+                        submenu.setToolTipsVisible(True)
+                        submenu.installEventFilter(
+                            self._picker_filter)
+                        for label, command in entries:
+                            action = submenu.addAction(label)
+                            action.setObjectName(
+                                "ModernQuickBarPicker_" + command)
+                            action.setData(command)
+                            action.setCheckable(True)
+                            icon = _command_icon(command)
+                            if icon is not None:
+                                action.setIcon(icon)
+                            action.triggered.connect(
+                                lambda _checked=False, cmd=command:
+                                    self._on_picker_triggered(cmd))
+                            self._picker_actions[command] = action
+                    self._refresh_picker_actions()
+
+                def _show_picker(self, pos=None):
+                    self._rebuild_picker()
+                    if pos is None:
+                        pos = self._add_button.mapToGlobal(
+                            QtCore.QPoint(
+                                0, self._add_button.height()))
+                    self._picker_menu.popup(pos)
+                    return self._picker_menu
+
+                def _record_change(self, previous, message):
+                    remember_undo(self._mode, previous, message)
+                    self._status_message = message
+                    self._status_mode = self._mode
+                    self.rebuild(self._mode)
+                    self._refresh_picker_actions()
+                    App.Console.PrintMessage(
+                        "ModernDisplay: quick bar %s\n" % message)
+
+                def _toggle_picker_command(self, command):
+                    previous = commands_for_mode(self._mode)
+                    label = _command_label(command)
+                    if command in previous:
+                        if not remove_command_from_mode(
+                                self._mode, command):
+                            return False
+                        self._record_change(
+                            previous,
+                            "Removed %s from the %s set."
+                            % (label, self._mode))
+                        return True
+                    if not command_available(command):
+                        toggle = _Registry.toggle_for_command(command)
+                        toggle_label = (toggle["label"] if toggle
+                                        else "its Settings toggle")
+                        self._set_status(
+                            "%s is off — turn on %s in strip "
+                            "Settings to pin it."
+                            % (label, toggle_label))
+                        self._refresh_picker_actions()
+                        return False
+                    if len(previous) >= MAX_COMMANDS:
+                        self._set_status(
+                            "Quick bar is full (%d tools) — "
+                            "unpin one to add %s."
+                            % (MAX_COMMANDS, label))
+                        self._refresh_picker_actions()
+                        return False
+                    if not add_command_to_mode(self._mode, command):
+                        self._set_status(
+                            "Could not pin %s to the %s set."
+                            % (label, self._mode))
+                        self._refresh_picker_actions()
+                        return False
+                    self._record_change(
+                        previous,
+                        "Pinned %s to the %s set."
+                        % (label, self._mode))
+                    return True
+
+                def _on_picker_triggered(self, command):
+                    # Keyboard activation: QMenu closes on trigger,
+                    # so reopen it — pinning several tools should
+                    # not need reopening Add… each time.  Mouse
+                    # presses are handled by _PickerFilter and
+                    # never reach here.
+                    self._toggle_picker_command(command)
+                    QtCore.QTimer.singleShot(
+                        0, lambda: self._show_picker()
+                        if self.isVisible() and quick_bar_enabled()
+                        else None)
+
                 # -- actions -------------------------------------------
                 def _on_run(self, command):
+                    self.hide_picker()
                     hide_quick_bar()
                     _run_command(command)
 
                 def _on_remove(self, command):
+                    previous = commands_for_mode(self._mode)
+                    label = _command_label(command)
                     if remove_command_from_mode(self._mode, command):
-                        App.Console.PrintMessage(
-                            "ModernDisplay: quick bar removed %s "
-                            "from the %s set.\n"
-                            % (command, self._mode))
-                    self.rebuild(self._mode)
+                        self._record_change(
+                            previous,
+                            "Removed %s from the %s set."
+                            % (label, self._mode))
+                    else:
+                        self._set_status(
+                            "%s is not in the %s set."
+                            % (label, self._mode))
 
                 def _on_reset(self):
+                    previous = commands_for_mode(self._mode)
+                    defaults = list(_DEFAULTS[self._mode])
+                    if previous == defaults:
+                        if undo_state(self._mode) is None:
+                            self._set_status(
+                                "%s set already uses the defaults."
+                                % self._mode.capitalize())
+                        return
                     reset_commands(self._mode)
+                    self._record_change(
+                        previous,
+                        "Reset the %s set to defaults."
+                        % self._mode)
+
+                def _on_undo(self):
+                    if undo_last_change(self._mode) is None:
+                        self._set_status(
+                            "Nothing to undo in the %s set."
+                            % self._mode)
+                        return
+                    self._status_message = (
+                        "Restored the previous %s set." % self._mode)
+                    self._status_mode = self._mode
                     self.rebuild(self._mode)
+                    self._refresh_picker_actions()
+                    App.Console.PrintMessage(
+                        "ModernDisplay: quick bar restored the "
+                        "previous %s set.\n" % self._mode)
 
                 # -- drag-and-drop customise ---------------------------
                 def _dropped_command(self, event):
@@ -439,16 +844,30 @@ class _QuickBarWidget(object):
                     if not command:
                         event.ignore()
                         return
-                    if add_command_to_mode(self._mode, command):
-                        App.Console.PrintMessage(
-                            "ModernDisplay: quick bar added %s to "
-                            "the %s set.\n" % (command, self._mode))
+                    previous = commands_for_mode(self._mode)
+                    label = _command_label(command)
+                    if not command_available(command):
+                        self._set_status(
+                            "%s is off and cannot be pinned yet."
+                            % label)
+                    elif add_command_to_mode(self._mode, command):
+                        self._record_change(
+                            previous,
+                            "Pinned %s to the %s set."
+                            % (label, self._mode))
+                    elif command in previous:
+                        self._set_status(
+                            "%s is already in the %s set."
+                            % (label, self._mode))
+                    elif len(previous) >= MAX_COMMANDS:
+                        self._set_status(
+                            "Quick bar is full (%d tools) — "
+                            "unpin one to add %s."
+                            % (MAX_COMMANDS, label))
                     else:
-                        App.Console.PrintMessage(
-                            "ModernDisplay: quick bar: %s is already "
-                            "in the %s set (or the bar is full).\n"
-                            % (command, self._mode))
-                    self.rebuild(self._mode)
+                        self._set_status(
+                            "Could not pin %s to the %s set."
+                            % (label, self._mode))
                     event.acceptProposedAction()
 
             cls._cls = QuickBar
@@ -489,6 +908,8 @@ def show_quick_bar(pos=None, mode=None):
         return None
     if _BAR is None:
         _BAR = _QuickBarWidget.make(mw)
+    _BAR.hide_picker()
+    _BAR.clear_transient_status()
     _BAR_MODE = mode or current_mode()
     _BAR.rebuild(_BAR_MODE)
     if pos is None:
@@ -503,9 +924,17 @@ def show_quick_bar(pos=None, mode=None):
 def hide_quick_bar():
     try:
         if _BAR is not None:
+            _BAR.hide_picker()
             _BAR.hide()
     except Exception:
         pass
+
+
+def quick_bar_picker_visible():
+    try:
+        return _BAR is not None and _BAR.picker_visible()
+    except Exception:
+        return False
 
 
 def _confirm_ok():
@@ -750,6 +1179,10 @@ def _handle_key(event):
         return False
     key = event.key()
     if key == QtCore.Qt.Key_Escape:
+        if quick_bar_picker_visible():
+            # Esc closes the picker first; the bar stays up.
+            _BAR.hide_picker()
+            return True
         if quick_bar_visible() or confirmation_visible():
             hide_quick_bar()
             hide_confirmation()

@@ -20,11 +20,15 @@ they differ, this package wins and the mirror is re-synced
   "green means green": a panel that stops opening now *increases*
   the FAIL count (loud SKIP + manifest mismatch) instead of
   shrinking the denominator.
-- `verify_f0_gui.py` — shapes-phase GUI suite (23 gates).
+- `verify_f0_gui.py` — shapes-phase GUI suite (24 gates).
 - `verify_final_walk.py` — walkthrough W1–W7.
 - `verify_r2_restart.py` — R-2 cross-restart shown-list gate
   (pin in one process, verify in a second, shared HOME;
   `--suite r2`).
+- `verify_r4_restart.py` — R-4 cross-restart quick-bar gate
+  (pin Pattern + Ellipse via the Add… picker in one process,
+  verify both subsets on the bar in a second, shared HOME;
+  `--suite r4`).
 - `sketch/verify_s*_gui.py` — preserved sketch-phase GUI gates
   (18 scripts). All eighteen are trusted (1223 checks,
   `--suite sketch`); the sketch-gate triage (2026-12-11) fixed
@@ -53,6 +57,8 @@ python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
     --suite sketch-all      # + known-failing, exact state
 python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
     --suite r2              # cross-restart shown-list gate
+python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
+    --suite r4              # cross-restart quick-bar gate
 ```
 
 Headless corpora (shapes/sketch/TNP/rollback cases) stay in the

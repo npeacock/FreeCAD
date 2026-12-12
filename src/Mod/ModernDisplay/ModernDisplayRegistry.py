@@ -27,7 +27,9 @@ TypeIds that re-open in the panel, the D8 toggle that gates the
 tool's visibility, and the default shown-subset / quick-bar
 membership per mode (Neal's shown-subset model: the strip and
 the quick bar show a subset, the overflow / picker reveal the
-rest, right-click pins).
+rest, right-click pins).  R-4: the quick-bar picker groups also
+derive here, so every registered command is reachable from the
+bar in both modes without a second hand-written list.
 """
 
 # ---------------------------------------------------------------------------
@@ -328,8 +330,8 @@ TOGGLES = (
        strip_setting=True, controls="Modern_Macros"),
     _t("quick_bar", "S-key quick bar", "ModernStrip_QuickBar",
        "S-key quick bar: press S for a small bar of your "
-       "commands at the cursor (drag strip buttons onto it "
-       "to customise; a different set shows while "
+       "commands at the cursor (Add… pins or unpins tools "
+       "for each view; a different set shows while "
        "sketching), and D for the confirmation check at "
        "the cursor. Off restores S and D exactly as before.",
        "QuickBar",
@@ -444,6 +446,50 @@ def quickbar_defaults(mode):
     return _mode_defaults(mode, "quick")
 
 
+# R-4 picker grouping.  Strip sections keep their names; sketch
+# commands without a strip section form "Sketch tools"; the
+# remaining preference/setup commands form "Setup".  Group order
+# is mode-aware (the current view's tools first), but membership
+# is not: every registered command appears exactly once in both
+# modes, so a tool can be pinned before entering the other view.
+_QUICKBAR_PICKER_GROUPS = {
+    "feature": STRIP_SECTIONS + ("Sketch tools", "Setup"),
+    "sketch": ("Sketch tools", "Sketch", "Solid", "Construct",
+               "Modify", "Form", "History", "Automation", "Setup"),
+}
+
+
+def _quickbar_picker_group(entry):
+    if entry["section"] is not None:
+        return entry["section"]
+    if entry["module"] == _S:
+        return "Sketch tools"
+    return "Setup"
+
+
+def quickbar_picker_groups(mode="feature"):
+    """((group, ((label, command), ...)), ...) for the R-4 Add…
+    picker: all registered commands, exactly once, grouped for
+    ``mode``.  Pure derivation; D8 availability is a UI filter."""
+    if mode not in MODES:
+        raise ValueError("unknown quick bar mode: %r" % (mode,))
+    grouped = dict((group, []) for group in _QUICKBAR_PICKER_GROUPS[mode])
+    for entry in COMMANDS:
+        grouped[_quickbar_picker_group(entry)].append(entry)
+    out = []
+    for group in _QUICKBAR_PICKER_GROUPS[mode]:
+        entries = grouped[group]
+        if group in STRIP_SECTIONS:
+            entries.sort(key=lambda e: e["strip_order"])
+        else:
+            entries.sort(
+                key=lambda e: e["menu"] if e["menu"] is not None
+                else (999, 999))
+        out.append((group, tuple((e["label"], e["name"])
+                                  for e in entries)))
+    return tuple(out)
+
+
 def icon_table():
     """Fallback icon per command (the command's own GetResources
     Pixmap wins when registered; this covers buttons built before
@@ -537,6 +583,14 @@ def coverage_errors():
             if name not in known:
                 errors.append("quick bar %s default unregistered %s"
                               % (mode, name))
+    for mode in MODES:
+        picker = [name for _group, entries
+                  in quickbar_picker_groups(mode)
+                  for _label, name in entries]
+        if sorted(picker) != sorted(names):
+            errors.append(
+                "quick bar %s picker does not list every "
+                "registered command exactly once" % mode)
     toggle_ids = [t["id"] for t in TOGGLES]
     if len(toggle_ids) != len(set(toggle_ids)):
         errors.append("duplicate toggle ids")
