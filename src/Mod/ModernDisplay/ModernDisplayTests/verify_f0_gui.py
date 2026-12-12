@@ -8635,6 +8635,218 @@ def gate_r7():
 
 
 
+def gate_r8():
+    """R-8: Versions restore honesty + bounded history scan (closes
+    C-B5, C-S4 Versions half). A dirty doc refused, file untouched.
+    B guided panel open refused, file untouched. C close silently
+    not happening (the stale-document vector) refused BEFORE
+    checkout, file untouched, doc still open. D close raising
+    refused the same way. E happy restore v1 provably reopened at
+    Pad 5 / 9680, restore back to v2 allowed. F long history (130
+    commits, dirty file): rows capped at the newest 100, semantic
+    match scan bounded (<=100 git show), second poll cached (no
+    log/show at all)."""
+    global doc
+    import hashlib
+    import shutil
+    import subprocess
+    import tempfile
+    import zipfile
+    import ModernDisplayVersions as V
+
+    def _git(args, cwd):
+        proc = subprocess.run(args, cwd=cwd, capture_output=True,
+                              text=True)
+        if proc.returncode != 0:
+            raise RuntimeError("git %s failed: %s"
+                               % (args, proc.stderr.strip()[:200]))
+        return proc.stdout.strip()
+
+    def _md5(path):
+        with open(path, "rb") as fh:
+            return hashlib.md5(fh.read()).hexdigest()
+
+    def _fixture(repo):
+        close_any_dialog()
+        for name in list(App.listDocuments()):
+            App.closeDocument(name)
+        Gui.updateGui()
+        Gui.runCommand("Std_New")
+        Gui.updateGui()
+        time.sleep(0.5)
+        d = App.ActiveDocument
+        body = d.addObject("PartDesign::Body", "Body")
+        d.recompute()
+        sk = body.newObject("Sketcher::SketchObject", "Sketch")
+        _attach_sketch(sk, _origin_plane(body, "XY_Plane"))
+        rect(sk, 0, 0, 44, 44)
+        d.recompute()
+        pad = d.addObject("PartDesign::Pad", "Pad")
+        body.addObject(pad)
+        pad.Profile = sk
+        pad.Length = 5.0
+        d.recompute()
+        path = _os.path.join(repo, "model.FCStd")
+        d.saveAs(path)
+        _git(["git", "add", "model.FCStd"], repo)
+        _git(["git", "commit", "-qm", "v1 pad 5"], repo)
+        v1 = _git(["git", "rev-parse", "HEAD"], repo)
+        pad.Length = 8.0
+        d.recompute()
+        d.save()
+        _git(["git", "add", "model.FCStd"], repo)
+        _git(["git", "commit", "-qm", "v2 pad 8"], repo)
+        v2 = _git(["git", "rev-parse", "HEAD"], repo)
+        Gui.activateWorkbench("ModernDisplayWorkbench")
+        Gui.updateGui()
+        time.sleep(0.3)
+        return d, body, pad, path, v1, v2
+
+    repo = tempfile.mkdtemp(prefix="r8-gate-")
+    long_repo = tempfile.mkdtemp(prefix="r8-gate-long-")
+    try:
+        for r in (repo, long_repo):
+            _git(["git", "init", "-q"], r)
+            _git(["git", "config", "user.email",
+                  "r8-gate@example.local"], r)
+            _git(["git", "config", "user.name", "R8 Gate"], r)
+        doc, body, pad, path, v1, v2 = _fixture(repo)
+        md5_v2 = _md5(path)
+
+        # -- A: dirty doc refused, file untouched -------------------
+        pad.Length = 9.0
+        doc.recompute()
+        new_doc, msg = V.restore_version(doc, v1)
+        check("g_r8_a_dirty_refused",
+              new_doc is None and "Unsaved changes" in msg
+              and doc.Name in App.listDocuments()
+              and abs(float(pad.Length) - 9.0) < 1e-9,
+              "msg=%r" % msg)
+        check("g_r8_a_dirty_file_untouched", _md5(path) == md5_v2)
+        pad.Length = 8.0
+        doc.recompute()
+        doc.save()
+        _git(["git", "checkout", "--", "model.FCStd"], repo)
+
+        # -- B: guided panel open refused, file untouched -----------
+        Gui.runCommand("Modern_Extrude")
+        Gui.updateGui()
+        opened = poll(lambda: G.guided_panel_open(), timeout=5.0)
+        new_doc, msg = V.restore_version(doc, v1)
+        check("g_r8_b_panel_open_refused",
+              opened and new_doc is None and "panel" in msg.lower()
+              and doc.Name in App.listDocuments(),
+              "opened=%s msg=%r" % (opened, msg))
+        check("g_r8_b_panel_file_untouched", _md5(path) == md5_v2)
+        close_any_dialog()
+        Gui.updateGui()
+        poll(lambda: Gui.Control.activeTaskDialog() is None,
+             timeout=5.0)
+        Gui.updateGui()
+        time.sleep(0.3)
+
+        # -- C: close silently not happening refused pre-checkout ---
+        real_close = App.closeDocument
+        App.closeDocument = lambda name: None
+        try:
+            new_doc, msg = V.restore_version(doc, v1)
+        finally:
+            App.closeDocument = real_close
+        check("g_r8_c_close_noop_refused",
+              new_doc is None and "would not close" in msg
+              and doc.Name in App.listDocuments()
+              and abs(float(pad.Length) - 8.0) < 1e-9,
+              "msg=%r" % msg)
+        check("g_r8_c_close_noop_file_untouched",
+              _md5(path) == md5_v2)
+
+        # -- D: close raising refused pre-checkout ------------------
+        def _boom_close(name):
+            raise RuntimeError("injected close failure")
+        App.closeDocument = _boom_close
+        try:
+            new_doc, msg = V.restore_version(doc, v1)
+        finally:
+            App.closeDocument = real_close
+        check("g_r8_d_close_raises_refused",
+              new_doc is None and "would not close" in msg
+              and doc.Name in App.listDocuments(),
+              "msg=%r" % msg)
+        check("g_r8_d_close_raises_file_untouched",
+              _md5(path) == md5_v2)
+
+        # -- E: happy restore, provably the restored version --------
+        new_doc, msg = V.restore_version(doc, v1)
+        Gui.updateGui()
+        rpad = new_doc.getObject("Pad") if new_doc is not None else None
+        rbody = new_doc.getObject("Body") if new_doc is not None \
+            else None
+        check("g_r8_e_happy_restored_v1",
+              new_doc is not None and msg.startswith("Restored")
+              and rpad is not None
+              and abs(float(rpad.Length) - 5.0) < 1e-9
+              and rbody is not None
+              and abs(rbody.Shape.Volume - 9680.0) < 0.5,
+              "msg=%r length=%s" % (msg,
+                                    rpad.Length if rpad else None))
+        doc = new_doc
+        new_doc, msg = V.restore_version(doc, v2)
+        Gui.updateGui()
+        rpad = new_doc.getObject("Pad") if new_doc is not None else None
+        check("g_r8_e_restore_back_v2",
+              new_doc is not None and msg.startswith("Restored")
+              and rpad is not None
+              and abs(float(rpad.Length) - 8.0) < 1e-9,
+              "msg=%r length=%s" % (msg,
+                                    rpad.Length if rpad else None))
+        doc = new_doc
+
+        # -- F: long history, dirty file: bounded + cached ----------
+        doc, body, pad, path, _v1, _v2 = _fixture(long_repo)
+        for i in range(129):
+            with zipfile.ZipFile(path, "a") as zf:
+                zf.comment = ("rev %d" % i).encode()
+            _git(["git", "add", "model.FCStd"], long_repo)
+            _git(["git", "commit", "-qm", "rev %d" % i], long_repo)
+        pad.Length = 7.0
+        doc.recompute()
+        doc.save()
+        counts = {}
+        real_run_git = V._run_git
+
+        def _counting(repo_arg, args, binary=False):
+            counts[args[0]] = counts.get(args[0], 0) + 1
+            return real_run_git(repo_arg, args, binary=binary)
+
+        V._run_git = _counting
+        try:
+            rows, uncommitted, state, _reason = V.list_versions(doc)
+            first_counts = dict(counts)
+            counts.clear()
+            rows2, uncommitted2, state2, _r2 = V.list_versions(doc)
+            second_counts = dict(counts)
+        finally:
+            V._run_git = real_run_git
+        check("g_r8_f_rows_capped",
+              state == "ok" and len(rows) == V._MAX_VERSION_ROWS,
+              "rows=%d" % len(rows))
+        check("g_r8_f_dirty_uncommitted",
+              uncommitted is True and uncommitted2 is True
+              and len(rows2) == len(rows))
+        check("g_r8_f_scan_bounded",
+              first_counts.get("show", 0) <= V._MAX_MATCH_SCAN,
+              "counts=%r" % (first_counts,))
+        check("g_r8_f_poll_cached",
+              second_counts.get("show", 0) == 0
+              and second_counts.get("log", 0) == 0
+              and second_counts.get("status", 0) == 0,
+              "counts=%r" % (second_counts,))
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(long_repo, ignore_errors=True)
+
+
+
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the
 # verifier has 13 gates now and no longer fits in 10 minutes);
 # finish() closed the documents while gate_f12 was mid-flight and
@@ -8655,7 +8867,7 @@ for _gate in (gate_r1, gate_del, gate_f13, gate_2l, gate_inc, gate_pb,
               gate_sof, gate_f2, gate_f5, gate_f6b, gate_f8, gate_f9,
               gate_f10, gate_f11, gate_f12, gate_f14, gate_f15, gate_f16,
               gate_f17, gate_f18, gate_f19, gate_r2, gate_r3, gate_r4,
-              gate_r5, gate_r6, gate_r7):
+              gate_r5, gate_r6, gate_r7, gate_r8):
     _rec.begin_gate(_gate.__name__)
     try:
         _gate()

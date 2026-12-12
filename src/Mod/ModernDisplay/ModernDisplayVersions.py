@@ -107,6 +107,19 @@ _NOISE_OBJECT_ATTRS = frozenset(("Touched", "Invalid", "Error"))
 
 _GIT_TIMEOUT = 60
 
+# R-8 bounds: the history scan must stay bounded however long the
+# file's history grows, and the 5 s panel poll must not re-scan it.
+# Rows shown (and summaries computed) cap at the newest
+# _MAX_VERSION_ROWS; the working-tree match scan parses at most
+# _MAX_MATCH_SCAN revisions semantically (an exact-blob check covers
+# a checkout of any age in one git process, no XML parse); and
+# list_versions caches by (repo, relpath, HEAD, file mtime+size), so
+# a poll tick on an unchanged file runs no log/show/parse at all.
+_MAX_VERSION_ROWS = 100
+_MAX_MATCH_SCAN = 100
+_LIST_CACHE = {}
+_LIST_CACHE_MAX = 8
+
 
 def _fmt_num(value):
     """A float as the user would write it: 5.0 -> "5", 2.5 -> "2.5"."""
@@ -212,24 +225,47 @@ def versions_state(doc):
     return ("ok", "", {"repo": repo, "relpath": _relpath(repo, path)})
 
 
-def _working_tree_matches_version(repo, relpath):
+def _working_tree_matches_version(repo, relpath, revs=None):
     """True when the working file's MODEL content equals some committed
     version of it. A restore leaves the working tree at an old
     version (dirty vs HEAD, but committed) — that is not an
     uncommitted edit, and a further restore must stay allowed.
-    The comparison is semantic (parsed Document.xml), not byte-level:
-    a save rewrites LastModifiedDate, so byte equality would never
-    hold after any save."""
+
+    Bounded (R-8): an exact-blob check first (the working file's git
+    blob hash against every blob the file has had, one git process,
+    no XML parse — covers a checkout of any age), then a semantic
+    scan of at most the newest _MAX_MATCH_SCAN revisions (a save
+    rewrites LastModifiedDate, so byte equality alone would never
+    hold after a reopen+save; the panel only ever restores from its
+    newest _MAX_VERSION_ROWS rows, so the semantic window covers
+    every restore the panel itself made). A semantic match older
+    than the window reads as uncommitted — a safe refusal, never a
+    silent overwrite."""
+    path = os.path.join(repo, relpath)
     try:
-        current = parse_document_xml(document_xml_current(
-            os.path.join(repo, relpath)))
+        blob = _run_git(repo, ["hash-object", "--", relpath]).strip()
+        raw = _run_git(repo, ["log", "--raw", "--format=", "--",
+                              relpath])
+        for line in raw.splitlines():
+            # ":100644 100644 <old-blob> <new-blob> M\t<path>"
+            fields = line.split()
+            if len(fields) >= 4 and fields[3] == blob:
+                return True
+    except VersionsError:
+        pass
+    try:
+        current = parse_document_xml(document_xml_current(path))
     except VersionsError:
         return False
-    try:
-        revs = _run_git(repo, ["log", "--format=%H", "--", relpath])
-    except VersionsError:
-        return False
-    for rev in revs.split():
+    if revs is None:
+        try:
+            revs = _run_git(
+                repo,
+                ["log", "--max-count=%d" % _MAX_MATCH_SCAN,
+                 "--format=%H", "--", relpath]).split()
+        except VersionsError:
+            return False
+    for rev in list(revs)[:_MAX_MATCH_SCAN]:
         try:
             other = parse_document_xml(
                 document_xml_at(repo, relpath, rev))
@@ -240,19 +276,44 @@ def _working_tree_matches_version(repo, relpath):
     return False
 
 
+def _list_cache_key(repo, rel):
+    """(repo, rel, HEAD, mtime_ns, size) or None when uncacheable
+    (no HEAD yet, file unreadable). HEAD covers new commits; the
+    file stat covers edits, saves, and checkouts. Staging alone
+    cannot flip the uncommitted verdict (a staged genuine edit is
+    still uncommitted; a staged restored version still matches a
+    committed version), so the index need not be in the key."""
+    try:
+        head = _run_git(repo, ["rev-parse", "--verify", "HEAD"]).strip()
+        st = os.stat(os.path.join(repo, rel))
+    except (VersionsError, OSError):
+        return None
+    return (repo, rel, head, st.st_mtime_ns, st.st_size)
+
+
 def list_versions(doc):
     """(rows, uncommitted, state, reason) for <doc>.
 
-    rows is newest-first: {hash, short, author, date, subject}.
-    uncommitted is True when the file has genuine uncommitted edits
-    (a working tree sitting at an old committed version, e.g. right
-    after a restore, does not count)."""
+    rows is newest-first, capped at the newest _MAX_VERSION_ROWS:
+    {hash, short, author, date, subject}. uncommitted is True when
+    the file has genuine uncommitted edits (a working tree sitting
+    at an old committed version, e.g. right after a restore, does
+    not count). Cached by (repo, relpath, HEAD, file stat) so the
+    panel's 5 s poll on an unchanged file runs no log/show/parse.
+    A git failure raises VersionsError — never a silent
+    uncommitted=False."""
     state, reason, info = versions_state(doc)
     if state != "ok":
         return ([], False, state, reason)
     repo = info["repo"]
     rel = info["relpath"]
-    out = _run_git(repo, ["log", "--format=%H%x00%an%x00%ci%x00%s%x1e",
+    key = _list_cache_key(repo, rel)
+    if key is not None and key in _LIST_CACHE:
+        rows, uncommitted = _LIST_CACHE[key]
+        return (list(rows), uncommitted, "ok", "")
+    out = _run_git(repo, ["log",
+                          "--max-count=%d" % _MAX_VERSION_ROWS,
+                          "--format=%H%x00%an%x00%ci%x00%s%x1e",
                           "--", rel])
     rows = []
     for record in out.split("\x1e"):
@@ -269,12 +330,14 @@ def list_versions(doc):
             "date": parts[2],
             "subject": parts[3],
         })
-    try:
-        status = _run_git(repo, ["status", "--porcelain", "--", rel])
-        uncommitted = bool(status.strip()) and not \
-            _working_tree_matches_version(repo, rel)
-    except VersionsError:
-        uncommitted = False
+    status = _run_git(repo, ["status", "--porcelain", "--", rel])
+    uncommitted = bool(status.strip()) and not \
+        _working_tree_matches_version(
+            repo, rel, revs=[r["hash"] for r in rows])
+    if key is not None:
+        if len(_LIST_CACHE) >= _LIST_CACHE_MAX:
+            _LIST_CACHE.clear()
+        _LIST_CACHE[key] = (list(rows), uncommitted)
     return (rows, uncommitted, "ok", "")
 
 
@@ -651,25 +714,77 @@ def _document_is_clean(doc, path):
                 pass
 
 
+def _restore_blocked_reason():
+    """Why a restore must not close the document right now, or None.
+    A guided panel (or any task dialog, e.g. sketch edit) open on
+    the document means closing it would strand that panel on a dead
+    document. Headless there is no panel, so no block; in the GUI an
+    unanswerable check refuses — unknown state is a refusal."""
+    # Headless (FreeCADCmd): FreeCADGui imports but has no
+    # Control and no main window — no panel can be open, so
+    # no block. Only when a GUI is actually up does an
+    # unanswerable check refuse.
+    if Gui is None or not hasattr(Gui, "Control"):
+        return None
+    try:
+        if Gui.getMainWindow() is None:
+            return None
+    except Exception:
+        return None
+    try:
+        import ModernDisplayGuided as Guided
+        if Guided.guided_panel_open():
+            return ("Close the open panel first, then restore.")
+    except Exception:
+        return ("Could not check for an open panel — "
+                "not restoring.")
+    try:
+        if Gui.Control.activeTaskDialog() is not None:
+            return ("Close the open panel first, then restore.")
+    except Exception:
+        return ("Could not check for an open panel — "
+                "not restoring.")
+    return None
+
+
 def restore_version(doc, rev):
     """Check out revision <rev> of the open document's file and reopen
     it. Returns (new_doc, message).
 
     Refuses (returns (None, reason)) when the document is unsaved, not
-    in git, dirty (unsaved in-memory changes), or the file has genuine
-    uncommitted changes — a checkout would destroy work in all those
-    cases. A working tree sitting at an old committed version (right
-    after a restore) is not an uncommitted change, so a further
-    restore stays allowed. The current version stays in git history,
-    so restoring back is the same operation on the newest row."""
+    in git, a panel is open on it, dirty (unsaved in-memory changes),
+    the file has genuine uncommitted changes, the revision does not
+    contain the file, or the document will not close — a checkout
+    would destroy work, or strand a panel, in all those cases. A
+    working tree sitting at an old committed version (right after a
+    restore) is not an uncommitted change, so a further restore stays
+    allowed. The current version stays in git history, so restoring
+    back is the same operation on the newest row.
+
+    Order is the honesty rule (R-8, C-B5): validate, then CLOSE and
+    verify the document is gone, only then check out, then reopen
+    and verify the reopened file matches the revision semantically.
+    "Restored" is reported only after that verification — never
+    while the old in-memory document is still open over a checked-out
+    file (its next save would silently overwrite the restore)."""
     if doc is None:
         return (None, "No document open.")
     state, reason, info = versions_state(doc)
     if state != "ok":
         return (None, reason)
+    blocked = _restore_blocked_reason()
+    if blocked:
+        return (None, blocked)
     repo = info["repo"]
     rel = info["relpath"]
     path = getattr(doc, "FileName", "") or ""
+    name = doc.Name
+    for other_name, other in list(App.listDocuments().items()):
+        if other_name != name and \
+                os.path.abspath(getattr(other, "FileName", "") or "") \
+                == os.path.abspath(path):
+            return (None, "This file is also open as %s — close that "
+                          "copy first, then restore." % other_name)
     if not _document_is_clean(doc, path):
         return (None, "Unsaved changes — save first, then restore.")
     try:
@@ -679,21 +794,63 @@ def restore_version(doc, rev):
     if status.strip() and not _working_tree_matches_version(repo, rel):
         return (None, "Uncommitted changes — commit or stash first, "
                       "then restore.")
+    # Validate the revision BEFORE closing anything: a bad rev must
+    # leave the document open and the file untouched.
     try:
-        _run_git(repo, ["checkout", rev, "--", rel])
-    except VersionsError as exc:
-        return (None, str(exc))
-    name = doc.Name
+        full_rev = _run_git(
+            repo, ["rev-parse", "--verify",
+                   "%s^{commit}" % rev]).strip()
+        _run_git(repo, ["cat-file", "-e", "%s:%s" % (full_rev, rel)])
+    except VersionsError:
+        return (None, "Version %s does not contain this file — "
+                      "nothing restored." % rev[:7])
+    # Close first, and prove it: a close that raises or silently
+    # leaves the document open refuses the restore with the file
+    # still untouched.
     try:
         App.closeDocument(name)
-    except Exception:
-        pass
+    except Exception as exc:
+        return (None, "The document would not close (%s) — "
+                      "nothing restored, file untouched." % exc)
+    if name in App.listDocuments():
+        return (None, "The document would not close — "
+                      "nothing restored, file untouched.")
+    try:
+        _run_git(repo, ["checkout", full_rev, "--", rel])
+    except VersionsError as exc:
+        try:
+            App.openDocument(path)
+            reopened = " The document was reopened unchanged."
+        except Exception:
+            reopened = (" The document is closed; reopen the file "
+                        "to continue.")
+        return (None, "Checkout of %s failed (%s) — not restored.%s"
+                      % (rev[:7], exc, reopened))
     try:
         new_doc = App.openDocument(path)
     except Exception as exc:
         return (None, "Checked out %s but the file would not reopen "
                       "(%s) — the version is still in git history."
                       % (rev[:7], exc))
+    # Prove the reopened document is the restored version before
+    # saying so: same file, and the file's model content matches
+    # the revision's semantically.
+    try:
+        matches = (
+            new_doc is not None
+            and os.path.abspath(
+                getattr(new_doc, "FileName", "") or "")
+            == os.path.abspath(path)
+            and _parsed_equal(
+                parse_document_xml(
+                    document_xml_at(repo, rel, full_rev)),
+                parse_document_xml(document_xml_current(path))))
+    except VersionsError:
+        matches = False
+    if not matches:
+        return (None, "Checked out %s and reopened, but the reopened "
+                      "document does not match that version — not "
+                      "reporting it restored." % rev[:7])
     return (new_doc, "Restored %s." % rev[:7])
 
 
@@ -860,7 +1017,11 @@ class VersionsPanel(object):
                                                      row["subject"]))
                 self._list.addItem(item)
             self._row_keys = keys
-        note = "%d version%s" % (len(rows), "" if len(rows) == 1 else "s")
+        if len(rows) >= _MAX_VERSION_ROWS:
+            note = "newest %d versions" % _MAX_VERSION_ROWS
+        else:
+            note = "%d version%s" % (len(rows),
+                                     "" if len(rows) == 1 else "s")
         if uncommitted:
             note += " — uncommitted changes (commit to make a version)"
         self._set_note(note)

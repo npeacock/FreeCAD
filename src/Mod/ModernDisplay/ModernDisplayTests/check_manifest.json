@@ -921,6 +921,22 @@
     "g_r7_i_external_write_invalidates",
     "g_r7_i_reconcile_heals"
    ],
+   "gate_r8": [
+    "g_r8_a_dirty_refused",
+    "g_r8_a_dirty_file_untouched",
+    "g_r8_b_panel_open_refused",
+    "g_r8_b_panel_file_untouched",
+    "g_r8_c_close_noop_refused",
+    "g_r8_c_close_noop_file_untouched",
+    "g_r8_d_close_raises_refused",
+    "g_r8_d_close_raises_file_untouched",
+    "g_r8_e_happy_restored_v1",
+    "g_r8_e_restore_back_v2",
+    "g_r8_f_rows_capped",
+    "g_r8_f_dirty_uncommitted",
+    "g_r8_f_scan_bounded",
+    "g_r8_f_poll_cached"
+   ],
    "gate_sof": [
     "g_sof_setup_block_1000",
     "g_sof_extrude_panel_open",
@@ -938,7 +954,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 882
+  "total": 896
  },
  "r2_restart_check": {
   "gates": {
