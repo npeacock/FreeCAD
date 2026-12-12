@@ -47,7 +47,7 @@ subset of its tools.  The command row shows only the current
 mode's shown list (feature / sketch, persisted per mode); the
 More button reveals every other strip tool, right-click pins a
 tool into the shown list or removes it, Reset restores the
-default subset.  The seven D8 toggles live in one labelled
+default subset.  The D8 toggles live in one labelled
 Settings popup.  The strip fits a laptop because it is a subset,
 not because it wraps everything (the pre-R-2 row forced a
 2566 px window).
@@ -70,6 +70,9 @@ TASKS = (
     ("Solid", "PartDesignWorkbench"),
     ("Part", "PartWorkbench"),
     ("Surface", "SurfaceWorkbench"),
+    # ASM-1: hidden while the Assembly tools toggle is off, so
+    # the strip is exactly the pre-ASM-1 strip then.
+    ("Assembly", "AssemblyWorkbench"),
 )
 
 # R-3: strip sections derive from the leaf registry (section,
@@ -527,6 +530,7 @@ class TaskStrip:
         self._timer.timeout.connect(self._refresh_checked)
         self._timer.start()
         self._last_active = None
+        self._refresh_task_visibility()
         self._refresh_checked()
 
     def _build_command_row(self, outer):
@@ -606,7 +610,7 @@ class TaskStrip:
             self._overflow_filter.qobject())
         self._more_button.setMenu(self._overflow_menu)
 
-        # Settings: the seven D8 toggles in one labelled popup.
+        # Settings: the D8 toggles in one labelled popup.
         self._settings_button = QtWidgets.QPushButton(
             "Settings", self.widget)
         self._settings_button.setObjectName("ModernStrip_Settings")
@@ -822,6 +826,18 @@ class TaskStrip:
                 if command not in shown
                 and self._command_available(command)]
 
+    def _refresh_task_visibility(self):
+        """ASM-1 D8: the Assembly task button exists only while
+        the Assembly tools toggle is on."""
+        button = self._buttons.get("Assembly")
+        if button is None:
+            return
+        try:
+            visible = ModernDisplayCmd.assembly_tools_enabled()
+        except Exception:
+            visible = True
+        button.setVisible(bool(visible))
+
     def _on_task_clicked(self, label):
         try:
             activate_task(label)
@@ -845,6 +861,7 @@ class TaskStrip:
                         bool(self._toggle_fn(toggle, "getter")()))
             except Exception:
                 pass
+        self._refresh_task_visibility()
         # R-2: the shown list is per mode; entering/leaving sketch
         # edit swaps the row.  _apply_shown is signature-guarded,
         # so this is free when nothing changed.

@@ -56,6 +56,13 @@ def _entries():
             _Registry.toggle("form_tools")["param"], True)
     except Exception:
         _form_on = True
+    # ASM-1: same D8 treatment for the Assembly tools -- off
+    # drops the guided assembly commands from the palette.
+    try:
+        _assembly_on = App.ParamGet(_Registry.PARAM_GROUP).GetBool(
+            _Registry.toggle("assembly_tools")["param"], True)
+    except Exception:
+        _assembly_on = True
     out = []
     for name in Gui.Command.listAll():
         _entry = _Registry.command(name)
@@ -63,6 +70,10 @@ def _entries():
                      and _entry["toggle"] == "form_tools")
                     or name.startswith("Forms_"))
         if _is_form and not _form_on:
+            continue
+        _is_assembly = (_entry is not None
+                        and _entry["toggle"] == "assembly_tools")
+        if _is_assembly and not _assembly_on:
             continue
         try:
             cmd = Gui.Command.get(name)
@@ -72,7 +83,8 @@ def _entries():
         except Exception:
             continue
         out.append({
-            "section": "Form" if _is_form else "",
+            "section": ("Form" if _is_form else
+                        "Assembly" if _is_assembly else ""),
             "name": name,
             "title": (info.get("menuText") or name),
             "shortcut": (info.get("shortcut") or ""),

@@ -876,9 +876,11 @@ SEARCHBAR_BACKUP_NAME = "ModernDisplay-searchbar-backup.json"
 # classification is by TypeId prefix / exact type, first match wins.
 # Sketch (incl. a sketch inside a Body) -> Sketcher tab; PartDesign
 # Body/feature -> Part Design tab; Surface-built features -> Surface
-# tab; anything else Part::* -> Part tab.  Everything else (App::Part,
-# assemblies, datum-only picks, Draft, ...) -> None: no switch, the
-# current tab stays.  Empty selection never switches either.
+# tab; anything else Part::* -> Part tab; Assembly::* -> Assembly
+# tab while the Assembly tools toggle is on (ASM-1; off restores
+# the pre-ASM-1 no-switch exactly).  Everything else (App::Part,
+# datum-only picks, Draft, ...) -> None: no switch, the current
+# tab stays.  Empty selection never switches either.
 SURFACE_TYPEIDS = (
     "Part::GeomFillSurface",
     "Part::RuledSurface",
@@ -902,6 +904,8 @@ def classify_object(obj):
         return "SurfaceWorkbench"
     if tid.startswith("Part::"):
         return "PartWorkbench"
+    if tid.startswith("Assembly::") and assembly_tools_enabled():
+        return "AssemblyWorkbench"
     return None
 
 
@@ -2673,6 +2677,29 @@ def form_tools_enabled():
         return Form.form_tools_enabled()
     except Exception:
         return True
+
+
+def assembly_tools_enabled():
+    """ASM-1: are the Assembly tools on? (D8 off-switch, default
+    ON).  The canonical state lives in ModernDisplayAssembly;
+    this is the strip-facing wrapper, same pattern as above."""
+    try:
+        import ModernDisplayAssembly as Assembly
+
+        return Assembly.assembly_tools_enabled()
+    except Exception:
+        return True
+
+
+def set_assembly_tools(enabled):
+    """Set the Assembly tools toggle and persist it (D8).  Off
+    hides the Assembly strip section and task, closes the guided
+    panel, and drops the commands from the palette -- Modern
+    Display mode looks exactly as before ASM-1; the stock
+    Assembly workbench stays reachable from the stock menu."""
+    import ModernDisplayAssembly as Assembly
+
+    return Assembly.set_assembly_tools(enabled)
 
 
 def set_form_tools(enabled):

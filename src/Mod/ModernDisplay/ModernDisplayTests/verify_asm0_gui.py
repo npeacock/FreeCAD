@@ -9,7 +9,8 @@ failure in the runner.  Pin-pass checks record stock behaviour that
 must not regress (stock workbench activation, panel Cancel hygiene,
 simulation gating).
 
-Gate-to-piece map: G-ASM-MODERN/INSERT -> ASM-1, JOINT -> ASM-2,
+Gate-to-piece map: G-ASM-MODERN/INSERT/ENTRY -> ASM-1 (landed),
+JOINT -> ASM-2,
 TANGENT -> ASM-3, GROUND -> ASM-4, DRIVE -> ASM-5, DIAG -> ASM-6,
 PATTERN -> ASM-7, EXPLODE -> ASM-8, BOM/QUICK -> ASM-9,
 SIM -> ASM-10, STOCK -> regression pin.
@@ -96,6 +97,28 @@ def ok_button():
     return None
 
 
+def click_ok():
+    btn = ok_button()
+    if btn is None or not btn.isEnabled():
+        return False
+    btn.click()
+    pump()
+    return True
+
+
+def find_widget(cls, object_name):
+    mw = Gui.getMainWindow()
+    for widget in mw.findChildren(cls):
+        if widget.objectName() == object_name:
+            return widget
+    return None
+
+
+def active_panel():
+    import ModernDisplayPanelBase as PanelBase
+    return PanelBase.get_active_panel()
+
+
 def visible_texts():
     mw = Gui.getMainWindow()
     texts = []
@@ -151,7 +174,7 @@ def g_modern():
           any("assembly" in n.lower() for n in names),
           "registry=%d commands" % len(names))
     check("g_asm_modern_strip_assembly_task",
-          any("ssembly" in t for t in Strip.TASKS),
+          any("ssembly" in label for label, _wb in Strip.TASKS),
           "tasks=%r" % (Strip.TASKS,))
     hits = Palette.search_commands("assembly", limit=20)
     check("g_asm_modern_palette_without_stock",
@@ -204,13 +227,20 @@ def joint_names():
 
 
 def g_insert():
+    # ASM-1: the guided insert panel (retargeted from the stock
+    # panel proxy ASM-0 pinned; same check names/meanings).
     check("g_asm_insert_guided_command", has_modern("insert"))
-    check("g_asm_insert_quantity_field", has_modern("quantity"))
     before = [o.Name for o in STATE["doc"].Objects]
-    Gui.activateWorkbench("AssemblyWorkbench")
+    Gui.activateWorkbench("ModernDisplayWorkbench")
     pump()
-    Gui.runCommand("Assembly_InsertLink")
+    Gui.runCommand("Modern_AssemblyInsert")
     pump()
+    quantity = find_widget(QtWidgets.QSpinBox,
+                           "ModernAssemblyInsertQuantity")
+    check("g_asm_insert_quantity_field",
+          quantity is not None and quantity.isVisible()
+          and quantity.minimum() == 1,
+          "quantity=%r" % (quantity,))
     ok = ok_button()
     check("g_asm_insert_ok_greyed_until_valid",
           ok is not None and not ok.isEnabled(),
@@ -219,6 +249,176 @@ def g_insert():
     check("g_asm_insert_cancel_clean",
           [o.Name for o in STATE["doc"].Objects] == before
           and not Gui.Control.activeDialog())
+
+
+def g_entry():
+    # ASM-1 acceptance, analytic: create an assembly from modern
+    # mode, insert 2 instances of a part + 1 external link
+    # (quantity honoured, placements analytic), new component in
+    # this document by default and in a new file behind the
+    # persisted preference, D8 off restores the pre-ASM-1 mode.
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayCmd as Cmd
+    import ModernDisplayPalette as Palette
+    check("g_asm_entry_d8_default_on",
+          Assembly.assembly_tools_enabled()
+          and not Assembly.new_component_in_new_file())
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    Gui.runCommand("Modern_Assembly")
+    pump()
+    panel = active_panel()
+    created = click_ok()
+    asm = doc.getObject("Assembly")
+    check("g_asm_entry_create_assembly_guided",
+          created and panel is not None and asm is not None
+          and asm.TypeId == "Assembly::AssemblyObject"
+          and doc.getObject("Joints") is not None
+          and Assembly.active_assembly(doc) is asm
+          and not Gui.Control.activeDialog(),
+          "asm=%r" % (asm,))
+    box = doc.addObject("Part::Box", "Box")
+    box.Length = 10
+    box.Width = 10
+    box.Height = 10
+    box.Placement = App.Placement(App.Vector(20, 0, 0),
+                                  App.Rotation())
+    doc.recompute()
+    pump()
+    Gui.runCommand("Modern_AssemblyInsert")
+    pump()
+    panel = active_panel()
+    panel.source_list.setCurrentRow(0)
+    panel.insert_quantity.setValue(2)
+    pump()
+    inserted = click_ok()
+    links = [o for o in doc.Objects if o.TypeId == "App::Link"]
+    places = sorted(tuple(o.Placement.Base) for o in links)
+    check("g_asm_entry_insert_quantity_two_analytic",
+          inserted and len(links) == 2
+          and places == [(20.0, 0.0, 0.0), (20.0, 20.0, 0.0)]
+          and all(o.LinkedObject is box for o in links),
+          "places=%r" % (places,))
+    # External insert: save friction in-panel, never silent.
+    ext = App.newDocument("AsmGateExt")
+    ebox = ext.addObject("Part::Box", "ExtBox")
+    ebox.Length = 10
+    ebox.Width = 10
+    ebox.Height = 10
+    ext.recompute()
+    Gui.setActiveDocument(doc.Name)
+    pump()
+    Gui.runCommand("Modern_AssemblyInsert")
+    pump()
+    panel = active_panel()
+    row = -1
+    for idx in range(panel.source_list.count()):
+        if "ExtBox" in panel.source_list.item(idx).text():
+            row = idx
+    panel.source_list.setCurrentRow(row)
+    pump()
+    ok = ok_button()
+    save_btns = [find_widget(QtWidgets.QPushButton, name)
+                 for name in ("ModernAssemblySaveOwner",
+                              "ModernAssemblySaveSource")]
+    friction = (ok is not None and not ok.isEnabled()
+                and "Save" in panel.status_label.text()
+                and all(b is not None and b.isEnabled()
+                        for b in save_btns))
+    # The in-panel Save buttons open a save-as dialog for these
+    # unsaved gate documents (modal -- never click them here);
+    # save programmatically to the same effect and re-check
+    # that the friction clears.
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="asm1-gate-")
+    ext.saveAs(tmp + "/ext.FCStd")
+    doc.saveAs(tmp + "/main.FCStd")
+    panel._refresh_all()
+    pump()
+    saved = bool(doc.FileName and ext.FileName)
+    ok = ok_button()
+    external_ok = ok is not None and ok.isEnabled()
+    inserted = click_ok() if external_ok else False
+    elinks = [o for o in doc.Objects
+              if o.TypeId == "App::Link"
+              and o.LinkedObject is ebox]
+    check("g_asm_entry_external_save_friction_in_panel",
+          friction and saved and external_ok and inserted
+          and len(elinks) == 1
+          and tuple(elinks[0].Placement.Base) == (0.0, 0.0, 0.0),
+          "friction=%r saved=%r ok=%r links=%r"
+          % (friction, saved, external_ok,
+             [o.Name for o in elinks]))
+    # New component: in this document by default (Q-ASM1).
+    Gui.runCommand("Modern_AssemblyNewComponent")
+    pump()
+    panel = active_panel()
+    default_in_doc = not panel.new_file_check.isChecked()
+    panel.component_name.setText("Widget")
+    panel.new_quantity.setValue(2)
+    pump()
+    inserted = click_ok()
+    widget = doc.getObject("Widget")
+    wlinks = [o for o in doc.Objects
+              if o.TypeId == "App::Link"
+              and o.LinkedObject is widget]
+    places = sorted(tuple(o.Placement.Base) for o in wlinks)
+    check("g_asm_entry_new_component_in_document_default",
+          default_in_doc and inserted and widget is not None
+          and widget.TypeId == "App::Part"
+          and len(wlinks) == 2
+          and places == [(0.0, 0.0, 0.0), (0.0, 10.0, 0.0)],
+          "widget=%r places=%r" % (widget, places))
+    # Persisted preference flips the default; external creation
+    # then works end to end.
+    Assembly.set_new_component_in_new_file(True)
+    Gui.runCommand("Modern_AssemblyNewComponent")
+    pump()
+    panel = active_panel()
+    pref_checked = panel.new_file_check.isChecked()
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="asm1-gate-new-")
+    path = tmp + "/Gadget.FCStd"
+    panel.component_name.setText("Gadget")
+    panel.new_file_path.setText(path)
+    pump()
+    inserted = click_ok()
+    glinks = [o for o in doc.Objects
+              if o.TypeId == "App::Link"
+              and o.LinkedObject is not None
+              and o.LinkedObject.Name == "Gadget"
+              and o.LinkedObject.Document is not doc]
+    Assembly.set_new_component_in_new_file(False)
+    check("g_asm_entry_new_component_new_file_preference",
+          pref_checked and inserted and _os.path.exists(path)
+          and len(glinks) == 1
+          and not Assembly.new_component_in_new_file(),
+          "pref=%r path=%r links=%r"
+          % (pref_checked, path, [o.Name for o in glinks]))
+    # D8 off: strip section/task/palette/classify all restore
+    # the pre-ASM-1 zero-assembly-surface modern mode.
+    Cmd.set_assembly_tools(False)
+    pump()
+    mw = Gui.getMainWindow()
+    strip_btn = mw.findChild(QtWidgets.QPushButton,
+                             "ModernStrip_Modern_Assembly")
+    task_btns = [b for b in mw.findChildren(QtWidgets.QPushButton)
+                 if b.text() == "Assembly" and b.isCheckable()]
+    hits = [h["name"] for h in
+            Palette.search_commands("assembly", limit=20)]
+    off_ok = ((strip_btn is None or not strip_btn.isVisible())
+              and task_btns
+              and not any(b.isVisible() for b in task_btns)
+              and "Modern_Assembly" not in hits
+              and Cmd.classify_object(asm) is None)
+    Cmd.set_assembly_tools(True)
+    pump()
+    check("g_asm_entry_d8_off_restores_prior_mode",
+          off_ok and Cmd.classify_object(asm) == "AssemblyWorkbench",
+          "off=%r hits=%r" % (off_ok, hits))
 
 
 def g_joint():
@@ -443,6 +643,7 @@ def run():
     gate("G-ASM-QUICK", g_quick)
     gate("G-ASM-SIM", g_sim)
     gate("G-ASM-STOCK", g_stock)
+    gate("G-ASM-ENTRY", g_entry)
     _rec.finish()
 
 

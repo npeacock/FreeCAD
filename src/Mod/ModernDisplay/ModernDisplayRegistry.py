@@ -37,7 +37,8 @@ bar in both modes without a second hand-written list.
 # ---------------------------------------------------------------------------
 
 def _c(name, module, cls, label, icon="", section=None, strip_order=0,
-       menu=None, panel=None, panel_cls=None, edit_types=(),
+       menu=None, panel=None, panel_cls=None,
+       panel_module="ModernDisplayGuided", edit_types=(),
        toggle=None, shown=(), quick=()):
     return {
         "name": name,
@@ -49,7 +50,8 @@ def _c(name, module, cls, label, icon="", section=None, strip_order=0,
         "strip_order": strip_order,
         "menu": menu,              # (group, order) or None
         "panel": panel,            # guided panel kind or None
-        "panel_cls": panel_cls,    # class name in ModernDisplayGuided
+        "panel_cls": panel_cls,    # panel class name
+        "panel_module": panel_module,  # module defining panel_cls
         "edit_types": tuple(edit_types),
         "toggle": toggle,          # toggle id gating visibility
         "shown": tuple(shown),     # ((mode, order), ...) strip defaults
@@ -60,6 +62,7 @@ def _c(name, module, cls, label, icon="", section=None, strip_order=0,
 _G = "ModernDisplayGuided"
 _S = "ModernDisplaySketch"
 _C = "ModernDisplayCmd"
+_A = "ModernDisplayAssembly"
 
 COMMANDS = (
     # -- guided solid panels (strip "Solid" section) -------------------------
@@ -129,6 +132,23 @@ COMMANDS = (
     _c("Modern_Macros", "ModernDisplayMacros", "MacrosCommand",
        "Macros", section="Automation", strip_order=0, menu=(0, 15),
        toggle="macros"),
+    # ASM-1: guided assembly entry.  One panel, three commands
+    # preselecting its action; all behind the Assembly tools
+    # toggle, in the strip overflow until pinned.
+    _c("Modern_Assembly", _A, "AssemblyCommand", "Assembly tools",
+       "Geoassembly", "Assembly", 0, menu=(0, 16),
+       panel="assembly", panel_cls="GuidedAssemblyPanel",
+       panel_module=_A, toggle="assembly_tools"),
+    _c("Modern_AssemblyInsert", _A, "AssemblyInsertCommand",
+       "Insert component", "LinkImport", "Assembly", 1,
+       menu=(0, 17), panel="assembly_insert",
+       panel_cls="GuidedAssemblyPanel", panel_module=_A,
+       toggle="assembly_tools"),
+    _c("Modern_AssemblyNewComponent", _A,
+       "AssemblyNewComponentCommand", "New component",
+       "Geofeaturegroup", "Assembly", 2, menu=(0, 18),
+       panel="assembly_new", panel_cls="GuidedAssemblyPanel",
+       panel_module=_A, toggle="assembly_tools"),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same
@@ -262,8 +282,8 @@ STOCK_ICONS = {
 SHOWN_ALIASES = {"Sketcher_NewSketch": "Modern_CreateSketch"}
 
 # Strip section order (overflow grouping + button creation order).
-STRIP_SECTIONS = ("Solid", "Sketch", "Construct", "Modify", "Form",
-                  "History", "Automation")
+STRIP_SECTIONS = ("Solid", "Sketch", "Construct", "Modify",
+                  "Assembly", "Form", "History", "Automation")
 
 MODES = ("feature", "sketch")
 
@@ -283,7 +303,10 @@ def _t(tid, label, object_name, tooltip, param, getter, setter,
         "getter": getter,          # (module, function) names
         "setter": setter,
         "strip_setting": strip_setting,
-        "controls": controls,      # command hidden while off
+        # Commands hidden while off (tuple; a bare name is
+        # normalised to a one-tuple).
+        "controls": ((controls,) if isinstance(controls, str)
+                     else tuple(controls or ())),
     }
 
 
@@ -346,6 +369,19 @@ TOGGLES = (
        ("ModernDisplayCmd", "form_tools_enabled"),
        ("ModernDisplayCmd", "set_form_tools"),
        strip_setting=True, controls="Modern_Form"),
+    _t("assembly_tools", "Show Assembly tools",
+       "ModernStrip_AssemblyTools",
+       "Assembly tools: guided assembly entry, insert and "
+       "new-component panels in the strip. Off hides the "
+       "Assembly section and task and restores the earlier "
+       "modern mode; the stock Assembly workbench is "
+       "untouched.",
+       "AssemblyTools",
+       ("ModernDisplayCmd", "assembly_tools_enabled"),
+       ("ModernDisplayCmd", "set_assembly_tools"),
+       strip_setting=True,
+       controls=("Modern_Assembly", "Modern_AssemblyInsert",
+                 "Modern_AssemblyNewComponent")),
     _t("selection_switching", "Selection-driven ribbon switching",
        "ModernStrip_SelectionSwitching",
        "Selection-driven switching: selecting an object "
@@ -484,7 +520,8 @@ def sketch_palette_default_shown():
 _QUICKBAR_PICKER_GROUPS = {
     "feature": STRIP_SECTIONS + ("Sketch tools", "Setup"),
     "sketch": ("Sketch tools", "Sketch", "Solid", "Construct",
-               "Modify", "Form", "History", "Automation", "Setup"),
+               "Modify", "Assembly", "Form", "History",
+               "Automation", "Setup"),
 }
 
 
@@ -546,9 +583,25 @@ def guided_edit_command_label():
 
 
 def reopen_panel_classes():
-    """Panel kind -> panel class name in ModernDisplayGuided."""
+    """Guided-edit panel kind -> panel class name (the reopen
+    map; only kinds with edit TypeIds re-open)."""
     return dict((e["panel"], e["panel_cls"])
-                for e in COMMANDS if e["panel"] and e["panel_cls"])
+                for e in COMMANDS
+                if e["panel"] and e["panel_cls"]
+                and e["edit_types"])
+
+
+def panel_class(entry):
+    """(module, class) names for a registry entry's panel."""
+    if not entry or not entry.get("panel_cls"):
+        return None
+    return (entry.get("panel_module") or "ModernDisplayGuided",
+            entry["panel_cls"])
+
+
+def toggle_controls_command(toggle, command):
+    """True when ``toggle`` hides ``command`` while off."""
+    return bool(toggle) and command in toggle.get("controls", ())
 
 
 def toggle(toggle_id):
@@ -636,9 +689,10 @@ def coverage_errors():
     if len(toggle_ids) != len(set(toggle_ids)):
         errors.append("duplicate toggle ids")
     for t in TOGGLES:
-        if t["controls"] and t["controls"] not in known:
-            errors.append("toggle %s controls unregistered %s"
-                          % (t["id"], t["controls"]))
+        for controlled in t["controls"]:
+            if controlled not in known:
+                errors.append("toggle %s controls unregistered %s"
+                              % (t["id"], controlled))
     kinds = [e["panel"] for e in COMMANDS if e["panel"]]
     if len(kinds) != len(set(kinds)):
         errors.append("duplicate panel kinds")

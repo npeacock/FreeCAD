@@ -14,6 +14,15 @@
     "g_asm_drive_guided_command",
     "g_asm_drive_position_field"
    ],
+   "G-ASM-ENTRY": [
+    "g_asm_entry_d8_default_on",
+    "g_asm_entry_create_assembly_guided",
+    "g_asm_entry_insert_quantity_two_analytic",
+    "g_asm_entry_external_save_friction_in_panel",
+    "g_asm_entry_new_component_in_document_default",
+    "g_asm_entry_new_component_new_file_preference",
+    "g_asm_entry_d8_off_restores_prior_mode"
+   ],
    "G-ASM-EXPLODE": [
     "g_asm_exploded_guided_entry",
     "g_asm_snapshot_guided_entry",
@@ -71,7 +80,7 @@
    ]
   },
   "known_failing": {
-   "fail": 30,
+   "fail": 21,
    "failing": [
     "g_asm_bom_inactive_without_assembly",
     "g_asm_bom_preview_entry",
@@ -81,33 +90,24 @@
     "g_asm_drive_position_field",
     "g_asm_exploded_guided_entry",
     "g_asm_ground_no_selection_guides",
-    "g_asm_insert_guided_command",
-    "g_asm_insert_ok_greyed_until_valid",
-    "g_asm_insert_quantity_field",
     "g_asm_interference_panel",
     "g_asm_joint_guided_command",
     "g_asm_joint_invalid_accept_refused_visibly",
     "g_asm_joint_ok_greyed_under_two_refs",
     "g_asm_mirror_guided_command",
-    "g_asm_modern_palette_without_stock",
-    "g_asm_modern_registry_assembly_section",
-    "g_asm_modern_registry_commands",
-    "g_asm_modern_stock_not_needed_for_entry",
-    "g_asm_modern_strip_assembly_task",
     "g_asm_pattern_guided_command",
     "g_asm_quickbar_assembly_mode",
     "g_asm_quickbar_picker_assembly_group",
     "g_asm_rigid_no_selection_guides",
     "g_asm_sim_guided_entry",
     "g_asm_snapshot_guided_entry",
-    "g_asm_stock_classify_assembly",
     "g_asm_tangent_command_registered",
     "g_asm_tangent_in_palette"
    ],
-   "note": "ASM-0 baseline: desired-behaviour checks fail until ASM-1..ASM-10 flip them; exact set required",
-   "pass": 12
+   "note": "ASM-1 landed: G-ASM-MODERN/INSERT/ENTRY + classify pass; remaining desired-behaviour checks fail until ASM-2..ASM-10 flip them; exact set required",
+   "pass": 28
   },
-  "total": 42
+  "total": 49
  },
  "f0_gui": {
   "gates": {
@@ -904,7 +904,7 @@
     "g_r2_e_reset_in_overflow",
     "g_r2_e_reset_restores_defaults",
     "g_r2_f_settings_opens",
-    "g_r2_f_seven_toggles_reachable",
+    "g_r2_f_toggles_reachable",
     "g_r2_f_toggle_flips",
     "g_r2_f_toggle_restores"
    ],
@@ -937,7 +937,10 @@
     "g_r3_d_open_Modern_SplitBody",
     "g_r3_d_open_Modern_Form",
     "g_r3_d_open_Modern_Versions",
-    "g_r3_d_open_Modern_Macros"
+    "g_r3_d_open_Modern_Macros",
+    "g_r3_d_open_Modern_Assembly",
+    "g_r3_d_open_Modern_AssemblyInsert",
+    "g_r3_d_open_Modern_AssemblyNewComponent"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1098,7 +1101,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 926
+  "total": 929
  },
  "r2_restart_check": {
   "gates": {
@@ -1600,10 +1603,19 @@
      "s14b_palette_btn_ModernSketchFinishButton",
      "s14b_palette_btn_ModernSketchParametersAdd",
      "s14b_palette_btn_ModernSketchParametersEdit",
-     "s14b_palette_btn_ModernSketchParametersDelete"
+     "s14b_palette_btn_ModernSketchParametersDelete",
+     "s14b_strip_btn_present_Modern_Assembly",
+     "s14b_strip_label_Modern_Assembly",
+     "s14b_strip_icon_Modern_Assembly",
+     "s14b_strip_btn_present_Modern_AssemblyInsert",
+     "s14b_strip_label_Modern_AssemblyInsert",
+     "s14b_strip_icon_Modern_AssemblyInsert",
+     "s14b_strip_btn_present_Modern_AssemblyNewComponent",
+     "s14b_strip_label_Modern_AssemblyNewComponent",
+     "s14b_strip_icon_Modern_AssemblyNewComponent"
     ],
     "file": "verify_s14b_gui.py",
-    "total": 95,
+    "total": 104,
     "trusted": true
    },
    "verify_s1_gui": {

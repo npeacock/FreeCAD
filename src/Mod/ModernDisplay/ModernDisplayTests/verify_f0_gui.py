@@ -6988,7 +6988,7 @@ def gate_r2():
     lists: a feature pin does not leak into the sketch subset,
     entering sketch edit swaps the row; E Reset in the overflow
     restores the feature defaults; F Settings popup holds all
-    seven toggles, reachable at 1400 wide, and one flips."""
+    toggles, reachable at 1400 wide, and one flips."""
     global doc
     import ModernDisplayTaskStrip as T
     from PySide import QtGui
@@ -7003,6 +7003,7 @@ def gate_r2():
     F.set_versions_panel(True)
     F.set_macros_panel(True)
     F.set_form_tools(True)
+    F.set_assembly_tools(True)
     F.set_instant3d(True)
     Gui.activateWorkbench("ModernDisplayWorkbench")
     Gui.updateGui()
@@ -7068,7 +7069,9 @@ def gate_r2():
           sorted(overflow) == sorted(
               ["Modern_Pattern", "Modern_Mirror", "Modern_Loft",
                "Modern_Sweep", "Modern_OffsetPlane",
-               "Modern_SplitBody", "Modern_Form",
+               "Modern_SplitBody", "Modern_Assembly",
+               "Modern_AssemblyInsert",
+               "Modern_AssemblyNewComponent", "Modern_Form",
                "Modern_Versions", "Modern_Macros"]),
           "overflow=%s" % (overflow,))
     check("g_r2_b_shown_tools_not_in_overflow",
@@ -7187,7 +7190,7 @@ def gate_r2():
           and split_btn is not None
           and not split_btn.isVisible())
 
-    # -- F: Settings popup, seven toggles reachable ------------------
+    # -- F: Settings popup, toggles reachable ------------------------
     smenu = open_settings()
     check("g_r2_f_settings_opens",
           smenu is not None and smenu.isVisible())
@@ -7197,10 +7200,11 @@ def gate_r2():
                     "ModernStrip_VersionsPanel",
                     "ModernStrip_MacrosPanel",
                     "ModernStrip_QuickBar",
-                    "ModernStrip_FormTools")
+                    "ModernStrip_FormTools",
+                    "ModernStrip_AssemblyTools")
     toggles = [mw.findChild(QtWidgets.QPushButton, name)
                for name in toggle_names]
-    check("g_r2_f_seven_toggles_reachable",
+    check("g_r2_f_toggles_reachable",
           all(t is not None and t.isVisible() for t in toggles),
           "toggles=%s" % ([(t.text(), t.isVisible())
                            if t else None for t in toggles],))
@@ -7250,6 +7254,7 @@ def gate_r3():
     F.set_versions_panel(True)
     F.set_macros_panel(True)
     F.set_form_tools(True)
+    F.set_assembly_tools(True)
     Gui.activateWorkbench("ModernDisplayWorkbench")
     Gui.updateGui()
     time.sleep(0.8)
@@ -7327,7 +7332,10 @@ def gate_r3():
             Gui.updateGui()
             time.sleep(0.5)
             route = click_strip(command)
-        panel = G._active_panel
+        # ASM-1: assembly panels register on the thin base, not
+        # the Guided global.
+        import ModernDisplayPanelBase as _PanelBase
+        panel = _PanelBase.get_active_panel() or G._active_panel
         entry = R.command(command)
         if entry["panel"]:
             opened = (panel is not None
@@ -7343,8 +7351,8 @@ def gate_r3():
                   route,
                   type(panel).__name__ if panel else None))
         try:
-            if G._active_panel is not None:
-                G._active_panel.reject()
+            if panel is not None:
+                panel.reject()
         except Exception:
             pass
         close_any_dialog()

@@ -192,7 +192,7 @@ def command_available(command):
     the toggle is turned back on.  State toggles that do not
     control a command's visibility never hide it."""
     toggle = _Registry.toggle_for_command(command)
-    if toggle is None or toggle.get("controls") != command:
+    if not _Registry.toggle_controls_command(toggle, command):
         return True
     try:
         return bool(_param_group().GetBool(
