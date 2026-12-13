@@ -149,7 +149,7 @@ COMMANDS = (
        "Insert component", "LinkImport", "Assembly", 1,
        menu=(0, 17), panel="assembly_insert",
        panel_cls="GuidedAssemblyPanel", panel_module=_A,
-       toggle="assembly_tools"),
+       toggle="assembly_tools", quick=(("assembly", 0),)),
     _c("Modern_AssemblyNewComponent", _A,
        "AssemblyNewComponentCommand", "New component",
        "Geofeaturegroup", "Assembly", 2, menu=(0, 18),
@@ -163,7 +163,8 @@ COMMANDS = (
        "Joint", "Assembly_CreateJointRevolute", "Assembly", 3,
        menu=(0, 19), panel="assembly_joint",
        panel_cls="GuidedJointPanel", panel_module=_A,
-       toggle=("assembly_tools", "guided_joint_panel")),
+       toggle=("assembly_tools", "guided_joint_panel"),
+       quick=(("assembly", 1),)),
     _c("Modern_AssemblyJointTangent", _A,
        "AssemblyJointTangentCommand", "Tangent joint",
        "Assembly_CreateJointTangent", "Assembly", 4,
@@ -184,7 +185,7 @@ COMMANDS = (
        "Ground component", "Assembly_ToggleGrounded",
        "Assembly", 6, menu=(0, 22), panel="assembly_ground",
        panel_cls="GuidedGroundPanel", panel_module=_A,
-       toggle="assembly_tools"),
+       toggle="assembly_tools", quick=(("assembly", 2),)),
     _c("Modern_AssemblyRigidGroup", _A,
        "AssemblyRigidGroupCommand", "Rigid group",
        "Assembly_CreateJointRigidGroup", "Assembly", 7,
@@ -213,7 +214,7 @@ COMMANDS = (
        "Assembly_SolveAssembly", "Assembly", 10,
        menu=(0, 26), panel="assembly_diagnostics",
        panel_cls="GuidedDiagnosticsPanel", panel_module=_A,
-       toggle="assembly_tools"),
+       toggle="assembly_tools", quick=(("assembly", 3),)),
     _c("Modern_AssemblyInterference", _A,
        "AssemblyInterferenceCommand", "Check interference",
        "Assembly_SelectJointsOfComponent", "Assembly", 11,
@@ -227,7 +228,7 @@ COMMANDS = (
        "PartDesign_LinearPattern", "Assembly", 12,
        menu=(0, 28), panel="assembly_pattern",
        panel_cls="GuidedPatternPanel", panel_module=_A,
-       toggle="assembly_tools"),
+       toggle="assembly_tools", quick=(("assembly", 4),)),
     _c("Modern_AssemblyMirror", _A,
        "AssemblyMirrorCommand", "Mirror component",
        "PartDesign_Mirrored", "Assembly", 13,
@@ -241,13 +242,29 @@ COMMANDS = (
        "Assembly_ExplodedView", "Assembly", 14,
        menu=(0, 30), panel="assembly_exploded",
        panel_cls="GuidedExplodedPanel", panel_module=_A,
-       toggle="assembly_tools"),
+       toggle="assembly_tools", quick=(("assembly", 5),)),
     _c("Modern_AssemblySnapshot", _A,
        "AssemblySnapshotCommand", "Snapshot",
        "Std_ViewScreenShot", "Assembly", 15,
        menu=(0, 31), panel="assembly_snapshot",
        panel_cls="GuidedSnapshotPanel", panel_module=_A,
        toggle="assembly_tools"),
+    # ASM-9: guided bill of materials (in-panel preview table,
+    # column chooser; pattern elements counted, suppressed
+    # excluded) + component isolate (Show all in the same panel
+    # is the way back).  Behind the Assembly tools toggle only.
+    _c("Modern_AssemblyBom", _A,
+       "AssemblyBomCommand", "Bill of materials",
+       "Assembly_BillOfMaterials", "Assembly", 16,
+       menu=(0, 32), panel="assembly_bom",
+       panel_cls="GuidedBomPanel", panel_module=_A,
+       toggle="assembly_tools", quick=(("assembly", 6),)),
+    _c("Modern_AssemblyIsolate", _A,
+       "AssemblyIsolateCommand", "Isolate component",
+       "Std_ToggleVisibility", "Assembly", 17,
+       menu=(0, 33), panel="assembly_isolate",
+       panel_cls="GuidedIsolatePanel", panel_module=_A,
+       toggle="assembly_tools", quick=(("assembly", 7),)),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same
@@ -386,6 +403,11 @@ STRIP_SECTIONS = ("Solid", "Sketch", "Construct", "Modify",
 
 MODES = ("feature", "sketch")
 
+# ASM-9: the S-key quick bar gains an assembly set, shown while an
+# assembly is in edit.  The strip keeps its feature/sketch modes;
+# only the quick bar (defaults + Add... picker) knows "assembly".
+QUICKBAR_MODES = MODES + ("assembly",)
+
 # ---------------------------------------------------------------------------
 # Toggles (D8 off-switches)
 # ---------------------------------------------------------------------------
@@ -456,7 +478,8 @@ TOGGLES = (
        "S-key quick bar: press S for a small bar of your "
        "commands at the cursor (Add… pins or unpins tools "
        "for each view; a different set shows while "
-       "sketching), and D for the confirmation check at "
+       "sketching, and the assembly set while an assembly "
+       "is in edit), and D for the confirmation check at "
        "the cursor. Off restores S and D exactly as before.",
        "QuickBar",
        ("ModernDisplayCmd", "quick_bar_enabled"),
@@ -495,7 +518,9 @@ TOGGLES = (
                  "Modern_AssemblyPattern",
                  "Modern_AssemblyMirror",
                  "Modern_AssemblyExploded",
-                 "Modern_AssemblySnapshot")),
+                 "Modern_AssemblySnapshot",
+                 "Modern_AssemblyBom",
+                 "Modern_AssemblyIsolate")),
     _t("guided_joint_panel", "Guided joint panel",
        "ModernStrip_GuidedJointPanel",
        "Guided joint panel: the guided Joint entry in the "
@@ -629,7 +654,7 @@ def strip_default_shown(mode):
 
 def quickbar_defaults(mode):
     """Default S-key quick-bar set for ``mode``."""
-    if mode not in MODES:
+    if mode not in QUICKBAR_MODES:
         raise ValueError("unknown quick bar mode: %r" % (mode,))
     return _mode_defaults(mode, "quick")
 
@@ -674,6 +699,10 @@ _QUICKBAR_PICKER_GROUPS = {
     "sketch": ("Sketch tools", "Sketch", "Solid", "Construct",
                "Modify", "Assembly", "Form", "History",
                "Automation", "Setup"),
+    # ASM-9: assembly tools first while an assembly is in edit.
+    "assembly": ("Assembly", "Solid", "Sketch", "Construct",
+                 "Modify", "Form", "History", "Automation",
+                 "Sketch tools", "Setup"),
 }
 
 
@@ -689,7 +718,7 @@ def quickbar_picker_groups(mode="feature"):
     """((group, ((label, command), ...)), ...) for the R-4 Add…
     picker: all registered commands, exactly once, grouped for
     ``mode``.  Pure derivation; D8 availability is a UI filter."""
-    if mode not in MODES:
+    if mode not in QUICKBAR_MODES:
         raise ValueError("unknown quick bar mode: %r" % (mode,))
     grouped = dict((group, []) for group in _QUICKBAR_PICKER_GROUPS[mode])
     for entry in COMMANDS:
@@ -807,8 +836,10 @@ def coverage_errors():
                 errors.append("%s: unknown toggle %r"
                               % (entry["name"], tid))
         for field in ("shown", "quick"):
+            valid_modes = MODES if field == "shown" \
+                else QUICKBAR_MODES
             for mode, _order in entry[field]:
-                if mode not in MODES:
+                if mode not in valid_modes:
                     errors.append("%s: unknown %s mode %r"
                                   % (entry["name"], field, mode))
                 if field == "shown" and entry["section"] is None:
@@ -822,11 +853,12 @@ def coverage_errors():
             if name not in known:
                 errors.append("strip %s default unregistered %s"
                               % (mode, name))
+    for mode in QUICKBAR_MODES:
         for name in quickbar_defaults(mode):
             if name not in known:
                 errors.append("quick bar %s default unregistered %s"
                               % (mode, name))
-    for mode in MODES:
+    for mode in QUICKBAR_MODES:
         picker = [name for _group, entries
                   in quickbar_picker_groups(mode)
                   for _label, name in entries]

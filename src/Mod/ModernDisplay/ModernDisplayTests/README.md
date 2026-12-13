@@ -38,12 +38,14 @@ they differ, this package wins and the mirror is re-synced
   eye-toggle restore, happy-path report-view silence, status
   wrap, invalid-preview honesty, hidden-model recovery;
   `--suite hx1`, also part of `--suite all`).
-- `verify_asm0_gui.py` — ASM-0 assembly baseline (13 gates,
-  42 checks). Desired-behaviour checks: 12 pin-pass stock rows,
-  30 exact known-failing gap rows recorded in the manifest;
-  ASM-1…ASM-10 flip their rows green and update the manifest in
-  the same commit. Any other change, better or worse, fails the
-  runner (`--suite asm0`, also part of `--suite all`).
+- `verify_asm0_gui.py` — assembly acceptance gates (ASM-0
+  baseline, flipped piece by piece; 151 checks at ASM-9).
+  Desired-behaviour checks with an exact known-failing set in
+  the manifest (1 remaining at ASM-9: the ASM-10 simulation
+  entry); each ASM piece flips its rows green and updates the
+  manifest in the same commit. Any other change, better or
+  worse, fails the runner (`--suite asm0`, also part of
+  `--suite all`; allow a 600 s runner timeout).
 - `sketch/verify_s*_gui.py` — preserved sketch-phase GUI gates
   (18 scripts). All eighteen are trusted (1223 checks,
   `--suite sketch`); the sketch-gate triage (2026-12-11) fixed

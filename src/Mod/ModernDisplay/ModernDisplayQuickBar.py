@@ -3,7 +3,9 @@
 
 Press S and a small bar of the user's own commands pops up at the
 cursor: one shown subset for feature work, another while a sketch
-is in edit.  Add… opens a picker over every registered command
+is in edit, and the assembly set while an assembly is in edit
+(ASM-9; with Assembly tools off the feature set shows instead, so
+the D8 toggle restores the earlier bar exactly).  Add… opens a picker over every registered command
 (registry-derived groups, both modes); click or right-click a
 picker row to pin/unpin it, right-click a shown button to remove
 it, and Reset restores the defaults.  Remove and Reset offer Undo
@@ -46,6 +48,7 @@ PARAM_GROUP = _Registry.PARAM_GROUP
 ENABLED_KEY = _Registry.toggle("quick_bar")["param"]
 FEATURE_KEY = "QuickBarFeatureCommands"
 SKETCH_KEY = "QuickBarSketchCommands"
+ASSEMBLY_KEY = "QuickBarAssemblyCommands"
 MIME_TYPE = "application/x-modern-display-command"
 MAX_COMMANDS = 16
 # Persisted form of a deliberately empty shown subset (empty text
@@ -58,12 +61,15 @@ _REGISTERED_COMMANDS = frozenset(_Registry.command_names())
 # stated once per command there).
 DEFAULT_FEATURE_COMMANDS = _Registry.quickbar_defaults("feature")
 DEFAULT_SKETCH_COMMANDS = _Registry.quickbar_defaults("sketch")
+DEFAULT_ASSEMBLY_COMMANDS = _Registry.quickbar_defaults("assembly")
 
 _DEFAULTS = {
     "feature": DEFAULT_FEATURE_COMMANDS,
     "sketch": DEFAULT_SKETCH_COMMANDS,
+    "assembly": DEFAULT_ASSEMBLY_COMMANDS,
 }
-_KEYS = {"feature": FEATURE_KEY, "sketch": SKETCH_KEY}
+_KEYS = {"feature": FEATURE_KEY, "sketch": SKETCH_KEY,
+         "assembly": ASSEMBLY_KEY}
 _COMMAND_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 # One pending Undo per mode (session state; see remember_undo).
 _UNDO = {}
@@ -122,7 +128,8 @@ def _registered_only(commands):
 
 
 def commands_for_mode(mode):
-    """The user's shown subset for ``mode`` ("feature" / "sketch"),
+    """The user's shown subset for ``mode`` ("feature" / "sketch" /
+    "assembly"),
     defaults when nothing usable is persisted.  A deliberately
     empty subset stays empty (Add… / Reset remain on the bar)."""
     _check_mode(mode)
@@ -296,10 +303,41 @@ def set_quick_bar(enabled):
     return bool(enabled)
 
 
+def _assembly_in_edit():
+    """True while an assembly is the active in-edit object and
+    Assembly tools are on (ASM-9).  Read directly here -- the
+    same active-object read the assembly panels use -- so this
+    module keeps its registry-only dependency."""
+    try:
+        toggle = _Registry.toggle("assembly_tools")
+        if toggle is not None and not _param_group().GetBool(
+                toggle["param"], toggle.get("default", True)):
+            return False
+    except Exception:
+        pass
+    try:
+        import FreeCADGui as Gui
+
+        gui_doc = Gui.ActiveDocument
+        view = gui_doc.ActiveView if gui_doc is not None else None
+        obj = view.getActiveObject("assembly") \
+            if view is not None else None
+        if obj is None or not obj.isDerivedFrom(
+                "Assembly::AssemblyObject"):
+            return False
+        try:
+            return bool(obj.ViewObject.isInEditMode())
+        except Exception:
+            return True
+    except Exception:
+        return False
+
+
 def current_mode():
-    """ "sketch" while a sketch is in edit, else "feature".
-    Sketch edit switches the active workbench away from Modern
-    Display (probed 2026-12-11), so the mode is read from the
+    """ "sketch" while a sketch is in edit, "assembly" while an
+    assembly is in edit (ASM-9), else "feature".  Sketch edit
+    switches the active workbench away from Modern Display
+    (probed 2026-12-11), so the mode is read from the
     document's in-edit object, never from the workbench name."""
     try:
         import FreeCADGui as Gui
@@ -312,6 +350,8 @@ def current_mode():
             return "sketch"
     except Exception:
         pass
+    if _assembly_in_edit():
+        return "assembly"
     return "feature"
 
 

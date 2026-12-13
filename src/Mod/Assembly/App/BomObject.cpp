@@ -22,6 +22,7 @@
  ***************************************************************************/
 
 #include <cmath>
+#include <set>
 #include <vector>
 
 #include <App/Application.h>
@@ -39,6 +40,9 @@
 #include <Base/Interpreter.h>
 #include <QObject>
 
+#include <Mod/Part/App/FeatureCompound.h>
+#include <Mod/Part/App/FeatureMirroring.h>
+#include <Mod/Part/App/LinkArray.h>
 #include <Mod/Part/App/PartFeature.h>
 #include <Mod/PartDesign/App/Body.h>
 #include <Mod/Spreadsheet/App/Cell.h>
@@ -168,6 +172,122 @@ void BomObject::generateBOM()
     }
 }
 
+namespace
+{
+
+// String-TypeId casts for the Part types below: the class-TypeId
+// cast does not resolve for these Mod types from this library
+// (measured: freecad_cast<Part::LinkArray*> returned null for a
+// live Part::LinkArrayPolar while isDerivedFrom(Base::Type::fromName("Part::LinkArray"))
+// was true), so check the registered type name, then cast.
+Part::LinkArray* bomLinkArray(App::DocumentObject* obj)
+{
+    return (obj && obj->isDerivedFrom(Base::Type::fromName("Part::LinkArray")))
+        ? static_cast<Part::LinkArray*>(obj)
+        : nullptr;
+}
+
+Part::Compound* bomCompound(App::DocumentObject* obj)
+{
+    return (obj && obj->isDerivedFrom(Base::Type::fromName("Part::Compound")))
+        ? static_cast<Part::Compound*>(obj)
+        : nullptr;
+}
+
+Part::Mirroring* bomMirroring(App::DocumentObject* obj)
+{
+    return (obj && obj->isDerivedFrom(Base::Type::fromName("Part::Mirroring")))
+        ? static_cast<Part::Mirroring*>(obj)
+        : nullptr;
+}
+
+// The object a BOM row counts for ``obj``: assembly links and plain
+// links resolve to their linked object; everything else is itself.
+// Link arrays are handled by the caller (their elements carry the
+// quantity), so they never reach this helper as a row.
+App::DocumentObject* bomCountedObject(App::DocumentObject* obj)
+{
+    if (!obj) {
+        return nullptr;
+    }
+    if (auto* asmLink = freecad_cast<AssemblyLink*>(obj)) {
+        return asmLink->getLinkedAssembly();
+    }
+    if (obj->isDerivedFrom<App::Link>()
+        && !obj->isDerivedFrom(Base::Type::fromName("Part::LinkArray"))) {
+        return static_cast<App::Link*>(obj)->getLinkedObject();
+    }
+    return obj;
+}
+
+// The components one pattern element stands for.  A pattern over a
+// compound (the guided component pattern wraps the placed component
+// in a hidden compound so element 1 sits exactly on it) counts each
+// compound member once per element; a pattern directly over a
+// component counts that component.
+std::vector<App::DocumentObject*> patternTargets(Part::LinkArray* array)
+{
+    // LinkedObject property, not getLinkedObject(): a link array
+    // is a link group, so getLinkedObject() returns the array
+    // itself (measured), never the patterned component.
+    std::vector<App::DocumentObject*> targets;
+    App::DocumentObject* linked = array->LinkedObject.getValue();
+    if (auto* compound = bomCompound(linked)) {
+        for (auto* member : compound->Links.getValues()) {
+            if (auto* counted = bomCountedObject(member)) {
+                targets.push_back(counted);
+            }
+        }
+    }
+    else if (auto* counted = bomCountedObject(linked)) {
+        targets.push_back(counted);
+    }
+    return targets;
+}
+
+bool bomElementSuppressed(App::DocumentObject* element)
+{
+    if (auto* prop = freecad_cast<App::PropertyBool*>(
+            element->getPropertyByName("Suppressed"))) {
+        return prop->getValue();
+    }
+    return false;
+}
+
+// Unsuppressed pattern elements: the quantity a pattern contributes.
+// Suppressed elements are excluded, never counted.  When the array
+// shows no element objects, the occurrence counts carry the total.
+int patternElementCount(Part::LinkArray* array)
+{
+    const auto elements = array->ElementList.getValues();
+    if (!elements.empty()) {
+        int count = 0;
+        for (auto* element : elements) {
+            if (element && !bomElementSuppressed(element)) {
+                ++count;
+            }
+        }
+        return count;
+    }
+    int count = 1;
+    bool any = false;
+    for (const char* name : {"Occurrences", "Occurrences2"}) {
+        if (auto* prop = freecad_cast<App::PropertyIntegerConstraint*>(
+                array->getPropertyByName(name))) {
+            count *= static_cast<int>(prop->getValue());
+            any = true;
+        }
+        else if (auto* prop = freecad_cast<App::PropertyInteger*>(
+                     array->getPropertyByName(name))) {
+            count *= static_cast<int>(prop->getValue());
+            any = true;
+        }
+    }
+    return any ? count : 0;
+}
+
+}  // namespace
+
 void BomObject::addObjectChildrenToBom(
     std::vector<App::DocumentObject*> objs,
     size_t& row,
@@ -189,69 +309,121 @@ void BomObject::addObjectChildrenToBom(
         index = index + ".";
     }
 
+    // Pattern bookkeeping for this sibling list: the hidden pattern
+    // source compound is not a physical part, and the seed component
+    // it wraps is represented by the pattern elements (element 1
+    // sits on the seed), so neither gets its own row -- the pattern
+    // row below carries the unsuppressed element count instead.
+    // A seed patterned directly (no compound) is likewise carried
+    // by its elements.  Other instances of the same component
+    // (separate links) still count normally.
+    std::set<App::DocumentObject*> patternSources;
+    std::set<App::DocumentObject*> patternSeeds;
+    for (auto* child : objs) {
+        auto* array = bomLinkArray(child);
+        if (!array) {
+            continue;
+        }
+        App::DocumentObject* linked = array->LinkedObject.getValue();
+        if (auto* compound = bomCompound(linked)) {
+            patternSources.insert(compound);
+            for (auto* member : compound->Links.getValues()) {
+                patternSeeds.insert(member);
+            }
+        }
+        else if (linked) {
+            patternSeeds.insert(linked);
+        }
+    }
+
     size_t sub_i = 1;
+
+    // Add (or aggregate into) one BOM row for ``counted``.
+    auto addRow = [&](App::DocumentObject* counted, bool isMirrored,
+                      int quantity, const std::string& displayName) {
+        if (!counted || quantity <= 0) {
+            return;
+        }
+        if (!counted->isDerivedFrom<AssemblyObject>()
+            && !counted->isDerivedFrom<App::Part>()
+            && !(counted->isDerivedFrom<Part::Feature>()
+                 && !onlyParts.getValue())) {
+            return;
+        }
+        if (hasQuantityCol) {
+            // Aggregate identical components (links, pattern
+            // elements, separate instances) into one row.  Note:
+            // an object can be used in several parts, in which
+            // case we do not want to blindly increment across
+            // sibling lists.  Mirrored parts never group with
+            // non-mirrored parts.
+            for (auto& sibling : siblings) {
+                if (counted == sibling.object
+                    && isMirrored == sibling.isMirrored) {
+                    int qty = std::stoi(
+                                  getText(sibling.row, quantityColIndex))
+                        + quantity;
+                    setCell(
+                        App::CellAddress(sibling.row, quantityColIndex),
+                        std::to_string(qty).c_str()
+                    );
+                    return;
+                }
+            }
+        }
+        std::string sub_index = index + std::to_string(sub_i);
+        ++sub_i;
+        size_t childRow = row;
+        addObjectToBom(counted, childRow, sub_index, isMirrored,
+                       quantity, displayName);
+        siblings.push_back({counted, isMirrored, childRow});
+        ++row;
+        if ((counted->isDerivedFrom<AssemblyObject>()
+             && detailSubAssemblies.getValue())
+            || (!counted->isDerivedFrom<AssemblyObject>()
+                && counted->isDerivedFrom<App::Part>()
+                && detailParts.getValue())) {
+            addObjectChildrenToBom(counted->getOutList(), row,
+                                   sub_index);
+        }
+    };
 
     for (auto* child : objs) {
         if (!child) {
             continue;
         }
-
-        bool isMirrored = isObjMirrored(child);
-
-        if (auto* asmLink = freecad_cast<AssemblyLink*>(child)) {
-            child = asmLink->getLinkedAssembly();
-            if (!child) {
-                continue;
-            }
-        }
-        else if (child->isDerivedFrom<App::Link>()) {
-            child = static_cast<App::Link*>(child)->getLinkedObject();
-            if (!child) {
-                continue;
-            }
-        }
-
-        if (!child->isDerivedFrom<AssemblyObject>() && !child->isDerivedFrom<App::Part>()
-            && !(child->isDerivedFrom<Part::Feature>() && !onlyParts.getValue())) {
+        if (patternSources.count(child) || patternSeeds.count(child)) {
             continue;
         }
 
-        if (hasQuantityCol) {
-            // Check if the object is not already in (case of links). And if so just increment.
-            // Note: an object can be used in several parts. In which case we do no want to blindly
-            // increment.
-            // We also check if the Mirror state matches. Mirrored parts should not group with
-            // non-mirrored parts.
-            bool found = false;
-            for (auto& sibling : siblings) {
-                if (child == sibling.object && isMirrored == sibling.isMirrored) {
-                    int qty = std::stoi(getText(sibling.row, quantityColIndex)) + 1;
-                    setCell(
-                        App::CellAddress(sibling.row, quantityColIndex),
-                        std::to_string(qty).c_str()
-                    );
-                    found = true;
-                    break;
+        bool isMirrored = isObjMirrored(child);
+
+        if (auto* array = bomLinkArray(child)) {
+            int quantity = patternElementCount(array);
+            for (auto* target : patternTargets(array)) {
+                addRow(target, isMirrored, quantity, "");
+            }
+            continue;
+        }
+
+        if (auto* mirror = bomMirroring(child)) {
+            // A true mirrored copy counts as its source component,
+            // mirrored: it aggregates with other mirrors of the
+            // same source, never with the original.
+            App::DocumentObject* source = mirror->Source.getValue();
+            if (auto* compound = bomCompound(source)) {
+                for (auto* member : compound->Links.getValues()) {
+                    addRow(bomCountedObject(member), true, 1, "");
                 }
             }
-            if (found) {
-                continue;
+            else {
+                addRow(bomCountedObject(source), true, 1,
+                       mirror->Label.getValue());
             }
+            continue;
         }
 
-        std::string sub_index = index + std::to_string(sub_i);
-        ++sub_i;
-
-        size_t childRow = row;
-        addObjectToBom(child, childRow, sub_index, isMirrored);
-        siblings.push_back({child, isMirrored, childRow});
-        ++row;
-
-        if ((child->isDerivedFrom<AssemblyObject>() && detailSubAssemblies.getValue())
-            || (!child->isDerivedFrom<AssemblyObject>() && child->isDerivedFrom<App::Part>()
-                && detailParts.getValue())) {
-            addObjectChildrenToBom(child->getOutList(), row, sub_index);
-        }
+        addRow(bomCountedObject(child), isMirrored, 1, "");
     }
 }
 
@@ -274,7 +446,14 @@ bool BomObject::isObjMirrored(App::DocumentObject* obj)
     return accumulatedScale < 0.0;
 }
 
-void BomObject::addObjectToBom(App::DocumentObject* obj, size_t row, std::string index, bool isMirrored)
+void BomObject::addObjectToBom(
+    App::DocumentObject* obj,
+    size_t row,
+    std::string index,
+    bool isMirrored,
+    int quantity,
+    const std::string& displayName
+)
 {
     size_t col = 0;
     for (auto& columnName : columnsNames.getValues()) {
@@ -282,15 +461,12 @@ void BomObject::addObjectToBom(App::DocumentObject* obj, size_t row, std::string
             setCell(App::CellAddress(row, col), (std::string("'") + index).c_str());
         }
         else if (columnName == "Name") {
-            std::string name = obj->Label.getValue();
+            std::string name = displayName.empty()
+                ? std::string(obj->Label.getValue())
+                : displayName;
             // Distinctly label mirrored parts so they are identifiable in the BOM
-            if (isMirrored) {
-                if (auto* linkedObj = obj->getLinkedObject()) {
-                    // We add a suffix only if the label is the same.
-                    if (name == linkedObj->Label.getValue()) {
-                        name += mirroredSuffix;
-                    }
-                }
+            if (isMirrored && name == obj->Label.getValue()) {
+                name += mirroredSuffix;
             }
             setCell(App::CellAddress(row, col), name.c_str());
         }
@@ -298,7 +474,7 @@ void BomObject::addObjectToBom(App::DocumentObject* obj, size_t row, std::string
             setCell(App::CellAddress(row, col), obj->getDocument()->getFileName());
         }
         else if (columnName == "Quantity") {
-            setCell(App::CellAddress(row, col), std::to_string(1).c_str());
+            setCell(App::CellAddress(row, col), std::to_string(quantity).c_str());
         }
         else if (columnName.starts_with(".")) {
             // Column names that start with a dot are considered property names

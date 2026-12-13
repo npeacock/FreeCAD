@@ -8,7 +8,12 @@
    ],
    "G-ASM-BOM": [
     "g_asm_bom_preview_entry",
-    "g_asm_bom_inactive_without_assembly"
+    "g_asm_bom_inactive_without_assembly",
+    "g_asm_bom_preview_matches_committed",
+    "g_asm_bom_column_chooser",
+    "g_asm_bom_cancel_clean",
+    "g_asm_bom_d8_assembly_off_closes",
+    "g_asm_bom_no_assembly_guides"
    ],
    "G-ASM-DIAG": [
     "g_asm_diag_modern_entry",
@@ -95,6 +100,14 @@
     "g_asm_insert_ok_greyed_until_valid",
     "g_asm_insert_cancel_clean"
    ],
+   "G-ASM-ISOLATE": [
+    "g_asm_isolate_guided_entry",
+    "g_asm_isolate_preview_only_chosen",
+    "g_asm_isolate_cancel_restores_exact",
+    "g_asm_isolate_ok_and_show_all_restores",
+    "g_asm_isolate_d8_assembly_off_closes",
+    "g_asm_isolate_no_assembly_guides"
+   ],
    "G-ASM-JOINT": [
     "g_asm_joint_guided_command",
     "g_asm_joint_ok_greyed_under_two_refs",
@@ -154,7 +167,8 @@
    ],
    "G-ASM-QUICK": [
     "g_asm_quickbar_assembly_mode",
-    "g_asm_quickbar_picker_assembly_group"
+    "g_asm_quickbar_picker_assembly_group",
+    "g_asm_quickbar_assembly_context_shows_set"
    ],
    "G-ASM-SIM": [
     "g_asm_sim_guided_entry",
@@ -180,18 +194,14 @@
    ]
   },
   "known_failing": {
-   "fail": 5,
+   "fail": 1,
    "failing": [
-    "g_asm_bom_inactive_without_assembly",
-    "g_asm_bom_preview_entry",
-    "g_asm_quickbar_assembly_mode",
-    "g_asm_quickbar_picker_assembly_group",
     "g_asm_sim_guided_entry"
    ],
-   "note": "ASM-8 landed: guided exploded view (3-part steps analytic, accept restores placements exactly, invalid distance greyed, F6 distance, cancel clean) + named snapshots (create/restore verified, mismatch reported honestly) passes; remaining desired-behaviour checks fail until ASM-9..ASM-10 flip them; exact set required",
-   "pass": 134
+   "note": "ASM-9 landed: guided bill of materials (in-panel preview matches committed sheet, pattern elements counted, suppressed excluded, column chooser, inactive without assembly) + component isolate (Show all way back, exact restore) + S-key assembly set passes; remaining desired-behaviour check fails until ASM-10 flips it; exact set required",
+   "pass": 150
   },
-  "total": 139
+  "total": 151
  },
  "f0_gui": {
   "gates": {
@@ -1037,7 +1047,9 @@
     "g_r3_d_open_Modern_AssemblyPattern",
     "g_r3_d_open_Modern_AssemblyMirror",
     "g_r3_d_open_Modern_AssemblyExploded",
-    "g_r3_d_open_Modern_AssemblySnapshot"
+    "g_r3_d_open_Modern_AssemblySnapshot",
+    "g_r3_d_bom_inactive_without_assembly",
+    "g_r3_d_open_Modern_AssemblyIsolate"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1198,7 +1210,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 942
+  "total": 944
  },
  "hx1_gui": {
   "gates": {
@@ -1797,10 +1809,16 @@
      "s14b_strip_icon_Modern_AssemblyExploded",
      "s14b_strip_btn_present_Modern_AssemblySnapshot",
      "s14b_strip_label_Modern_AssemblySnapshot",
-     "s14b_strip_icon_Modern_AssemblySnapshot"
+     "s14b_strip_icon_Modern_AssemblySnapshot",
+     "s14b_strip_btn_present_Modern_AssemblyBom",
+     "s14b_strip_label_Modern_AssemblyBom",
+     "s14b_strip_icon_Modern_AssemblyBom",
+     "s14b_strip_btn_present_Modern_AssemblyIsolate",
+     "s14b_strip_label_Modern_AssemblyIsolate",
+     "s14b_strip_icon_Modern_AssemblyIsolate"
     ],
     "file": "verify_s14b_gui.py",
-    "total": 140,
+    "total": 146,
     "trusted": true
    },
    "verify_s1_gui": {
@@ -2703,7 +2721,7 @@
     "trusted": true
    }
   },
-  "trusted_total": 1235
+  "trusted_total": 1241
  },
  "version": 1,
  "walkthrough": {

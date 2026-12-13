@@ -15,7 +15,8 @@ TANGENT/JOINTVOCAB -> ASM-3 (landed),
 GROUND/ASBUILT/SUPPRESS/EDITDELETE -> ASM-4 (landed),
 DRIVE -> ASM-5 (landed),
 DIAG -> ASM-6 (landed),
-PATTERN -> ASM-7 (landed), EXPLODE -> ASM-8 (landed), BOM/QUICK -> ASM-9,
+PATTERN -> ASM-7 (landed), EXPLODE -> ASM-8 (landed),
+BOM/ISOLATE/QUICK -> ASM-9 (landed),
 SIM -> ASM-10, STOCK -> regression pin.
 
 Traps honoured (ASM-0 probe): stock panels are closed by clicking
@@ -189,15 +190,14 @@ def g_modern():
               for n in registered),
           "stock registered=%r"
           % ([n for n in STOCK_COMMANDS if n in registered],))
-    # BOM availability with no assembly anywhere (ASM-9 desired:
-    # inactive).  Recorded here, asserted in G-ASM-BOM.
-    # Stock BOM availability with no assembly anywhere: activate
-    # the stock workbench (entry checks above already ran) and
-    # record isActive for G-ASM-BOM.
+    # Modern BOM availability with no assembly anywhere
+    # (ASM-9: inactive -- the guided entry lists an assembly,
+    # never a whole-document sheet by surprise).  Recorded
+    # here, asserted in G-ASM-BOM.
+    STATE["bom_active_no_assembly"] = bool(
+        Gui.Command.get("Modern_AssemblyBom").isActive())
     Gui.activateWorkbench("AssemblyWorkbench")
     pump()
-    STATE["bom_active_no_assembly"] = bool(
-        Gui.Command.get("Assembly_CreateBom").isActive())
 
 
 def build_fixture():
@@ -2940,7 +2940,7 @@ def g_pattern():
                   (30.0, 40.0), 1e-6)
         and ok is not None and ok.isEnabled()
         and "6-element polar pattern" in panel.status_label.text()
-        and "not counted separately in the parts list yet"
+        and "counted in the bill of materials"
         in panel.status_label.text())
     # Suppress element 2: excluded from shape/volume, stated.
     panel.suppress_list.item(1).setCheckState(
@@ -3487,28 +3487,395 @@ def g_explode():
 
 
 def g_bom():
-    check("g_asm_bom_preview_entry", has_modern("bom"))
+    # ASM-9: guided bill of materials.  Own fixture: Widget
+    # patterned 6 (element 2 suppressed) + mirrored + one
+    # extra link instance, Gadget + one link instance.
+    # Analytic quantities: Widget 5 pattern + 1 link = 6
+    # (seed not double-counted), Widget mirrored 1, Gadget 2.
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayPalette as Palette
+    import ModernDisplayRegistry as Registry
+
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    widget = asm.newObject("Part::Box", "Widget")
+    widget.Length = widget.Width = widget.Height = 10
+    widget.Placement = App.Placement(App.Vector(30, 0, 0),
+                                     App.Rotation())
+    gadget = asm.newObject("Part::Box", "Gadget")
+    gadget.Length = gadget.Width = gadget.Height = 5
+    gadget.Placement = App.Placement(App.Vector(0, 40, 0),
+                                     App.Rotation())
+    doc.recompute()
+    pump()
+    Assembly.create_grounded_joint(asm, widget)
+    Assembly.create_component_pattern(
+        asm, widget, kind="polar", count=6, suppressed=(1,))
+    Assembly.create_component_mirror(asm, widget, plane="YZ")
+    widget_link = asm.newObject("App::Link", "WidgetLink")
+    widget_link.LinkedObject = widget
+    widget_link.Placement = App.Placement(
+        App.Vector(0, 30, 0), App.Rotation())
+    gadget_link = asm.newObject("App::Link", "GadgetLink")
+    gadget_link.LinkedObject = gadget
+    gadget_link.Placement = App.Placement(
+        App.Vector(20, 40, 0), App.Rotation())
+    doc.recompute()
+    pump()
+
+    def table_rows(panel):
+        table = panel.preview_table
+        header = [table.horizontalHeaderItem(c).text()
+                  for c in range(table.columnCount())]
+        body = [[table.item(r, c).text()
+                 if table.item(r, c) is not None else ""
+                 for c in range(table.columnCount())]
+                for r in range(table.rowCount())]
+        return header, body
+
+    hits = Palette.search_commands("bill of materials",
+                                   limit=20)
+    panel = _run_modern("Modern_AssemblyBom")
+    ok = ok_button()
+    header, body = table_rows(panel) if panel else ([], [])
+    quantities = dict((row[1], row[4]) for row in body)
+    check("g_asm_bom_preview_entry",
+          "Modern_AssemblyBom"
+          in list(Registry.command_names())
+          and any(h["name"] == "Modern_AssemblyBom"
+                  for h in hits)
+          and panel is not None
+          and type(panel).__name__ == "GuidedBomPanel"
+          and header == ["Index", "Name", "Description",
+                         "File Name", "Quantity"]
+          and quantities == {"Gadget": "2", "Widget": "6",
+                             "Widget mirrored": "1"}
+          and "1 suppressed pattern element is excluded"
+          in panel.status_label.text()
+          and ok is not None and ok.isEnabled(),
+          "hits=%r header=%r quantities=%r status=%r"
+          % ([h["name"] for h in hits], header, quantities,
+             panel.status_label.text() if panel else None))
     check("g_asm_bom_inactive_without_assembly",
           STATE.get("bom_active_no_assembly") is False,
           "active=%r" % (STATE.get("bom_active_no_assembly"),))
 
+    # Preview matches committed exactly, even after recompute.
+    preview_rows = list(panel._preview_rows)
+    accepted = panel.accept()
+    pump()
+    boms = [o for o in doc.Objects
+            if o.TypeId == "Assembly::BomObject"]
+    committed_rows = (Assembly.bom_sheet_rows(boms[0])
+                      if len(boms) == 1 else [])
+    if boms:
+        doc.recompute()
+        pump()
+        committed_rows = Assembly.bom_sheet_rows(boms[0])
+    check("g_asm_bom_preview_matches_committed",
+          accepted and len(boms) == 1
+          and committed_rows == preview_rows
+          and active_panel() is None,
+          "accepted=%r boms=%r preview=%r committed=%r"
+          % (accepted, [b.Name for b in boms], preview_rows,
+             committed_rows))
+
+    # Column chooser: drop Description/File Name, add a custom
+    # column, preview re-runs; Quantity off greys OK in plain
+    # words.  Cancel then creates nothing.
+    before = [o.Name for o in doc.Objects]
+    panel = _run_modern("Modern_AssemblyBom")
+    panel.column_checks["Description"].setChecked(False)
+    panel.column_checks["File Name"].setChecked(False)
+    panel.custom_columns_edit.setText("Material")
+    pump()
+    header, body = table_rows(panel)
+    chooser_ok = (
+        header == ["Index", "Name", "Quantity", "Material"]
+        and dict((row[1], row[2]) for row in body)
+        == {"Gadget": "2", "Widget": "6",
+            "Widget mirrored": "1"})
+    panel.column_checks["Quantity"].setChecked(False)
+    pump()
+    ok = ok_button()
+    greyed_ok = (
+        ok is not None and not ok.isEnabled()
+        and "Quantity column is needed"
+        in panel.status_label.text()
+        and panel.accept() is False)
+    panel.column_checks["Quantity"].setChecked(True)
+    pump()
+    check("g_asm_bom_column_chooser",
+          chooser_ok and greyed_ok
+          and ok_button() is not None
+          and ok_button().isEnabled(),
+          "header=%r body=%r greyed=%r status=%r"
+          % (header, body, greyed_ok,
+             panel.status_label.text()))
+    click_cancel()
+    check("g_asm_bom_cancel_clean",
+          [o.Name for o in doc.Objects] == before
+          and len([o for o in doc.Objects
+                   if o.TypeId == "Assembly::BomObject"]) == 1
+          and active_panel() is None
+          and not Gui.Control.activeDialog(),
+          "objects=%r" % ([o.Name for o in doc.Objects],))
+
+    # D8: Assembly tools off closes the panel and inactivates
+    # both ASM-9 entries; back on restores them.
+    panel = _run_modern("Modern_AssemblyBom")
+    Assembly.set_assembly_tools(False)
+    pump()
+    pump()
+    bom_off = (
+        active_panel() is None
+        and not Gui.Command.get(
+            "Modern_AssemblyBom").isActive()
+        and not Gui.Command.get(
+            "Modern_AssemblyIsolate").isActive())
+    Assembly.set_assembly_tools(True)
+    pump()
+    check("g_asm_bom_d8_assembly_off_closes",
+          bom_off
+          and Gui.Command.get(
+              "Modern_AssemblyBom").isActive()
+          and Gui.Command.get(
+              "Modern_AssemblyIsolate").isActive(),
+          "bom_off=%r" % (bom_off,))
+    _close_panel_fixture(doc)
+
+    # No assembly: the entry is inactive, and the panel
+    # itself guides with OK greyed if reached.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    empty_doc = App.ActiveDocument
+    inactive = not Gui.Command.get(
+        "Modern_AssemblyBom").isActive()
+    panel = Assembly.launch_bom_panel()
+    pump()
+    ok = ok_button()
+    guide_ok = (
+        panel is not None
+        and "No assembly" in panel.status_label.text()
+        and ok is not None and not ok.isEnabled())
+    click_cancel()
+    check("g_asm_bom_no_assembly_guides",
+          inactive and guide_ok and active_panel() is None,
+          "inactive=%r guide=%r" % (inactive, guide_ok))
+    _close_panel_fixture(empty_doc)
+
+
+def g_isolate():
+    # ASM-9: component isolate with an obvious way back.
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayPalette as Palette
+    import ModernDisplayRegistry as Registry
+
+    doc, asm, base, mover, third, _group = _scratch_fixture()
+    parts = {"Base": base, "Mover": mover, "Third": third}
+
+    def visibility():
+        return dict((name, bool(box.ViewObject.Visibility))
+                    for name, box in parts.items())
+
+    hits = Palette.search_commands("isolate component",
+                                   limit=20)
+    panel = _run_modern("Modern_AssemblyIsolate")
+    ok = ok_button()
+    check("g_asm_isolate_guided_entry",
+          "Modern_AssemblyIsolate"
+          in list(Registry.command_names())
+          and any(h["name"] == "Modern_AssemblyIsolate"
+                  for h in hits)
+          and panel is not None
+          and type(panel).__name__ == "GuidedIsolatePanel"
+          and "Select a component" in panel.status_label.text()
+          and ok is not None and not ok.isEnabled()
+          and not panel.show_all_btn.isEnabled(),
+          "hits=%r panel=%r status=%r"
+          % ([h["name"] for h in hits],
+             type(panel).__name__ if panel else None,
+             panel.status_label.text() if panel else None))
+
+    # Pick inside the panel: only Mover stays visible.
+    Gui.Selection.addSelection(asm, "Mover.Face2")
+    pump()
+    ok = ok_button()
+    check("g_asm_isolate_preview_only_chosen",
+          visibility() == {"Base": False, "Mover": True,
+                           "Third": False}
+          and "only Mover visible" in panel.status_label.text()
+          and "Show all components"
+          in panel.status_label.text()
+          and panel.show_all_btn.isEnabled()
+          and ok is not None and ok.isEnabled(),
+          "visibility=%r status=%r"
+          % (visibility(), panel.status_label.text()))
+    click_cancel()
+    cancel_exact = visibility() == {
+        "Base": True, "Mover": True, "Third": True}
+    # Exact restore includes a component hidden before the
+    # panel opened: Cancel brings back that state, not
+    # everything.
+    third.ViewObject.Visibility = False
+    pump()
+    panel = _run_modern("Modern_AssemblyIsolate")
+    Gui.Selection.addSelection(asm, "Mover.Face2")
+    pump()
+    isolated = visibility() == {"Base": False, "Mover": True,
+                                "Third": False}
+    click_cancel()
+    check("g_asm_isolate_cancel_restores_exact",
+          cancel_exact and isolated
+          and visibility() == {"Base": True, "Mover": True,
+                               "Third": False}
+          and active_panel() is None,
+          "cancel=%r isolated=%r visibility=%r"
+          % (cancel_exact, isolated, visibility()))
+    third.ViewObject.Visibility = True
+    pump()
+
+    # OK keeps the isolation; reopening the same panel offers
+    # Show all, and OK after it restores everything exactly.
+    panel = _run_modern("Modern_AssemblyIsolate")
+    Gui.Selection.addSelection(asm, "Mover.Face2")
+    pump()
+    accepted = panel.accept()
+    pump()
+    kept = visibility() == {"Base": False, "Mover": True,
+                            "Third": False}
+    panel = _run_modern("Modern_AssemblyIsolate")
+    ok = ok_button()
+    offered = (
+        panel is not None
+        and "hidden" in panel.status_label.text()
+        and "Show all components"
+        in panel.status_label.text()
+        and panel.show_all_btn.isEnabled()
+        and ok is not None and not ok.isEnabled())
+    panel.show_all_btn.click()
+    pump()
+    shown_preview = visibility() == {
+        "Base": True, "Mover": True, "Third": True}
+    accepted_all = panel.accept()
+    pump()
+    check("g_asm_isolate_ok_and_show_all_restores",
+          accepted and kept and offered and shown_preview
+          and accepted_all
+          and visibility() == {"Base": True, "Mover": True,
+                               "Third": True}
+          and active_panel() is None,
+          "accepted=%r kept=%r offered=%r shown=%r "
+          "accepted_all=%r visibility=%r"
+          % (accepted, kept, offered, shown_preview,
+             accepted_all, visibility()))
+
+    # D8: Assembly tools off closes the isolate panel.
+    panel = _run_modern("Modern_AssemblyIsolate")
+    Assembly.set_assembly_tools(False)
+    pump()
+    pump()
+    isolate_off = (
+        active_panel() is None
+        and not Gui.Command.get(
+            "Modern_AssemblyIsolate").isActive())
+    Assembly.set_assembly_tools(True)
+    pump()
+    check("g_asm_isolate_d8_assembly_off_closes",
+          isolate_off
+          and Gui.Command.get(
+              "Modern_AssemblyIsolate").isActive(),
+          "isolate_off=%r" % (isolate_off,))
+    _close_panel_fixture(doc)
+
+    # No assembly: panel opens and guides, OK greyed.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    empty_doc = App.ActiveDocument
+    panel = _run_modern("Modern_AssemblyIsolate")
+    ok = ok_button()
+    guide_ok = (
+        panel is not None
+        and "No assembly" in panel.status_label.text()
+        and ok is not None and not ok.isEnabled())
+    click_cancel()
+    check("g_asm_isolate_no_assembly_guides",
+          guide_ok and active_panel() is None,
+          "guide=%r" % (guide_ok,))
+    _close_panel_fixture(empty_doc)
+
 
 def g_quick():
+    # ASM-9: S-key quick bar assembly set, registry-derived.
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayQuickBar as QuickBar
     import ModernDisplayRegistry as Registry
-    try:
-        defaults = Registry.quickbar_defaults("assembly")
-    except Exception:
-        defaults = None
-    check("g_asm_quickbar_assembly_mode", bool(defaults),
+
+    defaults = Registry.quickbar_defaults("assembly")
+    check("g_asm_quickbar_assembly_mode",
+          defaults == ("Modern_AssemblyInsert",
+                       "Modern_AssemblyJoint",
+                       "Modern_AssemblyGround",
+                       "Modern_AssemblyDiagnostics",
+                       "Modern_AssemblyPattern",
+                       "Modern_AssemblyExploded",
+                       "Modern_AssemblyBom",
+                       "Modern_AssemblyIsolate")
+          and QuickBar.DEFAULT_ASSEMBLY_COMMANDS == defaults
+          and QuickBar.commands_for_mode("assembly")
+          == list(defaults),
           "defaults=%r" % (defaults,))
-    try:
-        groups = [g for g, _e in
-                  Registry.quickbar_picker_groups("assembly")]
-    except Exception:
-        groups = []
+    groups = Registry.quickbar_picker_groups("assembly")
+    picker = [name for _group, entries in groups
+              for _label, name in entries]
+    assembly_group = dict(groups).get("Assembly", ())
     check("g_asm_quickbar_picker_assembly_group",
-          any("ssembly" in g for g in groups),
-          "groups=%r" % (groups,))
+          bool(groups) and groups[0][0] == "Assembly"
+          and ("Bill of materials", "Modern_AssemblyBom")
+          in assembly_group
+          and ("Isolate component", "Modern_AssemblyIsolate")
+          in assembly_group
+          and sorted(picker)
+          == sorted(Registry.command_names()),
+          "groups=%r" % ([g for g, _e in groups],))
+
+    # In assembly context S shows the assembly set; Assembly
+    # tools off restores the feature set (D8).
+    Assembly.activate_object(STATE["asm"])
+    pump()
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    mode = QuickBar.current_mode()
+    mw = Gui.getMainWindow()
+    from PySide import QtCore
+    bar = QuickBar.show_quick_bar(
+        mw.mapToGlobal(QtCore.QPoint(500, 300)))
+    pump()
+    shown = bar.commands_shown() if bar is not None else []
+    bar_mode = QuickBar.quick_bar_mode()
+    QuickBar.hide_quick_bar()
+    Assembly.set_assembly_tools(False)
+    pump()
+    off_mode = QuickBar.current_mode()
+    Assembly.set_assembly_tools(True)
+    pump()
+    check("g_asm_quickbar_assembly_context_shows_set",
+          mode == "assembly" and bar_mode == "assembly"
+          and shown == list(defaults)
+          and off_mode == "feature"
+          and QuickBar.current_mode() == "assembly",
+          "mode=%r bar_mode=%r shown=%r off_mode=%r"
+          % (mode, bar_mode, shown, off_mode))
+
 
 
 def g_sim():
@@ -3585,6 +3952,7 @@ def run():
     gate("G-ASM-PATTERN", g_pattern)
     gate("G-ASM-EXPLODE", g_explode)
     gate("G-ASM-BOM", g_bom)
+    gate("G-ASM-ISOLATE", g_isolate)
     gate("G-ASM-QUICK", g_quick)
     gate("G-ASM-SIM", g_sim)
     gate("G-ASM-STOCK", g_stock)

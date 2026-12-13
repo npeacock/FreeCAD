@@ -34,7 +34,12 @@ and named-snapshot panels behind the same toggle: the
 exploded pose is a stored recipe (accept restores the
 un-exploded placements exactly, verified), and a snapshot
 restore is verified against the captured placements before
-it is ever reported restored.
+it is ever reported restored.  ASM-9 adds the guided bill
+of materials (in-panel preview of the real sheet, column
+chooser; pattern elements counted, suppressed excluded)
+and component isolate (Show all in the same panel is the
+way back), behind the same toggle; the S-key quick bar
+gains the assembly set while an assembly is in edit.
 
 Nothing mutates the document before OK.  Accept runs the action
 inside the panel transaction, verifies the result, then commits;
@@ -154,7 +159,9 @@ def set_assembly_tools(enabled):
                               GuidedPatternPanel,
                               GuidedMirrorPanel,
                               GuidedExplodedPanel,
-                              GuidedSnapshotPanel)):
+                              GuidedSnapshotPanel,
+                              GuidedBomPanel,
+                              GuidedIsolatePanel)):
             _close_guided_panel(panel)
     App.Console.PrintMessage(
         "ModernDisplay: assembly tools %s.\n"
@@ -6230,8 +6237,9 @@ class GuidedPatternPanel(_PatternMirrorPanel):
             "OK creates a %d-element %s pattern of %s %s.%s "
             "The pattern follows %s when it moves; a hidden "
             "pattern source is held in place so the assembly "
-            "still solves. Pattern elements are not counted "
-            "separately in the parts list yet."
+            "still solves. Pattern elements are counted in "
+            "the bill of materials; suppressed elements are "
+            "excluded."
             % (self._count(), kind, self._component.Label,
                arrangement, suppressed, self._component.Label))
         return [], summary
@@ -7723,6 +7731,712 @@ class GuidedSnapshotPanel(_ComponentPickPanel):
                     "Modern Snapshot: selecting the result "
                     "failed (%s)\n" % exc)
         return True
+
+
+
+# ---------------------------------------------------------------------------
+# Bill of materials + isolate (ASM-9)
+# ---------------------------------------------------------------------------
+# BOM: the preview table is the real BomObject sheet, created
+# inside the panel transaction and read back cell by cell, so the
+# preview the user sees is exactly what OK commits (Cancel reaps
+# it).  Quantities aggregate identical components in the App
+# layer: pattern elements are counted (the seed component is
+# represented by its elements, never double-counted), suppressed
+# elements are excluded, and a mirrored copy aggregates with
+# other mirrors of its source, never with the original.  The
+# panel states the suppressed count instead of hiding it.
+#
+# Isolate: picking a component hides every other top-level
+# component as a live preview; Cancel restores the visibility
+# snapshot taken when the panel opened, exactly.  OK keeps the
+# isolation, and the way back is the same entry: reopening
+# Isolate component offers "Show all components" whenever
+# anything is hidden, so the user is never stranded in a
+# hidden-everything state with no obvious return.
+
+BOM_COLUMNS = ("Index", "Name", "Description", "File Name",
+               "Quantity")
+
+
+def _bom_column_problem(columns):
+    """Plain-words problem with a BOM column list, or None."""
+    if not columns:
+        return ("Choose at least the Name and Quantity "
+                "columns.")
+    seen = set()
+    for column in columns:
+        name = (column or "").strip()
+        if not name:
+            return "Column names cannot be empty."
+        if name in seen:
+            return ("Column %r is listed twice -- remove the "
+                    "duplicate." % name)
+        seen.add(name)
+    for required in ("Name", "Quantity"):
+        if required not in seen:
+            return ("The %s column is needed -- without it the "
+                    "parts list cannot %s."
+                    % (required,
+                       "name its parts" if required == "Name"
+                       else "count them"))
+    return None
+
+
+def bom_group(assembly, create=False):
+    """The assembly's Bills of Materials group, or None.
+    ``create`` makes it (the caller owns the transaction)."""
+    if assembly is None:
+        return None
+    for obj in getattr(assembly, "Group", ()) or ():
+        if obj.TypeId == "Assembly::BomGroup":
+            return obj
+    if create:
+        return assembly.newObject(
+            "Assembly::BomGroup", "Bills of Materials")
+    return None
+
+
+def create_bom(assembly, columns=None, only_parts=False,
+               detail_parts=True, detail_subassemblies=True):
+    """Create a bill of materials for ``assembly`` and recompute
+    it.  Returns {"bom", "group", "group_created"}; raises
+    AssemblyToolsError in plain words.  Headless-safe."""
+    if assembly is None:
+        raise AssemblyToolsError(
+            "No assembly in this document -- create or "
+            "activate one with Assembly tools first.")
+    columns = list(columns or BOM_COLUMNS)
+    problem = _bom_column_problem(columns)
+    if problem:
+        raise AssemblyToolsError(problem)
+    group = bom_group(assembly)
+    group_created = group is None
+    if group_created:
+        group = bom_group(assembly, create=True)
+    bom = group.newObject(
+        "Assembly::BomObject", "Bill of Materials")
+    bom.columnsNames = columns
+    bom.onlyParts = bool(only_parts)
+    bom.detailParts = bool(detail_parts)
+    bom.detailSubAssemblies = bool(detail_subassemblies)
+    assembly.Document.recompute()
+    return {"bom": bom, "group": group,
+            "group_created": group_created}
+
+
+def bom_sheet_rows(bom):
+    """The BOM sheet as a list of row tuples (header first),
+    read cell by cell -- the preview/commit comparison and the
+    panel table both use this, so they cannot drift."""
+    if bom is None:
+        return []
+    columns = list(getattr(bom, "columnsNames", ()) or ())
+    rows = []
+    for row_index in range(1, 10000):
+        values = []
+        for col_index in range(len(columns)):
+            address = "%s%d" % (
+                chr(ord("A") + col_index), row_index)
+            try:
+                text = bom.getContents(address) or ""
+            except Exception:
+                text = ""
+            if text.startswith("'"):
+                text = text[1:]
+            values.append(text)
+        if not any(values):
+            break
+        rows.append(tuple(values))
+    return rows
+
+
+def bom_suppressed_pattern_elements(assembly):
+    """Suppressed pattern elements in ``assembly`` (direct
+    children): excluded from the BOM quantities, stated in the
+    panel so the count is never silently short."""
+    count = 0
+    if assembly is None:
+        return count
+    for obj in getattr(assembly, "Group", ()) or ():
+        if not obj.TypeId.startswith("Part::LinkArray"):
+            continue
+        for element in getattr(obj, "ElementList", ()) or ():
+            if getattr(element, "Suppressed", False):
+                count += 1
+    return count
+
+
+def _component_visibility(component):
+    view = getattr(component, "ViewObject", None)
+    if view is None:
+        return None
+    try:
+        return bool(view.Visibility)
+    except Exception:
+        return None
+
+
+def visibility_snapshot(assembly):
+    """{component name: visible} for every top-level component
+    of ``assembly`` (Gui only; empty headless)."""
+    snapshot = {}
+    for component in assembly_components(assembly):
+        visible = _component_visibility(component)
+        if visible is not None:
+            snapshot[component.Name] = visible
+    return snapshot
+
+
+def restore_visibility(doc, snapshot):
+    """Restore a visibility_snapshot exactly (names that no
+    longer exist are skipped)."""
+    for name, visible in (snapshot or {}).items():
+        obj = doc.getObject(name) if doc is not None else None
+        view = getattr(obj, "ViewObject", None) \
+            if obj is not None else None
+        if view is None:
+            continue
+        try:
+            view.Visibility = bool(visible)
+        except Exception as exc:  # noqa: BLE001 - warn, D6
+            App.Console.PrintWarning(
+                "Modern Isolate: could not restore the "
+                "visibility of %s (%s)\n" % (name, exc))
+
+
+def hidden_components(assembly):
+    """Top-level components currently hidden (Gui only)."""
+    return [component
+            for component in assembly_components(assembly)
+            if _component_visibility(component) is False]
+
+
+def isolate_component(assembly, component):
+    """Show only ``component`` among the assembly's top-level
+    components.  Returns the hidden components.  Gui only."""
+    if Gui is None:
+        raise AssemblyToolsError("Isolate needs the GUI.")
+    hidden = []
+    for other in assembly_components(assembly):
+        view = getattr(other, "ViewObject", None)
+        if view is None:
+            continue
+        view.Visibility = other is component
+        if other is not component:
+            hidden.append(other)
+    return hidden
+
+
+def show_all_components(assembly):
+    """Show every top-level component of ``assembly``.
+    Returns the components that were hidden.  Gui only."""
+    if Gui is None:
+        raise AssemblyToolsError("Show all needs the GUI.")
+    shown = []
+    for component in assembly_components(assembly):
+        view = getattr(component, "ViewObject", None)
+        if view is None:
+            continue
+        if not view.Visibility:
+            shown.append(component)
+        view.Visibility = True
+    return shown
+
+
+class GuidedBomPanel(_ComponentPickPanel):
+    """Guided bill-of-materials panel (ASM-9).
+
+    Opens with the preview table already built from the real
+    BOM sheet inside the panel transaction: column chooser and
+    detail options re-run the sheet live, OK commits exactly
+    the previewed rows, Cancel creates nothing.  OK is greyed
+    with no assembly, with Name/Quantity unchosen, or with no
+    component rows to list."""
+
+    _title = "Bill of materials"
+    _intro = ("Preview the parts list for this assembly, "
+              "choose its columns, then OK to create it. "
+              "Quantities aggregate identical components; "
+              "pattern elements are counted and suppressed "
+              "elements are excluded. Cancel creates "
+              "nothing.")
+    _form_name = "ModernBomPanel"
+    _status_name = "ModernBomStatus"
+    _assembly_name = "ModernBomAssembly"
+
+    def __init__(self, doc, assembly=None,
+                 command_name="Bill of materials",
+                 panel_kind="assembly_bom"):
+        self._preview_bom_name = None
+        self._created_group_name = None
+        self._preview_error = None
+        self._preview_rows = []
+        super().__init__(doc, assembly=assembly,
+                         command_name=command_name,
+                         panel_kind=panel_kind)
+        self._sync_preview()
+        self._refresh_all()
+        self._arm_form_destroyed_hook()
+
+    # -- form ---------------------------------------------------------
+    def _build_body(self, layout):
+        layout.addWidget(QtWidgets.QLabel("Columns:"))
+        self.column_checks = {}
+        for column in BOM_COLUMNS:
+            check = QtWidgets.QCheckBox(column)
+            check.setObjectName(
+                "ModernBomColumn" + column.replace(" ", ""))
+            check.setChecked(True)
+            check.stateChanged.connect(
+                self._on_options_changed)
+            self.column_checks[column] = check
+            layout.addWidget(check)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Custom columns"))
+        self.custom_columns_edit = QtWidgets.QLineEdit()
+        self.custom_columns_edit.setObjectName(
+            "ModernBomCustomColumns")
+        self.custom_columns_edit.setPlaceholderText(
+            "Comma-separated, e.g. Material, .Length")
+        self.custom_columns_edit.textChanged.connect(
+            self._on_options_changed)
+        row.addWidget(self.custom_columns_edit, 1)
+        layout.addLayout(row)
+        self.only_parts_check = QtWidgets.QCheckBox(
+            "Only part containers (ignore plain solids)")
+        self.only_parts_check.setObjectName(
+            "ModernBomOnlyParts")
+        self.only_parts_check.stateChanged.connect(
+            self._on_options_changed)
+        layout.addWidget(self.only_parts_check)
+        self.detail_parts_check = QtWidgets.QCheckBox(
+            "Detail part children")
+        self.detail_parts_check.setObjectName(
+            "ModernBomDetailParts")
+        self.detail_parts_check.setChecked(True)
+        self.detail_parts_check.stateChanged.connect(
+            self._on_options_changed)
+        layout.addWidget(self.detail_parts_check)
+        self.detail_subassemblies_check = QtWidgets.QCheckBox(
+            "Detail sub-assembly children")
+        self.detail_subassemblies_check.setObjectName(
+            "ModernBomDetailSubAssemblies")
+        self.detail_subassemblies_check.setChecked(True)
+        self.detail_subassemblies_check.stateChanged.connect(
+            self._on_options_changed)
+        layout.addWidget(self.detail_subassemblies_check)
+        layout.addWidget(QtWidgets.QLabel("Preview:"))
+        self.preview_table = QtWidgets.QTableWidget()
+        self.preview_table.setObjectName("ModernBomPreview")
+        self.preview_table.setEditTriggers(
+            QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.preview_table.setMaximumHeight(220)
+        layout.addWidget(self.preview_table)
+
+    def _columns(self):
+        columns = [column for column in BOM_COLUMNS
+                   if self.column_checks[column].isChecked()]
+        custom = self.custom_columns_edit.text()
+        for name in custom.split(","):
+            name = name.strip()
+            if name:
+                columns.append(name)
+        return columns
+
+    def _on_options_changed(self, *_args):
+        if getattr(self, "_closed", True):
+            return
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _accept_pick(self, comp, doc_name, obj_name, sub):
+        return self._refuse_pick(
+            "The bill of materials lists the whole assembly "
+            "-- choose its columns, then OK to create it.",
+            doc_name, obj_name, sub)
+
+    # -- preview --------------------------------------------------------
+    def _reset_picks(self):
+        self._preview_error = None
+        self._preview_rows = []
+
+    def _undo_preview(self):
+        names = []
+        if self._preview_bom_name:
+            names.append(self._preview_bom_name)
+        if self._created_group_name:
+            group = self.doc.getObject(
+                self._created_group_name)
+            if group is not None \
+                    and not getattr(group, "Group", None):
+                names.append(self._created_group_name)
+        self._preview_bom_name = None
+        self._created_group_name = None
+        self._preview_rows = []
+        if not names:
+            return
+        snapshot = [obj.Name for obj in
+                    getattr(self._assembly, "Group", ())
+                    or ()]
+        for name in names:
+            obj = self.doc.getObject(name)
+            if obj is not None and self._scrub_rollback(obj):
+                try:
+                    self.doc.removeObject(name)
+                except Exception as exc:  # noqa: BLE001
+                    App.Console.PrintWarning(
+                        "Modern Bill of materials: preview "
+                        "delete failed (%s)\n" % exc)
+        _restore_assembly_group(self.doc, self._assembly,
+                                snapshot)
+
+    def _fill_preview_table(self, rows):
+        table = self.preview_table
+        if not rows:
+            table.clear()
+            table.setRowCount(0)
+            table.setColumnCount(0)
+            return
+        header, body = rows[0], rows[1:]
+        table.setColumnCount(len(header))
+        table.setHorizontalHeaderLabels(list(header))
+        table.setRowCount(len(body))
+        for row_index, row in enumerate(body):
+            for col_index, value in enumerate(row):
+                table.setItem(
+                    row_index, col_index,
+                    QtWidgets.QTableWidgetItem(value))
+        table.resizeColumnsToContents()
+
+    def _sync_preview(self):
+        if self._assembly is None:
+            self._preview_rows = []
+            self._fill_preview_table([])
+            return
+        columns = self._columns()
+        problem = _bom_column_problem(columns)
+        if problem:
+            self._preview_error = problem
+            self._preview_rows = []
+            self._fill_preview_table([])
+            return
+        try:
+            bom = self.doc.getObject(
+                self._preview_bom_name or "")
+            if bom is None:
+                made = create_bom(
+                    self._assembly, columns=columns,
+                    only_parts=self.only_parts_check.isChecked(),
+                    detail_parts=(
+                        self.detail_parts_check.isChecked()),
+                    detail_subassemblies=(
+                        self.detail_subassemblies_check
+                        .isChecked()))
+                bom = made["bom"]
+                self._preview_bom_name = bom.Name
+                if made["group_created"]:
+                    self._created_group_name = \
+                        made["group"].Name
+            else:
+                bom.columnsNames = columns
+                bom.onlyParts = \
+                    self.only_parts_check.isChecked()
+                bom.detailParts = \
+                    self.detail_parts_check.isChecked()
+                bom.detailSubAssemblies = \
+                    self.detail_subassemblies_check.isChecked()
+                self.doc.recompute()
+            self._preview_rows = bom_sheet_rows(bom)
+            self._preview_error = None
+        except AssemblyToolsError as exc:
+            self._preview_error = str(exc)
+            self._preview_rows = []
+        except Exception as exc:  # noqa: BLE001 - plain words
+            self._preview_error = (
+                "The bill of materials could not be built "
+                "(%s)." % exc)
+            self._preview_rows = []
+            App.Console.PrintWarning(
+                "Modern Bill of materials: preview failed "
+                "(%s)\n" % exc)
+        self._fill_preview_table(self._preview_rows)
+
+    # -- validation / accept ----------------------------------------------
+    def _validation(self):
+        if self._assembly is None:
+            return (["No assembly in this document -- create "
+                      "or activate one with Assembly tools "
+                      "first."], "")
+        if self._preview_error:
+            return ([self._preview_error], "")
+        rows = self._preview_rows[1:] \
+            if self._preview_rows else []
+        if not rows:
+            return (["No components to list in %s yet -- "
+                      "insert a component first, then create "
+                      "the bill of materials."
+                      % self._assembly.Label], "")
+        suppressed = bom_suppressed_pattern_elements(
+            self._assembly)
+        suppressed_text = ""
+        if suppressed:
+            suppressed_text = (
+                " %d suppressed pattern element%s excluded "
+                "from the quantities."
+                % (suppressed,
+                   " is" if suppressed == 1 else "s are"))
+        summary = (
+            "OK creates the bill of materials for %s with "
+            "%d part row%s, exactly as previewed.%s Cancel "
+            "creates nothing."
+            % (self._assembly.Label, len(rows),
+               "" if len(rows) == 1 else "s",
+               suppressed_text))
+        return [], summary
+
+    def _refresh_body(self):
+        enabled = self._assembly is not None
+        for check in self.column_checks.values():
+            check.setEnabled(enabled)
+        self.custom_columns_edit.setEnabled(enabled)
+        self.only_parts_check.setEnabled(enabled)
+        self.detail_parts_check.setEnabled(enabled)
+        self.detail_subassemblies_check.setEnabled(enabled)
+        self.preview_table.setEnabled(enabled)
+
+    def _result_object(self):
+        if self._preview_bom_name:
+            return self.doc.getObject(self._preview_bom_name)
+        return self._assembly
+
+    def accept(self):
+        if self._closed:
+            return False
+        observer = getattr(self, "_observer", None)
+        if observer is not None:
+            observer.flush_queued()
+        self._sync_preview()
+        messages, _summary = self._validation()
+        if messages:
+            self._refusal = None
+            self._refresh_all()
+            return False
+        # Preview honesty: the sheet must still read exactly
+        # as previewed at commit, or OK refuses in plain words.
+        bom = self.doc.getObject(self._preview_bom_name or "")
+        if bom is None or bom_sheet_rows(bom) \
+                != self._preview_rows:
+            self._refusal = (
+                "The preview no longer matches the bill of "
+                "materials sheet, so nothing was created. "
+                "Change a column to rebuild the preview, or "
+                "Cancel.")
+            self._refresh_all()
+            return False
+        if not self._commit_open_transaction_or_refuse():
+            return False
+        self._accepted = True
+        result = self._result_object()
+        self._teardown()
+        if result is not None and Gui is not None:
+            try:
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(result)
+            except Exception as exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern Bill of materials: selecting the "
+                    "result failed (%s)\n" % exc)
+        return True
+
+
+class GuidedIsolatePanel(_ComponentPickPanel):
+    """Guided isolate panel (ASM-9).
+
+    Opens empty and waits: pick a component and every other
+    top-level component hides as a live preview.  OK keeps
+    only the picked component visible; Cancel restores the
+    visibility from when the panel opened, exactly.  The way
+    back is this same panel -- whenever anything is hidden it
+    offers "Show all components", and OK after that shows
+    everything again."""
+
+    _title = "Isolate component"
+    _intro = ("Select a component to show only it; every "
+              "other component hides. OK keeps it isolated; "
+              "Cancel restores what was visible before. To "
+              "bring everything back, reopen this panel and "
+              "choose Show all components.")
+    _form_name = "ModernIsolatePanel"
+    _status_name = "ModernIsolateStatus"
+    _assembly_name = "ModernIsolateAssembly"
+
+    def __init__(self, doc, assembly=None, component=None,
+                 command_name="Isolate component",
+                 panel_kind="assembly_isolate"):
+        self._component = None
+        self._show_all = False
+        self._visibility = {}
+        super().__init__(doc, assembly=assembly,
+                         command_name=command_name,
+                         panel_kind=panel_kind)
+        if component is not None \
+                and self._assembly is not None:
+            self._set_component(component)
+        self._refresh_all()
+        self._arm_form_destroyed_hook()
+
+    def _set_assembly(self, assembly):
+        super()._set_assembly(assembly)
+        self._visibility = visibility_snapshot(assembly)
+
+    # -- form ---------------------------------------------------------
+    def _build_body(self, layout):
+        self._register_pick_rows([
+            {"name": "component", "button": "component_btn",
+             "label": lambda _p: "Select"},
+        ])
+        row = QtWidgets.QHBoxLayout()
+        self.component_label = QtWidgets.QLabel(
+            "Component: not picked")
+        self.component_label.setObjectName(
+            "ModernIsolateComponentLabel")
+        row.addWidget(self.component_label, 1)
+        self.component_btn = QtWidgets.QPushButton("Select")
+        self.component_btn.setObjectName(
+            "ModernIsolateComponentSelect")
+        self.component_btn.setCheckable(True)
+        row.addWidget(self.component_btn)
+        self.component_clear = QtWidgets.QPushButton("Clear")
+        self.component_clear.setObjectName(
+            "ModernIsolateComponentClear")
+        self.component_clear.clicked.connect(
+            lambda _checked=False: self._clear_component())
+        row.addWidget(self.component_clear)
+        layout.addLayout(row)
+        self._connect_pick_row_button("component",
+                                      self.component_btn)
+        self.show_all_btn = QtWidgets.QPushButton(
+            "Show all components")
+        self.show_all_btn.setObjectName(
+            "ModernIsolateShowAll")
+        self.show_all_btn.clicked.connect(
+            lambda _checked=False: self._choose_show_all())
+        layout.addWidget(self.show_all_btn)
+
+    # -- model ----------------------------------------------------------
+    def _reset_picks(self):
+        self._component = None
+        self._show_all = False
+
+    def _undo_preview(self):
+        # Restore the visibility from when the panel (or the
+        # current assembly choice) opened, exactly.
+        if self._visibility:
+            restore_visibility(self.doc, self._visibility)
+
+    def _sync_preview(self):
+        if self._assembly is None:
+            return
+        if self._show_all:
+            show_all_components(self._assembly)
+        elif self._component is not None:
+            isolate_component(self._assembly,
+                              self._component)
+        else:
+            restore_visibility(self.doc, self._visibility)
+
+    def _set_component(self, comp):
+        self._component = comp
+        self._show_all = False
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection([comp])
+        self._refresh_all()
+
+    def _clear_component(self):
+        self._reset_picks()
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection([])
+        self._refresh_all()
+
+    def _choose_show_all(self):
+        self._component = None
+        self._show_all = True
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection([])
+        self._refresh_all()
+
+    def _accept_pick(self, comp, doc_name, obj_name, sub):
+        self._set_component(comp)
+        return True
+
+    def _on_selection_unpick(self, doc_name, obj_name, sub):
+        if self._closed or self._applying \
+                or self._component is None:
+            return
+        comp, _refusal = self._picked_component(
+            doc_name, obj_name, sub)
+        if comp is self._component:
+            self._clear_component()
+
+    # -- validation -------------------------------------------------------
+    def _validation(self):
+        if self._assembly is None:
+            return (["No assembly in this document -- create "
+                      "or activate one with Assembly tools "
+                      "first."], "")
+        if self._show_all:
+            return [], (
+                "OK shows every component in %s again. "
+                "Cancel restores what was visible before "
+                "this panel." % self._assembly.Label)
+        if self._component is not None:
+            hidden = hidden_components(self._assembly)
+            return [], (
+                "OK keeps only %s visible (%d other "
+                "component%s hidden). Reopen Isolate "
+                "component and choose Show all components "
+                "to bring everything back. Cancel restores "
+                "what was visible before."
+                % (self._component.Label, len(hidden),
+                   "" if len(hidden) == 1 else "s"))
+        hidden = hidden_components(self._assembly)
+        if hidden:
+            return (["%d component%s hidden in %s. Select "
+                      "a component to isolate it, or choose "
+                      "Show all components to bring "
+                      "everything back."
+                      % (len(hidden),
+                         " is" if len(hidden) == 1 else "s are",
+                         self._assembly.Label)], "")
+        return (["Select a component in the canvas to show "
+                  "only it."], "")
+
+    def _refresh_body(self):
+        has_assembly = self._assembly is not None
+        self.component_label.setText(
+            "Component: %s" % (
+                self._component.Label
+                if self._component is not None
+                else "not picked"))
+        self.component_btn.setEnabled(has_assembly)
+        self.component_btn.setChecked(has_assembly)
+        self.component_clear.setEnabled(
+            has_assembly and self._component is not None)
+        # The way back is offered whenever anything is
+        # hidden (including a preview isolation), never
+        # buried.
+        self.show_all_btn.setEnabled(
+            has_assembly
+            and bool(hidden_components(self._assembly)))
+
+    def _result_object(self):
+        return self._component or self._assembly
+
 
 
 # ---------------------------------------------------------------------------
@@ -9457,3 +10171,72 @@ class AssemblySnapshotCommand(object):
 
     def Activated(self):
         launch_snapshot_panel()
+
+
+def launch_bom_panel(doc=None, show_dialog=None,
+                     assembly=None):
+    return _launch_component_panel(
+        GuidedBomPanel, "Bill of materials", doc=doc,
+        show_dialog=show_dialog, assembly=assembly)
+
+
+def launch_isolate_panel(doc=None, show_dialog=None,
+                         assembly=None, component=None):
+    return _launch_component_panel(
+        GuidedIsolatePanel, "Isolate component", doc=doc,
+        show_dialog=show_dialog, assembly=assembly,
+        component=component)
+
+
+class AssemblyBomCommand(object):
+    """Modern_AssemblyBom -- guided bill of materials (ASM-9).
+
+    Inactive without an assembly in the active document (the
+    stock entry creates a whole-document sheet instead); the
+    panel itself still guides in plain words if it is reached
+    with no assembly."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Bill of materials",
+            "ToolTip": ("Preview the parts list in the panel "
+                        "(quantities aggregate identical "
+                        "components; pattern elements counted, "
+                        "suppressed excluded), choose columns, "
+                        "then OK to create it exactly as "
+                        "previewed"),
+            "Pixmap": "Assembly_BillOfMaterials",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and App.ActiveDocument is not None
+                    and assemblies(App.ActiveDocument)
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_bom_panel()
+
+
+class AssemblyIsolateCommand(object):
+    """Modern_AssemblyIsolate -- guided isolate panel (ASM-9)."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Isolate component",
+            "ToolTip": ("Show only the picked component; "
+                        "reopen this panel and choose Show "
+                        "all components to bring everything "
+                        "back"),
+            "Pixmap": "Std_ToggleVisibility",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and App.ActiveDocument is not None
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_isolate_panel()

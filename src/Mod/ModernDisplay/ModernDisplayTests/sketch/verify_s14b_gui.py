@@ -119,6 +119,8 @@ STRIP_COMMANDS = [
     "Modern_AssemblyPattern", "Modern_AssemblyMirror",
     # ASM-8: exploded view + snapshot entries.
     "Modern_AssemblyExploded", "Modern_AssemblySnapshot",
+    # ASM-9: bill of materials + isolate entries.
+    "Modern_AssemblyBom", "Modern_AssemblyIsolate",
 ]
 
 
@@ -147,7 +149,8 @@ def run():
     # status-banner / interference-on-solve toggles.
     # ASM-7: + Pattern + Mirror commands (no new toggle).
     # ASM-8: + Exploded view + Snapshot commands.
-    check("s14b_strip_button_count", len(strip_btns) == 52,
+    # ASM-9: + Bill of materials + Isolate commands.
+    check("s14b_strip_button_count", len(strip_btns) == 54,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -195,7 +198,9 @@ def run():
         "Modern_AssemblyPattern": "Pattern component",
         "Modern_AssemblyMirror": "Mirror component",
         "Modern_AssemblyExploded": "Exploded view",
-        "Modern_AssemblySnapshot": "Snapshot"}
+        "Modern_AssemblySnapshot": "Snapshot",
+        "Modern_AssemblyBom": "Bill of materials",
+        "Modern_AssemblyIsolate": "Isolate component"}
     for cmd in STRIP_COMMANDS:
         btn = find_button(strip, "ModernStrip_" + cmd)
         check("s14b_strip_btn_present_%s" % cmd, btn is not None)

@@ -7085,7 +7085,9 @@ def gate_r2():
                "Modern_AssemblyPattern",
                "Modern_AssemblyMirror",
                "Modern_AssemblyExploded",
-               "Modern_AssemblySnapshot", "Modern_Form",
+               "Modern_AssemblySnapshot",
+               "Modern_AssemblyBom",
+               "Modern_AssemblyIsolate", "Modern_Form",
                "Modern_Versions", "Modern_Macros"]),
           "overflow=%s" % (overflow,))
     check("g_r2_b_shown_tools_not_in_overflow",
@@ -7296,7 +7298,9 @@ def gate_r3():
     check("g_r3_a_quickbar_defaults_from_registry",
           Q.DEFAULT_FEATURE_COMMANDS == R.quickbar_defaults("feature")
           and Q.DEFAULT_SKETCH_COMMANDS
-          == R.quickbar_defaults("sketch"))
+          == R.quickbar_defaults("sketch")
+          and Q.DEFAULT_ASSEMBLY_COMMANDS
+          == R.quickbar_defaults("assembly"))
     check("g_r3_a_icon_table_from_registry",
           F.MODERN_COMMAND_ICONS == R.icon_table())
     check("g_r3_a_edit_reopen_maps_from_registry",
@@ -7353,7 +7357,17 @@ def gate_r3():
         import ModernDisplayPanelBase as _PanelBase
         panel = _PanelBase.get_active_panel() or G._active_panel
         entry = R.command(command)
-        if entry["panel"]:
+        check_name = "g_r3_d_open_%s" % command
+        if command == "Modern_AssemblyBom":
+            # ASM-9: this fixture has no assembly, so the BOM
+            # entry is inactive and opens nothing -- the
+            # desired behaviour, asserted as such (the ASM
+            # gate opens it on a real assembly).
+            check_name = "g_r3_d_bom_inactive_without_assembly"
+            opened = (panel is None
+                      and not Gui.Command.get(
+                          command).isActive())
+        elif entry["panel"]:
             opened = (panel is not None
                       and type(panel).__name__ == entry["panel_cls"])
         elif command in dock_for:
@@ -7362,7 +7376,7 @@ def gate_r3():
             opened = dock is not None and dock.isVisible()
         else:  # Modern_CreateSketch: the guided plane-pick dialog
             opened = Gui.Control.activeTaskDialog() is not None
-        check("g_r3_d_open_%s" % command, bool(route) and opened,
+        check(check_name, bool(route) and opened,
               "route=%s panel=%s" % (
                   route,
                   type(panel).__name__ if panel else None))
