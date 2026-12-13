@@ -265,6 +265,17 @@ COMMANDS = (
        menu=(0, 33), panel="assembly_isolate",
        panel_cls="GuidedIsolatePanel", panel_module=_A,
        toggle="assembly_tools", quick=(("assembly", 7),)),
+    # ASM-10: guided simulation (motions list, joint + formula
+    # fields, generate, player, export; sim-honesty limits
+    # stated in the panel).  Behind the Assembly tools toggle
+    # only (no new switch); the entry is gated on a motion
+    # joint, like the stock simulation entry.
+    _c("Modern_AssemblySimulation", _A,
+       "AssemblySimulationCommand", "Simulation",
+       "Assembly_CreateSimulation", "Assembly", 18,
+       menu=(0, 34), panel="assembly_simulation",
+       panel_cls="GuidedSimulationPanel", panel_module=_A,
+       toggle="assembly_tools", quick=(("assembly", 8),)),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same
@@ -520,7 +531,8 @@ TOGGLES = (
                  "Modern_AssemblyExploded",
                  "Modern_AssemblySnapshot",
                  "Modern_AssemblyBom",
-                 "Modern_AssemblyIsolate")),
+                 "Modern_AssemblyIsolate",
+                 "Modern_AssemblySimulation")),
     _t("guided_joint_panel", "Guided joint panel",
        "ModernStrip_GuidedJointPanel",
        "Guided joint panel: the guided Joint entry in the "

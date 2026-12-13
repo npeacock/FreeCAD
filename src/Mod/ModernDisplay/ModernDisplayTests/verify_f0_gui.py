@@ -7087,7 +7087,8 @@ def gate_r2():
                "Modern_AssemblyExploded",
                "Modern_AssemblySnapshot",
                "Modern_AssemblyBom",
-               "Modern_AssemblyIsolate", "Modern_Form",
+               "Modern_AssemblyIsolate",
+               "Modern_AssemblySimulation", "Modern_Form",
                "Modern_Versions", "Modern_Macros"]),
           "overflow=%s" % (overflow,))
     check("g_r2_b_shown_tools_not_in_overflow",
@@ -7358,7 +7359,18 @@ def gate_r3():
         panel = _PanelBase.get_active_panel() or G._active_panel
         entry = R.command(command)
         check_name = "g_r3_d_open_%s" % command
-        if command == "Modern_AssemblyBom":
+        if command == "Modern_AssemblySimulation":
+            # ASM-10: this fixture has no assembly (and so
+            # no motion joint), so the simulation entry is
+            # inactive and opens nothing -- the desired
+            # gating, asserted as such (the ASM gate opens
+            # it on a hinge assembly).
+            check_name = \
+                "g_r3_d_simulation_inactive_without_motion_joint"
+            opened = (panel is None
+                      and not Gui.Command.get(
+                          command).isActive())
+        elif command == "Modern_AssemblyBom":
             # ASM-9: this fixture has no assembly, so the BOM
             # entry is inactive and opens nothing -- the
             # desired behaviour, asserted as such (the ASM

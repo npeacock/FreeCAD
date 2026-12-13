@@ -3829,7 +3829,8 @@ def g_quick():
                        "Modern_AssemblyPattern",
                        "Modern_AssemblyExploded",
                        "Modern_AssemblyBom",
-                       "Modern_AssemblyIsolate")
+                       "Modern_AssemblyIsolate",
+                       "Modern_AssemblySimulation")
           and QuickBar.DEFAULT_ASSEMBLY_COMMANDS == defaults
           and QuickBar.commands_for_mode("assembly")
           == list(defaults),
@@ -3879,24 +3880,367 @@ def g_quick():
 
 
 def g_sim():
-    check("g_asm_sim_guided_entry", has_modern("simulation"))
-    active = bool(Gui.Command.get(
-        "Assembly_CreateSimulation").isActive())
-    check("g_asm_sim_inactive_without_motion_joint", not active)
-    import JointObject
+    # ASM-10: guided simulation, analytic.  Own hinge
+    # fixture: Base 20^3 grounded, Mover 10^3 on a Revolute
+    # joint (Base.Face2 / Mover.Face1, measured 0 deg, mover
+    # origin on the hinge axis at (20, 0, 0)).  The default
+    # formula initialValue + (pi/4)*time over 0..2 s in
+    # 0.5 s steps must give 6 frames at 0/0/22.5/45/67.5/90
+    # degrees (frame 0 is the starting pose, frame 1 is
+    # t = start), rotating about the hinge X axis.  An
+    # enabled 45 deg angle limit is named in the panel and
+    # ignored by the simulation, exactly as labelled.
+    # Accept saves the simulation and restores the initial
+    # placements exactly; Cancel creates nothing.
+    import math
+    import os
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayPalette as Palette
+    import ModernDisplayRegistry as Registry
     import UtilsAssembly
-    group = UtilsAssembly.getJointGroup(STATE["asm"])
-    joint = group.newObject("App::FeaturePython", "GateRevolute")
-    JointObject.Joint(joint, 1)
-    JointObject.ViewProviderJoint(joint.ViewObject)
-    joint.Suppressed = False
-    boxes = STATE["boxes"]
-    joint.Reference1 = (boxes[0], ["Face1"])
-    joint.Reference2 = (boxes[1], ["Face1"])
+
+    Gui.activateWorkbench("ModernDisplayWorkbench")
     pump()
-    active = bool(Gui.Command.get(
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    base = asm.newObject("Part::Box", "Base")
+    base.Length = base.Width = base.Height = 20
+    mover = asm.newObject("Part::Box", "Mover")
+    mover.Length = mover.Width = mover.Height = 10
+    mover.Placement = App.Placement(App.Vector(40, 5, 0),
+                                    App.Rotation())
+    doc.recompute()
+    pump()
+    Assembly.create_grounded_joint(asm, base)
+    doc.recompute()
+    pump()
+
+    # Gating both ways, modern and stock: no motion joint,
+    # no simulation entry.
+    _reject_stock_task()
+    Gui.activateWorkbench("AssemblyWorkbench")
+    pump()
+    stock_inactive = not Gui.Command.get(
+        "Assembly_CreateSimulation").isActive()
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    check("g_asm_sim_inactive_without_motion_joint",
+          stock_inactive
+          and not Gui.Command.get(
+              "Modern_AssemblySimulation").isActive(),
+          "stock_inactive=%r" % (stock_inactive,))
+
+    # Hinge joint through the guided joint panel.
+    panel = _run_modern("Modern_AssemblyJoint")
+    Gui.Selection.addSelection(asm, "Base.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Mover.Face1")
+    pump()
+    joint = panel._joint
+    joint_accepted = panel.accept()
+    pump()
+    home = (tuple(mover.Placement.Base),
+            tuple(mover.Placement.Rotation.Q))
+    home_ok = (_near(mover.Placement.Base, (20, 0, 0), 1e-6)
+               and abs(math.degrees(
+                   UtilsAssembly.getJointXYAngle(joint)))
+               < 1e-6)
+    # An enabled limit the simulation must label and ignore.
+    joint.EnableAngleMax = True
+    joint.AngleMax = 45.0
+    doc.recompute()
+    pump()
+    _reject_stock_task()
+    Gui.activateWorkbench("AssemblyWorkbench")
+    pump()
+    stock_active = bool(Gui.Command.get(
         "Assembly_CreateSimulation").isActive())
-    check("g_asm_sim_active_with_revolute", active)
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    check("g_asm_sim_active_with_revolute",
+          joint_accepted and home_ok and stock_active
+          and Gui.Command.get(
+              "Modern_AssemblySimulation").isActive(),
+          "accepted=%r home=%r stock=%r mover=%r"
+          % (joint_accepted, home_ok, stock_active,
+             mover.Placement))
+
+    # Entry: registry + palette + panel opens empty, OK
+    # greyed, status guides, honesty + formula help stated.
+    hits = Palette.search_commands("simulation", limit=20)
+    panel = _run_modern("Modern_AssemblySimulation")
+    ok = ok_button()
+    check("g_asm_sim_guided_entry",
+          "Modern_AssemblySimulation"
+          in list(Registry.command_names())
+          and any(h["name"] == "Modern_AssemblySimulation"
+                  for h in hits)
+          and panel is not None
+          and type(panel).__name__ == "GuidedSimulationPanel"
+          and panel.motion_list.count() == 0
+          and "Add a motion" in panel.status_label.text()
+          and "not applied while simulating"
+          in panel.honesty_label.text()
+          and "Revolute (angle max 45 deg)"
+          in panel.honesty_label.text()
+          and "ignore that limit"
+          in panel.honesty_label.text()
+          and "radians" in panel.formula_help.text()
+          and "90 degrees in 2 s"
+          in panel.formula_help.text()
+          and ok is not None and not ok.isEnabled()
+          and not panel.play_backward_btn.isEnabled()
+          and not panel.export_btn.isEnabled(),
+          "hits=%r panel=%r status=%r honesty=%r"
+          % ([h["name"] for h in hits],
+             type(panel).__name__ if panel else None,
+             panel.status_label.text() if panel else None,
+             panel.honesty_label.text() if panel else None))
+
+    # Invalid formulas are refused inline, nothing written:
+    # an unknown name, then a non-finite/huge value.
+    panel.add_motion_btn.click()
+    pump()
+    before = [o.Name for o in doc.Objects]
+    panel.formula_edit.setText("initialValue + bogus*time")
+    pump()
+    ok = ok_button()
+    unknown_ok = (
+        "bogus" in panel.status_label.text()
+        and "nothing was written"
+        in panel.status_label.text()
+        and ok is not None and not ok.isEnabled())
+    generated = panel._generate()
+    pump()
+    panel.formula_edit.setText(
+        "initialValue + 1e308*time")
+    pump()
+    huge_ok = ("nothing was written"
+               in panel.status_label.text())
+    check("g_asm_sim_invalid_formula_refused",
+          unknown_ok and generated is False and huge_ok
+          and [o.Name for o in doc.Objects] == before
+          and (tuple(mover.Placement.Base),
+               tuple(mover.Placement.Rotation.Q)) == home
+          and active_panel() is panel,
+          "unknown=%r generated=%r huge=%r status=%r"
+          % (unknown_ok, generated, huge_ok,
+             panel.status_label.text()))
+
+    # Valid formula: generate and check every frame pose
+    # against the math.  The 45 deg limit is passed
+    # through, exactly as the honesty label states.
+    panel.formula_edit.setText(
+        "initialValue + (pi/4)*time")
+    pump()
+    panel.generate_btn.click()
+    pump()
+    expected = [0.0, 0.0, 22.5, 45.0, 67.5, 90.0]
+    frames_ok = panel._frames == 6
+    poses = []
+    for index, degrees in enumerate(expected):
+        panel._set_frame(index)
+        pump()
+        angle = math.degrees(
+            UtilsAssembly.getJointXYAngle(joint))
+        quat = mover.Placement.Rotation.Q
+        poses.append((index, angle, quat))
+        frames_ok = frames_ok and (
+            abs(angle - degrees) < 1e-6
+            and _near(mover.Placement.Base, (20, 0, 0),
+                      1e-6)
+            and abs(quat[0] - math.sin(
+                math.radians(degrees) / 2.0)) < 1e-6
+            and abs(quat[3] - math.cos(
+                math.radians(degrees) / 2.0)) < 1e-6)
+    ok = ok_button()
+    check("g_asm_sim_hinge_analytic",
+          frames_ok
+          and panel.frame_label.text()
+          == "Frame 5 / 5, t = 2 s"
+          and "Generated 6 frames"
+          in panel.status_label.text()
+          and ok is not None and ok.isEnabled(),
+          "frames=%r poses=%r label=%r status=%r"
+          % (panel._frames, poses,
+             panel.frame_label.text(),
+             panel.status_label.text()))
+
+    # Player: step both ways deterministically, play
+    # backward and forward actually move, Stop stops.
+    panel._set_frame(3)
+    pump()
+    panel.step_backward_btn.click()
+    pump()
+    stepped_back = panel._frame == 2
+    panel.step_forward_btn.click()
+    pump()
+    stepped_forward = panel._frame == 3
+    panel.fps_spin.setValue(10)
+    pump()
+    # Changing fps invalidates the frames until regenerated.
+    invalidated = panel._frames == 0
+    panel.generate_btn.click()
+    pump()
+    panel._set_frame(3)
+    pump()
+    panel.play_backward_btn.click()
+    pump()
+    pump()
+    played_back = (panel._frame < 3
+                   and panel._player_running())
+    panel.stop_btn.click()
+    pump()
+    stopped = not panel._player_running()
+    frame_at_stop = panel._frame
+    panel.play_forward_btn.click()
+    pump()
+    pump()
+    played_forward = panel._frame != frame_at_stop
+    panel.stop_btn.click()
+    pump()
+    check("g_asm_sim_player_backward_forward",
+          stepped_back and stepped_forward and invalidated
+          and played_back and stopped and played_forward
+          and not panel._player_running(),
+          "back=%r forward=%r invalidated=%r played_back=%r "
+          "stopped=%r played_forward=%r frame=%r"
+          % (stepped_back, stepped_forward, invalidated,
+             played_back, stopped, played_forward,
+             panel._frame))
+
+    # Export: a real GIF of the generated frames (the
+    # duplicate starting pose merges, so 5 unique frames),
+    # showing frame restored afterwards.
+    panel._set_frame(3)
+    pump()
+    gif_path = "/tmp/asm10-gate-simulation.gif"
+    if os.path.exists(gif_path):
+        os.remove(gif_path)
+    exported = panel.export_animation(gif_path)
+    pump()
+    gif_frames = 0
+    gif_size = 0
+    if os.path.exists(gif_path):
+        gif_size = os.path.getsize(gif_path)
+        from PIL import Image
+        gif_frames = getattr(Image.open(gif_path),
+                             "n_frames", 1)
+    check("g_asm_sim_export_gif",
+          exported and gif_size > 0 and gif_frames == 5
+          and panel._frame == 3
+          and "Exported to" in panel.status_label.text(),
+          "exported=%r size=%r frames=%r frame=%r"
+          % (exported, gif_size, gif_frames, panel._frame))
+
+    # Accept: simulation + motion saved exactly, initial
+    # placements restored byte-identical.
+    accepted = panel.accept()
+    pump()
+    sims = [o for o in doc.Objects
+            if hasattr(o, "aTimeStart")]
+    sim = sims[0] if sims else None
+    motions = list(sim.Group) if sim is not None else []
+    check("g_asm_sim_accept_restores_exact",
+          accepted and len(sims) == 1
+          and len(motions) == 1
+          and motions[0].Joint[0] is joint
+          and motions[0].MotionType == "Angular"
+          and motions[0].Formula
+          == "initialValue + (pi/4)*time"
+          and float(sim.bTimeEnd.Value) == 2.0
+          and float(sim.cTimeStepOutput.Value) == 0.5
+          and int(sim.jFramesPerSecond) == 10
+          and (tuple(mover.Placement.Base),
+               tuple(mover.Placement.Rotation.Q)) == home
+          and active_panel() is None,
+          "accepted=%r sims=%r motions=%r mover=%r"
+          % (accepted, [s.Label for s in sims],
+             [m.Label for m in motions], mover.Placement))
+
+    # Cancel: reopen, add + generate, Cancel creates
+    # nothing and restores the pose exactly.
+    before = [o.Name for o in doc.Objects]
+    panel = _run_modern("Modern_AssemblySimulation")
+    panel.add_motion_btn.click()
+    pump()
+    panel.generate_btn.click()
+    pump()
+    generated = panel._frames == 6
+    click_cancel()
+    check("g_asm_sim_cancel_clean",
+          generated
+          and [o.Name for o in doc.Objects] == before
+          and (tuple(mover.Placement.Base),
+               tuple(mover.Placement.Rotation.Q)) == home
+          and active_panel() is None
+          and not Gui.Control.activeDialog(),
+          "generated=%r objects=%r mover=%r"
+          % (generated, [o.Name for o in doc.Objects],
+             mover.Placement))
+
+    # Coupling honesty: a coupling joint in the assembly is
+    # named in the panel as not driving its follower.
+    coupling = Assembly.create_preview_joint(asm, "Gears")
+    pump()
+    panel = _run_modern("Modern_AssemblySimulation")
+    coupling_ok = (
+        panel is not None
+        and "Gears is a coupling joint"
+        in panel.honesty_label.text()
+        and "will not be driven by the ratio"
+        in panel.honesty_label.text())
+    click_cancel()
+    doc.removeObject(coupling.Name)
+    doc.recompute()
+    pump()
+    check("g_asm_sim_coupling_honesty_labelled",
+          coupling_ok and active_panel() is None,
+          "coupling=%r" % (coupling_ok,))
+
+    # D8: Assembly tools off closes the panel and
+    # inactivates the entry; back on restores it.
+    panel = _run_modern("Modern_AssemblySimulation")
+    Assembly.set_assembly_tools(False)
+    pump()
+    pump()
+    sim_off = (active_panel() is None
+               and not Gui.Command.get(
+                   "Modern_AssemblySimulation").isActive())
+    Assembly.set_assembly_tools(True)
+    pump()
+    check("g_asm_sim_d8_assembly_off_closes",
+          sim_off
+          and Gui.Command.get(
+              "Modern_AssemblySimulation").isActive(),
+          "off=%r" % (sim_off,))
+    _close_panel_fixture(doc)
+
+    # No assembly: the panel still guides if reached
+    # directly, OK greyed (the entry itself is inactive).
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    empty_doc = App.ActiveDocument
+    inactive = not Gui.Command.get(
+        "Modern_AssemblySimulation").isActive()
+    panel = Assembly.launch_simulation_panel()
+    pump()
+    ok = ok_button()
+    guide_ok = (panel is not None
+                and "No assembly"
+                in panel.status_label.text()
+                and ok is not None and not ok.isEnabled())
+    click_cancel()
+    check("g_asm_sim_no_assembly_guides",
+          inactive and guide_ok
+          and active_panel() is None,
+          "inactive=%r guide=%r" % (inactive, guide_ok))
+    _close_panel_fixture(empty_doc)
 
 
 def g_stock():

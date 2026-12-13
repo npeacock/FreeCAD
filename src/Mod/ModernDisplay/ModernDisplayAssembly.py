@@ -40,6 +40,14 @@ chooser; pattern elements counted, suppressed excluded)
 and component isolate (Show all in the same panel is the
 way back), behind the same toggle; the S-key quick bar
 gains the assembly set while an assembly is in edit.
+ASM-10 adds the guided simulation panel behind the same
+toggle: motions list, joint + formula fields with
+plain-words help, generate, player (play backward works),
+export, and the sim-honesty limits (limits, coupling and
+interference are not applied while simulating) stated in
+the panel, naming this assembly's limits/coupling joints
+when it has them.  Accept saves the simulation and
+restores the initial placements exactly, verified.
 
 Nothing mutates the document before OK.  Accept runs the action
 inside the panel transaction, verifies the result, then commits;
@@ -161,7 +169,8 @@ def set_assembly_tools(enabled):
                               GuidedExplodedPanel,
                               GuidedSnapshotPanel,
                               GuidedBomPanel,
-                              GuidedIsolatePanel)):
+                              GuidedIsolatePanel,
+                              GuidedSimulationPanel)):
             _close_guided_panel(panel)
     App.Console.PrintMessage(
         "ModernDisplay: assembly tools %s.\n"
@@ -7944,6 +7953,450 @@ def show_all_components(assembly):
     return shown
 
 
+
+# ---------------------------------------------------------------------------
+# Simulation (ASM-10)
+# ---------------------------------------------------------------------------
+
+# Joints a motion can drive (the stock simulation gating: the
+# entry is inactive until one of these exists).
+SIM_MOTION_JOINT_TYPES = ("Revolute", "Slider", "Cylindrical")
+SIM_MOTION_TYPES = ("Angular", "Linear")
+# Formula bounds (the ASM-3 coupling guard lesson): a formula
+# is evaluated at sample times before anything is written, and
+# non-finite or absurd values are refused in plain words --
+# the solver hangs or silently produces no frames on them.
+SIM_ANGULAR_MAX = 1000.0    # radians over the whole motion
+SIM_LINEAR_MAX = 1000000.0  # mm over the whole motion
+SIM_LITERAL_MAX = 1000000.0
+SIM_FRAMES_MAX = 10001
+
+
+def _stock_simulation_helpers():
+    """(CommandCreateSimulation, UtilsAssembly), imported
+    lazily like the joint helpers; the stock simulation module
+    imports clean under FreeCADCmd."""
+    import CommandCreateSimulation
+    import UtilsAssembly
+    return CommandCreateSimulation, UtilsAssembly
+
+
+def motion_joints(assembly):
+    """Unsuppressed Revolute/Slider/Cylindrical joints in
+    ``assembly`` -- the joints a simulation motion can drive."""
+    if assembly is None:
+        return []
+    return [obj for obj in joint_group_objects(assembly)
+            if getattr(obj, "JointType", None)
+            in SIM_MOTION_JOINT_TYPES
+            and not getattr(obj, "Suppressed", False)]
+
+
+def assembly_has_motion_joint(doc):
+    """True when any assembly in ``doc`` has a motion joint
+    (the ASM-0 simulation gating, both ways)."""
+    if doc is None:
+        return False
+    return any(motion_joints(asm) for asm in assemblies(doc))
+
+
+def simulation_motion_types(joint):
+    """Motion types ``joint`` can take: Revolute turns,
+    Slider slides, Cylindrical does both."""
+    joint_type = getattr(joint, "JointType", None)
+    if joint_type == "Revolute":
+        return ("Angular",)
+    if joint_type == "Slider":
+        return ("Linear",)
+    if joint_type == "Cylindrical":
+        return SIM_MOTION_TYPES
+    return ()
+
+
+def _joint_limit_text(joint):
+    """Plain-words enabled limits on ``joint``, or ""."""
+    parts = []
+    for enable, value, label, unit in (
+            ("EnableAngleMin", "AngleMin", "angle min", "deg"),
+            ("EnableAngleMax", "AngleMax", "angle max", "deg"),
+            ("EnableLengthMin", "LengthMin", "length min", "mm"),
+            ("EnableLengthMax", "LengthMax", "length max", "mm")):
+        if getattr(joint, enable, False):
+            try:
+                number = float(getattr(joint, value))
+            except Exception:
+                continue
+            parts.append("%s %g %s" % (label, number, unit))
+    return ", ".join(parts)
+
+
+def simulation_honesty_text(assembly):
+    """The sim-honesty limits, stated plainly (D6).
+
+    ``generateSimulation`` skips the limit, coupling and
+    interference passes the normal solve applies (limits are
+    only added when there are no motions at all), so a motion
+    can pass through a joint limit, a coupling follower is not
+    driven by its ratio, and parts can pass through each
+    other.  When this assembly actually has limits or coupling
+    joints, they are named specifically."""
+    text = ("Simulation limits: joint limits, coupling "
+            "ratios and interference are not applied while "
+            "simulating -- a part can pass a limit or through "
+            "another part. The normal solve still applies "
+            "them.")
+    if assembly is None:
+        return text
+    limited = []
+    coupling = []
+    for obj in joint_group_objects(assembly):
+        if getattr(obj, "Suppressed", False):
+            continue
+        limits = _joint_limit_text(obj)
+        if limits:
+            limited.append("%s (%s)" % (obj.Label, limits))
+        if getattr(obj, "JointType", None) \
+                in JOINT_COUPLING_TYPES:
+            coupling.append(obj.Label)
+    if limited:
+        text += (" In this assembly, %s -- simulation will "
+                 "ignore %s."
+                 % ("; ".join(limited),
+                    "that limit" if len(limited) == 1
+                    else "those limits"))
+    if coupling:
+        text += (" %s %s a coupling joint; its follower will "
+                 "not be driven by the ratio in simulation."
+                 % (", ".join(coupling),
+                    "is" if len(coupling) == 1 else "are"))
+    return text
+
+
+_SIM_FORMULA_FUNCTIONS = {
+    "sin": math.sin, "cos": math.cos, "tan": math.tan,
+    "asin": math.asin, "acos": math.acos,
+    "atan": math.atan, "arctan": math.atan,
+    "sinh": math.sinh, "cosh": math.cosh,
+    "tanh": math.tanh, "exp": math.exp, "log": math.log,
+    "log10": math.log10, "sqrt": math.sqrt, "abs": abs,
+}
+
+
+def _formula_problem(formula, motion_type, start, end,
+                     initial_value):
+    """Plain-words reason ``formula`` cannot be written, or
+    None.  The formula is parsed and evaluated at sample
+    times in [start, end] before anything is written: unknown
+    names, non-finite numbers, division by zero and absurd
+    magnitudes are all refused inline (nothing written)."""
+    import ast
+    text = (formula or "").strip()
+    unit = "radians" if motion_type == "Angular" else "mm"
+    if not text:
+        return ("Type a formula for the motion -- for "
+                "example initialValue + (pi/4)*time.")
+    try:
+        tree = ast.parse(text.replace("^", "**"),
+                         mode="eval")
+    except SyntaxError:
+        return ("The formula %r does not parse -- check the "
+                "brackets and operators; nothing was written."
+                % text)
+    allowed_names = set(_SIM_FORMULA_FUNCTIONS) | {
+        "time", "initialValue", "pi", "e"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) \
+                and node.id not in allowed_names:
+            return ("The formula uses %r, which simulation "
+                    "does not know. Use time, initialValue, "
+                    "pi, and sin, cos, arctan, exp or sqrt; "
+                    "nothing was written." % node.id)
+        if isinstance(node, ast.Constant):
+            if not isinstance(node.value, (int, float)) \
+                    or isinstance(node.value, bool) \
+                    or not math.isfinite(float(node.value)):
+                return ("The formula contains a number that "
+                        "is not finite; nothing was written.")
+            if abs(float(node.value)) > SIM_LITERAL_MAX:
+                return ("The formula contains %g, which is "
+                        "too large to simulate safely; nothing "
+                        "was written." % float(node.value))
+        if isinstance(node, ast.Call) and not (
+                isinstance(node.func, ast.Name)
+                and node.func.id in _SIM_FORMULA_FUNCTIONS
+                and len(node.args) == 1
+                and not node.keywords):
+            return ("The formula calls something simulation "
+                    "does not know. Use sin, cos, arctan, "
+                    "exp or sqrt with one value; nothing was "
+                    "written.")
+        if isinstance(node, (ast.Attribute, ast.Subscript,
+                             ast.List, ast.Tuple, ast.Dict,
+                             ast.Set, ast.Lambda,
+                             ast.IfExp, ast.Compare,
+                             ast.BoolOp)):
+            return ("The formula %r is not a plain motion "
+                    "formula; nothing was written." % text)
+    bound = (SIM_ANGULAR_MAX if motion_type == "Angular"
+             else SIM_LINEAR_MAX)
+    code = compile(tree, "<simulation formula>", "eval")
+    for index in range(9):
+        when = start + (end - start) * index / 8.0
+        namespace = dict(_SIM_FORMULA_FUNCTIONS)
+        namespace.update(time=when,
+                         initialValue=float(initial_value),
+                         pi=math.pi, e=math.e)
+        try:
+            value = eval(code, {"__builtins__": {}},
+                         namespace)  # noqa: S307 - AST-checked
+            value = float(value)
+        except Exception:
+            return ("The formula cannot be evaluated at "
+                    "t = %g s (for example dividing by "
+                    "zero); nothing was written." % when)
+        if not math.isfinite(value):
+            return ("The formula gives a non-finite value "
+                    "at t = %g s; nothing was written."
+                    % when)
+        if abs(value) > bound:
+            return ("The formula reaches %g %s at t = %g s, "
+                    "which is too far to simulate safely; "
+                    "nothing was written."
+                    % (value, unit, when))
+    return None
+
+
+def _motion_initial_value(joint, motion_type):
+    """The joint's current angle (radians) or length (mm):
+    what ``initialValue`` means for this motion."""
+    angle_deg, length = measured_drive_values(joint)
+    if motion_type == "Angular":
+        return math.radians(angle_deg or 0.0)
+    return float(length or 0.0)
+
+
+def simulation_field_errors(assembly, motions, start, end,
+                            step, fps):
+    """Plain-words errors for a simulation definition, []
+    when it can be generated.  ``motions`` is a list of
+    {"joint", "type", "formula"} dicts."""
+    if assembly is None:
+        return ["No assembly in this document -- create or "
+                "activate one with Assembly tools first."]
+    errors = []
+    for label, value in (("Start time", start),
+                         ("End time", end),
+                         ("Frame step", step)):
+        try:
+            number = float(value)
+        except Exception:
+            number = float("nan")
+        if not math.isfinite(number):
+            errors.append("%s must be a finite number of "
+                          "seconds." % label)
+    if errors:
+        return errors
+    start, end, step = float(start), float(end), float(step)
+    if end <= start:
+        errors.append("End time must be after start time.")
+    if step <= 0:
+        errors.append("Frame step must be greater than zero "
+                      "seconds.")
+    elif end > start and (end - start) / step \
+            > SIM_FRAMES_MAX - 2:
+        errors.append(
+            "That is more than %d frames -- use a larger "
+            "frame step or a shorter time range."
+            % SIM_FRAMES_MAX)
+    try:
+        fps_value = int(fps)
+    except Exception:
+        fps_value = 0
+    if fps_value < 1 or fps_value > 240:
+        errors.append("Frames per second must be between "
+                      "1 and 240.")
+    if not motions:
+        errors.append(
+            "Add a motion: choose a joint, check the "
+            "formula, then Add motion.")
+        return errors
+    joints = motion_joints(assembly)
+    seen = set()
+    for index, motion in enumerate(motions):
+        joint = motion.get("joint")
+        motion_type = motion.get("type")
+        label = "Motion %d" % (index + 1)
+        if joint is None or joint not in joints:
+            errors.append(
+                "%s: choose a Revolute, Slider or "
+                "Cylindrical joint in %s."
+                % (label, assembly.Label))
+            continue
+        if motion_type not in simulation_motion_types(joint):
+            errors.append(
+                "%s: a %s joint cannot take a %s motion."
+                % (label, joint.JointType, motion_type))
+            continue
+        key = (joint.Name, motion_type)
+        if key in seen:
+            errors.append(
+                "%s: %s already has a %s motion -- edit "
+                "that one instead."
+                % (label, joint.Label, motion_type))
+            continue
+        seen.add(key)
+        problem = _formula_problem(
+            motion.get("formula"), motion_type, start, end,
+            _motion_initial_value(joint, motion_type))
+        if problem:
+            errors.append("%s (%s): %s"
+                          % (label, joint.Label, problem))
+    grounded = [obj for obj in joint_group_objects(assembly)
+                if joint_like_kind(obj) == "ground"
+                and not getattr(obj, "Suppressed", False)]
+    if not grounded:
+        errors.append(
+            "Ground a component first -- simulation needs "
+            "a fixed part to move against.")
+    return errors
+
+
+def simulation_frame_time(start, step, frame):
+    """Time of generated frame ``frame``: frame 0 is the
+    starting pose, frame k >= 1 is start + (k - 1) * step
+    (measured on the stock generator; its own player label
+    overstates this by one step)."""
+    if frame <= 0:
+        return float(start)
+    return float(start) + (frame - 1) * float(step)
+
+
+def create_simulation(assembly, motions, start, end, step,
+                      fps, label="Simulation"):
+    """Create a guided simulation in ``assembly``.
+
+    Returns {"simulation", "motions", "group",
+    "group_created"}: the stock Simulation object, its Motion
+    objects, and the simulation group.  Every field is
+    validated (finite formula values included) before
+    anything is created, and the written values are read
+    back and verified.  Raises AssemblyToolsError in plain
+    words; on failure nothing created here is left behind."""
+    errors = simulation_field_errors(
+        assembly, motions, start, end, step, fps)
+    if errors:
+        raise AssemblyToolsError(" ".join(errors))
+    CommandCreateSimulation, UtilsAssembly = \
+        _stock_simulation_helpers()
+    doc = assembly.Document
+    group = _existing_group(assembly,
+                            "Assembly::SimulationGroup")
+    group_created = group is None
+    if group_created:
+        group = UtilsAssembly.getSimulationGroup(assembly)
+    created = []
+    try:
+        sim = group.newObject("App::FeaturePython",
+                              "Simulation")
+        created.append(sim)
+        CommandCreateSimulation.Simulation(sim)
+        if Gui is not None \
+                and getattr(sim, "ViewObject", None) \
+                is not None:
+            CommandCreateSimulation.ViewProviderSimulation(
+                sim.ViewObject)
+        sim.Label = label
+        sim.aTimeStart = float(start)
+        sim.bTimeEnd = float(end)
+        sim.cTimeStepOutput = float(step)
+        sim.jFramesPerSecond = int(fps)
+        motion_objs = []
+        for motion in motions:
+            obj = assembly.newObject("App::FeaturePython",
+                                     "Motion")
+            created.append(obj)
+            CommandCreateSimulation.Motion(
+                obj, motion["type"], motion["joint"],
+                motion["formula"].strip())
+            if Gui is not None \
+                    and getattr(obj, "ViewObject", None) \
+                    is not None:
+                CommandCreateSimulation.ViewProviderMotion(
+                    obj.ViewObject)
+            obj.Label = "%s (%s)" % (motion["joint"].Label,
+                                     motion["type"])
+            obj.purgeTouched()
+            motion_objs.append(obj)
+        sim.Group = motion_objs
+        sim.purgeTouched()
+    except AssemblyToolsError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - plain words
+        _delete_created(doc, assembly, created)
+        if group_created and not getattr(group, "Group", None):
+            _delete_created(doc, assembly, [group])
+        raise AssemblyToolsError(
+            "The simulation could not be built (%s)." % exc)
+    # Read-back honesty: what was written is what was asked.
+    written = []
+    for obj in sim.Group:
+        joint = obj.Joint[0] if obj.Joint else None
+        written.append((joint.Name if joint else None,
+                        obj.MotionType, obj.Formula))
+    asked = [(motion["joint"].Name, motion["type"],
+              motion["formula"].strip())
+             for motion in motions]
+    if written != asked \
+            or abs(float(getattr(sim.aTimeStart, "Value", sim.aTimeStart)) - float(start)) > 1e-12 \
+            or abs(float(getattr(sim.bTimeEnd, "Value", sim.bTimeEnd)) - float(end)) > 1e-12 \
+            or abs(float(getattr(sim.cTimeStepOutput, "Value",
+                              sim.cTimeStepOutput))
+                   - float(step)) > 1e-12 \
+            or int(sim.jFramesPerSecond) != int(fps):
+        _delete_created(doc, assembly, created)
+        if group_created and not getattr(group, "Group", None):
+            _delete_created(doc, assembly, [group])
+        raise AssemblyToolsError(
+            "The simulation did not keep the values it was "
+            "given, so it was not kept. Nothing was changed.")
+    return {"simulation": sim, "motions": motion_objs,
+            "group": group, "group_created": group_created}
+
+
+def generate_simulation_frames(assembly, sim):
+    """Generate ``sim``'s frames; returns the frame count.
+
+    The stock generator returns 0 even when a bad formula
+    produces no frames at all, so the frame count is the
+    truth checked here -- never the return code alone.
+    Raises AssemblyToolsError in plain words."""
+    if assembly is None or sim is None:
+        raise AssemblyToolsError(
+            "Generate the simulation first.")
+    try:
+        rc = assembly.generateSimulation(sim)
+    except Exception as exc:  # noqa: BLE001 - plain words
+        raise AssemblyToolsError(
+            "Generating the simulation failed (%s). Check "
+            "the motions and formulas." % exc)
+    frames = 0
+    try:
+        frames = int(assembly.numberOfFrames())
+    except Exception:
+        frames = 0
+    if rc != 0 or frames < 2:
+        if rc == -6:
+            raise AssemblyToolsError(
+                "Ground a component first -- simulation "
+                "needs a fixed part to move against.")
+        raise AssemblyToolsError(
+            "The simulation produced no frames (solver "
+            "code %s). Check that every motion joint is "
+            "connected to ground and every formula "
+            "evaluates over the time range." % rc)
+    return frames
+
+
 class GuidedBomPanel(_ComponentPickPanel):
     """Guided bill-of-materials panel (ASM-9).
 
@@ -8436,6 +8889,889 @@ class GuidedIsolatePanel(_ComponentPickPanel):
 
     def _result_object(self):
         return self._component or self._assembly
+
+
+
+
+class GuidedSimulationPanel(_ComponentPickPanel):
+    """Guided simulation panel (ASM-10).
+
+    Opens empty and waits: add motions (joint + formula,
+    plain-words help), set the time range, Generate, then
+    play the frames or export them.  OK is greyed until the
+    motions are valid and generated exactly as shown; OK
+    saves the simulation and puts every component back at
+    its exact initial placement (verified), Cancel creates
+    nothing and restores the pose.  The sim-honesty limits
+    are stated in the panel, naming this assembly's limits
+    and coupling joints when it has them.  Play backward
+    works; there is no dead button."""
+
+    _title = "Simulation"
+    _intro = ("Add a motion for a Revolute, Slider or "
+              "Cylindrical joint, generate the frames, then "
+              "play or export them. OK saves the simulation "
+              "and puts every component back exactly where "
+              "it was. Cancel creates nothing.")
+    _form_name = "ModernSimulationPanel"
+    _status_name = "ModernSimulationStatus"
+    _assembly_name = "ModernSimulationAssembly"
+
+    def __init__(self, doc, assembly=None,
+                 command_name="Simulation",
+                 panel_kind="assembly_simulation"):
+        self._motions = []
+        self._current = -1
+        self._loading = False
+        self._combo_assembly_name = None
+        self._preview_sim_name = None
+        self._preview_motion_names = []
+        self._created_group_name = None
+        self._frames = 0
+        self._frame = 0
+        self._generated_signature = None
+        self._generate_error = None
+        self._player_direction = 1
+        self._player_timer = None
+        self._exported_path = None
+        super().__init__(doc, assembly=assembly,
+                         command_name=command_name,
+                         panel_kind=panel_kind)
+        self._refresh_all()
+        self._arm_form_destroyed_hook()
+
+    # -- form ---------------------------------------------------------
+    def _build_body(self, layout):
+        self.honesty_label = QtWidgets.QLabel("")
+        self.honesty_label.setObjectName(
+            "ModernSimulationHonesty")
+        self.honesty_label.setWordWrap(True)
+        layout.addWidget(self.honesty_label)
+        layout.addWidget(QtWidgets.QLabel("Motions:"))
+        self.motion_list = QtWidgets.QListWidget()
+        self.motion_list.setObjectName(
+            "ModernSimulationMotions")
+        self.motion_list.setMaximumHeight(90)
+        self.motion_list.currentRowChanged.connect(
+            self._on_motion_selected)
+        layout.addWidget(self.motion_list)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Joint"))
+        self.joint_combo = QtWidgets.QComboBox()
+        self.joint_combo.setObjectName(
+            "ModernSimulationJoint")
+        self.joint_combo.currentIndexChanged.connect(
+            self._on_joint_changed)
+        row.addWidget(self.joint_combo, 1)
+        row.addWidget(QtWidgets.QLabel("Motion"))
+        self.motion_type_combo = QtWidgets.QComboBox()
+        self.motion_type_combo.setObjectName(
+            "ModernSimulationMotionType")
+        self.motion_type_combo.currentIndexChanged.connect(
+            self._on_fields_changed)
+        row.addWidget(self.motion_type_combo)
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Formula"))
+        self.formula_edit = QtWidgets.QLineEdit()
+        self.formula_edit.setObjectName(
+            "ModernSimulationFormula")
+        self.formula_edit.setText(
+            "initialValue + (pi/4)*time")
+        self.formula_edit.textChanged.connect(
+            self._on_fields_changed)
+        row.addWidget(self.formula_edit, 1)
+        layout.addLayout(row)
+        self.formula_help = QtWidgets.QLabel("")
+        self.formula_help.setObjectName(
+            "ModernSimulationFormulaHelp")
+        self.formula_help.setWordWrap(True)
+        layout.addWidget(self.formula_help)
+        row = QtWidgets.QHBoxLayout()
+        self.add_motion_btn = QtWidgets.QPushButton(
+            "Add motion")
+        self.add_motion_btn.setObjectName(
+            "ModernSimulationAddMotion")
+        self.add_motion_btn.clicked.connect(
+            lambda _checked=False: self._add_motion())
+        row.addWidget(self.add_motion_btn)
+        self.remove_motion_btn = QtWidgets.QPushButton(
+            "Remove motion")
+        self.remove_motion_btn.setObjectName(
+            "ModernSimulationRemoveMotion")
+        self.remove_motion_btn.clicked.connect(
+            lambda _checked=False: self._remove_motion())
+        row.addWidget(self.remove_motion_btn)
+        row.addStretch(1)
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        self.time_spins = {}
+        for key, label, value, low in (
+                ("start", "Start", 0.0, -10000.0),
+                ("end", "End", 2.0, -10000.0),
+                ("step", "Step", 0.5, -10000.0)):
+            row.addWidget(QtWidgets.QLabel(label))
+            spin = QtWidgets.QDoubleSpinBox()
+            spin.setObjectName(
+                "ModernSimulationTime" + key.title())
+            spin.setRange(low, 10000.0)
+            spin.setDecimals(3)
+            spin.setValue(value)
+            spin.valueChanged.connect(
+                self._on_fields_changed)
+            row.addWidget(spin)
+            self.time_spins[key] = spin
+        row.addWidget(QtWidgets.QLabel("s"))
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Frames per second"))
+        self.fps_spin = QtWidgets.QSpinBox()
+        self.fps_spin.setObjectName("ModernSimulationFps")
+        self.fps_spin.setRange(1, 240)
+        self.fps_spin.setValue(30)
+        self.fps_spin.valueChanged.connect(
+            self._on_fields_changed)
+        row.addWidget(self.fps_spin)
+        self.generate_btn = QtWidgets.QPushButton("Generate")
+        self.generate_btn.setObjectName(
+            "ModernSimulationGenerate")
+        self.generate_btn.clicked.connect(
+            lambda _checked=False: self._generate())
+        row.addWidget(self.generate_btn)
+        row.addStretch(1)
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        self.play_backward_btn = QtWidgets.QPushButton(
+            "Play backward")
+        self.play_backward_btn.setObjectName(
+            "ModernSimulationPlayBackward")
+        self.play_backward_btn.clicked.connect(
+            lambda _checked=False: self._play(-1))
+        row.addWidget(self.play_backward_btn)
+        self.step_backward_btn = QtWidgets.QPushButton(
+            "Step back")
+        self.step_backward_btn.setObjectName(
+            "ModernSimulationStepBackward")
+        self.step_backward_btn.clicked.connect(
+            lambda _checked=False: self._step_frame(-1))
+        row.addWidget(self.step_backward_btn)
+        self.stop_btn = QtWidgets.QPushButton("Stop")
+        self.stop_btn.setObjectName("ModernSimulationStop")
+        self.stop_btn.clicked.connect(
+            lambda _checked=False: self._stop_clicked())
+        row.addWidget(self.stop_btn)
+        self.step_forward_btn = QtWidgets.QPushButton(
+            "Step forward")
+        self.step_forward_btn.setObjectName(
+            "ModernSimulationStepForward")
+        self.step_forward_btn.clicked.connect(
+            lambda _checked=False: self._step_frame(1))
+        row.addWidget(self.step_forward_btn)
+        self.play_forward_btn = QtWidgets.QPushButton(
+            "Play forward")
+        self.play_forward_btn.setObjectName(
+            "ModernSimulationPlayForward")
+        self.play_forward_btn.clicked.connect(
+            lambda _checked=False: self._play(1))
+        row.addWidget(self.play_forward_btn)
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        self.frame_slider = QtWidgets.QSlider(
+            QtCore.Qt.Horizontal)
+        self.frame_slider.setObjectName(
+            "ModernSimulationFrame")
+        self.frame_slider.setRange(0, 0)
+        self.frame_slider.valueChanged.connect(
+            self._on_frame_changed)
+        row.addWidget(self.frame_slider, 1)
+        self.frame_label = QtWidgets.QLabel("No frames yet")
+        self.frame_label.setObjectName(
+            "ModernSimulationFrameLabel")
+        row.addWidget(self.frame_label)
+        layout.addLayout(row)
+        self.export_btn = QtWidgets.QPushButton(
+            "Export animation...")
+        self.export_btn.setObjectName(
+            "ModernSimulationExport")
+        self.export_btn.clicked.connect(
+            lambda _checked=False: self._export_clicked())
+        layout.addWidget(self.export_btn)
+
+    # -- model ----------------------------------------------------------
+    def _times(self):
+        return (float(self.time_spins["start"].value()),
+                float(self.time_spins["end"].value()),
+                float(self.time_spins["step"].value()),
+                int(self.fps_spin.value()))
+
+    def _signature(self):
+        start, end, step, fps = self._times()
+        return (tuple((motion["joint"].Name
+                       if motion.get("joint") else None,
+                       motion.get("type"),
+                       (motion.get("formula") or "").strip())
+                      for motion in self._motions),
+                start, end, step, fps)
+
+    def _generated_current(self):
+        return bool(self._frames >= 2
+                    and self._generated_signature
+                    == self._signature())
+
+    def _selected_joint(self):
+        name = self.joint_combo.currentData()
+        if not name or self._assembly is None:
+            return None
+        return self.doc.getObject(name)
+
+    def _fill_joint_combo(self, chosen_name=None):
+        self._loading = True
+        try:
+            combo = self.joint_combo
+            combo.clear()
+            chosen_index = -1
+            for joint in motion_joints(self._assembly):
+                combo.addItem(
+                    "%s (%s joint)"
+                    % (joint.Label, joint.JointType),
+                    joint.Name)
+                if joint.Name == chosen_name:
+                    chosen_index = combo.count() - 1
+            if chosen_index < 0 and combo.count():
+                chosen_index = 0
+            combo.setCurrentIndex(chosen_index)
+            self._combo_assembly_name = (
+                self._assembly.Name
+                if self._assembly is not None else None)
+        finally:
+            self._loading = False
+        self._fill_motion_type_combo()
+
+    def _fill_motion_type_combo(self, chosen=None):
+        joint = self._selected_joint()
+        types = simulation_motion_types(joint)
+        self._loading = True
+        try:
+            combo = self.motion_type_combo
+            combo.clear()
+            for motion_type in types:
+                combo.addItem(motion_type, motion_type)
+            if chosen in types:
+                combo.setCurrentIndex(types.index(chosen))
+            elif combo.count():
+                combo.setCurrentIndex(0)
+        finally:
+            self._loading = False
+
+    def _load_motion_fields(self):
+        if not (0 <= self._current < len(self._motions)):
+            return
+        motion = self._motions[self._current]
+        joint = motion.get("joint")
+        self._fill_joint_combo(
+            joint.Name if joint is not None else None)
+        self._fill_motion_type_combo(motion.get("type"))
+        self._loading = True
+        try:
+            self.formula_edit.setText(
+                motion.get("formula") or "")
+        finally:
+            self._loading = False
+
+    def _read_motion_fields(self):
+        if not (0 <= self._current < len(self._motions)):
+            return
+        motion = self._motions[self._current]
+        motion["joint"] = self._selected_joint()
+        motion["type"] = self.motion_type_combo.currentData()
+        motion["formula"] = self.formula_edit.text()
+
+    def _invalidate_generated(self):
+        """Fields changed after Generate: the frames no
+        longer match what is shown, so the player/export/OK
+        all wait for a fresh Generate and the pose returns
+        to the starting placements."""
+        if self._generated_signature is None:
+            return
+        self._stop_player()
+        self._frames = 0
+        self._frame = 0
+        self._generated_signature = None
+        restore_placements(self.doc, self._snapshot)
+
+    def _on_joint_changed(self, *_args):
+        if getattr(self, "_closed", True) or self._loading:
+            return
+        self._fill_motion_type_combo()
+        self._on_fields_changed()
+
+    def _on_fields_changed(self, *_args):
+        if getattr(self, "_closed", True) or self._loading:
+            return
+        self._read_motion_fields()
+        self._refusal = None
+        self._generate_error = None
+        if self._generated_signature is not None \
+                and self._generated_signature \
+                != self._signature():
+            self._invalidate_generated()
+        self._refresh_all()
+
+    def _add_motion(self):
+        joint = self._selected_joint()
+        if joint is None:
+            self._refusal = (
+                "No Revolute, Slider or Cylindrical joint "
+                "to drive -- create one with Joint first.")
+            self._refresh_all()
+            return
+        self._motions.append({
+            "joint": joint,
+            "type": self.motion_type_combo.currentData(),
+            "formula": self.formula_edit.text()})
+        self._current = len(self._motions) - 1
+        self._refusal = None
+        self._generate_error = None
+        if self._generated_signature is not None:
+            self._invalidate_generated()
+        self._refresh_all()
+
+    def _remove_motion(self):
+        if not (0 <= self._current < len(self._motions)):
+            return
+        del self._motions[self._current]
+        self._current = min(self._current,
+                            len(self._motions) - 1)
+        self._refusal = None
+        self._generate_error = None
+        if self._generated_signature is not None:
+            self._invalidate_generated()
+        if self._current >= 0:
+            self._load_motion_fields()
+        self._refresh_all()
+
+    def _on_motion_selected(self, row):
+        if getattr(self, "_closed", True) or self._loading \
+                or row < 0 or row == self._current \
+                or row >= len(self._motions):
+            return
+        self._read_motion_fields()
+        self._current = row
+        self._load_motion_fields()
+        self._refusal = None
+        self._refresh_all()
+
+    def _accept_pick(self, comp, doc_name, obj_name, sub):
+        return self._refuse_pick(
+            "Simulation motions are chosen from the joint "
+            "list in this panel -- pick a joint there, "
+            "then Add motion.",
+            doc_name, obj_name, sub)
+
+    # -- preview objects --------------------------------------------------
+    def _reset_picks(self):
+        self._stop_player()
+        self._motions = []
+        self._current = -1
+        self._frames = 0
+        self._frame = 0
+        self._generated_signature = None
+        self._generate_error = None
+        self._exported_path = None
+        self._combo_assembly_name = None
+
+    def _undo_preview(self):
+        self._stop_player()
+        names = list(self._preview_motion_names)
+        if self._preview_sim_name:
+            names.append(self._preview_sim_name)
+        if self._created_group_name:
+            group = self.doc.getObject(
+                self._created_group_name)
+            if group is not None \
+                    and not getattr(group, "Group", None):
+                names.append(self._created_group_name)
+        self._preview_motion_names = []
+        self._preview_sim_name = None
+        self._created_group_name = None
+        self._frames = 0
+        self._generated_signature = None
+        if not names:
+            return
+        snapshot = [obj.Name for obj in
+                    getattr(self._assembly, "Group", ())
+                    or ()]
+        for name in names:
+            obj = self.doc.getObject(name)
+            if obj is not None and self._scrub_rollback(obj):
+                try:
+                    self.doc.removeObject(name)
+                except Exception as exc:  # noqa: BLE001
+                    App.Console.PrintWarning(
+                        "Modern Simulation: preview delete "
+                        "failed (%s)\n" % exc)
+        _restore_assembly_group(self.doc, self._assembly,
+                                snapshot)
+
+    def _sync_preview(self):
+        # Generation is explicit (the Generate button): a
+        # field edit never silently re-runs the solver or
+        # moves parts.  See _invalidate_generated.
+        pass
+
+    # -- generate / player --------------------------------------------------
+    def _generate(self):
+        if self._closed or self._assembly is None:
+            return False
+        self._read_motion_fields()
+        start, end, step, fps = self._times()
+        errors = simulation_field_errors(
+            self._assembly, self._motions, start, end,
+            step, fps)
+        if errors:
+            self._generate_error = " ".join(errors)
+            self._refusal = None
+            self._refresh_all()
+            return False
+        self._stop_player()
+        # initialValue and frame 0 mean the pose the panel
+        # opened on, whatever frame is showing now.
+        restore_placements(self.doc, self._snapshot)
+        self._undo_preview()
+        try:
+            made = create_simulation(
+                self._assembly, self._motions, start, end,
+                step, fps)
+            self._preview_sim_name = \
+                made["simulation"].Name
+            self._preview_motion_names = [
+                obj.Name for obj in made["motions"]]
+            if made["group_created"]:
+                self._created_group_name = \
+                    made["group"].Name
+            frames = generate_simulation_frames(
+                self._assembly, made["simulation"])
+        except AssemblyToolsError as exc:
+            self._generate_error = str(exc)
+            self._frames = 0
+            self._generated_signature = None
+            restore_placements(self.doc, self._snapshot)
+            self._refresh_all()
+            return False
+        self._frames = frames
+        self._generated_signature = self._signature()
+        self._generate_error = None
+        self._refusal = None
+        # Show the last frame, like the stock player: proof
+        # the motion ran, labelled with its exact time.
+        self._set_frame(frames - 1)
+        self._refresh_all()
+        return True
+
+    def _set_frame(self, frame):
+        if self._frames < 1 or self._assembly is None:
+            return
+        frame = max(0, min(int(frame), self._frames - 1))
+        self._frame = frame
+        self._assembly.updateForFrame(frame)
+        self._loading = True
+        try:
+            self.frame_slider.setRange(0, self._frames - 1)
+            self.frame_slider.setValue(frame)
+        finally:
+            self._loading = False
+        self._update_frame_label()
+
+    def _update_frame_label(self):
+        if self._frames < 1:
+            self.frame_label.setText("No frames yet")
+            return
+        start, _end, step, _fps = self._times()
+        when = simulation_frame_time(start, step,
+                                     self._frame)
+        suffix = " (starting pose)" if self._frame == 0 \
+            else ""
+        self.frame_label.setText(
+            "Frame %d / %d, t = %g s%s"
+            % (self._frame, self._frames - 1, when, suffix))
+
+    def _on_frame_changed(self, value):
+        if getattr(self, "_closed", True) or self._loading \
+                or not self._generated_current():
+            return
+        self._stop_player()
+        self._set_frame(value)
+        self._refresh_status()
+        self._update_ok_button()
+
+    def _step_frame(self, direction):
+        if not self._generated_current():
+            return
+        self._stop_player()
+        frame = self._frame + direction
+        if frame < 0:
+            frame = self._frames - 1
+        elif frame > self._frames - 1:
+            frame = 0
+        self._set_frame(frame)
+        self._refresh_status()
+        self._update_ok_button()
+
+    def _play(self, direction):
+        if not self._generated_current():
+            return
+        self._player_direction = 1 if direction > 0 else -1
+        if self._player_timer is None:
+            self._player_timer = QtCore.QTimer()
+            self._player_timer.timeout.connect(
+                self._player_tick)
+        _start, _end, _step, fps = self._times()
+        self._player_timer.setInterval(
+            max(1, int(round(1000.0 / fps))))
+        self._player_timer.start()
+        self._refresh_player_buttons()
+        self._refresh_status()
+        self._update_ok_button()
+
+    def _player_tick(self):
+        if self._closed or not self._generated_current():
+            self._stop_player()
+            return
+        frame = self._frame + self._player_direction
+        if frame < 0:
+            frame = self._frames - 1
+        elif frame > self._frames - 1:
+            frame = 0
+        self._set_frame(frame)
+
+    def _stop_player(self):
+        timer = getattr(self, "_player_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+
+    def _stop_clicked(self):
+        self._stop_player()
+        self._refresh_player_buttons()
+        self._refresh_status()
+        self._update_ok_button()
+
+    def _refresh_player_buttons(self):
+        generated = self._generated_current()
+        self.stop_btn.setEnabled(
+            generated and self._player_running())
+
+    def _player_running(self):
+        timer = getattr(self, "_player_timer", None)
+        return bool(timer is not None and timer.isActive())
+
+    # -- export -------------------------------------------------------------
+    def _export_clicked(self):
+        if not self._generated_current():
+            return
+        formats = "Animated GIF (*.gif);;MP4 Video (*.mp4)" \
+                  ";;AVI Video (*.avi)"
+        try:
+            import av
+            if "libvpx-vp9" in av.codecs_available:
+                formats += ";;WebM Video (*.webm)"
+        except Exception:
+            pass
+        path, _filter = QtWidgets.QFileDialog.getSaveFileName(
+            self.form, "Export animation", "", formats)
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += ".gif"
+        self.export_animation(path)
+
+    def export_animation(self, path):
+        """Export the generated frames to ``path`` (GIF, MP4,
+        AVI or WebM by extension), rendering each frame from
+        the 3D view like the stock export.  Returns True on
+        success; failures are stated in the panel, never a
+        dead button or a silent no-op.  The showing frame is
+        restored afterwards."""
+        if not self._generated_current():
+            self._refusal = (
+                "Generate the simulation first, then "
+                "export its frames.")
+            self._refresh_all()
+            return False
+        extension = os.path.splitext(path)[1].lower()
+        if extension not in (".gif", ".mp4", ".avi",
+                             ".webm"):
+            self._refusal = (
+                "Export as .gif, .mp4, .avi or .webm -- "
+                "%r is not an animation format this panel "
+                "writes." % extension)
+            self._refresh_all()
+            return False
+        try:
+            from PIL import Image
+        except Exception:
+            self._refusal = (
+                "Export needs Pillow (PIL), which is not "
+                "installed here. The frames still play in "
+                "this panel.")
+            self._refresh_all()
+            return False
+        if extension != ".gif":
+            try:
+                import av  # noqa: F401
+            except Exception:
+                self._refusal = (
+                    "Video export needs PyAV, which is not "
+                    "installed here. Export a .gif instead.")
+                self._refresh_all()
+                return False
+        self._stop_player()
+        view = None
+        try:
+            gui_doc = Gui.getDocument(self.doc)
+            view = gui_doc.activeView() if gui_doc else None
+        except Exception:
+            view = None
+        if view is None:
+            self._refusal = (
+                "Export needs the 3D view -- open the "
+                "assembly in the canvas, then export.")
+            self._refresh_all()
+            return False
+        _start, _end, _step, fps = self._times()
+        showing = self._frame
+        width, height = view.getSize()
+        width -= width % 2
+        height -= height % 2
+        import tempfile
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                frame_files = []
+                for index in range(self._frames):
+                    self._set_frame(index)
+                    Gui.updateGui()
+                    frame_file = os.path.join(
+                        temp_dir, "frame_%05d.png" % index)
+                    view.saveImage(frame_file, width,
+                                   height, "Current")
+                    frame_files.append(frame_file)
+                if extension == ".gif":
+                    images = [Image.open(name)
+                              for name in frame_files]
+                    images[0].save(
+                        path, save_all=True,
+                        append_images=images[1:],
+                        optimize=True,
+                        duration=int(1000 / fps), loop=0)
+                else:
+                    self._write_video(path, frame_files,
+                                      fps, (width, height))
+        except Exception as exc:  # noqa: BLE001 - plain words
+            self._refusal = (
+                "Export failed (%s). Nothing was written "
+                "to %s." % (exc, path))
+            self._set_frame(showing)
+            self._refresh_all()
+            return False
+        self._set_frame(showing)
+        self._refusal = None
+        self._exported_path = path
+        self._refresh_all()
+        return True
+
+    def _write_video(self, path, frame_files, fps, size):
+        import av
+        import numpy as np
+        from PIL import Image
+        extension = os.path.splitext(path)[1].lower()
+        with av.open(path, "w") as output:
+            if extension == ".mp4":
+                try:
+                    stream = output.add_stream("libx264", fps)
+                except Exception:
+                    stream = output.add_stream("mpeg4", fps)
+            elif extension == ".webm":
+                stream = output.add_stream("libvpx-vp9", fps)
+            else:
+                stream = output.add_stream("mpeg4", fps)
+            stream.width, stream.height = size
+            for name in frame_files:
+                image = Image.open(name).convert("RGB")
+                frame = av.VideoFrame.from_ndarray(
+                    np.array(image), format="rgb24")
+                for packet in stream.encode(frame):
+                    output.mux(packet)
+            for packet in stream.encode(None):
+                output.mux(packet)
+
+    # -- validation / refresh ---------------------------------------------
+    def _validation(self):
+        if self._assembly is None:
+            return (["No assembly in this document -- "
+                      "create or activate one with Assembly "
+                      "tools first."], "")
+        if self._generate_error:
+            return ([self._generate_error], "")
+        start, end, step, fps = self._times()
+        errors = simulation_field_errors(
+            self._assembly, self._motions, start, end,
+            step, fps)
+        if errors:
+            return errors, ""
+        if not self._generated_current():
+            return (["Generate the simulation to check it "
+                      "runs, then play or export the frames. "
+                      "OK stays greyed until the generated "
+                      "frames match these motions."], "")
+        names = "; ".join(
+            "%s %s: %s" % (motion["joint"].Label,
+                           motion["type"].lower(),
+                           motion["formula"].strip())
+            for motion in self._motions)
+        summary = (
+            "Generated %d frames (%s). Frame 0 is the "
+            "starting pose. OK saves this simulation and "
+            "puts every component back at its exact "
+            "initial placement. Cancel creates nothing "
+            "and restores the pose."
+            % (self._frames, names))
+        exported = getattr(self, "_exported_path", None)
+        if exported:
+            summary += " Exported to %s." % exported
+        return [], summary
+
+    def _formula_help_text(self):
+        motion_type = self.motion_type_combo.currentData()
+        if motion_type == "Linear":
+            return ("Formula gives the joint distance in "
+                    "millimetres at time t seconds. "
+                    "initialValue is the distance now. "
+                    "Example: initialValue + 5*time moves "
+                    "5 mm per second. You can use + - * / "
+                    "^, pi, sin, cos, arctan, exp and sqrt.")
+        return ("Formula gives the joint angle in radians "
+                "at time t seconds. initialValue is the "
+                "angle now. Example: initialValue + "
+                "(pi/4)*time turns 45 degrees per second "
+                "(90 degrees in 2 s). You can use + - * / "
+                "^, pi, sin, cos, arctan, exp and sqrt.")
+
+    def _refresh_body(self):
+        has_assembly = self._assembly is not None
+        assembly_name = (self._assembly.Name
+                         if has_assembly else None)
+        if assembly_name != self._combo_assembly_name:
+            self._fill_joint_combo()
+        self.honesty_label.setText(
+            simulation_honesty_text(self._assembly))
+        self.formula_help.setText(self._formula_help_text())
+        self._loading = True
+        try:
+            self.motion_list.clear()
+            for index, motion in enumerate(self._motions):
+                joint = motion.get("joint")
+                self.motion_list.addItem(
+                    "Motion %d: %s %s: %s"
+                    % (index + 1,
+                       joint.Label if joint else "?",
+                       (motion.get("type") or "?").lower(),
+                       (motion.get("formula")
+                        or "").strip()))
+            self.motion_list.setCurrentRow(self._current)
+        finally:
+            self._loading = False
+        has_joint = self.joint_combo.count() > 0
+        generated = self._generated_current()
+        for widget in (self.joint_combo,
+                       self.motion_type_combo,
+                       self.formula_edit,
+                       self.motion_list,
+                       self.fps_spin, self.generate_btn):
+            widget.setEnabled(has_assembly)
+        for spin in self.time_spins.values():
+            spin.setEnabled(has_assembly)
+        self.add_motion_btn.setEnabled(
+            has_assembly and has_joint)
+        self.remove_motion_btn.setEnabled(
+            has_assembly and bool(self._motions))
+        for widget in (self.play_backward_btn,
+                       self.step_backward_btn,
+                       self.step_forward_btn,
+                       self.play_forward_btn,
+                       self.frame_slider, self.export_btn):
+            widget.setEnabled(generated)
+        self.stop_btn.setEnabled(
+            generated and self._player_running())
+        if generated:
+            self._loading = True
+            try:
+                self.frame_slider.setRange(
+                    0, self._frames - 1)
+                self.frame_slider.setValue(self._frame)
+            finally:
+                self._loading = False
+            self._update_frame_label()
+        else:
+            self.frame_label.setText("No frames yet")
+
+    def _result_object(self):
+        if self._preview_sim_name:
+            return self.doc.getObject(
+                self._preview_sim_name)
+        return self._assembly
+
+    def accept(self):
+        if self._closed:
+            return False
+        observer = getattr(self, "_observer", None)
+        if observer is not None:
+            observer.flush_queued()
+        self._read_motion_fields()
+        messages, _summary = self._validation()
+        if messages:
+            self._refusal = None
+            self._refresh_all()
+            return False
+        self._stop_player()
+        # A simulation is a recipe, not a pose: restore the
+        # exact initial placements and verify before
+        # committing anything.
+        restore_placements(self.doc, self._snapshot)
+        mismatched = placements_mismatched(
+            self.doc, self._snapshot, tolerance=1e-9)
+        if mismatched:
+            names = []
+            for name in mismatched:
+                obj = self.doc.getObject(name)
+                names.append(obj.Label if obj is not None
+                             else name)
+            self._refusal = (
+                "The components could not be put back "
+                "exactly (%s), so the simulation was not "
+                "saved. Cancel returns to the pose before "
+                "this panel." % ", ".join(names))
+            self._refresh_all()
+            return False
+        if not self._commit_open_transaction_or_refuse():
+            return False
+        self._accepted = True
+        result = self._result_object()
+        self._teardown()
+        if result is not None and Gui is not None:
+            try:
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(result)
+            except Exception as exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern Simulation: selecting the "
+                    "result failed (%s)\n" % exc)
+        return True
+
+    def _teardown_extra_steps(self):
+        return [("stop simulation player",
+                 self._stop_player)]
 
 
 
@@ -10240,3 +11576,45 @@ class AssemblyIsolateCommand(object):
 
     def Activated(self):
         launch_isolate_panel()
+
+
+def launch_simulation_panel(doc=None, show_dialog=None,
+                            assembly=None):
+    return _launch_component_panel(
+        GuidedSimulationPanel, "Simulation", doc=doc,
+        show_dialog=show_dialog, assembly=assembly)
+
+
+class AssemblySimulationCommand(object):
+    """Modern_AssemblySimulation -- guided simulation panel
+    (ASM-10).
+
+    Inactive until an assembly in the active document has a
+    Revolute, Slider or Cylindrical joint to drive (the
+    ASM-0 gating, both ways, like the stock entry); the
+    panel itself still guides in plain words if it is
+    reached without one."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Simulation",
+            "ToolTip": ("Animate the assembly: add motions "
+                        "for Revolute, Slider or Cylindrical "
+                        "joints, generate frames, play them "
+                        "forward or backward, and export. "
+                        "Joint limits, coupling ratios and "
+                        "interference are not applied while "
+                        "simulating; the panel says so"),
+            "Pixmap": "Assembly_CreateSimulation",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and App.ActiveDocument is not None
+                    and assembly_has_motion_joint(
+                        App.ActiveDocument)
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_simulation_panel()
