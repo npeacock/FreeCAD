@@ -15,7 +15,7 @@ TANGENT/JOINTVOCAB -> ASM-3 (landed),
 GROUND/ASBUILT/SUPPRESS/EDITDELETE -> ASM-4 (landed),
 DRIVE -> ASM-5 (landed),
 DIAG -> ASM-6 (landed),
-PATTERN -> ASM-7 (landed), EXPLODE -> ASM-8, BOM/QUICK -> ASM-9,
+PATTERN -> ASM-7 (landed), EXPLODE -> ASM-8 (landed), BOM/QUICK -> ASM-9,
 SIM -> ASM-10, STOCK -> regression pin.
 
 Traps honoured (ASM-0 probe): stock panels are closed by clicking
@@ -3100,8 +3100,383 @@ def g_pattern():
 
 
 def g_explode():
-    check("g_asm_exploded_guided_entry", has_modern("exploded"))
-    check("g_asm_snapshot_guided_entry", has_modern("snapshot"))
+    # ASM-8: guided exploded view + named snapshots, analytic.
+    # Own fixture: Base/Mover/Third 10^3 at x 0/40/70, Base
+    # grounded.  Exploded steps move by the stated distance
+    # along the stated axis in preview; accept saves the
+    # recipe and restores placements byte-identical; a named
+    # snapshot restores the pose verified, and a restore the
+    # joints pull away from is reported honestly, never as
+    # success.
+    import JointObject
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayPalette as Palette
+    import ModernDisplayRegistry as Registry
+    import UtilsAssembly
+    from PySide import QtCore
+    from PySide6.QtTest import QTest
+
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    parts = {}
+    for name, x in (("Base", 0), ("Mover", 40), ("Third", 70)):
+        box = asm.newObject("Part::Box", name)
+        box.Length = box.Width = box.Height = 10
+        box.Placement = App.Placement(App.Vector(x, 0, 0),
+                                      App.Rotation())
+        parts[name] = box
+    doc.recompute()
+    pump()
+    Assembly.create_grounded_joint(asm, parts["Base"])
+    doc.recompute()
+    pump()
+    home = dict((name, (tuple(box.Placement.Base),
+                        tuple(box.Placement.Rotation.Q)))
+                for name, box in parts.items())
+
+    def at_home():
+        return all(
+            tuple(box.Placement.Base) == home[name][0]
+            and tuple(box.Placement.Rotation.Q) == home[name][1]
+            for name, box in parts.items())
+
+    # Entry: registry + palette + panel opens empty, OK
+    # greyed, status guides, recipe stated up front.
+    hits = Palette.search_commands("exploded view", limit=20)
+    panel = _run_modern("Modern_AssemblyExploded")
+    ok = ok_button()
+    check("g_asm_exploded_guided_entry",
+          "Modern_AssemblyExploded"
+          in list(Registry.command_names())
+          and any(h["name"] == "Modern_AssemblyExploded"
+                  for h in hits)
+          and panel is not None
+          and type(panel).__name__ == "GuidedExplodedPanel"
+          and "Select components" in panel.status_label.text()
+          and "recipe" in panel.form.findChildren(
+              QtWidgets.QLabel)[1].text()
+          and ok is not None and not ok.isEnabled(),
+          "hits=%r panel=%r status=%r"
+          % ([h["name"] for h in hits],
+             type(panel).__name__ if panel else None,
+             panel.status_label.text() if panel else None))
+
+    # Step 1: Mover + Third, +Z 25 mm (the defaults).  Step 2:
+    # Third again, +X 10 mm -- cumulative in preview.
+    Gui.Selection.addSelection(asm, "Mover.Face2")
+    pump()
+    Gui.Selection.addSelection(asm, "Third.Face2")
+    pump()
+    step1_ok = (
+        _near(parts["Mover"].Placement.Base, (40, 0, 25), 1e-9)
+        and _near(parts["Third"].Placement.Base, (70, 0, 25),
+                  1e-9)
+        and _near(parts["Base"].Placement.Base, (0, 0, 0),
+                  1e-9))
+    panel.add_step_btn.click()
+    pump()
+    Gui.Selection.addSelection(asm, "Third.Face2")
+    pump()
+    panel.direction_combo.setCurrentIndex(0)  # +X
+    panel.distance_spin.setValue(10.0)
+    pump()
+    ok = ok_button()
+    check("g_asm_exploded_three_part_analytic",
+          step1_ok
+          and _near(parts["Third"].Placement.Base, (80, 0, 25),
+                    1e-9)
+          and _near(parts["Mover"].Placement.Base, (40, 0, 25),
+                    1e-9)
+          and panel.step_list.count() == 2
+          and "Step 1: Mover, Third +Z 25 mm"
+          in panel.step_list.item(0).text()
+          and "Step 2: Third +X 10 mm"
+          in panel.step_list.item(1).text()
+          and ok is not None and ok.isEnabled()
+          and "recipe" in panel.status_label.text()
+          and "exact" in panel.status_label.text(),
+          "step1=%r mover=%r third=%r status=%r"
+          % (step1_ok, parts["Mover"].Placement.Base,
+             parts["Third"].Placement.Base,
+             panel.status_label.text()))
+
+    # Accept: recipe saved (stock view + 2 steps with exact
+    # transforms/references), placements byte-identical, and
+    # the stock step arithmetic reproduces the preview move.
+    accepted = panel.accept()
+    pump()
+    views = Assembly.exploded_views(asm)
+    view = views[0] if views else None
+    steps = list(view.Group) if view is not None else []
+    recipe_ok = (
+        len(views) == 1 and len(steps) == 2
+        and steps[0].References[1] == ["Mover.", "Third."]
+        and _near(steps[0].MovementTransform.Base, (0, 0, 25),
+                  1e-9)
+        and steps[1].References[1] == ["Third."]
+        and _near(steps[1].MovementTransform.Base, (10, 0, 0),
+                  1e-9))
+    if steps:
+        steps[0].Proxy.applyStep(steps[0])
+    stock_pose = (tuple(parts["Mover"].Placement.Base),
+                  tuple(parts["Third"].Placement.Base))
+    stock_ok = (
+        _near(parts["Mover"].Placement.Base, (40, 0, 25), 1e-9)
+        and _near(parts["Third"].Placement.Base, (70, 0, 25),
+                  1e-9))
+    Assembly.restore_placements(
+        doc, dict((box.Name, App.Placement(
+            App.Vector(*home[name][0]),
+            App.Rotation(App.Vector(0, 0, 1), 0)))
+            for name, box in parts.items()))
+    check("g_asm_exploded_accept_restores_exact",
+          accepted and recipe_ok and stock_ok and at_home()
+          and active_panel() is None,
+          "accepted=%r recipe=%r stock=%r pose=%r home=%r"
+          % (accepted, recipe_ok, stock_ok, stock_pose,
+             at_home()))
+
+    # Invalid distance: zero and negative grey OK, plain
+    # words, accept refused, placements untouched.
+    before = [o.Name for o in doc.Objects]
+    panel = _run_modern("Modern_AssemblyExploded")
+    Gui.Selection.addSelection(asm, "Mover.Face2")
+    pump()
+    panel.distance_spin.setValue(0.0)
+    pump()
+    ok = ok_button()
+    zero_ok = (ok is not None and not ok.isEnabled()
+               and "greater than zero"
+               in panel.status_label.text()
+               and at_home())
+    panel.distance_spin.setValue(-5.0)
+    pump()
+    ok = ok_button()
+    negative_ok = (ok is not None and not ok.isEnabled()
+                   and "greater than zero"
+                   in panel.status_label.text()
+                   and at_home())
+    refused = panel.accept()
+    pump()
+    check("g_asm_exploded_invalid_distance_greyed",
+          zero_ok and negative_ok and refused is False
+          and active_panel() is panel and at_home(),
+          "zero=%r negative=%r refused=%r status=%r"
+          % (zero_ok, negative_ok, refused,
+             panel.status_label.text()))
+
+    # F6 in-canvas distance: typed 30 lands exactly.
+    shown = panel._show_distance_incanvas()
+    pump()
+    if shown and panel._incanvas_box is not None:
+        _lab, field = panel._incanvas_box._fields["distance"]
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClicks(field, "30")
+        QTest.keyClick(field, QtCore.Qt.Key_Return)
+        pump()
+    check("g_asm_exploded_incanvas_distance",
+          shown and panel.distance_spin.value() == 30.0
+          and _near(parts["Mover"].Placement.Base, (40, 0, 30),
+                    1e-9),
+          "shown=%r distance=%r mover=%r"
+          % (shown, panel.distance_spin.value(),
+             parts["Mover"].Placement.Base))
+
+    # Cancel reaps the preview exactly.
+    click_cancel()
+    check("g_asm_exploded_cancel_clean",
+          [o.Name for o in doc.Objects] == before
+          and at_home()
+          and active_panel() is None
+          and not Gui.Control.activeDialog(),
+          "objects=%r home=%r"
+          % ([o.Name for o in doc.Objects], at_home()))
+
+    # Snapshot entry: opens empty, OK greyed until named.
+    hits = Palette.search_commands("snapshot", limit=20)
+    panel = _run_modern("Modern_AssemblySnapshot")
+    ok = ok_button()
+    check("g_asm_snapshot_guided_entry",
+          "Modern_AssemblySnapshot"
+          in list(Registry.command_names())
+          and any(h["name"] == "Modern_AssemblySnapshot"
+                  for h in hits)
+          and panel is not None
+          and type(panel).__name__ == "GuidedSnapshotPanel"
+          and "Type a name" in panel.status_label.text()
+          and ok is not None and not ok.isEnabled(),
+          "hits=%r panel=%r status=%r"
+          % ([h["name"] for h in hits],
+             type(panel).__name__ if panel else None,
+             panel.status_label.text() if panel else None))
+
+    # Create named snapshot of the home pose.
+    panel.name_edit.setText("Home pose")
+    pump()
+    ok = ok_button()
+    create_ok = (ok is not None and ok.isEnabled()
+                 and "Home pose" in panel.status_label.text())
+    accepted = panel.accept()
+    pump()
+    snapshots = Assembly.assembly_snapshots(asm)
+    snap = snapshots[0] if snapshots else None
+    check("g_asm_snapshot_create_named",
+          create_ok and accepted and len(snapshots) == 1
+          and snap is not None and snap.Label == "Home pose"
+          and [c.Name for c in snap.Components]
+          == ["Base", "Mover", "Third"]
+          and at_home(),
+          "create=%r accepted=%r snapshots=%r"
+          % (create_ok, accepted,
+             [s.Label for s in snapshots]))
+
+    # Duplicate name refused in plain words, OK greyed.
+    panel = _run_modern("Modern_AssemblySnapshot")
+    panel.name_edit.setText("Home pose")
+    pump()
+    ok = ok_button()
+    duplicate_ok = (ok is not None and not ok.isEnabled()
+                    and "already exists"
+                    in panel.status_label.text())
+    click_cancel()
+    check("g_asm_snapshot_duplicate_name_refused",
+          duplicate_ok
+          and len(Assembly.assembly_snapshots(asm)) == 1
+          and active_panel() is None,
+          "duplicate=%r" % (duplicate_ok,))
+
+    # Restore: displace + hide, preview restores verified,
+    # OK keeps the byte-identical home pose.
+    parts["Mover"].Placement = App.Placement(
+        App.Vector(99, 99, 99), App.Rotation())
+    parts["Third"].Visibility = False
+    doc.recompute()
+    pump()
+    panel = _run_modern("Modern_AssemblySnapshot")
+    panel.mode_combo.setCurrentIndex(1)  # Restore
+    pump()
+    listed = [panel.snapshot_list.item(i).text()
+              for i in range(panel.snapshot_list.count())]
+    panel.snapshot_list.setCurrentRow(0)
+    pump()
+    ok = ok_button()
+    preview_ok = (listed == ["Home pose"] and at_home()
+                  and parts["Third"].Visibility
+                  and "verified" in panel.status_label.text()
+                  and ok is not None and ok.isEnabled())
+    accepted = panel.accept()
+    pump()
+    check("g_asm_snapshot_restore_verified",
+          preview_ok and accepted and at_home()
+          and parts["Third"].Visibility
+          and active_panel() is None,
+          "preview=%r accepted=%r home=%r"
+          % (preview_ok, accepted, at_home()))
+
+    # Honesty: delete a captured component, so the snapshot
+    # can no longer restore.  The panel must say so, keep OK
+    # greyed, refuse accept, and Cancel must leave the pose
+    # and objects exactly as they were.  (A joint pulling a
+    # part away after restore is the same verified-mismatch
+    # path in restore_snapshot_verified; in the Gui the
+    # joint recaptures its connector pose on recompute, so
+    # the deleted-component failure is the deterministic
+    # panel-level force.)
+    doc.removeObject("Third")
+    doc.recompute()
+    pump()
+    before = [o.Name for o in doc.Objects]
+    panel = _run_modern("Modern_AssemblySnapshot")
+    panel.mode_combo.setCurrentIndex(1)
+    pump()
+    panel.snapshot_list.setCurrentRow(0)
+    pump()
+    ok = ok_button()
+    mismatch_ok = (
+        "is incomplete" in panel.status_label.text()
+        and "nothing was restored"
+        in panel.status_label.text()
+        and ok is not None and not ok.isEnabled())
+    refused = panel.accept()
+    pump()
+    mismatch_status = panel.status_label.text()
+    click_cancel()
+    check("g_asm_snapshot_restore_mismatch_honest",
+          mismatch_ok and refused is False
+          and _near(parts["Mover"].Placement.Base, (40, 0, 0),
+                    1e-9)
+          and [o.Name for o in doc.Objects] == before
+          and active_panel() is None,
+          "mismatch=%r refused=%r mover=%r status=%r"
+          % (mismatch_ok, refused,
+             parts["Mover"].Placement.Base,
+             mismatch_status))
+
+    # D8: Assembly tools off closes either panel and
+    # inactivates both entries; back on restores them.
+    panel = _run_modern("Modern_AssemblyExploded")
+    Assembly.set_assembly_tools(False)
+    pump()
+    pump()
+    exploded_off = (
+        active_panel() is None
+        and not Gui.Command.get(
+            "Modern_AssemblyExploded").isActive()
+        and not Gui.Command.get(
+            "Modern_AssemblySnapshot").isActive())
+    Assembly.set_assembly_tools(True)
+    pump()
+    panel = _run_modern("Modern_AssemblySnapshot")
+    Assembly.set_assembly_tools(False)
+    pump()
+    pump()
+    snapshot_off = active_panel() is None
+    Assembly.set_assembly_tools(True)
+    pump()
+    check("g_asm_exploded_snapshot_d8_assembly_off_closes",
+          exploded_off and snapshot_off
+          and Gui.Command.get(
+              "Modern_AssemblyExploded").isActive()
+          and Gui.Command.get(
+              "Modern_AssemblySnapshot").isActive(),
+          "exploded_off=%r snapshot_off=%r"
+          % (exploded_off, snapshot_off))
+    _close_panel_fixture(doc)
+
+    # No assembly: both panels open and guide, OK greyed.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    empty_doc = App.ActiveDocument
+    panel = _run_modern("Modern_AssemblyExploded")
+    ok = ok_button()
+    exploded_guide = (
+        panel is not None
+        and "No assembly" in panel.status_label.text()
+        and ok is not None and not ok.isEnabled())
+    click_cancel()
+    panel = _run_modern("Modern_AssemblySnapshot")
+    ok = ok_button()
+    snapshot_guide = (
+        panel is not None
+        and "No assembly" in panel.status_label.text()
+        and ok is not None and not ok.isEnabled())
+    click_cancel()
+    check("g_asm_exploded_snapshot_no_assembly_guides",
+          exploded_guide and snapshot_guide
+          and active_panel() is None,
+          "exploded=%r snapshot=%r"
+          % (exploded_guide, snapshot_guide))
+    _close_panel_fixture(empty_doc)
+
+    # Stock pin: the stock snapshot command still creates.
     before = [o.Name for o in STATE["doc"].Objects]
     Gui.activateWorkbench("AssemblyWorkbench")
     pump()

@@ -29,7 +29,12 @@ interference on solve" (the one default-OFF switch: the
 overlap check is expensive, so it runs on demand from the
 panel unless this is turned on).  ASM-7 adds guided component
 pattern + mirror panels behind the same Assembly tools
-toggle (no new switch).
+toggle (no new switch).  ASM-8 adds guided exploded-view
+and named-snapshot panels behind the same toggle: the
+exploded pose is a stored recipe (accept restores the
+un-exploded placements exactly, verified), and a snapshot
+restore is verified against the captured placements before
+it is ever reported restored.
 
 Nothing mutates the document before OK.  Accept runs the action
 inside the panel transaction, verifies the result, then commits;
@@ -44,6 +49,7 @@ Assembly helpers are imported lazily, so the corpus can import
 this module under FreeCADCmd.
 """
 
+import math
 import os
 import re
 
@@ -146,7 +152,9 @@ def set_assembly_tools(enabled):
                               GuidedRigidGroupPanel,
                               GuidedDiagnosticsPanel,
                               GuidedPatternPanel,
-                              GuidedMirrorPanel)):
+                              GuidedMirrorPanel,
+                              GuidedExplodedPanel,
+                              GuidedSnapshotPanel)):
             _close_guided_panel(panel)
     App.Console.PrintMessage(
         "ModernDisplay: assembly tools %s.\n"
@@ -6341,6 +6349,1383 @@ class GuidedMirrorPanel(_PatternMirrorPanel):
 
 
 # ---------------------------------------------------------------------------
+# Exploded view + named snapshots (ASM-8)
+# ---------------------------------------------------------------------------
+
+EXPLODED_DIRECTIONS = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
+
+
+def _stock_view_helpers():
+    """(CommandCreateView, CommandCreateSnapshot,
+    UtilsAssembly), imported lazily like the joint helpers:
+    the stock Assembly modules register with that workbench,
+    and this module must stay importable headless.  Both stock
+    modules import clean under FreeCADCmd (ASM-14 corpus)."""
+    import CommandCreateSnapshot
+    import CommandCreateView
+    import UtilsAssembly
+    return CommandCreateView, CommandCreateSnapshot, UtilsAssembly
+
+
+def _existing_group(assembly, type_id):
+    """The assembly's group of ``type_id``, or None (never
+    creates -- opening a panel must not mutate the document
+    before the user asks for anything)."""
+    if assembly is None:
+        return None
+    for obj in assembly.OutList:
+        if obj.TypeId == type_id:
+            return obj
+    return None
+
+
+def exploded_direction_vector(direction):
+    """Unit vector for an exploded-step direction, or None."""
+    if direction not in EXPLODED_DIRECTIONS:
+        return None
+    axis = "XYZ".index(direction[1])
+    sign = 1.0 if direction[0] == "+" else -1.0
+    values = [0.0, 0.0, 0.0]
+    values[axis] = sign
+    return App.Vector(*values)
+
+
+def exploded_step_transform(direction, distance):
+    """The MovementTransform placement for one step: a pure
+    translation of ``distance`` mm along ``direction``."""
+    vector = exploded_direction_vector(direction)
+    if vector is None:
+        return None
+    return App.Placement(vector.multiply(float(distance)),
+                         App.Rotation())
+
+
+def _check_exploded_step(assembly, components, direction,
+                         distance):
+    """Plain-words errors for one exploded step, [] when the
+    step is usable.  Distance must be finite and positive --
+    the direction carries the sign, so a negative distance is
+    refused rather than silently flipping the step."""
+    errors = []
+    if assembly is None:
+        return ["No assembly in this document -- create or "
+                "activate one with Assembly tools first."]
+    if not components:
+        errors.append("Pick at least one component for this "
+                      "step.")
+    descendants = _assembly_descendants(assembly)
+    for comp in components or ():
+        if comp is None or comp not in descendants \
+                or _is_joint_object(comp) \
+                or not hasattr(comp, "Placement"):
+            errors.append(
+                "%s is not a component in %s."
+                % (getattr(comp, "Label", "That pick"),
+                   assembly.Label))
+    if direction not in EXPLODED_DIRECTIONS:
+        errors.append("Choose a direction (+X, -X, +Y, -Y, "
+                      "+Z or -Z).")
+    try:
+        value = float(distance)
+    except Exception:
+        value = float("nan")
+    if not math.isfinite(value) or value <= 0.0:
+        errors.append(
+            "Type a distance greater than zero -- the "
+            "direction carries the sign, so use the opposite "
+            "direction to move the other way.")
+    return errors
+
+
+def exploded_step_label(index, components, direction, distance):
+    names = ", ".join(comp.Label for comp in components) \
+        or "no components"
+    return "Step %d: %s %s %g mm" % (
+        index + 1, names, direction, float(distance))
+
+
+def exploded_views(assembly):
+    """Exploded-view objects already in ``assembly``."""
+    group = _existing_group(assembly, "Assembly::ViewGroup")
+    if group is None:
+        return []
+    return [obj for obj in getattr(group, "Group", ()) or ()
+            if hasattr(obj, "Group")]
+
+
+def _make_exploded_step(assembly, index, components, direction,
+                        distance):
+    """One stock ExplodedViewStep (Normal move) for the step,
+    created in the assembly like the stock panel creates it."""
+    CommandCreateView, _snap, _utils = _stock_view_helpers()
+    step = assembly.newObject("App::FeaturePython", "Move")
+    CommandCreateView.ExplodedViewStep(step, 0)
+    if Gui is not None and getattr(step, "ViewObject", None) \
+            is not None:
+        CommandCreateView.ViewProviderExplodedViewStep(
+            step.ViewObject)
+    _sync_exploded_step(assembly, step, index, components,
+                        direction, distance)
+    return step
+
+
+def _sync_exploded_step(assembly, step, index, components,
+                        direction, distance):
+    step.Label = exploded_step_label(
+        index, components, direction, distance)
+    step.References = [assembly,
+                       [comp.Name + "." for comp in components]]
+    step.MovementTransform = exploded_step_transform(
+        direction, distance)
+    step.MoveType = "Normal"
+    step.purgeTouched()
+
+
+def create_exploded_view(assembly, steps,
+                         label="Exploded view"):
+    """Create a guided exploded view in ``assembly``.
+
+    ``steps`` is a list of (components, direction, distance).
+    Returns {"view", "steps", "group", "group_created"}: the
+    stock ExplodedView recipe object, its step objects, and
+    the view group (``group_created`` says whether this call
+    created the group, so a cancel can reap it exactly).
+    The exploded pose is a recipe only -- this helper does
+    not move any component.  Raises AssemblyToolsError in
+    plain words; on failure nothing created here is left
+    behind."""
+    if assembly is None:
+        raise AssemblyToolsError(
+            "No assembly in this document -- create or "
+            "activate one with Assembly tools first.")
+    if not steps:
+        raise AssemblyToolsError(
+            "Add at least one step -- pick components, a "
+            "direction and a distance.")
+    for index, (components, direction, distance) in \
+            enumerate(steps):
+        errors = _check_exploded_step(
+            assembly, components, direction, distance)
+        if errors:
+            raise AssemblyToolsError(
+                "Step %d: %s" % (index + 1, " ".join(errors)))
+    CommandCreateView, _snap, UtilsAssembly = \
+        _stock_view_helpers()
+    doc = assembly.Document
+    group = _existing_group(assembly, "Assembly::ViewGroup")
+    group_created = group is None
+    if group_created:
+        group = UtilsAssembly.getViewGroup(assembly)
+    created = []
+    try:
+        view = group.newObject("App::FeaturePython",
+                               "ExplodedView")
+        created.append(view)
+        CommandCreateView.ExplodedView(view)
+        if Gui is not None \
+                and getattr(view, "ViewObject", None) is not None:
+            CommandCreateView.ViewProviderExplodedView(
+                view.ViewObject)
+        view.Label = label
+        step_objs = []
+        for index, (components, direction, distance) in \
+                enumerate(steps):
+            step = _make_exploded_step(
+                assembly, index, components, direction,
+                distance)
+            created.append(step)
+            step_objs.append(step)
+        view.Group = step_objs
+        for step in step_objs:
+            step.Visibility = False
+        view.purgeTouched()
+    except AssemblyToolsError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - plain words
+        _delete_created(doc, assembly, created)
+        if group_created and not getattr(group, "Group", None):
+            _delete_created(doc, assembly, [group])
+        raise AssemblyToolsError(
+            "The exploded view could not be built (%s)." % exc)
+    return {"view": view, "steps": step_objs, "group": group,
+            "group_created": group_created}
+
+
+def apply_exploded_steps(steps):
+    """Move components to the exploded pose for ``steps``
+    (list of (components, direction, distance)), cumulatively
+    in step order -- the same arithmetic the stock Normal
+    step applies (MovementTransform * Placement), so a step
+    moves each of its components by exactly its distance
+    along its axis.  Preview only: the caller restores the
+    un-exploded placements."""
+    for components, direction, distance in steps:
+        transform = exploded_step_transform(direction, distance)
+        if transform is None:
+            continue
+        for comp in components:
+            comp.Placement = transform.multiply(comp.Placement)
+            comp.purgeTouched()
+
+
+def placements_mismatched(doc, snapshot, tolerance=1e-7):
+    """Names in ``snapshot`` ({name: Placement}) whose current
+    placement differs by more than ``tolerance`` (mm / rad),
+    or whose object is gone.  The honesty check behind both
+    panels: never report a pose restored unless this is
+    empty."""
+    mismatched = []
+    for name, placement in (snapshot or {}).items():
+        obj = doc.getObject(name)
+        if obj is None or not hasattr(obj, "Placement"):
+            mismatched.append(name)
+            continue
+        current = obj.Placement
+        if (current.Base.sub(placement.Base).Length
+                > tolerance
+                or current.Rotation.multiply(
+                    placement.Rotation.inverted()).Angle
+                > tolerance):
+            mismatched.append(name)
+    return mismatched
+
+
+def assembly_snapshots(assembly):
+    """Named snapshot objects already in ``assembly``."""
+    group = _existing_group(assembly,
+                            "Assembly::SnapshotGroup")
+    if group is None:
+        return []
+    return [obj for obj in getattr(group, "Group", ()) or ()
+            if hasattr(obj, "Components")
+            and hasattr(obj, "Placements")]
+
+
+def _snapshot_name_problem(assembly, name, exclude=None):
+    """Plain-words reason ``name`` cannot name a new snapshot
+    in ``assembly``, or None.  Duplicate names are refused so
+    the restore list stays unambiguous."""
+    text = (name or "").strip()
+    if not text:
+        return ("Type a name for the snapshot -- the name is "
+                "how you will find this pose again.")
+    for snap in assembly_snapshots(assembly):
+        if snap is not exclude and snap.Label == text:
+            return ("A snapshot named %r already exists -- "
+                    "choose a different name so the restore "
+                    "list stays unambiguous." % text)
+    return None
+
+
+def create_named_snapshot(assembly, name):
+    """Create a named snapshot of ``assembly``'s current pose.
+
+    Returns {"snapshot", "group", "group_created"}.  The
+    capture is verified against the live placements before
+    returning -- a snapshot that does not match the pose it
+    claims to bookmark is deleted and reported, never left
+    behind looking fine.  Raises AssemblyToolsError in plain
+    words."""
+    if assembly is None:
+        raise AssemblyToolsError(
+            "No assembly in this document -- create or "
+            "activate one with Assembly tools first.")
+    problem = _snapshot_name_problem(assembly, name)
+    if problem:
+        raise AssemblyToolsError(problem)
+    _view, CommandCreateSnapshot, UtilsAssembly = \
+        _stock_view_helpers()
+    movable = UtilsAssembly.getMovablePartsWithin(
+        assembly, partsAsSolid=True)
+    movable = [part for part in movable
+               if part is not None
+               and hasattr(part, "Placement")]
+    if not movable:
+        raise AssemblyToolsError(
+            "%s has no components to snapshot -- insert a "
+            "component first." % assembly.Label)
+    doc = assembly.Document
+    group = _existing_group(assembly,
+                            "Assembly::SnapshotGroup")
+    group_created = group is None
+    if group_created:
+        group = UtilsAssembly.getSnapshotGroup(assembly)
+    created = []
+    try:
+        snap = group.newObject("App::FeaturePython", "Snapshot")
+        created.append(snap)
+        CommandCreateSnapshot.Snapshot(snap)
+        if Gui is not None \
+                and getattr(snap, "ViewObject", None) is not None:
+            CommandCreateSnapshot.ViewProviderSnapshot(
+                snap.ViewObject)
+        snap.Label = name.strip()
+        snap.purgeTouched()
+    except AssemblyToolsError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - plain words
+        _delete_created(doc, assembly, created)
+        if group_created and not getattr(group, "Group", None):
+            _delete_created(doc, assembly, [group])
+        raise AssemblyToolsError(
+            "The snapshot could not be created (%s)." % exc)
+    captured = {}
+    for comp, placement in zip(snap.Components,
+                               snap.Placements):
+        if comp is not None:
+            captured[comp.Name] = App.Placement(placement)
+    mismatched = placements_mismatched(doc, captured)
+    if not captured or mismatched:
+        _delete_created(doc, assembly, created)
+        if group_created and not getattr(group, "Group", None):
+            _delete_created(doc, assembly, [group])
+        raise AssemblyToolsError(
+            "The snapshot did not capture the current pose "
+            "exactly, so it was not kept. Nothing was "
+            "changed.")
+    return {"snapshot": snap, "group": group,
+            "group_created": group_created}
+
+
+def snapshot_captured_placements(snapshot):
+    """{name: Placement} a snapshot claims to restore."""
+    captured = {}
+    components = getattr(snapshot, "Components", ()) or ()
+    placements = getattr(snapshot, "Placements", ()) or ()
+    for comp, placement in zip(components, placements):
+        if comp is not None:
+            captured[comp.Name] = App.Placement(placement)
+    return captured
+
+
+def restore_snapshot_verified(assembly, snapshot):
+    """Restore ``snapshot`` and verify the result honestly.
+
+    Applies the captured placements/visibility, re-solves
+    when the snapshot asks for it (stock SolveOnActivation),
+    then checks every captured component actually sits at
+    its captured placement.  Returns {"ok", "message",
+    "mismatched"} -- ok is True only when the pose matches;
+    a joint/solve that pulls a part away, a deleted
+    component, or a malformed snapshot all report plainly
+    instead of claiming success."""
+    label = getattr(snapshot, "Label", "Snapshot")
+    if assembly is None or snapshot is None:
+        return {"ok": False, "mismatched": [],
+                "message": "Choose a snapshot to restore."}
+    components = list(getattr(snapshot, "Components", ())
+                      or ())
+    placements = list(getattr(snapshot, "Placements", ())
+                      or ())
+    visibilities = list(getattr(snapshot, "Visibilities", ())
+                        or ())
+    if not components or len(components) != len(placements) \
+            or len(components) != len(visibilities):
+        return {"ok": False, "mismatched": [],
+                "message": (
+                    "Snapshot %r is incomplete -- it does not "
+                    "hold a placement and visibility for every "
+                    "component it names, so nothing was "
+                    "restored." % label)}
+    descendants = _assembly_descendants(assembly)
+    missing = [comp for comp in components
+               if comp is None or comp not in descendants]
+    if missing:
+        return {"ok": False,
+                "mismatched": [getattr(comp, "Name", "?")
+                               for comp in missing],
+                "message": (
+                    "Snapshot %r names a component that is no "
+                    "longer in %s, so it was not restored."
+                    % (label, assembly.Label))}
+    try:
+        for comp, placement, visible in zip(
+                components, placements, visibilities):
+            comp.Placement = App.Placement(placement)
+            comp.Visibility = bool(visible)
+            comp.purgeTouched()
+        if getattr(snapshot, "SolveOnActivation", True):
+            assembly.recompute()
+            # recompute alone may not re-solve in the Gui
+            # (nothing touched); SolveOnActivation means the
+            # joints get their say before we verify.
+            assembly.solve()
+    except Exception as exc:  # noqa: BLE001 - plain words
+        return {"ok": False, "mismatched": [],
+                "message": (
+                    "Restoring %r failed (%s). The pose was "
+                    "not restored." % (label, exc))}
+    captured = snapshot_captured_placements(snapshot)
+    mismatched = placements_mismatched(
+        assembly.Document, captured)
+    wrong_visibility = [
+        comp.Label for comp, visible in zip(
+            components, visibilities)
+        if bool(comp.Visibility) != bool(visible)]
+    if mismatched or wrong_visibility:
+        names = []
+        for name in mismatched:
+            obj = assembly.Document.getObject(name)
+            names.append(obj.Label if obj is not None else name)
+        names.extend(wrong_visibility)
+        return {"ok": False, "mismatched": mismatched,
+                "message": (
+                    "Snapshot %r did not restore exactly: %s "
+                    "ended up somewhere else -- the assembly "
+                    "joints/solve moved it after the snapshot "
+                    "pose was applied. This is not the "
+                    "snapshot pose."
+                    % (label, ", ".join(sorted(set(names)))))}
+    return {"ok": True, "mismatched": [],
+            "message": (
+                "Snapshot %r restored -- every component "
+                "verified at its captured placement." % label)}
+
+
+class GuidedExplodedPanel(_ComponentPickPanel):
+    """Guided exploded-view panel (ASM-8).
+
+    Steps are built inside the panel: pick components for the
+    current step, choose a direction and a distance (panel
+    field or F6 in-canvas input), add more steps from the
+    step list.  The preview moves components to the exploded
+    pose live; the exploded pose is a recipe, so OK saves
+    the steps and restores the un-exploded placements
+    exactly (verified before commit), and Cancel leaves
+    placements untouched.  Opens empty and waits; OK greyed
+    until every step is valid.  Axis directions only -- the
+    stock panel keeps the dragger/radial flow."""
+
+    _title = "Exploded view"
+    _intro = ("Pick components for each step, choose a "
+              "direction and a distance. The exploded pose "
+              "is a recipe: OK saves the steps and puts "
+              "every component back exactly where it was. "
+              "Cancel leaves placements untouched.")
+    _form_name = "ModernExplodedPanel"
+    _status_name = "ModernExplodedStatus"
+    _assembly_name = "ModernExplodedAssembly"
+
+    def __init__(self, doc, assembly=None,
+                 command_name="Exploded view",
+                 panel_kind="assembly_exploded"):
+        self._steps = [self._empty_step()]
+        self._current = 0
+        self._preview_view_name = None
+        self._preview_step_names = []
+        self._created_group_name = None
+        self._preview_error = None
+        self._incanvas_box = None
+        self._last_pick_pnt = None
+        super().__init__(doc, assembly=assembly,
+                         command_name=command_name,
+                         panel_kind=panel_kind)
+        self._refresh_all()
+        self._arm_form_destroyed_hook()
+
+    @staticmethod
+    def _empty_step():
+        return {"components": [], "direction": "+Z",
+                "distance": 25.0}
+
+    def _step(self):
+        return self._steps[self._current]
+
+    # -- form ---------------------------------------------------------
+    def _build_body(self, layout):
+        self._register_pick_rows([
+            {"name": "components", "button": "component_btn",
+             "label": lambda _p: "Select"},
+        ])
+        row = QtWidgets.QHBoxLayout()
+        self.component_label = QtWidgets.QLabel(
+            "Step components: not picked")
+        self.component_label.setObjectName(
+            "ModernExplodedComponentLabel")
+        self.component_label.setWordWrap(True)
+        row.addWidget(self.component_label, 1)
+        self.component_btn = QtWidgets.QPushButton("Select")
+        self.component_btn.setObjectName(
+            "ModernExplodedComponentSelect")
+        self.component_btn.setCheckable(True)
+        row.addWidget(self.component_btn)
+        self.component_clear = QtWidgets.QPushButton("Clear")
+        self.component_clear.setObjectName(
+            "ModernExplodedComponentClear")
+        self.component_clear.clicked.connect(
+            lambda _checked=False: self._clear_components())
+        row.addWidget(self.component_clear)
+        layout.addLayout(row)
+        self._connect_pick_row_button("components",
+                                      self.component_btn)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Direction"))
+        self.direction_combo = QtWidgets.QComboBox()
+        self.direction_combo.setObjectName(
+            "ModernExplodedDirection")
+        for direction in EXPLODED_DIRECTIONS:
+            self.direction_combo.addItem(
+                "%s axis" % direction, direction)
+        self.direction_combo.setCurrentIndex(
+            EXPLODED_DIRECTIONS.index("+Z"))
+        self.direction_combo.currentIndexChanged.connect(
+            self._on_fields_changed)
+        row.addWidget(self.direction_combo, 1)
+        row.addWidget(QtWidgets.QLabel("Distance"))
+        self.distance_spin = QtWidgets.QDoubleSpinBox()
+        self.distance_spin.setObjectName(
+            "ModernExplodedDistance")
+        self.distance_spin.setRange(-100000.0, 100000.0)
+        self.distance_spin.setDecimals(3)
+        self.distance_spin.setValue(25.0)
+        self.distance_spin.valueChanged.connect(
+            self._on_fields_changed)
+        row.addWidget(self.distance_spin)
+        row.addWidget(QtWidgets.QLabel("mm"))
+        self.incanvas_btn = QtWidgets.QPushButton(
+            "Type in canvas")
+        self.incanvas_btn.setObjectName(
+            "ModernExplodedInCanvas")
+        self.incanvas_btn.setToolTip(
+            "Show the in-canvas numeric input for the step "
+            "distance")
+        self.incanvas_btn.clicked.connect(
+            lambda _checked=False:
+                self._show_distance_incanvas())
+        row.addWidget(self.incanvas_btn)
+        layout.addLayout(row)
+        layout.addWidget(QtWidgets.QLabel("Steps:"))
+        self.step_list = QtWidgets.QListWidget()
+        self.step_list.setObjectName("ModernExplodedSteps")
+        self.step_list.setMaximumHeight(110)
+        self.step_list.currentRowChanged.connect(
+            self._on_step_selected)
+        layout.addWidget(self.step_list)
+        row = QtWidgets.QHBoxLayout()
+        self.add_step_btn = QtWidgets.QPushButton("Add step")
+        self.add_step_btn.setObjectName(
+            "ModernExplodedAddStep")
+        self.add_step_btn.clicked.connect(
+            lambda _checked=False: self._add_step())
+        row.addWidget(self.add_step_btn)
+        self.remove_step_btn = QtWidgets.QPushButton(
+            "Remove step")
+        self.remove_step_btn.setObjectName(
+            "ModernExplodedRemoveStep")
+        self.remove_step_btn.clicked.connect(
+            lambda _checked=False: self._remove_step())
+        row.addWidget(self.remove_step_btn)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+    # -- model ----------------------------------------------------------
+    def _reset_picks(self):
+        self._steps = [self._empty_step()]
+        self._current = 0
+        self._preview_error = None
+        self._load_step_fields()
+
+    def _load_step_fields(self):
+        step = self._step()
+        self.direction_combo.blockSignals(True)
+        self.direction_combo.setCurrentIndex(
+            EXPLODED_DIRECTIONS.index(step["direction"]))
+        self.direction_combo.blockSignals(False)
+        self.distance_spin.blockSignals(True)
+        self.distance_spin.setValue(step["distance"])
+        self.distance_spin.blockSignals(False)
+
+    def _read_step_fields(self):
+        step = self._step()
+        step["direction"] = self.direction_combo.currentData()
+        step["distance"] = float(self.distance_spin.value())
+
+    def _valid_steps(self):
+        """[(components, direction, distance)] for steps that
+        can preview (components picked, distance usable)."""
+        out = []
+        for step in self._steps:
+            if step["components"] and not _check_exploded_step(
+                    self._assembly, step["components"],
+                    step["direction"], step["distance"]):
+                out.append((list(step["components"]),
+                            step["direction"],
+                            step["distance"]))
+        return out
+
+    def _on_fields_changed(self, *_args):
+        if getattr(self, "_closed", True):
+            return
+        self._read_step_fields()
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _add_step(self):
+        self._read_step_fields()
+        self._steps.append(self._empty_step())
+        self._current = len(self._steps) - 1
+        self._load_step_fields()
+        self._refusal = None
+        self._sync_selection([])
+        self._sync_preview()
+        self._refresh_all()
+
+    def _remove_step(self):
+        if len(self._steps) == 1:
+            self._steps = [self._empty_step()]
+            self._current = 0
+        else:
+            del self._steps[self._current]
+            self._current = min(self._current,
+                                len(self._steps) - 1)
+        self._load_step_fields()
+        self._refusal = None
+        self._sync_selection(self._step()["components"])
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_step_selected(self, row):
+        if getattr(self, "_closed", True) or row < 0 \
+                or row == self._current \
+                or row >= len(self._steps):
+            return
+        self._read_step_fields()
+        self._current = row
+        self._load_step_fields()
+        self._refusal = None
+        self._sync_selection(self._step()["components"])
+        self._refresh_all()
+
+    def _clear_components(self):
+        self._step()["components"] = []
+        self._refusal = None
+        self._sync_selection([])
+        self._sync_preview()
+        self._refresh_all()
+
+    # -- picking --------------------------------------------------------
+    def _on_selection_pick(self, doc_name, obj_name, sub, pnt):
+        if pnt is not None:
+            self._last_pick_pnt = pnt
+        return super()._on_selection_pick(
+            doc_name, obj_name, sub, pnt)
+
+    def _accept_pick(self, comp, doc_name, obj_name, sub):
+        step = self._step()
+        if comp in step["components"]:
+            return self._refuse_pick(
+                "%s is already in step %d -- pick another "
+                "component, or unpick it to remove it."
+                % (comp.Label, self._current + 1),
+                doc_name, obj_name, sub)
+        step["components"].append(comp)
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection(step["components"])
+        self._refresh_all()
+        return True
+
+    def _on_selection_unpick(self, doc_name, obj_name, sub):
+        if self._closed or self._applying:
+            return
+        comp, _refusal = self._picked_component(
+            doc_name, obj_name, sub)
+        step = self._step()
+        if comp is not None and comp in step["components"]:
+            step["components"].remove(comp)
+            self._refusal = None
+            self._sync_preview()
+            self._refresh_all()
+
+    # -- preview ----------------------------------------------------------
+    def _undo_preview(self):
+        names = list(self._preview_step_names)
+        if self._preview_view_name:
+            names.append(self._preview_view_name)
+        if self._created_group_name:
+            group = self.doc.getObject(self._created_group_name)
+            if group is not None \
+                    and not getattr(group, "Group", None):
+                names.append(self._created_group_name)
+        self._preview_step_names = []
+        self._preview_view_name = None
+        self._created_group_name = None
+        if not names:
+            return
+        snapshot = [obj.Name for obj in
+                    getattr(self._assembly, "Group", ()) or ()]
+        for name in names:
+            obj = self.doc.getObject(name)
+            if obj is not None and self._scrub_rollback(obj):
+                try:
+                    self.doc.removeObject(name)
+                except Exception as exc:  # noqa: BLE001
+                    App.Console.PrintWarning(
+                        "Modern Exploded: preview delete "
+                        "failed (%s)\n" % exc)
+        _restore_assembly_group(self.doc, self._assembly,
+                                snapshot)
+
+    def _sync_preview(self):
+        if self._assembly is None:
+            return
+        # Preview always starts from the exact un-exploded
+        # pose, then applies every valid step cumulatively.
+        restore_placements(self.doc, self._snapshot)
+        steps = self._valid_steps()
+        if not steps:
+            if self._preview_view_name:
+                self._undo_preview()
+            self._preview_error = None
+            return
+        try:
+            if self._preview_view_name is None:
+                made = create_exploded_view(self._assembly,
+                                            steps)
+                self._preview_view_name = made["view"].Name
+                self._preview_step_names = [
+                    step.Name for step in made["steps"]]
+                if made["group_created"]:
+                    self._created_group_name = \
+                        made["group"].Name
+            else:
+                view = self.doc.getObject(
+                    self._preview_view_name)
+                if view is None:
+                    raise AssemblyToolsError(
+                        "The exploded-view preview was lost "
+                        "-- pick the components again.")
+                while len(self._preview_step_names) < len(steps):
+                    step = _make_exploded_step(
+                        self._assembly,
+                        len(self._preview_step_names),
+                        steps[len(self._preview_step_names)][0],
+                        steps[len(self._preview_step_names)][1],
+                        steps[len(self._preview_step_names)][2])
+                    self._preview_step_names.append(step.Name)
+                while len(self._preview_step_names) > len(steps):
+                    name = self._preview_step_names.pop()
+                    obj = self.doc.getObject(name)
+                    if obj is not None \
+                            and self._scrub_rollback(obj):
+                        self.doc.removeObject(name)
+                step_objs = []
+                for index, (components, direction,
+                            distance) in enumerate(steps):
+                    step = self.doc.getObject(
+                        self._preview_step_names[index])
+                    _sync_exploded_step(
+                        self._assembly, step, index,
+                        components, direction, distance)
+                    step.Visibility = False
+                    step_objs.append(step)
+                view.Group = step_objs
+                view.purgeTouched()
+            apply_exploded_steps(steps)
+            self._preview_error = None
+        except AssemblyToolsError as exc:
+            self._preview_error = str(exc)
+            App.Console.PrintWarning(
+                "Modern Exploded: %s\n" % exc)
+        except Exception as exc:  # noqa: BLE001 - plain words
+            self._preview_error = (
+                "The exploded preview could not be built "
+                "(%s)." % exc)
+            App.Console.PrintWarning(
+                "Modern Exploded: preview failed (%s)\n" % exc)
+
+    # -- F6 in-canvas distance -------------------------------------------
+    def _incanvas_tools(self):
+        try:
+            import ModernDisplaySketch as Sketch
+            return (Sketch.DimensionValueBox,
+                    Sketch._to_gl_local, Sketch._gl_widget,
+                    Sketch.parse_dimension_value)
+        except Exception:
+            return None
+
+    def _show_distance_incanvas(self):
+        """Show the shared in-canvas input for the current
+        step distance.  True when showing; False falls back
+        to the panel field (stated, never silent)."""
+        tools = self._incanvas_tools()
+        if tools is None or Gui is None:
+            self._refusal = (
+                "The in-canvas input is not available here "
+                "-- type the distance in the panel field.")
+            self._refresh_all()
+            return False
+        _Box, to_gl, gl_widget, _parse = tools
+        try:
+            gl = gl_widget()
+        except Exception:
+            gl = None
+        if gl is None:
+            self._refusal = (
+                "The in-canvas input needs the 3D view -- "
+                "type the distance in the panel field.")
+            self._refresh_all()
+            return False
+        box = self._incanvas_box
+        if box is None:
+            try:
+                box = _Box(gl)
+                self._incanvas_box = box
+            except Exception:
+                self._refusal = (
+                    "The in-canvas input could not open -- "
+                    "type the distance in the panel field.")
+                self._refresh_all()
+                return False
+        anchor = None
+        if self._last_pick_pnt is not None:
+            try:
+                anchor = to_gl(App.Vector(self._last_pick_pnt))
+            except Exception:
+                anchor = None
+        if anchor is None:
+            anchor = QtCore.QPoint(gl.width() // 2,
+                                   gl.height() // 2)
+        box.on_commit = self._distance_incanvas_commit
+        box.on_cancel = self._hide_incanvas_input
+        try:
+            box.show_for(
+                [("distance", "Distance",
+                  float(self.distance_spin.value()), "mm",
+                  True)],
+                "Exploded step distance",
+                "Type the distance, Enter to commit, Esc "
+                "to cancel.",
+                anchor, "dimension")
+        except Exception:
+            self._refusal = (
+                "The in-canvas input could not open -- type "
+                "the distance in the panel field.")
+            self._refresh_all()
+            return False
+        return True
+
+    def _hide_incanvas_input(self):
+        box = getattr(self, "_incanvas_box", None)
+        if box is None:
+            return
+        try:
+            box.on_commit = None
+            box.on_cancel = None
+            box.hide()
+        except Exception as exc:  # noqa: BLE001 - warn
+            App.Console.PrintWarning(
+                "Modern Exploded: hiding in-canvas input "
+                "failed (%s)\n" % exc)
+
+    def _distance_incanvas_commit(self, _values):
+        box = self._incanvas_box
+        raw = {}
+        try:
+            raw = box.read_typed_raw() if box else {}
+        except Exception:
+            raw = {}
+        tools = self._incanvas_tools()
+        parse = tools[3] if tools else None
+        text = (raw or {}).get("distance", "")
+        value = parse(text) if parse else None
+        if value is None:
+            message = (
+                "%r is not a positive distance -- type the "
+                "distance as a number greater than zero. "
+                "Nothing was written." % text)
+            self._refusal = message
+            if box is not None:
+                try:
+                    box._mark_valid("distance", False)
+                    box.set_hint(message)
+                except Exception as exc:  # noqa: BLE001
+                    App.Console.PrintWarning(
+                        "Modern Exploded: in-canvas refusal "
+                        "failed (%s)\n" % exc)
+            self._refresh_all()
+            return
+        self.distance_spin.setValue(float(value))
+        self._hide_incanvas_input()
+
+    # -- validation / accept ----------------------------------------------
+    def _validation(self):
+        if self._assembly is None:
+            return (["No assembly in this document -- create "
+                     "or activate one with Assembly tools "
+                     "first."], "")
+        if self._preview_error:
+            return ([self._preview_error], "")
+        messages = []
+        for index, step in enumerate(self._steps):
+            if not step["components"]:
+                if len(self._steps) == 1:
+                    messages.append(
+                        "Select components in the canvas for "
+                        "step 1, then set its direction and "
+                        "distance.")
+                else:
+                    messages.append(
+                        "Step %d has no components -- pick "
+                        "components for it or remove the step."
+                        % (index + 1))
+                continue
+            for error in _check_exploded_step(
+                    self._assembly, step["components"],
+                    step["direction"], step["distance"]):
+                messages.append("Step %d: %s"
+                                % (index + 1, error))
+        if messages:
+            return messages, ""
+        if not self._preview_view_name:
+            return (["The exploded preview is not built "
+                     "yet."], "")
+        summary = (
+            "OK saves this exploded view (%s) as a recipe "
+            "and puts every component back at its exact "
+            "un-exploded placement. Double-click the "
+            "exploded view in the tree to see the exploded "
+            "pose again. Cancel leaves placements "
+            "untouched."
+            % "; ".join(
+                exploded_step_label(
+                    index, step["components"],
+                    step["direction"], step["distance"])
+                for index, step in enumerate(self._steps)))
+        return [], summary
+
+    def _refresh_body(self):
+        has_assembly = self._assembly is not None
+        step = self._step()
+        self.component_label.setText(
+            "Step %d components: %s"
+            % (self._current + 1,
+               ", ".join(comp.Label
+                         for comp in step["components"])
+               or "not picked"))
+        self.component_btn.setEnabled(has_assembly)
+        self.component_btn.setChecked(has_assembly)
+        self.component_clear.setEnabled(
+            has_assembly and bool(step["components"]))
+        for widget in (self.direction_combo,
+                       self.distance_spin, self.incanvas_btn,
+                       self.step_list, self.add_step_btn,
+                       self.remove_step_btn):
+            widget.setEnabled(has_assembly)
+        self.step_list.blockSignals(True)
+        self.step_list.clear()
+        for index, item in enumerate(self._steps):
+            if item["components"]:
+                text = exploded_step_label(
+                    index, item["components"],
+                    item["direction"], item["distance"])
+            else:
+                text = "Step %d: pick components" % (index + 1)
+            self.step_list.addItem(text)
+        self.step_list.setCurrentRow(self._current)
+        self.step_list.blockSignals(False)
+
+    def _result_object(self):
+        if self._preview_view_name:
+            return self.doc.getObject(self._preview_view_name)
+        return self._assembly
+
+    def accept(self):
+        if self._closed:
+            return False
+        observer = getattr(self, "_observer", None)
+        if observer is not None:
+            observer.flush_queued()
+        self._read_step_fields()
+        self._sync_preview()
+        messages, _summary = self._validation()
+        if messages:
+            self._refusal = None
+            self._refresh_all()
+            return False
+        # Recipe, not a pose: restore the exact un-exploded
+        # placements and verify before committing anything.
+        restore_placements(self.doc, self._snapshot)
+        mismatched = placements_mismatched(
+            self.doc, self._snapshot, tolerance=1e-9)
+        if mismatched:
+            names = []
+            for name in mismatched:
+                obj = self.doc.getObject(name)
+                names.append(obj.Label if obj is not None
+                             else name)
+            self._refusal = (
+                "The components could not be put back "
+                "exactly (%s), so the exploded view was not "
+                "saved. Cancel returns to the pose before "
+                "this panel." % ", ".join(names))
+            self._sync_preview()
+            self._refresh_all()
+            return False
+        for name in self._preview_step_names:
+            step = self.doc.getObject(name)
+            if step is not None:
+                step.Visibility = False
+                step.purgeTouched()
+        if not self._commit_open_transaction_or_refuse():
+            return False
+        self._accepted = True
+        self._teardown()
+        # Select the assembly, not the exploded view:
+        # selecting the view object temporarily explodes the
+        # pose (stock selection behaviour), which would undo
+        # the exact restore this accept just verified.
+        if self._assembly is not None and Gui is not None:
+            try:
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(self._assembly)
+            except Exception as exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern Exploded: selecting the assembly "
+                    "failed (%s)\n" % exc)
+        return True
+
+
+class GuidedSnapshotPanel(_ComponentPickPanel):
+    """Guided named-snapshot panel (ASM-8).
+
+    Create mode: type a name, OK saves a snapshot of the
+    current pose under that name (capture verified).  Restore
+    mode: pick a snapshot from the list; the restore is
+    previewed live and verified -- OK keeps the restored
+    pose only when every component verified at its captured
+    placement, otherwise OK stays greyed and the status says
+    plainly that the pose did not restore exactly.  Cancel
+    returns to the pose before the panel either way.  A
+    snapshot is a pose bookmark, not a configuration table.
+    Opens empty and waits; OK greyed until valid."""
+
+    _title = "Snapshot"
+    _intro = ("Save the current pose under a name, or "
+              "restore a saved pose. A snapshot is a pose "
+              "bookmark, not a configuration table. "
+              "Restores are verified before OK can keep "
+              "them; Cancel returns to the pose before this "
+              "panel.")
+    _form_name = "ModernSnapshotPanel"
+    _status_name = "ModernSnapshotStatus"
+    _assembly_name = "ModernSnapshotAssembly"
+
+    def __init__(self, doc, assembly=None,
+                 command_name="Snapshot",
+                 panel_kind="assembly_snapshot"):
+        self._preview_snapshot_name = None
+        self._created_group_name = None
+        self._preview_error = None
+        self._restore_result = None
+        self._selected_snapshot_name = None
+        super().__init__(doc, assembly=assembly,
+                         command_name=command_name,
+                         panel_kind=panel_kind)
+        self._rebuild_snapshot_list()
+        self._refresh_all()
+        self._arm_form_destroyed_hook()
+
+    def _mode(self):
+        return self.mode_combo.currentData()
+
+    # -- form ---------------------------------------------------------
+    def _build_body(self, layout):
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Action"))
+        self.mode_combo = QtWidgets.QComboBox()
+        self.mode_combo.setObjectName("ModernSnapshotMode")
+        self.mode_combo.addItem("Create snapshot", "create")
+        self.mode_combo.addItem("Restore snapshot", "restore")
+        self.mode_combo.currentIndexChanged.connect(
+            self._on_mode_changed)
+        row.addWidget(self.mode_combo, 1)
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Name"))
+        self.name_edit = QtWidgets.QLineEdit()
+        self.name_edit.setObjectName("ModernSnapshotName")
+        self.name_edit.setPlaceholderText(
+            "Name for this pose, e.g. Home pose")
+        self.name_edit.textChanged.connect(
+            self._on_name_changed)
+        row.addWidget(self.name_edit, 1)
+        layout.addLayout(row)
+        layout.addWidget(QtWidgets.QLabel("Saved snapshots:"))
+        self.snapshot_list = QtWidgets.QListWidget()
+        self.snapshot_list.setObjectName(
+            "ModernSnapshotList")
+        self.snapshot_list.setMaximumHeight(110)
+        self.snapshot_list.currentRowChanged.connect(
+            self._on_snapshot_selected)
+        layout.addWidget(self.snapshot_list)
+
+    # -- model ----------------------------------------------------------
+    def _reset_picks(self):
+        self._preview_error = None
+        self._restore_result = None
+        self._selected_snapshot_name = None
+        if hasattr(self, "snapshot_list"):
+            self._rebuild_snapshot_list()
+
+    def _rebuild_snapshot_list(self):
+        self.snapshot_list.blockSignals(True)
+        self.snapshot_list.clear()
+        for snap in assembly_snapshots(self._assembly):
+            item = QtWidgets.QListWidgetItem(snap.Label)
+            item.setData(QtCore.Qt.ItemDataRole.UserRole,
+                         snap.Name)
+            self.snapshot_list.addItem(item)
+        self.snapshot_list.setCurrentRow(-1)
+        self.snapshot_list.blockSignals(False)
+
+    def _selected_snapshot(self):
+        if not self._selected_snapshot_name:
+            return None
+        return self.doc.getObject(
+            self._selected_snapshot_name)
+
+    def _on_mode_changed(self, *_args):
+        if getattr(self, "_closed", True):
+            return
+        self._undo_preview()
+        restore_placements(self.doc, self._snapshot)
+        self._restore_result = None
+        self._selected_snapshot_name = None
+        self._preview_error = None
+        self._refusal = None
+        self._rebuild_snapshot_list()
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_name_changed(self, *_args):
+        if getattr(self, "_closed", True):
+            return
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_snapshot_selected(self, row):
+        if getattr(self, "_closed", True):
+            return
+        item = self.snapshot_list.item(row) if row >= 0 \
+            else None
+        self._selected_snapshot_name = (
+            item.data(QtCore.Qt.ItemDataRole.UserRole)
+            if item is not None else None)
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _accept_pick(self, comp, doc_name, obj_name, sub):
+        return self._refuse_pick(
+            "The snapshot panel does not pick components -- "
+            "type a name to save this pose, or choose a "
+            "saved snapshot to restore it.",
+            doc_name, obj_name, sub)
+
+    # -- preview ----------------------------------------------------------
+    def _undo_preview(self):
+        names = []
+        if self._preview_snapshot_name:
+            names.append(self._preview_snapshot_name)
+        if self._created_group_name:
+            group = self.doc.getObject(self._created_group_name)
+            if group is not None \
+                    and not getattr(group, "Group", None):
+                names.append(self._created_group_name)
+        self._preview_snapshot_name = None
+        self._created_group_name = None
+        if not names:
+            return
+        snapshot = [obj.Name for obj in
+                    getattr(self._assembly, "Group", ()) or ()]
+        for name in names:
+            obj = self.doc.getObject(name)
+            if obj is not None and self._scrub_rollback(obj):
+                try:
+                    self.doc.removeObject(name)
+                except Exception as exc:  # noqa: BLE001
+                    App.Console.PrintWarning(
+                        "Modern Snapshot: preview delete "
+                        "failed (%s)\n" % exc)
+        _restore_assembly_group(self.doc, self._assembly,
+                                snapshot)
+
+    def _sync_preview(self):
+        if self._assembly is None:
+            return
+        if self._mode() == "create":
+            self._restore_result = None
+            name = self.name_edit.text().strip()
+            problem = _snapshot_name_problem(
+                self._assembly, name,
+                exclude=self.doc.getObject(
+                    self._preview_snapshot_name or ""))
+            if problem:
+                if self._preview_snapshot_name:
+                    self._undo_preview()
+                self._preview_error = None
+                return
+            try:
+                if self._preview_snapshot_name:
+                    snap = self.doc.getObject(
+                        self._preview_snapshot_name)
+                    if snap is None:
+                        raise AssemblyToolsError(
+                            "The snapshot preview was lost "
+                            "-- type the name again.")
+                    snap.Label = name
+                    snap.purgeTouched()
+                else:
+                    made = create_named_snapshot(
+                        self._assembly, name)
+                    self._preview_snapshot_name = \
+                        made["snapshot"].Name
+                    if made["group_created"]:
+                        self._created_group_name = \
+                            made["group"].Name
+                self._preview_error = None
+            except AssemblyToolsError as exc:
+                self._preview_error = str(exc)
+                App.Console.PrintWarning(
+                    "Modern Snapshot: %s\n" % exc)
+            except Exception as exc:  # noqa: BLE001
+                self._preview_error = (
+                    "The snapshot could not be created "
+                    "(%s)." % exc)
+                App.Console.PrintWarning(
+                    "Modern Snapshot: preview failed (%s)\n"
+                    % exc)
+            return
+        # Restore mode: preview from the exact pre-panel pose.
+        restore_placements(self.doc, self._snapshot)
+        snap = self._selected_snapshot()
+        if snap is None:
+            self._restore_result = None
+            return
+        self._restore_result = restore_snapshot_verified(
+            self._assembly, snap)
+
+    # -- validation / accept ----------------------------------------------
+    def _validation(self):
+        if self._assembly is None:
+            return (["No assembly in this document -- create "
+                     "or activate one with Assembly tools "
+                     "first."], "")
+        if self._preview_error:
+            return ([self._preview_error], "")
+        if self._mode() == "create":
+            problem = _snapshot_name_problem(
+                self._assembly, self.name_edit.text(),
+                exclude=self.doc.getObject(
+                    self._preview_snapshot_name or ""))
+            if problem:
+                return ([problem], "")
+            if not self._preview_snapshot_name:
+                return (["The snapshot preview is not built "
+                         "yet."], "")
+            summary = (
+                "OK saves the current pose as snapshot %r. "
+                "Cancel saves nothing."
+                % self.name_edit.text().strip())
+            return [], summary
+        snapshots = assembly_snapshots(self._assembly)
+        if not snapshots:
+            return (["No snapshots saved for %s yet -- "
+                     "create one first, then restore it "
+                     "from this list." % self._assembly.Label],
+                    "")
+        snap = self._selected_snapshot()
+        if snap is None:
+            return (["Choose a snapshot from the list to "
+                     "preview restoring it."], "")
+        result = self._restore_result
+        if result is None:
+            return (["The restore preview is not built "
+                     "yet."], "")
+        if not result["ok"]:
+            return ([result["message"]
+                     + " OK stays greyed; Cancel returns "
+                       "to the pose before this panel."], "")
+        summary = (
+            "%s OK keeps this pose; Cancel returns to the "
+            "pose before this panel." % result["message"])
+        return [], summary
+
+    def _refresh_body(self):
+        has_assembly = self._assembly is not None
+        create = self._mode() == "create"
+        self.mode_combo.setEnabled(has_assembly)
+        self.name_edit.setEnabled(has_assembly and create)
+        self.snapshot_list.setEnabled(
+            has_assembly and not create)
+
+    def _result_object(self):
+        if self._mode() == "create" \
+                and self._preview_snapshot_name:
+            return self.doc.getObject(
+                self._preview_snapshot_name)
+        return self._selected_snapshot() or self._assembly
+
+    def accept(self):
+        if self._closed:
+            return False
+        observer = getattr(self, "_observer", None)
+        if observer is not None:
+            observer.flush_queued()
+        self._sync_preview()
+        messages, _summary = self._validation()
+        if messages:
+            self._refusal = None
+            self._refresh_all()
+            return False
+        if self._mode() == "create":
+            snap = self.doc.getObject(
+                self._preview_snapshot_name or "")
+            captured = snapshot_captured_placements(snap) \
+                if snap is not None else {}
+            if not captured or placements_mismatched(
+                    self.doc, captured):
+                self._refusal = (
+                    "The snapshot no longer matches the "
+                    "current pose, so it was not saved. "
+                    "Cancel saves nothing.")
+                self._refresh_all()
+                return False
+        else:
+            snap = self._selected_snapshot()
+            captured = snapshot_captured_placements(snap) \
+                if snap is not None else {}
+            if not captured or placements_mismatched(
+                    self.doc, captured):
+                self._refusal = (
+                    "The current pose no longer matches "
+                    "snapshot %r, so OK will not claim it "
+                    "restored. Cancel returns to the pose "
+                    "before this panel."
+                    % (snap.Label if snap is not None
+                       else ""))
+                self._refresh_all()
+                return False
+        if not self._commit_open_transaction_or_refuse():
+            return False
+        self._accepted = True
+        result = self._result_object()
+        self._teardown()
+        if result is not None and Gui is not None:
+            try:
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(result)
+            except Exception as exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern Snapshot: selecting the result "
+                    "failed (%s)\n" % exc)
+        return True
+
+
+# ---------------------------------------------------------------------------
 # Diagnostics + interference (ASM-6)
 # ---------------------------------------------------------------------------
 
@@ -8010,3 +9395,65 @@ class AssemblyMirrorCommand(object):
 
     def Activated(self):
         launch_mirror_panel()
+
+
+def launch_exploded_panel(doc=None, show_dialog=None,
+                          assembly=None):
+    return _launch_component_panel(
+        GuidedExplodedPanel, "Exploded view", doc=doc,
+        show_dialog=show_dialog, assembly=assembly)
+
+
+def launch_snapshot_panel(doc=None, show_dialog=None,
+                          assembly=None):
+    return _launch_component_panel(
+        GuidedSnapshotPanel, "Snapshot", doc=doc,
+        show_dialog=show_dialog, assembly=assembly)
+
+
+class AssemblyExplodedCommand(object):
+    """Modern_AssemblyExploded -- guided exploded panel
+    (ASM-8)."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Exploded view",
+            "ToolTip": ("Build an exploded view from steps: "
+                        "pick components, direction and "
+                        "distance per step; OK saves the "
+                        "recipe and restores the un-exploded "
+                        "placements exactly"),
+            "Pixmap": "Assembly_ExplodedView",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and App.ActiveDocument is not None
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_exploded_panel()
+
+
+class AssemblySnapshotCommand(object):
+    """Modern_AssemblySnapshot -- guided snapshot panel
+    (ASM-8)."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Snapshot",
+            "ToolTip": ("Save the current pose under a name "
+                        "or restore a saved pose, verified "
+                        "against the captured placements"),
+            "Pixmap": "Std_ViewScreenShot",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and App.ActiveDocument is not None
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_snapshot_panel()

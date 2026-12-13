@@ -234,6 +234,20 @@ COMMANDS = (
        menu=(0, 29), panel="assembly_mirror",
        panel_cls="GuidedMirrorPanel", panel_module=_A,
        toggle="assembly_tools"),
+    # ASM-8: guided exploded view + named snapshots.  Behind
+    # the Assembly tools toggle only (no new switch).
+    _c("Modern_AssemblyExploded", _A,
+       "AssemblyExplodedCommand", "Exploded view",
+       "Assembly_ExplodedView", "Assembly", 14,
+       menu=(0, 30), panel="assembly_exploded",
+       panel_cls="GuidedExplodedPanel", panel_module=_A,
+       toggle="assembly_tools"),
+    _c("Modern_AssemblySnapshot", _A,
+       "AssemblySnapshotCommand", "Snapshot",
+       "Std_ViewScreenShot", "Assembly", 15,
+       menu=(0, 31), panel="assembly_snapshot",
+       panel_cls="GuidedSnapshotPanel", panel_module=_A,
+       toggle="assembly_tools"),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same
@@ -477,7 +491,11 @@ TOGGLES = (
                  "Modern_AssemblySuppress",
                  "Modern_AssemblyDrive",
                  "Modern_AssemblyDiagnostics",
-                 "Modern_AssemblyInterference")),
+                 "Modern_AssemblyInterference",
+                 "Modern_AssemblyPattern",
+                 "Modern_AssemblyMirror",
+                 "Modern_AssemblyExploded",
+                 "Modern_AssemblySnapshot")),
     _t("guided_joint_panel", "Guided joint panel",
        "ModernStrip_GuidedJointPanel",
        "Guided joint panel: the guided Joint entry in the "

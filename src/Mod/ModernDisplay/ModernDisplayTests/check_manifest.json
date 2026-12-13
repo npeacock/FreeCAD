@@ -63,7 +63,18 @@
    ],
    "G-ASM-EXPLODE": [
     "g_asm_exploded_guided_entry",
+    "g_asm_exploded_three_part_analytic",
+    "g_asm_exploded_accept_restores_exact",
+    "g_asm_exploded_invalid_distance_greyed",
+    "g_asm_exploded_incanvas_distance",
+    "g_asm_exploded_cancel_clean",
     "g_asm_snapshot_guided_entry",
+    "g_asm_snapshot_create_named",
+    "g_asm_snapshot_duplicate_name_refused",
+    "g_asm_snapshot_restore_verified",
+    "g_asm_snapshot_restore_mismatch_honest",
+    "g_asm_exploded_snapshot_d8_assembly_off_closes",
+    "g_asm_exploded_snapshot_no_assembly_guides",
     "g_asm_snapshot_stock_creates"
    ],
    "G-ASM-GROUND": [
@@ -169,20 +180,18 @@
    ]
   },
   "known_failing": {
-   "fail": 7,
+   "fail": 5,
    "failing": [
     "g_asm_bom_inactive_without_assembly",
     "g_asm_bom_preview_entry",
-    "g_asm_exploded_guided_entry",
     "g_asm_quickbar_assembly_mode",
     "g_asm_quickbar_picker_assembly_group",
-    "g_asm_sim_guided_entry",
-    "g_asm_snapshot_guided_entry"
+    "g_asm_sim_guided_entry"
    ],
-   "note": "ASM-7 landed: guided pattern (polar 6/6000, suppressed element 5000, linear analytic, cancel clean) + true mirror across origin planes passes; remaining desired-behaviour checks fail until ASM-8..ASM-10 flip them; exact set required",
-   "pass": 121
+   "note": "ASM-8 landed: guided exploded view (3-part steps analytic, accept restores placements exactly, invalid distance greyed, F6 distance, cancel clean) + named snapshots (create/restore verified, mismatch reported honestly) passes; remaining desired-behaviour checks fail until ASM-9..ASM-10 flip them; exact set required",
+   "pass": 134
   },
-  "total": 128
+  "total": 139
  },
  "f0_gui": {
   "gates": {
@@ -1026,7 +1035,9 @@
     "g_r3_d_open_Modern_AssemblyDiagnostics",
     "g_r3_d_open_Modern_AssemblyInterference",
     "g_r3_d_open_Modern_AssemblyPattern",
-    "g_r3_d_open_Modern_AssemblyMirror"
+    "g_r3_d_open_Modern_AssemblyMirror",
+    "g_r3_d_open_Modern_AssemblyExploded",
+    "g_r3_d_open_Modern_AssemblySnapshot"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1187,7 +1198,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 940
+  "total": 942
  },
  "r2_restart_check": {
   "gates": {
@@ -1728,10 +1739,16 @@
      "s14b_strip_icon_Modern_AssemblyPattern",
      "s14b_strip_btn_present_Modern_AssemblyMirror",
      "s14b_strip_label_Modern_AssemblyMirror",
-     "s14b_strip_icon_Modern_AssemblyMirror"
+     "s14b_strip_icon_Modern_AssemblyMirror",
+     "s14b_strip_btn_present_Modern_AssemblyExploded",
+     "s14b_strip_label_Modern_AssemblyExploded",
+     "s14b_strip_icon_Modern_AssemblyExploded",
+     "s14b_strip_btn_present_Modern_AssemblySnapshot",
+     "s14b_strip_label_Modern_AssemblySnapshot",
+     "s14b_strip_icon_Modern_AssemblySnapshot"
     ],
     "file": "verify_s14b_gui.py",
-    "total": 134,
+    "total": 140,
     "trusted": true
    },
    "verify_s1_gui": {
@@ -2634,7 +2651,7 @@
     "trusted": true
    }
   },
-  "trusted_total": 1229
+  "trusted_total": 1235
  },
  "version": 1,
  "walkthrough": {
