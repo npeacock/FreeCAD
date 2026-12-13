@@ -582,6 +582,12 @@ def set_tip(body, feature):
         "body_volume": body_vol,
     })
     _apply_tip_visibility(body)
+    # HX-1 (c): our own Tip move must not trip the poll — a
+    # post-Tip feature the snapshot never saw (created since the
+    # last seed, then rolled back past) otherwise read as an
+    # out-of-strip edit and the poll rolled the Tip straight
+    # back forward (measured live).
+    seed_poll_snapshot(body)
     if executed or changed_vol:
         raise RuntimeError(
             "Timeline rollback FAILED: post-Tip object(s) executed "
@@ -610,6 +616,10 @@ _POLL_PROP_TYPES = (
 _POLL_PROP_EXCLUDE_NAMES = (
     "Shape", "Placement", "Visibility", "Suppressed", "Tip",
     "BaseFeature", "Profile", "Base",
+    # HX-1 (c): derived/internal churn is not a user edit — a
+    # label rename or an element-map version bump must not read
+    # as an out-of-strip edit and trigger a correction.
+    "Label", "Label2", "_ElementMapVersion",
 )
 
 # Diagnostics of the last strip edit / insert / poll correction.
@@ -916,8 +926,10 @@ def poll_correct(body):
 
     Returns None when nothing changed (and seeds the snapshot on the
     first call for a Body), else a dict describing the correction
-    (also recorded in ``LAST_POLL_CORRECTION``).  A correction is
-    announced on the console — never silent.  Raises RuntimeError on
+    (also recorded in ``LAST_POLL_CORRECTION``).  HX-1 (c): a
+    correction is announced as a plain console message, never a
+    warning — it is normal operation, and warning-level noise on
+    the happy path reads as breakage.  Raises RuntimeError on
     a loud-failure probe trip (a post-Tip solid executed)."""
     if body is None:
         return None
@@ -936,21 +948,34 @@ def poll_correct(body):
         old = old_snap.get(feat.Name)
         new = new_snap.get(feat.Name, {})
         if old is None:
-            # A solid the snapshot never saw (e.g. just inserted
-            # outside the strip): treat as changed only if it is
-            # post-Tip — a fresh insert is the insert path's job, and
-            # set_tip/insert_after_tip re-seed.  A new pre-Tip solid
-            # cannot appear without a Tip move, which the poll's
-            # signature check already covers.
-            changed.append((feat, sorted(new.keys())))
+            # HX-1 (c): a solid the snapshot never saw was CREATED
+            # since the last seed (a guided panel opening, a stock
+            # insert) — creation is not an edit.  Treating it as
+            # changed made every panel open warn "out-of-strip
+            # edit" with every property listed and bounded-
+            # recompute the panel's unprofiled feature ("No
+            # profile linked" / "Null shape" in the report view
+            # before the user did anything — Neal's video).  Seed
+            # it silently; a later real edit diffs against this.
             continue
         diff = sorted(
             [n for n in set(old) | set(new) if old.get(n) != new.get(n)])
         if diff:
             changed.append((feat, diff))
     if not changed:
+        # Re-seed so newly created solids enter the snapshot.
+        _POLL_SNAPSHOTS[key] = {"body": body, "snap": new_snap}
         return None
     idx = tip_index(body)
+    # HX-1 (c): with nothing post-Tip there is no rollback to
+    # protect — a property-editor edit at the end of the chain is
+    # ordinary use, already recomputed by stock.  Correcting it
+    # anyway warned "while rolled back" when nothing was rolled
+    # back (Neal's "tons of errors, every operation leaves
+    # some").  Seed silently and leave the model alone.
+    if idx >= len(feats) - 1:
+        _POLL_SNAPSHOTS[key] = {"body": body, "snap": new_snap}
+        return None
     # The earliest changed solid decides: a post-Tip change anywhere
     # rolls the Tip forward to the EARLIEST changed post-Tip solid
     # (bounded recompute to the new Tip then also picks up any
@@ -961,12 +986,13 @@ def poll_correct(body):
     if post_changed:
         target = post_changed[0]
         diffs = dict((f.Name, d) for f, d in changed)
-        App.Console.PrintWarning(
-            "ModernDisplay: out-of-strip edit detected on post-Tip "
-            "feature %s (%s) while rolled back — rolling the Tip "
-            "forward to it (separate transaction; the edit's own "
-            "transaction already closed)\n"
-            % (target.Name, diffs.get(target.Name)))
+        # HX-1 (c): a correction is normal operation, not a
+        # warning — the report view stays clean on the happy
+        # path; LAST_POLL_CORRECTION keeps the record.
+        App.Console.PrintMessage(
+            "ModernDisplay: %s was edited while the timeline was "
+            "rolled back — Tip moved forward to it.\n"
+            % target.Name)
         doc.openTransaction(
             "Tip forward (edit detected on %s)" % target.Name)
         try:
@@ -984,10 +1010,10 @@ def poll_correct(body):
     else:
         target = changed[0][0]
         diffs = dict((f.Name, d) for f, d in changed)
-        App.Console.PrintWarning(
-            "ModernDisplay: out-of-strip edit detected on %s (%s) "
-            "while rolled back — recomputing bounded to the Tip\n"
-            % (target.Name, diffs.get(target.Name)))
+        App.Console.PrintMessage(
+            "ModernDisplay: %s was edited while the timeline was "
+            "rolled back — model updated to the Tip.\n"
+            % target.Name)
         res = _bounded_recompute_or_raise(
             body, body.Tip, "poll correction (pre-Tip edit on %s)"
             % target.Name)
@@ -1637,6 +1663,48 @@ def _apply_tip_visibility(body):
             pass
 
 
+def model_hidden(body):
+    """True when the Body or its Tip feature is hidden — the
+    empty-canvas end state (HX-1 (f): Neal's video ends with the
+    whole Body greyed/hidden and no obvious way back)."""
+    if body is None:
+        return False
+    try:
+        vobj = body.ViewObject
+        if vobj is not None and not vobj.Visibility:
+            return True
+    except Exception:
+        pass
+    try:
+        tip = body.Tip
+        if tip is not None:
+            vobj = tip.ViewObject
+            if vobj is not None and not vobj.Visibility:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def show_model(body=None):
+    """One obvious click back to seeing the model (HX-1 (f)).
+
+    Shows the Body and its Tip feature (the normal PartDesign
+    display state); profile sketches stay as they are.  Returns
+    True when the model is visible afterwards."""
+    if body is None:
+        body = active_body()
+    if body is None:
+        return False
+    try:
+        if body.ViewObject is not None:
+            body.ViewObject.Visibility = True
+    except Exception:
+        pass
+    _apply_tip_visibility(body)
+    return not model_hidden(body)
+
+
 def toggle_suppress(feature):
     """Flip ``feature.Suppressed`` in a normal transaction and recompute.
     REFUSES patterned originals (E3b) with RuntimeError instead of a
@@ -1784,6 +1852,17 @@ class TimelineStrip(object):
         self.btn_edit.clicked.connect(self._on_edit)
         bottom.addWidget(self.btn_edit)
 
+        # HX-1 (f): the one obvious click back from a hidden
+        # model.  Always present; enabled only while the Body or
+        # its Tip is hidden (the empty-canvas end state).
+        self.btn_show = QtWidgets.QPushButton("Show model")
+        self.btn_show.setObjectName("ModernTimelineShowModel")
+        self.btn_show.setToolTip(
+            "Show the Body and its Tip feature again")
+        self.btn_show.clicked.connect(self._on_show_model)
+        self.btn_show.setEnabled(False)
+        bottom.addWidget(self.btn_show)
+
         layout.addLayout(bottom)
 
         # Poll the active Body: document signals for Group/Tip changes
@@ -1839,7 +1918,27 @@ class TimelineStrip(object):
         # one.  First call for a Body only seeds the snapshot.
         # Guarded: a correction failure warns, never breaks the UI,
         # and _busy (our own Tip move in progress) skips it.
-        if body is not None and not self._busy:
+        # HX-1 (c): while a guided panel is open, the panel owns
+        # the document — its feature is mid-edit (often
+        # unprofiled) and its property writes are not
+        # out-of-strip edits.  Poll-correcting them bounded-
+        # recomputed the unprofiled feature ("No profile
+        # linked", "Null shape") and opened a transaction inside
+        # the panel's, which also made Cancel's abort a no-op.
+        # Seed the snapshot each tick instead, so nothing the
+        # panel did reads as an edit after it closes.
+        _panel_open = False
+        try:
+            import ModernDisplayPanelBase as _PanelBase
+            _panel_open = _PanelBase.guided_task_panel_open()
+        except Exception:
+            _panel_open = False
+        if _panel_open and body is not None:
+            try:
+                seed_poll_snapshot(body)
+            except Exception:
+                pass
+        if body is not None and not self._busy and not _panel_open:
             # Piece 5: reconcile the persistent exclusion set from
             # the live Tips FIRST — undo/redo restores a Tip but not
             # the set (Document properties are not transacted, probe
@@ -1883,6 +1982,24 @@ class TimelineStrip(object):
                     "ModernDisplay: poll correction failed (%s)\n" % exc
                 )
             body, features = self._current()
+        # HX-1 (f): Show model enablement follows live visibility,
+        # which the signature does not cover — update it on every
+        # tick, before the signature early-return below.
+        try:
+            self.btn_show.setEnabled(model_hidden(body))
+        except Exception:
+            pass
+        # HX-1 (a)/(b): a visible sketch must contrast the canvas
+        # (eye toggle / theme flip can otherwise show white
+        # geometry on a white background).  Idempotent; recolours
+        # only when invisible.
+        if body is not None:
+            try:
+                import ModernDisplaySketch as _Sketch
+                _Sketch.ensure_visible_sketch_contrast(
+                    list(body.Group))
+            except Exception:
+                pass
         sig = self._signature_of(body, features)
         if sig == self._signature and body is self._body:
             # Tip position may still have moved without a signature
@@ -2080,6 +2197,11 @@ class TimelineStrip(object):
         if feat is None:
             return
         edit_feature(feat)
+
+    def _on_show_model(self):
+        body, _features = self._current()
+        show_model(body)
+        self.refresh()
 
     def _on_context_menu(self, pos):
         QtWidgets = self._QtWidgets

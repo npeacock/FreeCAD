@@ -33,6 +33,11 @@ they differ, this package wins and the mirror is re-synced
   (pin Pattern + Ellipse via the Add… picker in one process,
   verify both subsets on the bar in a second, shared HOME;
   `--suite r4`).
+- `verify_hx1_gui.py` — HX-1 hands-on defect gates: Neal's
+  2026-12-12 video sequence scripted (white canvas contrast,
+  eye-toggle restore, happy-path report-view silence, status
+  wrap, invalid-preview honesty, hidden-model recovery;
+  `--suite hx1`, also part of `--suite all`).
 - `verify_asm0_gui.py` — ASM-0 assembly baseline (13 gates,
   42 checks). Desired-behaviour checks: 12 pin-pass stock rows,
   30 exact known-failing gap rows recorded in the manifest;
@@ -71,6 +76,8 @@ python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
     --suite r4              # cross-restart quick-bar gate
 python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
     --suite asm0            # assembly baseline, exact known-fail
+python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
+    --suite hx1             # hands-on defect gates
 ```
 
 Headless corpora (shapes/sketch/TNP/rollback cases) stay in the

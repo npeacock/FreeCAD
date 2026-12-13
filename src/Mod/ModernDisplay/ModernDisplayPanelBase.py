@@ -189,6 +189,20 @@ def scrub_rollback_or_warn(doc, obj):
     set -- the caller must NOT delete on False."""
     if obj is None:
         return True
+    # HX-1 (c): an already-deleted object (the transaction abort
+    # removed it) is provably out of the rollback set — scrubbing
+    # it raised "Cannot access attribute 'Name' of deleted
+    # object" as a report-view warning on every Cancel.
+    try:
+        _name = obj.Name
+    except Exception:
+        return True
+    if doc is not None:
+        try:
+            if doc.getObject(_name) is None:
+                return True
+        except Exception:
+            pass
     try:
         _Events.scrub_rollback(doc, obj)
         return True
@@ -200,6 +214,60 @@ def scrub_rollback_or_warn(doc, obj):
                 % (getattr(obj, "Name", obj), exc))
         except Exception:
             pass
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Form fitting (HX-1 (d))
+# ---------------------------------------------------------------------------
+
+def fit_panel_form(form):
+    """Make a guided panel form fit the task dock's width.
+
+    Neal's video: the refusal reason was truncated at the panel's
+    right edge mid-sentence.  Measured live: the form's minimum
+    width (514 px) exceeded the task dock's scroll viewport
+    (477 px), so the status label wrapped at its own 496 px width
+    and the right ~55 px — the end of every wrapped line — sat
+    off-screen behind a horizontal scroll.  Word-wrap alone
+    cannot fix a form that is wider than its viewport.
+
+    The fit: labels wrap and may shrink below their text width,
+    combos size to a short minimum instead of their longest
+    item, lists may shrink, and the form itself has no minimum
+    width.  Idempotent; called from the shared status template
+    so every guided/assembly panel gets it without restating it.
+    """
+    if form is None or QtWidgets is None:
+        return False
+    try:
+        form.setMinimumWidth(0)
+        policy = form.sizePolicy()
+        policy.setHorizontalPolicy(QtWidgets.QSizePolicy.Ignored)
+        form.setSizePolicy(policy)
+        for label in form.findChildren(QtWidgets.QLabel):
+            label.setWordWrap(True)
+            pol = label.sizePolicy()
+            pol.setHorizontalPolicy(QtWidgets.QSizePolicy.Ignored)
+            label.setSizePolicy(pol)
+            label.setMinimumWidth(0)
+        for combo in form.findChildren(QtWidgets.QComboBox):
+            combo.setSizeAdjustPolicy(
+                QtWidgets.QComboBox
+                .AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(6)
+            combo.setMinimumWidth(0)
+        for lst in form.findChildren(QtWidgets.QListWidget):
+            pol = lst.sizePolicy()
+            pol.setHorizontalPolicy(QtWidgets.QSizePolicy.Ignored)
+            lst.setSizePolicy(pol)
+            lst.setMinimumWidth(0)
+        for btn in form.findChildren(QtWidgets.QPushButton):
+            btn.setMinimumWidth(0)
+        for check in form.findChildren(QtWidgets.QCheckBox):
+            check.setMinimumWidth(0)
+        return True
+    except Exception:
         return False
 
 
@@ -233,6 +301,7 @@ class GuidedTaskPanelBase:
         self._reaped = False
         self._txn_open = True
         self._applying = False
+        self._form_fitted = False
         # F4 (D6): the last loud commit-path failure, or None.
         # While set, OK is greyed and the status line shows it.
         self._apply_error = None
@@ -663,7 +732,14 @@ class GuidedTaskPanelBase:
         after the status write, exactly where the per-panel
         copies computed their volume), then the after-callbacks
         (profile button, OK-greying, offers)."""
+        if not getattr(self, "_form_fitted", False):
+            # HX-1 (d): fit the form to the dock before the first
+            # status write, so wrapped text wraps inside the
+            # visible width (see fit_panel_form).
+            self._form_fitted = fit_panel_form(
+                getattr(self, "form", None))
         if self._status_blocked():
+            self._reapply_preview()
             return
         result = self._render_status()
         if result is None:
@@ -691,6 +767,23 @@ class GuidedTaskPanelBase:
             if isinstance(callback, str):
                 callback = getattr(self, callback)
             callback()
+        self._reapply_preview()
+
+    def _reapply_preview(self):
+        """HX-1 (e): re-assert preview colour/honesty after the
+        sync+recompute that preceded this status refresh.  The
+        panels apply preview colour BEFORE recomputing (the
+        colour must be set when the preview node builds), so a
+        feature that was invalid a moment ago and just built
+        would keep its preview hidden without this second pass.
+        Panels without a preview colour hook are untouched."""
+        apply_preview = getattr(self, "_apply_preview_color", None)
+        if apply_preview is None:
+            return
+        try:
+            apply_preview()
+        except Exception:
+            pass
 
     def _report_apply_error(self, detail):
         """A commit-path write failed -- say so loudly in the

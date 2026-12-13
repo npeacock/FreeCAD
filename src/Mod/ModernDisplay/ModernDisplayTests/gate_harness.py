@@ -31,6 +31,7 @@ Harness only: no product behaviour, no D8 switch owed.
 import collections
 import json
 import os
+import re
 import time
 
 import FreeCAD as App
@@ -355,6 +356,28 @@ def click_at_until(recorder, point3d, view="Top", predicate=None,
             QTest.qWait(300)
             Gui.updateGui()
             pixel = _settle_projection(point3d)
+            if not (0 <= pixel[0] < widget.width()
+                    and 0 <= pixel[1] < widget.height()):
+                # HX-1: fitAll frames the visible scene exactly, so
+                # a silhouette-edge target can land a pixel or two
+                # outside the widget (preview honesty shrank the
+                # fitted bbox in the F9 hole gate).  Zoom the
+                # orthographic camera out and re-project instead of
+                # retrying the identical fit; the pick predicate
+                # and check are unchanged.
+                try:
+                    cam = v.getCamera()
+                    cam2 = re.sub(
+                        r"(height\s+)([-+0-9.eE]+)",
+                        lambda m: m.group(1) + repr(
+                            float(m.group(2)) * 1.25),
+                        cam, count=1)
+                    if cam2 != cam:
+                        v.setCamera(cam2)
+                        Gui.updateGui()
+                        pixel = _settle_projection(point3d)
+                except Exception:
+                    pass
             if not (0 <= pixel[0] < widget.width()
                     and 0 <= pixel[1] < widget.height()):
                 continue

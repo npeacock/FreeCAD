@@ -425,7 +425,8 @@ def apply_modern_sketch_defaults(sketch):
     general snapping off keeps it off. Returns the previous values
     so the session can restore them on close.
     """
-    prev = {"snap": None, "snap_to_grid": None, "show_grid": None}
+    prev = {"snap": None, "snap_to_grid": None, "show_grid": None,
+            "edit_colors": None}
     try:
         snap, snap_to_grid = snap_params()
         prev["snap"] = snap
@@ -439,6 +440,18 @@ def apply_modern_sketch_defaults(sketch):
         set_grid_visible(sketch, True)
     except Exception:
         pass
+    # HX-1 (a): geometry being drawn must contrast the canvas
+    # background for the session (white-on-white drew invisibly
+    # on a light theme).  Session-scoped like SnapToGrid: the
+    # user's colour preferences are restored on close.
+    try:
+        prev["edit_colors"] = apply_sketch_edit_contrast()
+    except Exception:
+        pass
+    try:
+        ensure_sketch_contrast(sketch)
+    except Exception:
+        pass
     return prev
 
 
@@ -450,16 +463,236 @@ def restore_sketch_defaults(prev, snap_touched):
     any preference change. ``Snap`` and ``ShowGrid`` are never
     restored (``Snap`` was never forced; ``ShowGrid`` is per-sketch).
     """
-    if prev is None or snap_touched:
+    if prev is None:
         return False
+    restored = False
+    # HX-1 (a): the session colour override always restores,
+    # even when the user touched Snap in the session.
+    try:
+        restored = restore_sketch_edit_contrast(
+            prev.get("edit_colors")) or restored
+    except Exception:
+        pass
+    if snap_touched:
+        return restored
     try:
         old = prev.get("snap_to_grid")
         if old is None:
-            return False
+            return restored
         sketcher_params().SetBool("SnapToGrid", bool(old))
         return True
     except Exception:
+        return restored
+
+
+# ---------------------------------------------------------------------------
+# HX-1 (a)/(b) — sketch geometry must contrast the canvas background.
+#
+# Neal's hands-on test (2026-12-12): dimension boxes showed while
+# drawing, the line/arc/rectangle did not, and the eye toggle after
+# Revolve appeared not to restore the sketch.  Root cause measured
+# live: his canvas background is white and the sketch colours are
+# the dark-theme whites (stock EditedEdgeColor / SketchEdgeColor
+# default white; ViewObject.LineColor (1,1,1) with AutoColor on) —
+# white geometry on a white canvas, in edit mode and out of it.
+# The eye toggle itself worked and stuck; the geometry it showed
+# was invisible.  The fix never rewrites the user's colour
+# preferences permanently: edit-mode colours are overridden for
+# the sketch session only (the SnapToGrid pattern above, restored
+# on close), and the non-edit LineColor/PointColor are set
+# per-sketch (AutoColor off) only when they would be invisible on
+# the current background.  A colour that already contrasts is
+# never touched, on light or dark backgrounds.
+# ---------------------------------------------------------------------------
+
+VIEW_PARAM_GROUP = "User parameter:BaseApp/Preferences/View"
+
+# Edit-mode colour parameters (View group) -> stock default packed
+# RGBA, used only to read the current value when unset.
+_SKETCH_EDIT_COLOR_DEFAULTS = {
+    "EditedEdgeColor": 0xFFFFFFFF,
+    "EditedVertexColor": 0xFFFFFFFF,
+    "FullyConstraintElementColor": 0x80D0A0FF,
+    "ConstructionColor": 0x0000DCFF,
+}
+
+# Candidate replacement colours, best min-contrast wins: black on
+# light, white on dark, a mid blue when a gradient spans both.
+_CONTRAST_CANDIDATES = (
+    (0.0, 0.0, 0.0),
+    (1.0, 1.0, 1.0),
+    (0.0, 0.34, 0.72),
+    (0.40, 0.70, 1.0),
+    (0.85, 0.10, 0.10),
+)
+
+# WCAG contrast floor for a drawn line (large/graphical objects).
+SKETCH_CONTRAST_MINIMUM = 3.0
+
+
+def _packed_to_rgb(packed):
+    packed = int(packed)
+    return (((packed >> 24) & 0xFF) / 255.0,
+            ((packed >> 16) & 0xFF) / 255.0,
+            ((packed >> 8) & 0xFF) / 255.0)
+
+
+def _rgb_to_packed(rgb):
+    r, g, b = (max(0, min(255, int(round(c * 255.0)))) for c in rgb[:3])
+    return (r << 24) | (g << 16) | (b << 8) | 0xFF
+
+
+def _relative_luminance(rgb):
+    def _lin(c):
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (_lin(c) for c in rgb[:3])
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast_ratio(rgb_a, rgb_b):
+    """WCAG contrast ratio between two (r, g, b) colours, 1..21."""
+    lum_a = _relative_luminance(rgb_a)
+    lum_b = _relative_luminance(rgb_b)
+    hi, lo = max(lum_a, lum_b), min(lum_a, lum_b)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def canvas_backgrounds():
+    """The canvas background colour(s) as [(r, g, b), ...].
+
+    Reads the View preferences the viewer itself reads
+    (View3DSettings): BackgroundColor always, plus the gradient
+    colours when a gradient is on.  Defaults are the stock ones.
+    """
+    grp = App.ParamGet(VIEW_PARAM_GROUP)
+    backgrounds = [_packed_to_rgb(
+        grp.GetUnsigned("BackgroundColor", 3940932863))]
+    try:
+        gradient = bool(grp.GetBool("Gradient", True))
+        simple = bool(grp.GetBool("Simple", False))
+    except Exception:
+        gradient, simple = True, False
+    if gradient and not simple:
+        backgrounds.append(_packed_to_rgb(
+            grp.GetUnsigned("BackgroundColor2", 859006463)))
+        backgrounds.append(_packed_to_rgb(
+            grp.GetUnsigned("BackgroundColor3", 2880160255)))
+        if grp.GetBool("UseBackgroundColorMid", False):
+            backgrounds.append(_packed_to_rgb(
+                grp.GetUnsigned("BackgroundColor4", 1869583359)))
+    return backgrounds
+
+
+def contrasting_rgb(backgrounds=None):
+    """The candidate colour with the best worst-case contrast
+    against ``backgrounds`` (default: the canvas backgrounds)."""
+    if backgrounds is None:
+        backgrounds = canvas_backgrounds()
+    best = None
+    best_score = -1.0
+    for cand in _CONTRAST_CANDIDATES:
+        score = min(contrast_ratio(cand, bg) for bg in backgrounds)
+        if score > best_score:
+            best, best_score = cand, score
+    return best
+
+
+def color_contrasts_canvas(rgb, backgrounds=None,
+                           minimum=SKETCH_CONTRAST_MINIMUM):
+    """True when ``rgb`` contrasts every canvas background."""
+    if backgrounds is None:
+        backgrounds = canvas_backgrounds()
+    return all(contrast_ratio(rgb, bg) >= minimum
+               for bg in backgrounds)
+
+
+def apply_sketch_edit_contrast():
+    """Session override of edit-mode sketch colours that would be
+    invisible on the canvas background.  Returns the previous
+    packed values {param: packed} for the overridden parameters
+    only, so restore puts the user's preferences back exactly."""
+    grp = App.ParamGet(VIEW_PARAM_GROUP)
+    backgrounds = canvas_backgrounds()
+    replacement = None
+    prev = {}
+    for param, default in _SKETCH_EDIT_COLOR_DEFAULTS.items():
+        packed = grp.GetUnsigned(param, default)
+        if color_contrasts_canvas(_packed_to_rgb(packed), backgrounds):
+            continue
+        if replacement is None:
+            replacement = _rgb_to_packed(contrasting_rgb(backgrounds))
+        prev[param] = packed
+        grp.SetUnsigned(param, replacement)
+    return prev
+
+
+def restore_sketch_edit_contrast(prev):
+    """Undo apply_sketch_edit_contrast.  True when anything was
+    restored."""
+    if not prev:
         return False
+    grp = App.ParamGet(VIEW_PARAM_GROUP)
+    for param, packed in prev.items():
+        grp.SetUnsigned(param, int(packed))
+    return True
+
+
+def ensure_sketch_contrast(sketch):
+    """Make a sketch's non-edit geometry visible on the canvas.
+
+    When LineColor/PointColor would be invisible on the current
+    background, set them per-sketch (AutoColor off) to a
+    contrasting colour.  Colours that already contrast — and
+    sketches with no ViewObject (headless) — are untouched.
+    Returns True when a colour was changed."""
+    try:
+        vobj = sketch.ViewObject
+    except Exception:
+        return False
+    if vobj is None:
+        return False
+    backgrounds = canvas_backgrounds()
+    replacement = None
+    changed = False
+    for prop in ("LineColor", "PointColor"):
+        try:
+            current = tuple(getattr(vobj, prop))[:3]
+        except Exception:
+            continue
+        if color_contrasts_canvas(current, backgrounds):
+            continue
+        if replacement is None:
+            replacement = contrasting_rgb(backgrounds)
+        try:
+            # AutoColor on makes LineColor follow the (invisible)
+            # preference; the per-sketch colour must own it.
+            if getattr(vobj, "AutoColor", False):
+                vobj.AutoColor = False
+            setattr(vobj, prop, replacement)
+            changed = True
+        except Exception:
+            pass
+    return changed
+
+
+def ensure_visible_sketch_contrast(objects):
+    """ensure_sketch_contrast for every visible sketch in
+    ``objects``.  Returns how many sketches were recoloured.
+    Cheap and idempotent — the timeline poll calls it so the eye
+    toggle (and a theme flip) can never show invisible geometry."""
+    count = 0
+    for obj in objects or ():
+        try:
+            if not obj.isDerivedFrom("Sketcher::SketchObject"):
+                continue
+            vobj = obj.ViewObject
+            if vobj is None or not vobj.Visibility:
+                continue
+        except Exception:
+            continue
+        if ensure_sketch_contrast(obj):
+            count += 1
+    return count
 
 
 # ---------------------------------------------------------------------------

@@ -59,8 +59,11 @@ Probed facts this file relies on (probes f16_probe1/2/3, 26.3 binary):
   writing SideType BEFORE Midplane resets SideType to "One side"
   (a 5+3 mm two-sided Pad replays as one-sided 5 mm, vol 500); writing
   Midplane first and SideType last replays exactly (vol 800, z -3..5).
-  The code generator therefore writes links first, scalars next,
-  SideType last, and expressions after all values.
+  HX-1 (c): replay now drops Midplane entirely when SideType is
+  recorded — SideType alone carries the state and writing the
+  deprecated Midplane made stock warn on replay.  The code
+  generator writes links first, scalars next, SideType last, and
+  expressions after all values.
 - ``__name__`` under FreeCADCmd is the script's module name, never
   "__main__" — a macro file must be a straight script.
 
@@ -464,10 +467,12 @@ def _code_for_value(ser):
 def _ordered_props(action):
     """Recorded properties in replay write order: BaseFeature first
     (the chain), then other links, then scalars in PropertiesList
-    order, SideType last (the F8 write-order rule — writing SideType
-    before Midplane resets it to "One side"), expressions after all
-    values."""
-    props = action.get("props", {})
+    order, SideType last, expressions after all values.  HX-1 (c):
+    Midplane is dropped when SideType is recorded (deprecated
+    alias; writing it warns and can reset SideType)."""
+    props = dict(action.get("props", {}))
+    if "SideType" in props:
+        props.pop("Midplane", None)
     order = action.get("prop_order", {})
 
     def _key(item):

@@ -593,6 +593,38 @@ def _warn_dangerous_swallow(action, exc):
         pass
 
 
+def feature_midplane(feature):
+    """True when ``feature`` is symmetric about its profile plane.
+
+    HX-1 (c): SideType is the live property; Midplane is the
+    deprecated alias stock warns about when written (and does
+    not update when SideType is written — measured: SideType
+    "Symmetric" with Midplane still False).  Read SideType when
+    the feature has it, Midplane only as the old-file fallback."""
+    try:
+        return str(feature.SideType) == "Symmetric"
+    except Exception:
+        pass
+    try:
+        return bool(feature.Midplane)
+    except Exception:
+        return False
+
+
+def write_side_type(feature, side):
+    """Write the direction/symmetry of an extrude/revolve feature
+    through SideType only (HX-1 (c)).
+
+    The old write order (Midplane first, SideType last — F8 probe
+    Q3) made stock emit its Midplane deprecation warning on
+    every sync that changed symmetry, because a Midplane write
+    implying a different SideType is exactly what stock warns
+    on.  SideType alone carries the full state (One side / Two
+    sides / Symmetric — measured bbox-identical), so Midplane
+    is never written; feature_midplane reads the truth back."""
+    feature.SideType = side
+
+
 # ---------------------------------------------------------------------------
 # GUI-optional core: document / Body / sketch / Pad / tool shape / operation
 # ---------------------------------------------------------------------------
@@ -1057,7 +1089,7 @@ def edit_snapshot_for_feature(feature):
                 "length": float(feature.Length),
                 "length2": float(feature.Length2),
                 "reversed": bool(feature.Reversed),
-                "midplane": bool(feature.Midplane),
+                "midplane": feature_midplane(feature),
                 # F8: taper / start / direction / extent targets.
                 "taper": float(feature.TaperAngle),
                 "taper2": float(feature.TaperAngle2),
@@ -1109,7 +1141,7 @@ def edit_snapshot_for_feature(feature):
                 "type": type_,
                 "depth": float(feature.Length),
                 "reversed": bool(feature.Reversed),
-                "midplane": bool(feature.Midplane),
+                "midplane": feature_midplane(feature),
                 # F8: taper / start / extent targets.
                 "taper": float(feature.TaperAngle),
                 "start": start,
@@ -1130,7 +1162,7 @@ def edit_snapshot_for_feature(feature):
                 "angle": float(feature.Angle),
                 "angle2": float(feature.Angle2),
                 "reversed": bool(feature.Reversed),
-                "midplane": bool(feature.Midplane),
+                "midplane": feature_midplane(feature),
                 # F8: Direction.
                 "direction": str(feature.SideType),
                 "axis": list(axis) if axis is not None else None,
@@ -1615,6 +1647,13 @@ def create_sketch(doc, body, support):
         sk.Support = [(obj, sub)]
     sk.MapMode = "FlatFace"
     doc.recompute()
+    # HX-1 (a): a new sketch's geometry must contrast the canvas
+    # from the start (white-on-white on a light theme).
+    try:
+        import ModernDisplaySketch as _Sk
+        _Sk.ensure_sketch_contrast(sk)
+    except Exception:
+        pass
     return sk
 
 
@@ -6934,7 +6973,7 @@ if Gui is not None and QtWidgets is not None:
                 feat.Length = float(length)
                 feat.Type = "Length"
                 feat.Reversed = False
-                feat.Midplane = False
+                write_side_type(feat, "One side")
             except Exception:
                 pass
             if successor is not None:
@@ -8341,6 +8380,14 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
             for sk in targets:
+                # HX-1 (b): contrast first, so the tree eye
+                # toggle visibly brings the sketch back (it was
+                # white-on-white, not re-hidden).
+                try:
+                    import ModernDisplaySketch as _Sk
+                    _Sk.ensure_sketch_contrast(sk)
+                except Exception:
+                    pass
                 self._set_object_visibility(sk, False)
 
 
@@ -11512,12 +11559,43 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 pass
 
+        def _preview_should_show(self, feature=None):
+            """HX-1 (e): the preview shows only a feature that
+            actually builds.  Neal's video rendered a huge torus
+            while the status said "the preview shows nothing
+            until it builds" — an invalid/stale shape presented
+            as the result.  A feature that is invalid, shapeless,
+            or known-invalid without a recompute (the revolve
+            crossing-axis pre-check) shows no preview; the status
+            text then tells the truth."""
+            if feature is None:
+                feature = getattr(self, "feature", None)
+            if feature is None:
+                return False
+            if getattr(self, "_known_invalid_reason", None):
+                return False
+            try:
+                if not feature.isValid():
+                    return False
+            except Exception:
+                return False
+            try:
+                shape = feature.Shape
+                if shape is None or shape.isNull():
+                    return False
+            except Exception:
+                return False
+            return True
+
         def _apply_preview_color(self):
             """RED translucent = Cut, solid colour = Join / New Body
             (recording §4 C-4).  The preview node is translucent by
             stock design (defaultTransparency 0.8); the colour is the
             signal, set through the ViewProviderPreviewExtension's
-            PreviewColor property."""
+            PreviewColor property.  HX-1 (e): also the preview
+            honesty gate — showPreview follows _preview_should_show
+            on every sync, so an invalid feature never renders a
+            shape the status text disowns."""
             if self.feature is None:
                 return
             try:
@@ -11532,6 +11610,10 @@ if Gui is not None and QtWidgets is not None:
                         vobj.PreviewColor = tuple(vobj.ShapeColor)[:3]
                     except Exception:
                         vobj.PreviewColor = (0.8, 0.8, 0.8)
+                try:
+                    vobj.showPreview(self._preview_should_show())
+                except Exception:
+                    pass
             except Exception:
                 pass
 
@@ -11616,13 +11698,25 @@ if Gui is not None and QtWidgets is not None:
                     restore_tip = feature.BaseFeature
                 except Exception:
                     restore_tip = None
-            removed_names = set()
-            for obj in extras + [feature]:
-                if obj is not None:
-                    try:
-                        removed_names.add(obj.Name)
-                    except Exception:
-                        pass
+            # HX-1 (c): capture names BEFORE the abort — after it,
+            # obj.Name on a deleted object raises and the
+            # verify-remove below warned "removeObject failed
+            # (Cannot access attribute 'Name' of deleted object)"
+            # on every Cancel.
+            extra_names = []
+            for obj in extras:
+                try:
+                    extra_names.append(obj.Name)
+                except Exception:
+                    extra_names.append(None)
+            feature_name = None
+            if feature is not None:
+                try:
+                    feature_name = feature.Name
+                except Exception:
+                    feature_name = None
+            removed_names = set(
+                n for n in extra_names + [feature_name] if n)
             # Scrub everything we may delete BEFORE the abort
             # and any removeObject (F11 rule, always).
             for obj in extras + [feature]:
@@ -11636,23 +11730,27 @@ if Gui is not None and QtWidgets is not None:
             removed = False
             # Verify-remove survivors (abort was a no-op, or the
             # transaction was already committed mid-panel).
-            for obj in reversed(extras):
+            for name in reversed(extra_names):
+                if not name:
+                    continue
                 try:
-                    if doc.getObject(obj.Name) is not None:
+                    live = doc.getObject(name)
+                    if live is not None:
                         # R-7 fail-closed: failed scrub, no delete.
-                        if self._scrub_rollback(obj):
-                            doc.removeObject(obj.Name)
+                        if self._scrub_rollback(live):
+                            doc.removeObject(name)
                             removed = True
                 except Exception as _exc:  # noqa: BLE001 - warn (R-10)
                     _warn_dangerous_swallow('removeObject', _exc)
             if getattr(self, "_extra_features", None):
                 self._extra_features = []
-            if feature is not None:
+            if feature_name:
                 try:
-                    if doc.getObject(feature.Name) is not None:
+                    live = doc.getObject(feature_name)
+                    if live is not None:
                         # R-7 fail-closed: failed scrub, no delete.
-                        if self._scrub_rollback(feature):
-                            doc.removeObject(feature.Name)
+                        if self._scrub_rollback(live):
+                            doc.removeObject(feature_name)
                             removed = True
                 except Exception as _exc:  # noqa: BLE001 - warn (R-10)
                     _warn_dangerous_swallow('removeObject', _exc)
@@ -11840,7 +11938,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             # F1: sketches stay exactly as the user left them — a
@@ -12541,7 +12640,8 @@ if Gui is not None and QtWidgets is not None:
             self._feature_body = body
             self._apply_params()
             try:
-                feat.ViewObject.showPreview(True)
+                feat.ViewObject.showPreview(
+                    self._preview_should_show(feat))
             except Exception:
                 pass
 
@@ -12605,7 +12705,7 @@ if Gui is not None and QtWidgets is not None:
                         self.feature.Reversed = bool(_prev) \
                             if _prev is not None else bool(
                                 self.reversed_check.isChecked())
-                        self.feature.Midplane = False
+                        write_side_type(self.feature, "One side")
                     elif type_ == "UpToLast":
                         self.feature.Type = "ThroughAll"
                         self.feature.Length = 10.0
@@ -12629,7 +12729,9 @@ if Gui is not None and QtWidgets is not None:
                         self.feature.Length = float(plen)
                         self.feature.Length2 = float(plen2)
                         self.feature.Reversed = bool(prev)
-                        self.feature.Midplane = bool(pmid)
+                        write_side_type(
+                            self.feature,
+                            "Symmetric" if pmid else "One side")
                     # F8: the Start row and the first-side taper
                     # carry to a Cut too — the stock Pocket takes the
                     # same StartType / TaperAngle. (Taper angle 2
@@ -12688,9 +12790,10 @@ if Gui is not None and QtWidgets is not None:
                     self.feature.Length2 = float(self.length2_spin.value())
                     self.feature.Reversed = bool(
                         self.reversed_check.isChecked())
-                    self.feature.Midplane = bool(
-                        self.midplane_check.isChecked())
-                    self.feature.SideType = side
+                    # HX-1 (c): SideType only — writing Midplane
+                    # first (the F8 order) triggered the stock
+                    # deprecation warning; SideType carries it.
+                    write_side_type(self.feature, side)
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not apply Extrude settings (Type=%r, "
@@ -12714,13 +12817,12 @@ if Gui is not None and QtWidgets is not None:
                 feat.Length = float(self.length_spin.value())
                 feat.Length2 = float(self.length2_spin.value())
                 feat.Reversed = bool(self.reversed_check.isChecked())
-                feat.Midplane = bool(self.midplane_check.isChecked())
                 # F8: carry the new rows. The UpToFace target and
                 # Start reference are faces of the original Body —
                 # the link is copied as-is (a cross-Body LinkSub,
                 # like the Piece 7 binder); the new Body's feature
-                # reads the same face plane. Midplane is written
-                # before SideType (F8 probe Q3).
+                # reads the same face plane. HX-1 (c): SideType
+                # (below) carries symmetry; Midplane never written.
                 if self._pad_type() == "UpToFace":
                     feat.UpToFace = self._uptoface_target
                 if self.start_combo.currentText() == "Offset":
@@ -12735,7 +12837,7 @@ if Gui is not None and QtWidgets is not None:
                     feat.StartReference = self._start_reference
                 feat.TaperAngle = float(self.taper_spin.value())
                 feat.TaperAngle2 = float(self.taper2_spin.value())
-                feat.SideType = self._direction_side()
+                write_side_type(feat, self._direction_side())
                 return feat
             except Exception:
                 return None
@@ -13010,9 +13112,12 @@ if Gui is not None and QtWidgets is not None:
         removed = False
         if name is not None:
             try:
-                if doc.getObject(name) is not None:
+                live = doc.getObject(name)
+                if live is not None:
                     # R-7 fail-closed: failed scrub, no delete.
-                    if _scrub_rollback_or_warn(doc, feature):
+                    # HX-1 (c): scrub the LIVE object — the
+                    # captured wrapper may be deleted by the abort.
+                    if _scrub_rollback_or_warn(doc, live):
                         doc.removeObject(name)
                         removed = True
             except Exception as _exc:  # noqa: BLE001 - warn (R-10)
@@ -13700,6 +13805,11 @@ if Gui is not None and QtWidgets is not None:
             self._edit_sketch = None  # sketch "Edit sketch…" opens
             # Axis state: None until picked; (object, subname).
             self.axis = None
+            # HX-1 (c)/(e): a settings combination known invalid
+            # without recomputing (crossing/perpendicular axis).
+            # While set, sync does not recompute (no stock error
+            # in the report view), OK greys, preview hides.
+            self._known_invalid_reason = None
             # Pick rows (architect SF-3): the profile row hides the
             # solid while picking; the axis row keeps it VISIBLE —
             # the axis is often a model edge ON the solid.
@@ -13720,7 +13830,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             # F1: sketches stay exactly as the user left them — a
@@ -14281,6 +14392,30 @@ if Gui is not None and QtWidgets is not None:
             with no axis does not log a spurious error.
             """
             if not self._has_profile() or self.axis is None:
+                self._known_invalid_reason = None
+                self._apply_preview_color()
+                return
+            # HX-1 (c)/(e): a crossing or perpendicular axis is
+            # known invalid before any recompute.  Recomputing
+            # anyway put stock errors ("Revolve axis intersects
+            # the sketch", "Null shape") in the report view and
+            # rendered the invalid shape as a preview.  Apply the
+            # parameters (the tree/property view stays truthful),
+            # skip the recompute, grey OK via _is_valid, hide the
+            # preview via _preview_should_show.
+            reason = axis_refusal_reason(
+                self.axis, self._current_profile())
+            if reason is None and self.sketch is not None \
+                    and profile_crosses_axis(
+                        self.sketch, self._subs, self.axis):
+                reason = (
+                    "The profile crosses the revolve axis, so the "
+                    "feature cannot build — pick a different axis "
+                    "(an edge on the far side, or the other sketch "
+                    "axis) or move the profile clear of the axis.")
+            self._known_invalid_reason = reason
+            if reason is not None:
+                self._apply_params()
                 self._apply_preview_color()
                 return
             op, _auto = self._resolved_operation()
@@ -14339,7 +14474,8 @@ if Gui is not None and QtWidgets is not None:
             self._feature_body = body
             self._apply_params()
             try:
-                feat.ViewObject.showPreview(True)
+                feat.ViewObject.showPreview(
+                    self._preview_should_show(feat))
             except Exception:
                 pass
 
@@ -14369,12 +14505,8 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.Angle2 = float(self.angle2_spin.value())
                 self.feature.Reversed = bool(
                     self.reversed_check.isChecked())
-                # F8: Midplane is written FIRST and SideType LAST —
-                # the stock resets SideType to "One side" when
-                # Midplane is written after it (F8 probe Q3).
-                self.feature.Midplane = bool(
-                    self.midplane_check.isChecked())
-                self.feature.SideType = self._direction_side()
+                # HX-1 (c): SideType only (see write_side_type).
+                write_side_type(self.feature, self._direction_side())
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not apply Revolve settings (Type=%r, "
@@ -14406,9 +14538,8 @@ if Gui is not None and QtWidgets is not None:
                 feat.Angle = float(self.angle_spin.value())
                 feat.Angle2 = float(self.angle2_spin.value())
                 feat.Reversed = bool(self.reversed_check.isChecked())
-                feat.Midplane = bool(self.midplane_check.isChecked())
-                # F8: SideType after Midplane (probe Q3).
-                feat.SideType = self._direction_side()
+                # HX-1 (c): SideType only (see write_side_type).
+                write_side_type(feat, self._direction_side())
                 return feat
             except Exception:
                 return None
@@ -14434,6 +14565,11 @@ if Gui is not None and QtWidgets is not None:
                         and self.angle2_spin.value() <= 0.0):
                     return False
             elif self.angle_spin.value() <= 0.0:
+                return False
+            # HX-1: known-invalid (crossing/perpendicular axis)
+            # greys OK with the reason, recompute on or off — it
+            # is certain, not stale.
+            if getattr(self, "_known_invalid_reason", None):
                 return False
             # S11: a profile crossing the axis (or any other bad
             # setting) fails the recompute — OK greys with the inline
@@ -14509,9 +14645,10 @@ if Gui is not None and QtWidgets is not None:
                             "named in the Gap section below, with "
                             "one-click fixes; or pick a region instead."
                             % self.sketch.Label]
-                elif (self.feature is not None
-                        and self.recompute_check.isChecked()
-                        and not self.feature.isValid()):
+                elif (getattr(self, "_known_invalid_reason", None)
+                        or (self.feature is not None
+                            and self.recompute_check.isChecked()
+                            and not self.feature.isValid())):
                     # F5: a perpendicular axis fails the recompute —
                     # name it (the pick-time refusal is the first
                     # line of defence; this covers an axis set before
@@ -14668,7 +14805,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             # F1: sketches stay exactly as the user left them — a
@@ -15305,12 +15443,16 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.Length2 = 0.0
                 self.feature.Reversed = bool(
                     self.reversed_check.isChecked())
-                # F8: Midplane is off for an up-to extent (it is
+                # F8: symmetry is off for an up-to extent (it is
                 # one-sided); the checkbox is disabled for those
                 # types, so a stale True must not leak through.
-                self.feature.Midplane = bool(
-                    self.midplane_check.isChecked()) \
-                    and type_ not in ("UpToFace", "UpToFirst")
+                # HX-1 (c): SideType only (see write_side_type).
+                write_side_type(
+                    self.feature,
+                    "Symmetric" if (
+                        self.midplane_check.isChecked()
+                        and type_ not in ("UpToFace", "UpToFirst"))
+                    else "One side")
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not apply Pocket settings (Type=%r, "
@@ -15780,7 +15922,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             # F1: sketches stay exactly as the user left them — a
@@ -16899,7 +17042,13 @@ if Gui is not None and QtWidgets is not None:
                     "measured on its sketch.")
                 return
             self._ref_arm = index
-            self._set_pick_row("profile")
+            # HX-1: the reference edge is ON the solid, so arm on
+            # the face row (solid visible, sketches hidden).  The
+            # profile row hid the solid and the pick only worked
+            # through the preview annotation; with preview
+            # honesty (e) an invalid hole shows no preview and
+            # the edge was unpickable.
+            self._set_pick_row("face")
             self.status_label.setText(
                 "Click a straight edge in the canvas for line %d — "
                 "it must run along the sketch plane."
@@ -18382,7 +18531,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             # The pick row wants the solid visible (a show-row):
@@ -19985,7 +20135,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             # The pick row wants the solid visible (a show-row):
@@ -21024,7 +21175,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             # The pick row wants the solid visible (a show-row):
@@ -22415,7 +22567,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             self._apply_pick_visibility()
@@ -23214,7 +23367,8 @@ if Gui is not None and QtWidgets is not None:
             self._refresh_direction2_combo()
             self._apply_params()
             try:
-                feat.ViewObject.showPreview(True)
+                feat.ViewObject.showPreview(
+                    self._preview_should_show(feat))
             except Exception:
                 pass
 
@@ -25011,7 +25165,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             self._apply_pick_visibility()
@@ -26201,7 +26356,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             self._apply_pick_visibility()
@@ -26802,7 +26958,8 @@ if Gui is not None and QtWidgets is not None:
             self._feature_kind = kind
             self._apply_params()
             try:
-                feat.ViewObject.showPreview(True)
+                feat.ViewObject.showPreview(
+                    self._preview_should_show(feat))
             except Exception:
                 pass
 
@@ -27639,7 +27796,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             self._apply_pick_visibility()
@@ -28864,7 +29022,8 @@ if Gui is not None and QtWidgets is not None:
             self._feature_kind = kind
             self._apply_params()
             try:
-                feat.ViewObject.showPreview(True)
+                feat.ViewObject.showPreview(
+                    self._preview_should_show(feat))
             except Exception:
                 pass
 
@@ -29757,7 +29916,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             self._apply_pick_visibility()
@@ -30957,7 +31117,8 @@ if Gui is not None and QtWidgets is not None:
             self._update_ok_button()
             self._refresh_status()
             try:
-                self.feature.ViewObject.showPreview(True)
+                self.feature.ViewObject.showPreview(
+                    self._preview_should_show())
             except Exception:
                 pass
             self._apply_pick_visibility()
@@ -31592,6 +31753,9 @@ if Gui is not None and QtWidgets is not None:
                     vobj = self.feature.ViewObject
                     if vobj is not None:
                         vobj.PreviewColor = (0.25, 0.45, 1.0)
+                        # HX-1 (e): preview honesty here too.
+                        vobj.showPreview(
+                            self._preview_should_show())
                         return
                 except Exception:
                     pass

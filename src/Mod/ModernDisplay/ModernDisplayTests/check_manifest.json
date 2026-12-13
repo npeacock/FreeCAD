@@ -1200,6 +1200,58 @@
   },
   "total": 942
  },
+ "hx1_gui": {
+  "gates": {
+   "gate_hx1": [
+    "hx1_contrast_white_on_white_is_one",
+    "hx1_contrast_black_on_white_is_max",
+    "hx1_contrasting_for_white_is_dark",
+    "hx1_contrasting_for_dark_is_light",
+    "hx1_contrasting_for_gradient_spans_both",
+    "hx1_new_sketch_line_contrasts_white",
+    "hx1_edit_geometry_color_contrasts_white",
+    "hx1_edit_color_preference_restored",
+    "hx1_sketch_line_contrasts_dark_after_theme_flip",
+    "hx1_sketch_line_contrasts_white_after_theme_flip",
+    "hx1_revolve_panel_opens",
+    "hx1_revolve_panel_open_report_clean",
+    "hx1_revolve_profile_pick_report_clean",
+    "hx1_crossing_axis_status_names_reason",
+    "hx1_crossing_axis_ok_greyed",
+    "hx1_invalid_preview_not_shown",
+    "hx1_crossing_axis_report_clean",
+    "hx1_status_label_within_dock_viewport",
+    "hx1_status_label_height_fits_wrapped_text",
+    "hx1_panel_form_within_dock_viewport",
+    "hx1_valid_axis_builds_and_previews",
+    "hx1_valid_axis_report_clean",
+    "hx1_revolve_ok_commits",
+    "hx1_revolve_ok_report_clean",
+    "hx1_profile_sketch_hidden_after_ok",
+    "hx1_eye_toggle_sticks",
+    "hx1_eye_toggle_geometry_visible_on_white",
+    "hx1_extrude_panel_opens",
+    "hx1_extrude_panel_open_report_clean",
+    "hx1_extrude_profile_pick_report_clean",
+    "hx1_symmetric_writes_symmetric_side",
+    "hx1_symmetric_no_deprecation_warning",
+    "hx1_cancel_removes_feature_keeps_tip",
+    "hx1_cancel_report_clean",
+    "hx1_extrude_ok_commits",
+    "hx1_extrude_ok_report_clean",
+    "hx1_rollback_tip_sticks",
+    "hx1_rollback_report_clean",
+    "hx1_pre_tip_property_edit_keeps_tip",
+    "hx1_pre_tip_property_edit_report_clean",
+    "hx1_post_tip_property_edit_rolls_tip_forward",
+    "hx1_post_tip_property_edit_report_clean",
+    "hx1_show_model_button_offered_when_hidden",
+    "hx1_show_model_restores_body_and_tip",
+    "hx1_show_model_button_disabled_when_shown"
+   ]
+  },
+  "total": 45
+ },
  "r2_restart_check": {
   "gates": {
    "gate_r2_restart": [
