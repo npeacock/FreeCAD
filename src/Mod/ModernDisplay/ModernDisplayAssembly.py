@@ -27,7 +27,9 @@ ASM-6 adds the "Assembly status banner" toggle (default ON:
 off hides only the diagnostics panel's banner) and "Check
 interference on solve" (the one default-OFF switch: the
 overlap check is expensive, so it runs on demand from the
-panel unless this is turned on).
+panel unless this is turned on).  ASM-7 adds guided component
+pattern + mirror panels behind the same Assembly tools
+toggle (no new switch).
 
 Nothing mutates the document before OK.  Accept runs the action
 inside the panel transaction, verifies the result, then commits;
@@ -142,7 +144,9 @@ def set_assembly_tools(enabled):
                               GuidedJointPanel,
                               GuidedGroundPanel,
                               GuidedRigidGroupPanel,
-                              GuidedDiagnosticsPanel)):
+                              GuidedDiagnosticsPanel,
+                              GuidedPatternPanel,
+                              GuidedMirrorPanel)):
             _close_guided_panel(panel)
     App.Console.PrintMessage(
         "ModernDisplay: assembly tools %s.\n"
@@ -5543,6 +5547,800 @@ class GuidedRigidGroupPanel(_ComponentPickPanel):
 
 
 # ---------------------------------------------------------------------------
+# Component pattern + mirror (ASM-7)
+# ---------------------------------------------------------------------------
+#
+# App probe verdict (2026-12-12, headless, 26.3 binary):
+# - Part link arrays exist for linear / polar / circular / path /
+#   point.  A direct array patterns the component's LOCAL shape:
+#   the component Placement is ignored (ASM-14 baseline), so a
+#   polar pattern of a component sitting at (30,0,0) collapses
+#   around the origin and a linear one starts at the origin.
+#   LinkPlacement offsets the whole pattern, which fixes linear
+#   but rotates polar copies in place around the component.
+#   Patterning a hidden Part::Compound wrapping the component
+#   instead patterns the placed shape: element 1 sits exactly on
+#   the component, polar copies keep their radius around the
+#   assembly axis, and the pattern follows the component when it
+#   moves or is resized.  The compound is a solver part, so the
+#   panel grounds it (held in place, identity placement); with
+#   that, a grounded assembly still solves clean.  The array
+#   itself is solver-exempt.  Suppressed elements leave the
+#   shape/volume.  Parts-list counting of pattern elements is
+#   ASM-9; the panel says so instead of implying a count.
+# - Mirror needs no new App work: Part::Mirroring with Source +
+#   MirrorPlane (an origin plane, or a planar face) builds a
+#   true mirrored solid -- valid, closed, correct handedness,
+#   parametric in the component's placement and size.  A
+#   reflected Placement / negative Scale link would NOT be a
+#   true mirror, so it is not used.  The mirror object is a
+#   solver part, so the panel grounds it the same way.
+# Circular / path / point arrays are not offered in this panel
+# yet (they need a path/point pick); linear + polar are.
+
+PATTERN_KINDS = ("polar", "linear")
+PATTERN_AXES = ("X", "Y", "Z")
+MIRROR_PLANES = ("XY", "XZ", "YZ")
+MAX_PATTERN_COUNT = 999
+
+
+def _origin_feature(assembly, kind, axis):
+    """The assembly origin line/plane for ``axis`` ("X"/"XY"...),
+    or None.  Matched by label so a second assembly's renamed
+    datums (Z_Axis001) still resolve."""
+    origin = getattr(assembly, "Origin", None)
+    features = getattr(origin, "OriginFeatures", None) or ()
+    want_type = "App::Line" if kind == "axis" else "App::Plane"
+    want_label = ("%s-axis" % axis if kind == "axis"
+                  else "%s-plane" % axis)
+    for feat in features:
+        if feat.TypeId == want_type and feat.Label == want_label:
+            return feat
+    for feat in features:
+        if feat.TypeId == want_type and feat.Name.startswith(
+                "%s_%s" % (axis, "Axis" if kind == "axis"
+                           else "Plane")):
+            return feat
+    return None
+
+
+def _pattern_component_problem(component):
+    """Plain-words reason ``component`` cannot be patterned or
+    mirrored, or None."""
+    if component is None:
+        return "Select a component in the canvas first."
+    if component.TypeId.startswith("Part::LinkArray"):
+        return ("%s is already a pattern -- pick the component "
+                "it patterns instead." % component.Label)
+    if component.TypeId == "Part::Mirroring":
+        return ("%s is a mirrored copy -- pick the component "
+                "it mirrors instead." % component.Label)
+    if component.TypeId == "Part::Compound":
+        return ("%s is a pattern source -- pick the component "
+                "inside it instead." % component.Label)
+    shape = getattr(component, "Shape", None)
+    if shape is None or shape.isNull() or not shape.Solids \
+            or shape.Volume <= 0:
+        return ("%s has no solid to copy -- pick a component "
+                "with a solid shape." % component.Label)
+    return None
+
+
+def _check_pattern_fields(kind, count, mode, value):
+    """Plain-words field errors for a pattern (empty = valid)."""
+    errors = []
+    if kind not in PATTERN_KINDS:
+        errors.append("Choose a polar or linear pattern.")
+    if not isinstance(count, int) or count < 2 \
+            or count > MAX_PATTERN_COUNT:
+        errors.append(
+            "The number of elements must be between 2 and %d."
+            % MAX_PATTERN_COUNT)
+    if mode not in ("Extent", "Spacing"):
+        errors.append("Choose spacing or total extent.")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = float("nan")
+    if number != number or number in (float("inf"),
+                                       float("-inf")) \
+            or number <= 0:
+        errors.append(
+            "The %s must be a positive number."
+            % ("angle" if kind == "polar" else "length"))
+    elif kind == "polar" and mode == "Extent" and number > 360:
+        errors.append(
+            "A polar pattern cannot span more than 360 degrees "
+            "in total.")
+    return errors
+
+
+def create_component_pattern(assembly, component, kind="polar",
+                             count=6, mode="Extent", value=360.0,
+                             axis="Z", suppressed=()):
+    """Create a guided component pattern in ``assembly``.
+
+    Returns {"source", "array", "ground"}: the hidden compound
+    wrapping the component's placed shape, the Part link array
+    patterning it, and the ground holding the compound in
+    place.  Raises AssemblyToolsError in plain words; on
+    failure nothing created here is left behind (the caller's
+    transaction reap is the second line of defence)."""
+    problem = _pattern_component_problem(component)
+    if problem:
+        raise AssemblyToolsError(problem)
+    errors = _check_pattern_fields(kind, count, mode, value)
+    if errors:
+        raise AssemblyToolsError(" ".join(errors))
+    if axis not in PATTERN_AXES:
+        raise AssemblyToolsError("Choose an X, Y or Z axis.")
+    line = _origin_feature(assembly, "axis", axis)
+    if line is None:
+        raise AssemblyToolsError(
+            "This assembly has no %s axis to pattern around."
+            % axis)
+    doc = assembly.Document
+    created = []
+    try:
+        source = assembly.newObject("Part::Compound",
+                                    "PatternSource")
+        created.append(source)
+        source.Label = "%s pattern source" % component.Label
+        source.Links = [component]
+        source.Visibility = False
+        if kind == "polar":
+            array = assembly.newObject("Part::LinkArrayPolar",
+                                       "ComponentPattern")
+        else:
+            array = assembly.newObject("Part::LinkArrayLinear",
+                                       "ComponentPattern")
+        created.append(array)
+        array.Label = "%s pattern" % component.Label
+        array.LinkedObject = source
+        array.ShowElement = True
+        _apply_pattern_fields(array, kind, count, mode, value,
+                              line)
+        ground = create_grounded_joint(assembly, source)
+        created.append(ground)
+        ground.Label = "Pattern source ground"
+        doc.recompute()
+        _apply_pattern_suppression(array, suppressed)
+        doc.recompute()
+    except AssemblyToolsError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - plain words
+        _delete_created(doc, assembly, created)
+        raise AssemblyToolsError(
+            "The pattern could not be built (%s)." % exc)
+    return {"source": source, "array": array, "ground": ground}
+
+
+def _delete_created(doc, assembly, created):
+    """Delete helper-created objects, restoring the assembly
+    group afterwards: deleting a Part::Compound in the Gui
+    evicts its claimed children (the component, an earlier
+    pattern source) from the parent group even though the
+    objects survive -- group membership is restored exactly."""
+    snapshot = [obj.Name for obj in
+                getattr(assembly, "Group", ()) or ()]
+    for obj in reversed(created):
+        if _PanelBase.scrub_rollback_or_warn(doc, obj):
+            try:
+                doc.removeObject(obj.Name)
+            except Exception as exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern Assembly: cleanup delete of %s "
+                    "failed (%s)\n" % (obj.Name, exc))
+    _restore_assembly_group(doc, assembly, snapshot)
+
+
+def _restore_assembly_group(doc, assembly, snapshot):
+    if assembly is None or not snapshot:
+        return
+    current = [obj.Name for obj in
+               getattr(assembly, "Group", ()) or ()]
+    if current == snapshot:
+        return
+    restored = [doc.getObject(name) for name in snapshot]
+    restored = [obj for obj in restored if obj is not None]
+    # Anything that joined the group in the meantime stays.
+    for obj in getattr(assembly, "Group", ()) or ():
+        if obj not in restored:
+            restored.append(obj)
+    try:
+        assembly.Group = restored
+    except Exception as exc:  # noqa: BLE001 - warn, D6
+        App.Console.PrintWarning(
+            "Modern Assembly: could not restore the assembly "
+            "group (%s)\n" % exc)
+
+
+def _apply_pattern_fields(array, kind, count, mode, value, line):
+    array.Occurrences = int(count)
+    array.Mode = mode
+    if kind == "polar":
+        array.Axis = (line, [""])
+        if mode == "Extent":
+            array.Angle = float(value)
+        else:
+            array.Offset = float(value)
+    else:
+        array.Direction = (line, [""])
+        if mode == "Extent":
+            array.Length = float(value)
+        else:
+            array.Offset = float(value)
+
+
+def _apply_pattern_suppression(array, suppressed):
+    wanted = set(suppressed or ())
+    for index, element in enumerate(array.ElementList):
+        element.Suppressed = index in wanted
+
+
+def create_component_mirror(assembly, component, plane="YZ"):
+    """Create a guided mirrored copy in ``assembly``.
+
+    Returns {"mirror", "ground"}: a Part::Mirroring of the
+    component across an origin plane (a true mirror, correct
+    handedness, follows the component), grounded so the
+    assembly still solves clean."""
+    problem = _pattern_component_problem(component)
+    if problem:
+        raise AssemblyToolsError(problem)
+    if plane not in MIRROR_PLANES:
+        raise AssemblyToolsError(
+            "Choose the XY, XZ or YZ mirror plane.")
+    datum = _origin_feature(assembly, "plane", plane)
+    if datum is None:
+        raise AssemblyToolsError(
+            "This assembly has no %s plane to mirror across."
+            % plane)
+    doc = assembly.Document
+    created = []
+    try:
+        mirror = assembly.newObject("Part::Mirroring",
+                                    "ComponentMirror")
+        created.append(mirror)
+        mirror.Label = "%s mirrored" % component.Label
+        mirror.Source = component
+        mirror.MirrorPlane = (datum, [""])
+        ground = create_grounded_joint(assembly, mirror)
+        created.append(ground)
+        ground.Label = "Mirror ground"
+        doc.recompute()
+        shape = getattr(mirror, "Shape", None)
+        if shape is None or shape.isNull() or not shape.Solids \
+                or not shape.isValid():
+            raise AssemblyToolsError(
+                "The mirrored copy did not build as a valid "
+                "solid -- try another mirror plane.")
+    except AssemblyToolsError:
+        _delete_created(doc, assembly, created)
+        raise
+    except Exception as exc:  # noqa: BLE001 - plain words
+        _delete_created(doc, assembly, created)
+        raise AssemblyToolsError(
+            "The mirrored copy could not be built (%s)." % exc)
+    return {"mirror": mirror, "ground": ground}
+
+
+class _PatternMirrorPanel(_ComponentPickPanel):
+    """Shared shell for the pattern/mirror panels: one
+    component pick, a live preview object set inside the panel
+    transaction, Cancel reaps exactly."""
+
+    _verb = "pattern"
+
+    def __init__(self, doc, assembly=None, component=None,
+                 command_name="Pattern component",
+                 panel_kind="assembly_pattern"):
+        self._component = None
+        self._preview_names = {}
+        self._preview_error = None
+        super().__init__(doc, assembly=assembly,
+                         command_name=command_name,
+                         panel_kind=panel_kind)
+        if component is not None and self._assembly is not None:
+            self._set_component(component)
+        self._refresh_all()
+        self._arm_form_destroyed_hook()
+
+    def _build_component_row(self, layout, prefix):
+        self._register_pick_rows([
+            {"name": "component", "button": "component_btn",
+             "label": lambda _p: "Select"},
+        ])
+        row = QtWidgets.QHBoxLayout()
+        self.component_label = QtWidgets.QLabel(
+            "Component: not picked")
+        self.component_label.setObjectName(
+            prefix + "ComponentLabel")
+        row.addWidget(self.component_label, 1)
+        self.component_btn = QtWidgets.QPushButton("Select")
+        self.component_btn.setObjectName(
+            prefix + "ComponentSelect")
+        self.component_btn.setCheckable(True)
+        row.addWidget(self.component_btn)
+        self.component_clear = QtWidgets.QPushButton("Clear")
+        self.component_clear.setObjectName(
+            prefix + "ComponentClear")
+        self.component_clear.clicked.connect(
+            lambda _checked=False: self._clear_component())
+        row.addWidget(self.component_clear)
+        layout.addLayout(row)
+        self._connect_pick_row_button("component",
+                                      self.component_btn)
+
+    def _reset_picks(self):
+        self._component = None
+        self._preview_error = None
+
+    def _undo_preview(self):
+        names = self._preview_names
+        self._preview_names = {}
+        # Deleting the pattern-source compound evicts its
+        # claimed children from the assembly group (Gui claim
+        # behaviour); snapshot and restore membership exactly.
+        snapshot = [obj.Name for obj in
+                    getattr(self._assembly, "Group", ()) or ()]
+        # Ground first, then the visible object, then the
+        # hidden source: no dangling reference survives a step.
+        for key in ("ground", "array", "mirror", "source"):
+            name = names.get(key)
+            if not name:
+                continue
+            obj = self.doc.getObject(name)
+            if obj is not None and self._scrub_rollback(obj):
+                try:
+                    self.doc.removeObject(name)
+                except Exception as exc:  # noqa: BLE001
+                    App.Console.PrintWarning(
+                        "Modern %s: preview delete failed "
+                        "(%s)\n" % (self._title, exc))
+        _restore_assembly_group(self.doc, self._assembly,
+                                snapshot)
+
+    def _set_component(self, comp):
+        self._undo_preview()
+        restore_placements(self.doc, self._snapshot)
+        self._component = comp
+        self._refusal = None
+        self._preview_error = None
+        self._sync_preview()
+        self._sync_selection([comp])
+        self._refresh_all()
+
+    def _clear_component(self):
+        self._undo_preview()
+        restore_placements(self.doc, self._snapshot)
+        self._reset_picks()
+        self._refusal = None
+        self._sync_selection([])
+        self._refresh_all()
+
+    def _accept_pick(self, comp, doc_name, obj_name, sub):
+        problem = _pattern_component_problem(comp)
+        if problem:
+            return self._refuse_pick(problem, doc_name,
+                                     obj_name, sub)
+        self._set_component(comp)
+        return True
+
+    def _on_selection_unpick(self, doc_name, obj_name, sub):
+        if self._closed or self._applying \
+                or self._component is None:
+            return
+        comp, _refusal = self._picked_component(
+            doc_name, obj_name, sub)
+        if comp is self._component:
+            self._clear_component()
+
+    def _base_validation(self):
+        if self._assembly is None:
+            return (["No assembly in this document -- create "
+                     "or activate one with Assembly tools "
+                     "first."], "")
+        if self._component is None:
+            return (["Select a component in the canvas to %s "
+                     "it." % self._verb], "")
+        problem = _pattern_component_problem(self._component)
+        if problem:
+            return ([problem], "")
+        if self._preview_error:
+            return ([self._preview_error], "")
+        return None
+
+    def _refresh_component_row(self):
+        has_assembly = self._assembly is not None
+        self.component_label.setText(
+            "Component: %s" % (
+                self._component.Label
+                if self._component is not None else "not picked"))
+        self.component_btn.setEnabled(has_assembly)
+        self.component_btn.setChecked(has_assembly)
+        self.component_clear.setEnabled(
+            has_assembly and self._component is not None)
+
+    def _result_object(self):
+        for key in ("array", "mirror"):
+            name = self._preview_names.get(key)
+            if name:
+                return self.doc.getObject(name)
+        return self._component
+
+
+class GuidedPatternPanel(_PatternMirrorPanel):
+    """Guided component pattern panel (ASM-7).
+
+    Polar or linear pattern over a Part link array, count +
+    spacing/extent fields, per-element suppression toggles,
+    live preview.  Opens empty and waits; OK greyed until a
+    component is picked and the fields are valid."""
+
+    _title = "Pattern component"
+    _intro = ("Select a component, then set how its copies "
+              "are arranged. The first element sits on the "
+              "component. Nothing is committed until OK.")
+    _form_name = "ModernPatternPanel"
+    _status_name = "ModernPatternStatus"
+    _assembly_name = "ModernPatternAssembly"
+    _verb = "pattern"
+
+    def __init__(self, doc, assembly=None, component=None,
+                 command_name="Pattern component",
+                 panel_kind="assembly_pattern"):
+        self._suppressed = set()
+        self._preview_signature = None
+        super().__init__(doc, assembly=assembly,
+                         component=component,
+                         command_name=command_name,
+                         panel_kind=panel_kind)
+
+    def _build_body(self, layout):
+        self._build_component_row(layout, "ModernPattern")
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Pattern"))
+        self.kind_combo = QtWidgets.QComboBox()
+        self.kind_combo.setObjectName("ModernPatternKind")
+        self.kind_combo.addItem("Polar (around an axis)",
+                                "polar")
+        self.kind_combo.addItem("Linear (along an axis)",
+                                "linear")
+        self.kind_combo.currentIndexChanged.connect(
+            self._on_kind_changed)
+        row.addWidget(self.kind_combo, 1)
+        self.axis_combo = QtWidgets.QComboBox()
+        self.axis_combo.setObjectName("ModernPatternAxis")
+        for axis in PATTERN_AXES:
+            self.axis_combo.addItem("%s axis" % axis, axis)
+        self.axis_combo.setCurrentIndex(2)
+        self.axis_combo.currentIndexChanged.connect(
+            self._on_fields_changed)
+        row.addWidget(self.axis_combo)
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Elements"))
+        self.count_spin = QtWidgets.QSpinBox()
+        self.count_spin.setObjectName("ModernPatternCount")
+        self.count_spin.setRange(2, MAX_PATTERN_COUNT)
+        self.count_spin.setValue(6)
+        self.count_spin.valueChanged.connect(
+            self._on_count_changed)
+        row.addWidget(self.count_spin)
+        self.mode_combo = QtWidgets.QComboBox()
+        self.mode_combo.setObjectName("ModernPatternMode")
+        self.mode_combo.addItem("Total extent", "Extent")
+        self.mode_combo.addItem("Spacing", "Spacing")
+        self.mode_combo.currentIndexChanged.connect(
+            self._on_fields_changed)
+        row.addWidget(self.mode_combo, 1)
+        self.value_spin = QtWidgets.QDoubleSpinBox()
+        self.value_spin.setObjectName("ModernPatternValue")
+        self.value_spin.setRange(0.0, 100000.0)
+        self.value_spin.setDecimals(3)
+        self.value_spin.setValue(360.0)
+        self.value_spin.valueChanged.connect(
+            self._on_fields_changed)
+        row.addWidget(self.value_spin)
+        self.value_unit = QtWidgets.QLabel("degrees")
+        row.addWidget(self.value_unit)
+        layout.addLayout(row)
+        layout.addWidget(QtWidgets.QLabel(
+            "Suppressed elements (excluded from the shape):"))
+        self.suppress_list = QtWidgets.QListWidget()
+        self.suppress_list.setObjectName(
+            "ModernPatternSuppressed")
+        self.suppress_list.setMaximumHeight(110)
+        self.suppress_list.itemChanged.connect(
+            self._on_suppress_changed)
+        layout.addWidget(self.suppress_list)
+        self._rebuild_suppress_list()
+
+    # -- fields ------------------------------------------------------
+    def _kind(self):
+        return self.kind_combo.currentData()
+
+    def _axis(self):
+        return self.axis_combo.currentData()
+
+    def _mode(self):
+        return self.mode_combo.currentData()
+
+    def _count(self):
+        return int(self.count_spin.value())
+
+    def _value(self):
+        return float(self.value_spin.value())
+
+    def _field_errors(self):
+        return _check_pattern_fields(
+            self._kind(), self._count(), self._mode(),
+            self._value())
+
+    def _rebuild_suppress_list(self):
+        self.suppress_list.blockSignals(True)
+        self.suppress_list.clear()
+        for index in range(self._count()):
+            suffix = " (on the component)" if index == 0 else ""
+            item = QtWidgets.QListWidgetItem(
+                "Element %d%s" % (index + 1, suffix))
+            item.setFlags(item.flags()
+                          | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                QtCore.Qt.CheckState.Checked
+                if index in self._suppressed
+                else QtCore.Qt.CheckState.Unchecked)
+            self.suppress_list.addItem(item)
+        self.suppress_list.blockSignals(False)
+
+    def _on_kind_changed(self, _index):
+        # A kind flip resets the extent to that kind's sane
+        # default (360 degrees / 40 mm) instead of carrying a
+        # number across units.
+        self.value_spin.blockSignals(True)
+        self.value_spin.setValue(
+            360.0 if self._kind() == "polar" else 40.0)
+        self.value_spin.blockSignals(False)
+        self.axis_combo.blockSignals(True)
+        self.axis_combo.setCurrentIndex(
+            2 if self._kind() == "polar" else 0)
+        self.axis_combo.blockSignals(False)
+        self._on_fields_changed()
+
+    def _on_count_changed(self, _value):
+        self._suppressed = {i for i in self._suppressed
+                            if i < self._count()}
+        self._rebuild_suppress_list()
+        self._on_fields_changed()
+
+    def _on_suppress_changed(self, item):
+        index = self.suppress_list.row(item)
+        if item.checkState() == QtCore.Qt.CheckState.Checked:
+            self._suppressed.add(index)
+        else:
+            self._suppressed.discard(index)
+        self._on_fields_changed()
+
+    def _on_fields_changed(self, *_args):
+        if getattr(self, "_closed", True):
+            return
+        # Sensible defaults when the kind flips under the user.
+        self.value_unit.setText(
+            "degrees" if self._kind() == "polar" else "mm")
+        self._sync_preview()
+        self._refresh_all()
+
+    def _reset_picks(self):
+        super()._reset_picks()
+        self._preview_signature = None
+
+    def _undo_preview(self):
+        super()._undo_preview()
+        self._preview_signature = None
+
+    def _sync_preview(self):
+        if self._assembly is None or self._component is None \
+                or self._field_errors():
+            if self._preview_names:
+                self._undo_preview()
+            return
+        signature = (self._component.Name, self._kind())
+        try:
+            if self._preview_names \
+                    and signature == self._preview_signature:
+                array = self.doc.getObject(
+                    self._preview_names["array"])
+                line = _origin_feature(self._assembly, "axis",
+                                       self._axis())
+                if array is None or line is None:
+                    raise AssemblyToolsError(
+                        "The pattern preview was lost -- pick "
+                        "the component again.")
+                _apply_pattern_fields(
+                    array, self._kind(), self._count(),
+                    self._mode(), self._value(), line)
+                self.doc.recompute()
+                _apply_pattern_suppression(
+                    array, self._suppressed)
+                self.doc.recompute()
+            else:
+                self._undo_preview()
+                made = create_component_pattern(
+                    self._assembly, self._component,
+                    kind=self._kind(), count=self._count(),
+                    mode=self._mode(), value=self._value(),
+                    axis=self._axis(),
+                    suppressed=self._suppressed)
+                self._preview_names = {
+                    key: obj.Name for key, obj in made.items()}
+                self._preview_signature = signature
+            self._preview_error = None
+        except AssemblyToolsError as exc:
+            self._preview_error = str(exc)
+            App.Console.PrintWarning(
+                "Modern Pattern: %s\n" % exc)
+        except Exception as exc:  # noqa: BLE001 - plain words
+            self._preview_error = (
+                "The pattern could not be built (%s)." % exc)
+            App.Console.PrintWarning(
+                "Modern Pattern: preview failed (%s)\n" % exc)
+
+    def _validation(self):
+        base = self._base_validation()
+        if base is not None:
+            return base
+        errors = self._field_errors()
+        if errors:
+            return errors, ""
+        if not self._preview_names:
+            return (["The pattern preview is not built yet."], "")
+        kind = self._kind()
+        if kind == "polar":
+            arrangement = (
+                "around the %s axis, %s"
+                % (self._axis(),
+                   ("%g degrees in total" % self._value())
+                   if self._mode() == "Extent" else
+                   ("%g degrees apart" % self._value())))
+        else:
+            arrangement = (
+                "along the %s axis, %s"
+                % (self._axis(),
+                   ("%g mm in total" % self._value())
+                   if self._mode() == "Extent" else
+                   ("%g mm apart" % self._value())))
+        suppressed = ""
+        if self._suppressed:
+            suppressed = (" Element%s %s suppressed and "
+                          "excluded from the shape."
+                          % ("s" if len(self._suppressed) > 1
+                             else "",
+                             ", ".join(str(i + 1) for i in
+                                       sorted(self._suppressed))))
+        summary = (
+            "OK creates a %d-element %s pattern of %s %s.%s "
+            "The pattern follows %s when it moves; a hidden "
+            "pattern source is held in place so the assembly "
+            "still solves. Pattern elements are not counted "
+            "separately in the parts list yet."
+            % (self._count(), kind, self._component.Label,
+               arrangement, suppressed, self._component.Label))
+        return [], summary
+
+    def _refresh_body(self):
+        self._refresh_component_row()
+        enabled = self._assembly is not None
+        for widget in (self.kind_combo, self.axis_combo,
+                       self.count_spin, self.mode_combo,
+                       self.value_spin, self.suppress_list):
+            widget.setEnabled(enabled)
+        self.value_unit.setText(
+            "degrees" if self._kind() == "polar" else "mm")
+
+
+class GuidedMirrorPanel(_PatternMirrorPanel):
+    """Guided mirror panel (ASM-7).
+
+    Pick a component and an origin plane; the preview is a
+    true mirrored solid that follows the component.  Opens
+    empty and waits; OK greyed until a component is picked."""
+
+    _title = "Mirror component"
+    _intro = ("Select a component and a mirror plane. The "
+              "copy is a true mirror image and follows the "
+              "component. Nothing is committed until OK.")
+    _form_name = "ModernMirrorPanel"
+    _status_name = "ModernMirrorStatus"
+    _assembly_name = "ModernMirrorAssembly"
+    _verb = "mirror"
+
+    def _build_body(self, layout):
+        self._build_component_row(layout, "ModernMirror")
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Mirror plane"))
+        self.plane_combo = QtWidgets.QComboBox()
+        self.plane_combo.setObjectName("ModernMirrorPlane")
+        for plane in MIRROR_PLANES:
+            self.plane_combo.addItem("%s plane" % plane, plane)
+        self.plane_combo.setCurrentIndex(2)
+        self.plane_combo.currentIndexChanged.connect(
+            self._on_plane_changed)
+        row.addWidget(self.plane_combo, 1)
+        layout.addLayout(row)
+
+    def _plane(self):
+        return self.plane_combo.currentData()
+
+    def _on_plane_changed(self, *_args):
+        if getattr(self, "_closed", True):
+            return
+        self._sync_preview()
+        self._refresh_all()
+
+    def _sync_preview(self):
+        if self._assembly is None or self._component is None:
+            if self._preview_names:
+                self._undo_preview()
+            return
+        try:
+            if self._preview_names:
+                mirror = self.doc.getObject(
+                    self._preview_names["mirror"])
+                datum = _origin_feature(self._assembly, "plane",
+                                        self._plane())
+                if mirror is None or datum is None:
+                    raise AssemblyToolsError(
+                        "The mirror preview was lost -- pick "
+                        "the component again.")
+                mirror.MirrorPlane = (datum, [""])
+                self.doc.recompute()
+                shape = getattr(mirror, "Shape", None)
+                if shape is None or shape.isNull() \
+                        or not shape.isValid():
+                    raise AssemblyToolsError(
+                        "The mirrored copy did not build as "
+                        "a valid solid -- try another mirror "
+                        "plane.")
+            else:
+                made = create_component_mirror(
+                    self._assembly, self._component,
+                    plane=self._plane())
+                self._preview_names = {
+                    key: obj.Name for key, obj in made.items()}
+            self._preview_error = None
+        except AssemblyToolsError as exc:
+            self._preview_error = str(exc)
+            App.Console.PrintWarning(
+                "Modern Mirror: %s\n" % exc)
+        except Exception as exc:  # noqa: BLE001 - plain words
+            self._preview_error = (
+                "The mirrored copy could not be built (%s)."
+                % exc)
+            App.Console.PrintWarning(
+                "Modern Mirror: preview failed (%s)\n" % exc)
+
+    def _validation(self):
+        base = self._base_validation()
+        if base is not None:
+            return base
+        if not self._preview_names:
+            return (["The mirror preview is not built yet."], "")
+        summary = (
+            "OK creates a mirrored copy of %s across the %s "
+            "plane. It is a true mirror image (handedness "
+            "flips), follows %s when it moves, and is held in "
+            "place so the assembly still solves."
+            % (self._component.Label, self._plane(),
+               self._component.Label))
+        return [], summary
+
+    def _refresh_body(self):
+        self._refresh_component_row()
+        self.plane_combo.setEnabled(self._assembly is not None)
+
+
+# ---------------------------------------------------------------------------
 # Diagnostics + interference (ASM-6)
 # ---------------------------------------------------------------------------
 
@@ -7154,3 +7952,61 @@ class AssemblySuppressCommand(_AssemblyCommand):
     _tooltip = ("Suppress or unsuppress joints, rigid groups "
                 "and pattern elements")
     _pixmap = "feature_suppressed"
+
+
+def launch_pattern_panel(doc=None, show_dialog=None,
+                         assembly=None, component=None):
+    return _launch_component_panel(
+        GuidedPatternPanel, "Pattern component", doc=doc,
+        show_dialog=show_dialog, assembly=assembly,
+        component=component)
+
+
+def launch_mirror_panel(doc=None, show_dialog=None,
+                        assembly=None, component=None):
+    return _launch_component_panel(
+        GuidedMirrorPanel, "Mirror component", doc=doc,
+        show_dialog=show_dialog, assembly=assembly,
+        component=component)
+
+
+class AssemblyPatternCommand(object):
+    """Modern_AssemblyPattern -- guided pattern panel (ASM-7)."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Pattern component",
+            "ToolTip": ("Pattern a component polar or linear, "
+                        "with element suppression"),
+            "Pixmap": "PartDesign_LinearPattern",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and App.ActiveDocument is not None
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_pattern_panel()
+
+
+class AssemblyMirrorCommand(object):
+    """Modern_AssemblyMirror -- guided mirror panel (ASM-7)."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Mirror component",
+            "ToolTip": ("Mirror a component across an origin "
+                        "plane"),
+            "Pixmap": "PartDesign_Mirrored",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and App.ActiveDocument is not None
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_mirror_panel()

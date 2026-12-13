@@ -220,6 +220,20 @@ COMMANDS = (
        menu=(0, 27), panel="assembly_interference",
        panel_cls="GuidedDiagnosticsPanel", panel_module=_A,
        toggle="assembly_tools"),
+    # ASM-7: guided component pattern + mirror.  Behind the
+    # Assembly tools toggle only (the plan's strip toggle).
+    _c("Modern_AssemblyPattern", _A,
+       "AssemblyPatternCommand", "Pattern component",
+       "PartDesign_LinearPattern", "Assembly", 12,
+       menu=(0, 28), panel="assembly_pattern",
+       panel_cls="GuidedPatternPanel", panel_module=_A,
+       toggle="assembly_tools"),
+    _c("Modern_AssemblyMirror", _A,
+       "AssemblyMirrorCommand", "Mirror component",
+       "PartDesign_Mirrored", "Assembly", 13,
+       menu=(0, 29), panel="assembly_mirror",
+       panel_cls="GuidedMirrorPanel", panel_module=_A,
+       toggle="assembly_tools"),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same

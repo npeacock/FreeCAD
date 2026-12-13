@@ -132,7 +132,14 @@
    ],
    "G-ASM-PATTERN": [
     "g_asm_pattern_guided_command",
-    "g_asm_mirror_guided_command"
+    "g_asm_pattern_polar_analytic",
+    "g_asm_pattern_suppressed_excluded",
+    "g_asm_pattern_linear_analytic",
+    "g_asm_pattern_cancel_clean",
+    "g_asm_mirror_guided_command",
+    "g_asm_mirror_analytic",
+    "g_asm_mirror_cancel_clean",
+    "g_asm_pattern_mirror_d8_assembly_off_closes"
    ],
    "G-ASM-QUICK": [
     "g_asm_quickbar_assembly_mode",
@@ -162,22 +169,20 @@
    ]
   },
   "known_failing": {
-   "fail": 9,
+   "fail": 7,
    "failing": [
     "g_asm_bom_inactive_without_assembly",
     "g_asm_bom_preview_entry",
     "g_asm_exploded_guided_entry",
-    "g_asm_mirror_guided_command",
-    "g_asm_pattern_guided_command",
     "g_asm_quickbar_assembly_mode",
     "g_asm_quickbar_picker_assembly_group",
     "g_asm_sim_guided_entry",
     "g_asm_snapshot_guided_entry"
    ],
-   "note": "ASM-6 landed: plain-words diagnostics + interference panel (grounded/free/island/redundant/malformed/clamp/coupling named and selectable, D16-in-D12 pair, on-solve default off) passes; remaining desired-behaviour checks fail until ASM-7..ASM-10 flip them; exact set required",
-   "pass": 112
+   "note": "ASM-7 landed: guided pattern (polar 6/6000, suppressed element 5000, linear analytic, cancel clean) + true mirror across origin planes passes; remaining desired-behaviour checks fail until ASM-8..ASM-10 flip them; exact set required",
+   "pass": 121
   },
-  "total": 121
+  "total": 128
  },
  "f0_gui": {
   "gates": {
@@ -1019,7 +1024,9 @@
     "g_r3_d_open_Modern_AssemblySuppress",
     "g_r3_d_open_Modern_AssemblyDrive",
     "g_r3_d_open_Modern_AssemblyDiagnostics",
-    "g_r3_d_open_Modern_AssemblyInterference"
+    "g_r3_d_open_Modern_AssemblyInterference",
+    "g_r3_d_open_Modern_AssemblyPattern",
+    "g_r3_d_open_Modern_AssemblyMirror"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1180,7 +1187,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 938
+  "total": 940
  },
  "r2_restart_check": {
   "gates": {
@@ -1715,10 +1722,16 @@
      "s14b_strip_icon_Modern_AssemblyDiagnostics",
      "s14b_strip_btn_present_Modern_AssemblyInterference",
      "s14b_strip_label_Modern_AssemblyInterference",
-     "s14b_strip_icon_Modern_AssemblyInterference"
+     "s14b_strip_icon_Modern_AssemblyInterference",
+     "s14b_strip_btn_present_Modern_AssemblyPattern",
+     "s14b_strip_label_Modern_AssemblyPattern",
+     "s14b_strip_icon_Modern_AssemblyPattern",
+     "s14b_strip_btn_present_Modern_AssemblyMirror",
+     "s14b_strip_label_Modern_AssemblyMirror",
+     "s14b_strip_icon_Modern_AssemblyMirror"
     ],
     "file": "verify_s14b_gui.py",
-    "total": 128,
+    "total": 134,
     "trusted": true
    },
    "verify_s1_gui": {

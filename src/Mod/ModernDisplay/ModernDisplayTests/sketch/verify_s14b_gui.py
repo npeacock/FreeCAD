@@ -115,6 +115,8 @@ STRIP_COMMANDS = [
     # ASM-6: diagnostics + interference entries.
     "Modern_AssemblyDiagnostics",
     "Modern_AssemblyInterference",
+    # ASM-7: pattern + mirror entries.
+    "Modern_AssemblyPattern", "Modern_AssemblyMirror",
 ]
 
 
@@ -141,7 +143,8 @@ def run():
     # ASM-5: + Drive joint by number command.
     # ASM-6: + Diagnostics + Interference commands and the
     # status-banner / interference-on-solve toggles.
-    check("s14b_strip_button_count", len(strip_btns) == 48,
+    # ASM-7: + Pattern + Mirror commands (no new toggle).
+    check("s14b_strip_button_count", len(strip_btns) == 50,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -185,7 +188,9 @@ def run():
         "Modern_AssemblyRigidGroup": "Rigid group",
         "Modern_AssemblySuppress": "Suppress joints",
         "Modern_AssemblyDiagnostics": "Assembly diagnostics",
-        "Modern_AssemblyInterference": "Check interference"}
+        "Modern_AssemblyInterference": "Check interference",
+        "Modern_AssemblyPattern": "Pattern component",
+        "Modern_AssemblyMirror": "Mirror component"}
     for cmd in STRIP_COMMANDS:
         btn = find_button(strip, "ModernStrip_" + cmd)
         check("s14b_strip_btn_present_%s" % cmd, btn is not None)

@@ -15,7 +15,7 @@ TANGENT/JOINTVOCAB -> ASM-3 (landed),
 GROUND/ASBUILT/SUPPRESS/EDITDELETE -> ASM-4 (landed),
 DRIVE -> ASM-5 (landed),
 DIAG -> ASM-6 (landed),
-PATTERN -> ASM-7, EXPLODE -> ASM-8, BOM/QUICK -> ASM-9,
+PATTERN -> ASM-7 (landed), EXPLODE -> ASM-8, BOM/QUICK -> ASM-9,
 SIM -> ASM-10, STOCK -> regression pin.
 
 Traps honoured (ASM-0 probe): stock panels are closed by clicking
@@ -2883,10 +2883,220 @@ def g_diag():
 
 
 def g_pattern():
+    # ASM-7: guided pattern + mirror panels, analytic.  Own
+    # fixture: Widget 10^3 at (30,0,0), grounded, so polar
+    # copies keep radius 30 around the Z axis and the mirror
+    # across YZ lands at x -40..-30 exactly.
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayPalette as Palette
+    import ModernDisplayRegistry as Registry
+    from PySide import QtCore
+
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    widget = asm.newObject("Part::Box", "Widget")
+    widget.Length = widget.Width = widget.Height = 10
+    widget.Placement = App.Placement(App.Vector(30, 0, 0),
+                                     App.Rotation())
+    doc.recompute()
+    pump()
+    Assembly.create_grounded_joint(asm, widget)
+    doc.recompute()
+    pump()
+
+    hits = Palette.search_commands("pattern component",
+                                   limit=20)
+    panel = _run_modern("Modern_AssemblyPattern")
+    ok = ok_button()
     check("g_asm_pattern_guided_command",
-          has_modern("assembly", "pattern"))
+          "Modern_AssemblyPattern"
+          in list(Registry.command_names())
+          and any(h["name"] == "Modern_AssemblyPattern"
+                  for h in hits)
+          and panel is not None
+          and type(panel).__name__ == "GuidedPatternPanel"
+          and "Select a component" in panel.status_label.text()
+          and ok is not None and not ok.isEnabled(),
+          "hits=%r panel=%r status=%r"
+          % ([h["name"] for h in hits],
+             type(panel).__name__ if panel else None,
+             panel.status_label.text() if panel else None))
+    # Pick the component inside the panel: live polar preview,
+    # 6 elements / 6000 mm3, element 1 on the component.
+    Gui.Selection.addSelection(asm, "Widget.Face2")
+    pump()
+    array = doc.getObject(panel._preview_names.get("array", ""))
+    ok = ok_button()
+    preview_ok = (
+        array is not None and array.ElementCount == 6
+        and abs(array.Shape.Volume - 6000.0) < 0.01
+        and _near((array.ElementList[0].Shape.BoundBox.XMin,
+                   array.ElementList[0].Shape.BoundBox.XMax),
+                  (30.0, 40.0), 1e-6)
+        and ok is not None and ok.isEnabled()
+        and "6-element polar pattern" in panel.status_label.text()
+        and "not counted separately in the parts list yet"
+        in panel.status_label.text())
+    # Suppress element 2: excluded from shape/volume, stated.
+    panel.suppress_list.item(1).setCheckState(
+        QtCore.Qt.CheckState.Checked)
+    pump()
+    suppressed_ok = (
+        array is not None
+        and array.ElementList[1].Suppressed
+        and abs(array.Shape.Volume - 5000.0) < 0.01
+        and "Element 2 suppressed" in panel.status_label.text())
+    accepted = panel.accept()
+    pump()
+    check("g_asm_pattern_polar_analytic",
+          preview_ok and accepted
+          and doc.getObject(array.Name) is array
+          and asm.solve() == 0
+          and _near(widget.Placement.Base, (30, 0, 0), 1e-6),
+          "preview=%r accepted=%r vol=%r solve=%r"
+          % (preview_ok, accepted,
+             array.Shape.Volume if array else None, asm.solve()))
+    check("g_asm_pattern_suppressed_excluded",
+          suppressed_ok
+          and abs(array.Shape.Volume - 5000.0) < 0.01
+          and array.ElementCount == 6,
+          "suppressed=%r vol=%r"
+          % (suppressed_ok, array.Shape.Volume))
+
+    # Linear: 3 elements, 40 mm extent along X from the
+    # component: x 30..80, 3000 mm3.
+    panel = _run_modern("Modern_AssemblyPattern")
+    Gui.Selection.addSelection(asm, "Widget.Face2")
+    pump()
+    panel.kind_combo.setCurrentIndex(1)
+    panel.count_spin.setValue(3)
+    pump()
+    linear = doc.getObject(panel._preview_names.get("array", ""))
+    linear_ok = (
+        linear is not None
+        and linear.TypeId == "Part::LinkArrayLinear"
+        and abs(linear.Shape.Volume - 3000.0) < 0.01
+        and _near((linear.Shape.BoundBox.XMin,
+                   linear.Shape.BoundBox.XMax),
+                  (30.0, 80.0), 1e-6))
+    accepted = panel.accept()
+    pump()
+    check("g_asm_pattern_linear_analytic",
+          linear_ok and accepted and asm.solve() == 0,
+          "linear=%r accepted=%r bb=%r"
+          % (linear_ok, accepted,
+             linear.Shape.BoundBox if linear else None))
+
+    # Cancel reaps the preview exactly (no leaked objects).
+    before = [o.Name for o in doc.Objects]
+    panel = _run_modern("Modern_AssemblyPattern")
+    Gui.Selection.addSelection(asm, "Widget.Face2")
+    pump()
+    preview_names = dict(panel._preview_names)
+    click_cancel()
+    check("g_asm_pattern_cancel_clean",
+          bool(preview_names)
+          and [o.Name for o in doc.Objects] == before
+          and active_panel() is None
+          and not Gui.Control.activeDialog()
+          and widget in asm.Group
+          and _near(widget.Placement.Base, (30, 0, 0), 1e-6),
+          "preview=%r objects=%r"
+          % (preview_names, [o.Name for o in doc.Objects]))
+
+    # Mirror: opens empty/greyed, YZ preview is a true mirror
+    # at x -40..-30, plane switch re-aims it, OK commits and
+    # the assembly still solves.
+    hits = Palette.search_commands("mirror component",
+                                   limit=20)
+    panel = _run_modern("Modern_AssemblyMirror")
+    ok = ok_button()
     check("g_asm_mirror_guided_command",
-          has_modern("assembly", "mirror"))
+          "Modern_AssemblyMirror"
+          in list(Registry.command_names())
+          and any(h["name"] == "Modern_AssemblyMirror"
+                  for h in hits)
+          and panel is not None
+          and type(panel).__name__ == "GuidedMirrorPanel"
+          and "Select a component" in panel.status_label.text()
+          and ok is not None and not ok.isEnabled(),
+          "hits=%r panel=%r status=%r"
+          % ([h["name"] for h in hits],
+             type(panel).__name__ if panel else None,
+             panel.status_label.text() if panel else None))
+    Gui.Selection.addSelection(asm, "Widget.Face2")
+    pump()
+    mirror = doc.getObject(panel._preview_names.get("mirror", ""))
+    yz_ok = (
+        mirror is not None
+        and mirror.TypeId == "Part::Mirroring"
+        and abs(mirror.Shape.Volume - 1000.0) < 0.01
+        and mirror.Shape.isValid()
+        and _near((mirror.Shape.BoundBox.XMin,
+                   mirror.Shape.BoundBox.XMax),
+                  (-40.0, -30.0), 1e-6)
+        and "true mirror image" in panel.status_label.text())
+    panel.plane_combo.setCurrentIndex(1)  # XZ plane
+    pump()
+    xz_ok = (mirror is not None
+             and _near((mirror.Shape.BoundBox.YMin,
+                        mirror.Shape.BoundBox.YMax),
+                       (-10.0, 0.0), 1e-6))
+    panel.plane_combo.setCurrentIndex(2)  # back to YZ
+    pump()
+    accepted = panel.accept()
+    pump()
+    check("g_asm_mirror_analytic",
+          yz_ok and xz_ok and accepted
+          and doc.getObject(mirror.Name) is mirror
+          and _near((mirror.Shape.BoundBox.XMin,
+                     mirror.Shape.BoundBox.XMax),
+                    (-40.0, -30.0), 1e-6)
+          and asm.solve() == 0,
+          "yz=%r xz=%r accepted=%r bb=%r"
+          % (yz_ok, xz_ok, accepted,
+             mirror.Shape.BoundBox if mirror else None))
+
+    before = [o.Name for o in doc.Objects]
+    panel = _run_modern("Modern_AssemblyMirror")
+    Gui.Selection.addSelection(asm, "Widget.Face2")
+    pump()
+    preview_names = dict(panel._preview_names)
+    click_cancel()
+    check("g_asm_mirror_cancel_clean",
+          bool(preview_names)
+          and [o.Name for o in doc.Objects] == before
+          and widget in asm.Group
+          and active_panel() is None
+          and not Gui.Control.activeDialog(),
+          "preview=%r objects=%r"
+          % (preview_names, [o.Name for o in doc.Objects]))
+
+    # D8: Assembly tools off closes the panel and inactivates
+    # both entries; back on restores them.
+    panel = _run_modern("Modern_AssemblyPattern")
+    Assembly.set_assembly_tools(False)
+    pump()
+    pump()
+    tools_off = (
+        active_panel() is None
+        and not Gui.Command.get(
+            "Modern_AssemblyPattern").isActive()
+        and not Gui.Command.get(
+            "Modern_AssemblyMirror").isActive())
+    Assembly.set_assembly_tools(True)
+    pump()
+    check("g_asm_pattern_mirror_d8_assembly_off_closes",
+          tools_off
+          and Gui.Command.get(
+              "Modern_AssemblyPattern").isActive(),
+          "tools_off=%r" % (tools_off,))
+    _close_panel_fixture(doc)
 
 
 def g_explode():
