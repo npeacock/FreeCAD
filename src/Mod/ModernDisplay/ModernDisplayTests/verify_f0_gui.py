@@ -7079,7 +7079,9 @@ def gate_r2():
                "Modern_AssemblyGround",
                "Modern_AssemblyRigidGroup",
                "Modern_AssemblySuppress",
-               "Modern_AssemblyDrive", "Modern_Form",
+               "Modern_AssemblyDrive",
+               "Modern_AssemblyDiagnostics",
+               "Modern_AssemblyInterference", "Modern_Form",
                "Modern_Versions", "Modern_Macros"]),
           "overflow=%s" % (overflow,))
     check("g_r2_b_shown_tools_not_in_overflow",

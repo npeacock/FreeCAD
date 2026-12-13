@@ -2722,6 +2722,46 @@ def set_guided_joint_panel(enabled):
     return Assembly.set_guided_joint_panel(enabled)
 
 
+def assembly_status_banner_enabled():
+    """ASM-6: is the diagnostics status banner on? (D8,
+    default ON).  Canonical state in ModernDisplayAssembly;
+    strip wrapper."""
+    try:
+        import ModernDisplayAssembly as Assembly
+
+        return Assembly.assembly_status_banner_enabled()
+    except Exception:
+        return True
+
+
+def set_assembly_status_banner(enabled):
+    """Set the Assembly status banner toggle (D8).  Off hides
+    only the banner at the top of the diagnostics panel."""
+    import ModernDisplayAssembly as Assembly
+
+    return Assembly.set_assembly_status_banner(enabled)
+
+
+def assembly_interference_on_solve_enabled():
+    """ASM-6: check interference on solve? (D8, the one
+    default-OFF switch).  Canonical state in
+    ModernDisplayAssembly; strip wrapper."""
+    try:
+        import ModernDisplayAssembly as Assembly
+
+        return Assembly.assembly_interference_on_solve_enabled()
+    except Exception:
+        return False
+
+
+def set_assembly_interference_on_solve(enabled):
+    """Set the check-interference-on-solve toggle (D8,
+    default OFF).  On-demand Run check works either way."""
+    import ModernDisplayAssembly as Assembly
+
+    return Assembly.set_assembly_interference_on_solve(enabled)
+
+
 def set_form_tools(enabled):
     """Set the Form tools toggle and persist it (D8). Off removes
     the strip Form entry, closes the guided Form panel, and drops

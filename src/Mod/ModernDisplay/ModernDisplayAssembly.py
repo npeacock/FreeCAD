@@ -19,10 +19,15 @@ insertion is equally available from the same source list.
 
 D8 off-switches: the strip "Show Assembly tools" toggle
 (persisted ``AssemblyTools``, default ON) hides the whole
-assembly surface and closes both panels -- Modern Display mode
+assembly surface and closes the panels -- Modern Display mode
 looks exactly as before ASM-1.  ASM-2 adds the "Guided joint
 panel" toggle (default ON): off hides only the guided Joint
 entry; the stock Assembly workbench is untouched either way.
+ASM-6 adds the "Assembly status banner" toggle (default ON:
+off hides only the diagnostics panel's banner) and "Check
+interference on solve" (the one default-OFF switch: the
+overlap check is expensive, so it runs on demand from the
+panel unless this is turned on).
 
 Nothing mutates the document before OK.  Accept runs the action
 inside the panel transaction, verifies the result, then commits;
@@ -136,7 +141,8 @@ def set_assembly_tools(enabled):
         if isinstance(panel, (GuidedAssemblyPanel,
                               GuidedJointPanel,
                               GuidedGroundPanel,
-                              GuidedRigidGroupPanel)):
+                              GuidedRigidGroupPanel,
+                              GuidedDiagnosticsPanel)):
             _close_guided_panel(panel)
     App.Console.PrintMessage(
         "ModernDisplay: assembly tools %s.\n"
@@ -5534,6 +5540,1223 @@ class GuidedRigidGroupPanel(_ComponentPickPanel):
         if self._group_name:
             return self.doc.getObject(self._group_name)
         return None
+
+
+# ---------------------------------------------------------------------------
+# Diagnostics + interference (ASM-6)
+# ---------------------------------------------------------------------------
+
+def assembly_status_banner_enabled():
+    """ASM-6: is the diagnostics status banner on? (D8,
+    default ON).  The banner is the plain-words solve status
+    at the top of the diagnostics panel; off hides only it."""
+    try:
+        return _param_group().GetBool(
+            _Registry.toggle("assembly_status_banner")["param"],
+            True)
+    except Exception:
+        return True
+
+
+def set_assembly_status_banner(enabled):
+    """Set the status-banner toggle and persist it (D8).  An
+    open diagnostics panel shows/hides its banner at once;
+    the diagnostics list and interference check stay usable
+    either way."""
+    _param_group().SetBool(
+        _Registry.toggle("assembly_status_banner")["param"],
+        bool(enabled))
+    App.saveParameter()
+    panel = _PanelBase.get_active_panel()
+    if isinstance(panel, GuidedDiagnosticsPanel):
+        panel._refresh_banner()
+    App.Console.PrintMessage(
+        "ModernDisplay: assembly status banner %s.\n"
+        % ("ON" if enabled else "OFF"))
+    return bool(enabled)
+
+
+def assembly_interference_on_solve_enabled():
+    """ASM-6: check interference on solve? (D8, the one
+    default-OFF switch -- the boolean check is expensive on
+    large assemblies, so it never runs unasked; the panel's
+    Run check button is the on-demand path)."""
+    try:
+        return _param_group().GetBool(
+            _Registry.toggle(
+                "assembly_interference_on_solve")["param"],
+            False)
+    except Exception:
+        return False
+
+
+def set_assembly_interference_on_solve(enabled):
+    """Set the check-interference-on-solve toggle and persist
+    it (D8, default OFF).
+
+    The persisted preference is the switch; the mechanism is
+    each assembly's own ``CheckInterference`` property (the
+    App layer runs the check inside solve() only when it is
+    true).  Applying the switch writes that property on every
+    open assembly, each document in its own transaction, so a
+    plain solve afterwards honours it; an open diagnostics
+    panel reflects it in its checkbox and syncs its assembly
+    inside the panel transaction instead (Cancel restores the
+    property exactly).  A newly created assembly starts with
+    the property off and is synced when the diagnostics panel
+    next opens on it or the switch is next applied."""
+    enabled = bool(enabled)
+    _param_group().SetBool(
+        _Registry.toggle(
+            "assembly_interference_on_solve")["param"], enabled)
+    App.saveParameter()
+    panel = _PanelBase.get_active_panel()
+    diag_panel = panel if isinstance(
+        panel, GuidedDiagnosticsPanel) else None
+    if diag_panel is not None:
+        diag_panel._apply_on_solve(enabled)
+    for doc in list(App.listDocuments().values()):
+        targets = [
+            asm for asm in assemblies(doc)
+            if bool(getattr(asm, "CheckInterference", False))
+            != enabled]
+        if diag_panel is not None and doc is diag_panel.doc:
+            # The panel's assembly was synced above, inside the
+            # panel transaction; any other assembly in the same
+            # document rides that transaction too.
+            for asm in targets:
+                if asm is not diag_panel._assembly:
+                    asm.CheckInterference = enabled
+            continue
+        if not targets:
+            continue
+        try:
+            doc.openTransaction(
+                "Check interference on solve")
+            for asm in targets:
+                asm.CheckInterference = enabled
+            doc.commitTransaction()
+        except Exception as exc:  # noqa: BLE001 - warn, D6
+            App.Console.PrintWarning(
+                "Modern Assembly: could not apply the "
+                "interference-on-solve switch in %s (%s)\n"
+                % (doc.Label, exc))
+            try:
+                doc.abortTransaction()
+            except Exception as abort_exc:  # noqa: BLE001
+                App.Console.PrintWarning(
+                    "Modern Assembly: abort after the failed "
+                    "interference-on-solve apply also failed "
+                    "(%s)\n" % abort_exc)
+    App.Console.PrintMessage(
+        "ModernDisplay: check interference on solve %s.\n"
+        % ("ON" if enabled else "OFF"))
+    return enabled
+
+
+def assembly_components(assembly):
+    """Top-level components of ``assembly``: its direct
+    children that are parts, bodies, links or sub-assemblies
+    (the Joints group, origin datums, joint-like objects and
+    view/snapshot/bom helpers are not components)."""
+    out = []
+    if assembly is None:
+        return out
+    for obj in getattr(assembly, "Group", ()) or ():
+        if obj.TypeId == "Assembly::JointGroup":
+            continue
+        if _is_joint_object(obj):
+            continue
+        if obj.TypeId.startswith(("App::Origin", "App::Plane",
+                                  "App::Line", "App::Point")):
+            continue
+        if not (obj.isDerivedFrom("App::Link")
+                or obj.isDerivedFrom("App::Part")
+                or obj.isDerivedFrom("Part::Feature")):
+            continue
+        out.append(obj)
+    return out
+
+
+def _ref_object_and_subs(ref):
+    """(object, [sub, ...]) for a joint reference in either
+    stored form, or (None, [])."""
+    if ref is None:
+        return None, []
+    if hasattr(ref, "Name") and hasattr(ref, "TypeId"):
+        return ref, []
+    try:
+        obj = ref[0]
+        subs = ref[1] if len(ref) > 1 else []
+    except Exception:
+        return None, []
+    if isinstance(subs, str):
+        subs = [subs]
+    return obj, list(subs or [])
+
+
+def _component_for_ref(assembly, ref, components):
+    """The top-level component a joint reference names, or
+    None.  Both stored forms resolve: the reference object is
+    the component itself, or an assembly/root whose sub-path
+    names the component ("Mover.Face1"); a nested object
+    resolves to the direct assembly child containing it."""
+    obj, subs = _ref_object_and_subs(ref)
+    if obj is None:
+        return None
+    by_name = dict((c.Name, c) for c in components)
+    if obj.Name in by_name:
+        return by_name[obj.Name]
+    for sub in subs:
+        head = (sub or "").split(".")[0]
+        if head in by_name:
+            return by_name[head]
+    for comp in components:
+        if obj in _assembly_descendants(comp):
+            return comp
+    return None
+
+
+def _joint_suppressed(obj):
+    return bool(getattr(obj, "Suppressed", False))
+
+
+def diagnostics_graph(assembly):
+    """Grounded / free / island derivation for ``assembly``
+    (headless-safe, no solve): the component graph from
+    grounded joints, active connecting joints and rigid
+    groups.  Coupling joints alone do not connect a component
+    to ground (they only couple motion), and suppressed
+    joints/groups do not connect anything."""
+    components = assembly_components(assembly)
+    grounded = []
+    edges = dict((c.Name, set()) for c in components)
+
+    def connect(a, b):
+        if a is None or b is None or a is b:
+            return
+        edges[a.Name].add(b.Name)
+        edges[b.Name].add(a.Name)
+
+    for obj in joint_group_objects(assembly):
+        if _joint_suppressed(obj):
+            continue
+        kind = joint_like_kind(obj)
+        if kind == "ground":
+            comp = _component_for_ref(
+                assembly, obj.ObjectToGround, components)
+            if comp is not None and comp not in grounded:
+                grounded.append(comp)
+        elif kind == "rigid":
+            members = [
+                _component_for_ref(assembly, member, components)
+                for member in
+                (getattr(obj, "ObjectsToRigidGroup", None) or ())]
+            members = [m for m in members if m is not None]
+            for member in members[1:]:
+                connect(members[0], member)
+        elif kind == "joint":
+            if getattr(obj, "JointType", None) \
+                    in JOINT_COUPLING_TYPES:
+                continue
+            connect(
+                _component_for_ref(
+                    assembly, getattr(obj, "Reference1", None),
+                    components),
+                _component_for_ref(
+                    assembly, getattr(obj, "Reference2", None),
+                    components))
+    by_name = dict((c.Name, c) for c in components)
+    grounded_names = set(c.Name for c in grounded)
+    connected_names = set(grounded_names)
+    frontier = list(grounded_names)
+    while frontier:
+        name = frontier.pop()
+        for other in edges.get(name, ()):
+            if other not in connected_names:
+                connected_names.add(other)
+                frontier.append(other)
+    free = [c for c in components
+            if c.Name not in grounded_names
+            and not edges.get(c.Name)]
+    # Jointed islands: edge-connected groups with no path to
+    # ground (free singletons are reported as free, above).
+    islands = []
+    seen = set()
+    for comp in components:
+        if comp.Name in seen \
+                or comp.Name in connected_names \
+                or not edges.get(comp.Name):
+            continue
+        group = []
+        frontier = [comp.Name]
+        while frontier:
+            name = frontier.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            group.append(by_name[name])
+            frontier.extend(edges.get(name, ()))
+        group.sort(key=lambda c: components.index(c))
+        islands.append(group)
+    connected = [c for c in components
+                 if c.Name in connected_names
+                 and c.Name not in grounded_names]
+    return {
+        "components": components,
+        "grounded": grounded,
+        "connected": connected,
+        "free": free,
+        "islands": islands,
+        "edges": edges,
+    }
+
+
+def _names(objects):
+    return ", ".join(obj.Label for obj in objects)
+
+
+def solve_status_text(rc, graph=None):
+    """Plain-words solve outcome (never a raw code).  ``rc``
+    is None before any solve."""
+    if rc is None:
+        return ("Not solved yet -- click Solve / refresh to "
+                "solve and read the diagnostics.")
+    if rc == 0:
+        return ("Solved. Every component is grounded or "
+                "jointed to a grounded component.")
+    if rc == -6:
+        return ("Nothing is grounded, so the assembly cannot "
+                "solve. Ground a component first.")
+    if rc == -5:
+        detail = []
+        if graph:
+            if graph["free"]:
+                detail.append(
+                    "free component%s %s %s neither grounded "
+                    "nor jointed"
+                    % ("s" if len(graph["free"]) > 1 else "",
+                       _names(graph["free"]),
+                       "are" if len(graph["free"]) > 1 else "is"))
+            for island in graph["islands"]:
+                detail.append(
+                    "%s are jointed to each other but have no "
+                    "path to ground" % _names(island))
+        if detail:
+            return ("The assembly cannot solve yet: %s."
+                    % "; ".join(detail))
+        return ("The assembly cannot solve yet: a joint is "
+                "malformed, broken, or has no path to ground "
+                "-- see the diagnostics list.")
+    if rc == -4:
+        return ("The assembly is over-constrained: the joints "
+                "ask for more than the parts can give. Remove "
+                "or suppress a joint.")
+    if rc == -3:
+        return ("Conflicting joints: two or more joints "
+                "disagree about where a part belongs.")
+    if rc == -2:
+        return ("Redundant joints: at least one joint repeats "
+                "a constraint another joint already makes.")
+    if rc == -1:
+        return ("The solver failed to solve this assembly. "
+                "Check the joints named below, then solve "
+                "again.")
+    return ("The assembly could not solve. Check the "
+            "diagnostics below, then solve again.")
+
+
+def _joint_at_index(assembly, index):
+    """The JointGroup object at a report ``index``, or None
+    (-1 names a joint in a sub-assembly; an out-of-range
+    index names nothing here)."""
+    group = existing_joint_group(assembly)
+    if group is None or index is None or index < 0:
+        return None
+    objects = list(group.Group)
+    if index >= len(objects):
+        return None
+    return objects[index]
+
+
+def _objects_by_name(doc, names):
+    out = []
+    for name in names or ():
+        obj = doc.getObject(name) if doc is not None else None
+        out.append((name, obj))
+    return out
+
+
+def diagnostics_report(assembly, solve_rc=None):
+    """Everything the diagnostics panel renders, from real
+    state: the grounded/free/island graph plus the last
+    solve's redundant / conflicting / malformed / clamp /
+    coupling reports.  ``solve_rc`` None means no solve has
+    run in the panel yet, so the per-solve lists are reported
+    as not checked rather than as a false "none"."""
+    graph = diagnostics_graph(assembly)
+    solved = solve_rc is not None
+    report = dict(graph)
+    report["solve_rc"] = solve_rc
+    report["solved"] = solved
+    report["status"] = solve_status_text(solve_rc, graph)
+
+    def getter(name, default):
+        if not solved:
+            return default
+        try:
+            return getattr(assembly, name)()
+        except Exception:
+            return default
+
+    doc = assembly.Document if assembly is not None else None
+    report["redundant"] = _objects_by_name(
+        doc, getter("getLastRedundant", []))
+    report["partially_redundant"] = _objects_by_name(
+        doc, getter("getLastPartiallyRedundant", []))
+    report["conflicting"] = _objects_by_name(
+        doc, getter("getLastConflicting", []))
+    report["has_malformed"] = bool(
+        getter("getLastHasMalformedConstraints", False))
+    report["malformed"] = [
+        (index, _joint_at_index(assembly, index))
+        for index in getter("getLastMalformedConstraints", [])]
+    report["limit_clamps"] = [
+        (index, _joint_at_index(assembly, index))
+        for index in getter("getLastLimitClamps", [])]
+    report["coupling_moves"] = [
+        (index, _joint_at_index(assembly, index))
+        for index in getter("getLastCouplingMoves", [])]
+    report["at_limit"] = _joints_at_limit(assembly) \
+        if solved else []
+    return report
+
+
+def _joints_at_limit(assembly):
+    """[(joint, detail)] for active joints sitting exactly
+    on an enabled limit.  A pose beyond a limit is clamped
+    back by the solve; when the GUI recompute already
+    settled that clamp before the panel opened, the clamp
+    report itself is gone (the settling solve clears it),
+    but the joint sitting on its limit is still the honest,
+    selectable fact to surface."""
+    out = []
+    for obj in joint_group_objects(assembly):
+        if joint_like_kind(obj) != "joint" \
+                or _joint_suppressed(obj):
+            continue
+        angle, length = measured_drive_values(obj)
+        details = []
+        for enabled, value, measured, unit, label in (
+                ("EnableAngleMin", "AngleMin", angle,
+                 "deg", "angle"),
+                ("EnableAngleMax", "AngleMax", angle,
+                 "deg", "angle"),
+                ("EnableLengthMin", "LengthMin", length,
+                 "mm", "length"),
+                ("EnableLengthMax", "LengthMax", length,
+                 "mm", "length")):
+            if measured is None \
+                    or not getattr(obj, enabled, False):
+                continue
+            limit = getattr(obj, value, None)
+            if limit is None:
+                continue
+            limit = float(getattr(limit, "Value", limit))
+            if abs(measured - limit) <= 1e-4:
+                details.append(
+                    "%s %g %s is at its %g %s limit"
+                    % (label, measured, unit, limit, unit))
+        if details:
+            out.append((obj, "; ".join(details)))
+    return out
+
+
+def merge_diagnostics_reports(reports):
+    """Merge per-solve reports from one Solve / refresh.
+
+    A recompute that moves a part runs its own solve (and
+    reports clamps / coupling moves from it); the explicit
+    solve that follows is a settling solve and clears those
+    reports.  Merging -- graph and status from the last
+    report, per-solve lists unioned in order -- surfaces
+    what the whole refresh actually did, instead of the
+    settling solve's empty lists."""
+    reports = [r for r in reports if r is not None]
+    if not reports:
+        return None
+    merged = dict(reports[-1])
+    for key in ("redundant", "partially_redundant",
+                "conflicting"):
+        seen = []
+        for report in reports:
+            for name, obj in report.get(key, []):
+                if name not in [n for n, _o in seen]:
+                    seen.append((name, obj))
+        merged[key] = seen
+    for key in ("malformed", "limit_clamps",
+                "coupling_moves"):
+        seen = []
+        for report in reports:
+            for index, obj in report.get(key, []):
+                if index not in [i for i, _o in seen]:
+                    seen.append((index, obj))
+        merged[key] = seen
+    merged["has_malformed"] = any(
+        r.get("has_malformed") for r in reports)
+    return merged
+
+
+def _joint_row_text(verb, index, obj):
+    if obj is not None:
+        return "%s: %s -- click to select it." % (verb, obj.Label)
+    if index == -1:
+        return ("%s: a joint in a sub-assembly (open that "
+                "sub-assembly's diagnostics to select it)."
+                % verb)
+    return "%s: a joint that could not be named here." % verb
+
+
+def diagnostics_rows(report):
+    """[(text, (object names to select)), ...] for the panel
+    list, in plain words.  Headless-safe formatting over a
+    ``diagnostics_report`` dict."""
+    rows = []
+    if report["grounded"]:
+        for comp in report["grounded"]:
+            rows.append(("Grounded: %s" % comp.Label,
+                         (comp.Name,)))
+    else:
+        rows.append((
+            "Nothing is grounded -- ground a component so "
+            "the assembly can solve.", ()))
+    for comp in report["connected"]:
+        rows.append((
+            "Connected to ground: %s" % comp.Label,
+            (comp.Name,)))
+    for comp in report["free"]:
+        rows.append((
+            "Free: %s -- not grounded and not jointed to "
+            "anything, so it can move anywhere. Ground it or "
+            "joint it to a grounded component." % comp.Label,
+            (comp.Name,)))
+    for island in report["islands"]:
+        rows.append((
+            "Not connected to ground: %s -- jointed to each "
+            "other but with no path to a grounded component."
+            % _names(island),
+            tuple(c.Name for c in island)))
+    if not report["solved"]:
+        rows.append((
+            "Redundant, conflicting and malformed joints, "
+            "limit clamps and coupling moves: not checked "
+            "yet -- click Solve / refresh.", ()))
+        return rows
+    if report["redundant"]:
+        for name, obj in report["redundant"]:
+            label = obj.Label if obj is not None else name
+            rows.append((
+                "Redundant joint: %s -- it repeats a "
+                "constraint another joint already makes; "
+                "click to select it." % label,
+                (obj.Name,) if obj is not None else ()))
+    else:
+        rows.append(("Redundant joints: none in the last "
+                     "solve.", ()))
+    for name, obj in report["partially_redundant"]:
+        label = obj.Label if obj is not None else name
+        rows.append((
+            "Partly redundant joint: %s -- click to select "
+            "it." % label,
+            (obj.Name,) if obj is not None else ()))
+    if report["conflicting"]:
+        for name, obj in report["conflicting"]:
+            label = obj.Label if obj is not None else name
+            rows.append((
+                "Conflicting joint: %s -- click to select "
+                "it." % label,
+                (obj.Name,) if obj is not None else ()))
+    else:
+        # Honest limitation (C-ASM3): the solver does not
+        # report conflicts separately today.
+        rows.append((
+            "Conflicting joints: the solver does not report "
+            "conflicts separately today -- a conflict shows "
+            "up in the redundant list above, if it is "
+            "reported at all.", ()))
+    if report["malformed"]:
+        for index, obj in report["malformed"]:
+            rows.append((
+                _joint_row_text("Malformed joint", index, obj),
+                (obj.Name,) if obj is not None else ()))
+    elif report["has_malformed"]:
+        rows.append((
+            "Malformed joints: no joint itself is malformed "
+            "-- the solve failed on the free or ungrounded "
+            "components above.", ()))
+    else:
+        rows.append(("Malformed joints: none in the last "
+                     "solve.", ()))
+    if report["limit_clamps"]:
+        for index, obj in report["limit_clamps"]:
+            rows.append((
+                _joint_row_text(
+                    "Clamped to its limit in the last solve",
+                    index, obj),
+                (obj.Name,) if obj is not None else ()))
+    else:
+        rows.append(("Limit clamps: none in the last solve.",
+                     ()))
+    clamped_names = set(
+        obj.Name for _i, obj in report["limit_clamps"]
+        if obj is not None)
+    for obj, detail in report.get("at_limit", []):
+        if obj.Name in clamped_names:
+            continue
+        rows.append((
+            "At its limit: %s -- %s; a pose beyond it is "
+            "clamped back here. Click to select it."
+            % (obj.Label, detail), (obj.Name,)))
+    if report["coupling_moves"]:
+        for index, obj in report["coupling_moves"]:
+            rows.append((
+                _joint_row_text(
+                    "Coupling moved a part in the last solve",
+                    index, obj),
+                (obj.Name,) if obj is not None else ()))
+    else:
+        rows.append(("Coupling moves: none in the last "
+                     "solve.", ()))
+    return rows
+
+
+def interference_rows(assembly, pairs, error=None):
+    """[(text, (names)), ...] for the interference list.
+    ``pairs`` None means not checked yet (never a false
+    clean); [] after a check means no interference."""
+    if error:
+        return [("Interference check failed: %s" % error, ())]
+    if pairs is None:
+        return [(
+            "Not checked yet -- click Run check to look for "
+            "overlapping components at the current pose.",
+            ())]
+    if not pairs:
+        return [(
+            "No interference found -- no components overlap "
+            "at the current pose.", ())]
+    doc = assembly.Document if assembly is not None else None
+    labels = {}
+    for comp in assembly_components(assembly):
+        labels.setdefault(comp.Label, []).append(comp.Name)
+    rows = []
+    for name1, name2, volume in pairs:
+        def display(name):
+            obj = doc.getObject(name) if doc is not None \
+                else None
+            if obj is None:
+                return name
+            if obj.Label != name or \
+                    len(labels.get(obj.Label, ())) > 1:
+                return "%s (%s)" % (obj.Label, name)
+            return obj.Label
+        rows.append((
+            "%s overlaps %s by %.3f mm\u00b3 -- click to "
+            "select both." % (display(name1), display(name2),
+                              float(volume)),
+            (name1, name2)))
+    return rows
+
+
+class GuidedDiagnosticsPanel(_PanelBase.GuidedTaskPanelBase):
+    """Plain-words diagnostics + interference (ASM-6).
+
+    One panel, two entries: Assembly diagnostics and Check
+    interference preselect the section.  Opening (or changing
+    assembly, or Solve / refresh) solves inside the panel
+    transaction from a placement snapshot, so Cancel / X /
+    external close restore placements and the assembly's
+    CheckInterference property exactly and OK commits the
+    solved pose and the on-solve property.  The on-demand
+    interference check never moves parts.  Clicking a row
+    selects (highlights) the named components/joints -- the
+    hidden stock select-commands, surfaced as rows and
+    buttons with a direct-selection fallback, so the panel
+    never depends on the stock workbench being active."""
+
+    def __init__(self, doc, focus="diagnostics", assembly=None,
+                 command_name="Modern Assembly diagnostics",
+                 panel_kind=None):
+        if panel_kind is None:
+            panel_kind = ("assembly_interference"
+                          if focus == "interference"
+                          else "assembly_diagnostics")
+        super().__init__(doc, command_name=command_name,
+                         panel_kind=panel_kind)
+        self._focus = focus
+        self._assembly = None
+        self._snapshots = {}
+        self._solve_rc = None
+        self._report = None
+        self._report_override = None
+        self._interference = None
+        self._interference_error = None
+        self._syncing_on_solve = False
+        self._switching_suspended = \
+            _PanelBase.suspend_selection_switching()
+        self._build_form()
+        chosen = assembly or active_assembly(doc)
+        if chosen is None:
+            roots = root_assemblies(doc)
+            chosen = roots[0] if roots else None
+        if chosen is None:
+            all_asm = assemblies(doc)
+            chosen = all_asm[0] if all_asm else None
+        self._fill_assembly_combo(chosen)
+        self._set_assembly(chosen, solve=True)
+        self._arm_form_destroyed_hook()
+        if focus == "interference":
+            self.run_check_btn.setFocus()
+        else:
+            self.diag_list.setFocus()
+
+    # -- form ---------------------------------------------------------
+    def _build_form(self):
+        form = QtWidgets.QWidget()
+        form.setObjectName("ModernAssemblyDiagnosticsPanel")
+        layout = QtWidgets.QVBoxLayout(form)
+        layout.addWidget(QtWidgets.QLabel(
+            "<b>Assembly diagnostics</b>"))
+        intro = QtWidgets.QLabel(
+            "What is grounded, what is free, which joints are "
+            "redundant or malformed, and whether components "
+            "overlap -- in plain words. Click a line to "
+            "select what it names. OK keeps the solved pose; "
+            "Cancel puts every part back where it was.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Assembly"))
+        self.assembly_combo = QtWidgets.QComboBox()
+        self.assembly_combo.setObjectName(
+            "ModernAssemblyDiagnosticsAssembly")
+        self.assembly_combo.currentIndexChanged.connect(
+            self._on_assembly_changed)
+        row.addWidget(self.assembly_combo, 1)
+        layout.addLayout(row)
+        self.banner_label = QtWidgets.QLabel("")
+        self.banner_label.setObjectName(
+            "ModernAssemblyDiagnosticsBanner")
+        self.banner_label.setWordWrap(True)
+        layout.addWidget(self.banner_label)
+        self.solve_btn = QtWidgets.QPushButton(
+            "Solve / refresh")
+        self.solve_btn.setObjectName(
+            "ModernAssemblyDiagnosticsSolve")
+        self.solve_btn.clicked.connect(
+            lambda _c=False: self._solve_and_refresh())
+        layout.addWidget(self.solve_btn)
+
+        diag_group = QtWidgets.QGroupBox("Diagnostics")
+        diag_layout = QtWidgets.QVBoxLayout(diag_group)
+        self.diag_list = QtWidgets.QListWidget()
+        self.diag_list.setObjectName(
+            "ModernAssemblyDiagnosticsList")
+        self.diag_list.itemClicked.connect(
+            lambda item: self._select_row(item))
+        diag_layout.addWidget(self.diag_list)
+        self._select_buttons = {}
+        button_grid = QtWidgets.QGridLayout()
+        for idx, (key, label) in enumerate((
+                ("redundant", "Select redundant joints"),
+                ("conflicting", "Select conflicting joints"),
+                ("malformed", "Select malformed joints"),
+                ("free", "Select components that can move"))):
+            btn = QtWidgets.QPushButton(label)
+            btn.setObjectName(
+                "ModernAssemblyDiagnosticsSelect%s"
+                % key.capitalize())
+            btn.clicked.connect(
+                lambda _c=False, _k=key:
+                self._select_category(_k))
+            button_grid.addWidget(btn, idx // 2, idx % 2)
+            self._select_buttons[key] = btn
+        diag_layout.addLayout(button_grid)
+        layout.addWidget(diag_group)
+
+        int_group = QtWidgets.QGroupBox("Interference")
+        int_layout = QtWidgets.QVBoxLayout(int_group)
+        self.on_solve_check = QtWidgets.QCheckBox(
+            "Check interference on solve")
+        self.on_solve_check.setObjectName(
+            "ModernAssemblyDiagnosticsOnSolve")
+        self.on_solve_check.setToolTip(
+            "Also run the overlap check after every solve. "
+            "Default off: the boolean check is expensive on "
+            "large assemblies. Run check works either way.")
+        self.on_solve_check.toggled.connect(
+            self._on_on_solve_toggled)
+        int_layout.addWidget(self.on_solve_check)
+        self.run_check_btn = QtWidgets.QPushButton("Run check")
+        self.run_check_btn.setObjectName(
+            "ModernAssemblyDiagnosticsRunCheck")
+        self.run_check_btn.clicked.connect(
+            lambda _c=False: self._run_interference_check())
+        int_layout.addWidget(self.run_check_btn)
+        self.interference_list = QtWidgets.QListWidget()
+        self.interference_list.setObjectName(
+            "ModernAssemblyInterferenceList")
+        self.interference_list.itemClicked.connect(
+            lambda item: self._select_row(item))
+        int_layout.addWidget(self.interference_list)
+        layout.addWidget(int_group)
+
+        self.status_label = QtWidgets.QLabel("")
+        self.status_label.setObjectName(
+            "ModernAssemblyDiagnosticsStatus")
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+        layout.addStretch(1)
+        self.form = form
+
+    # -- assembly / snapshot -------------------------------------------
+    def _fill_assembly_combo(self, chosen=None):
+        combo = self.assembly_combo
+        combo.blockSignals(True)
+        combo.clear()
+        chosen_index = -1
+        for asm in assemblies(self.doc):
+            combo.addItem("%s (%s)" % (asm.Label, asm.Name),
+                          asm.Name)
+            if chosen is not None and asm.Name == chosen.Name:
+                chosen_index = combo.count() - 1
+        combo.setCurrentIndex(chosen_index)
+        combo.blockSignals(False)
+
+    def _snapshot_assembly(self, assembly):
+        if assembly is None \
+                or assembly.Name in self._snapshots:
+            return
+        self._snapshots[assembly.Name] = {
+            "placements": placement_snapshot(assembly),
+            "check": bool(getattr(
+                assembly, "CheckInterference", False)),
+        }
+
+    def _set_assembly(self, assembly, solve=False):
+        self._assembly = assembly
+        self._solve_rc = None
+        self._report_override = None
+        self._interference = None
+        self._interference_error = None
+        if assembly is not None:
+            self._snapshot_assembly(assembly)
+            # Sync the on-solve mechanism to the switch,
+            # inside the panel transaction.
+            assembly.CheckInterference = \
+                assembly_interference_on_solve_enabled()
+        if solve and assembly is not None:
+            self._solve_and_refresh()
+        else:
+            self._refresh_all()
+
+    def _on_assembly_changed(self, _index):
+        name = self.assembly_combo.currentData()
+        assembly = self.doc.getObject(name) if name else None
+        if assembly is self._assembly:
+            return
+        self._set_assembly(assembly, solve=True)
+
+    # -- solve / interference -------------------------------------------
+    def _solve_and_refresh(self):
+        if self._assembly is None:
+            self._refresh_all()
+            return
+        reports = []
+        interference = []
+        on_solve = bool(getattr(
+            self._assembly, "CheckInterference", False))
+        try:
+            # Direct solve FIRST (the corpus semantics): a
+            # pose beyond a limit, or off a coupling ratio,
+            # is clamped/moved by this solve and reported by
+            # it.  A recompute first would run its own solve
+            # plus a settling solve that clears the clamp /
+            # coupling reports before they could be read.
+            self._solve_rc = self._assembly.solve()
+            reports.append(diagnostics_report(
+                self._assembly, self._solve_rc))
+            if on_solve:
+                interference.extend(
+                    tuple(pair) for pair in
+                    self._assembly.getLastInterferences())
+            # Then settle pending edits (shapes, properties)
+            # and solve once more; merge every report so
+            # nothing the refresh did is lost.
+            if any("Touched" in (getattr(obj, "State", None)
+                                 or ())
+                   for obj in self.doc.Objects):
+                self.doc.recompute()
+                reports.append(diagnostics_report(
+                    self._assembly,
+                    self._assembly.getLastSolverStatus()))
+                if on_solve:
+                    interference.extend(
+                        tuple(pair) for pair in
+                        self._assembly.getLastInterferences())
+                self._solve_rc = self._assembly.solve()
+                reports.append(diagnostics_report(
+                    self._assembly, self._solve_rc))
+                if on_solve:
+                    interference.extend(
+                        tuple(pair) for pair in
+                        self._assembly.getLastInterferences())
+        except Exception as exc:  # noqa: BLE001 - plain words
+            App.Console.PrintWarning(
+                "Modern Assembly diagnostics: solve failed "
+                "(%s)\n" % exc)
+            self._solve_rc = -1
+            self._report_override = None
+            self._interference_error = None
+            self._refresh_all()
+            self._set_status(
+                "The solve failed (%s). The diagnostics "
+                "below are from the current pose." % exc)
+            return
+        self._report_override = merge_diagnostics_reports(
+            reports)
+        if on_solve:
+            pairs = {}
+            for pair in interference:
+                pairs[(pair[0], pair[1])] = pair
+            self._interference = list(pairs.values())
+            self._interference_error = None
+        else:
+            # Off means off: a plain solve does not populate
+            # the interference report.
+            self._interference = None
+            self._interference_error = None
+        self._refresh_all()
+
+    def _run_interference_check(self):
+        if self._assembly is None:
+            return
+        try:
+            self._interference = [
+                tuple(pair) for pair in
+                self._assembly.checkInterference()]
+            self._interference_error = None
+        except Exception as exc:  # noqa: BLE001 - never silent
+            self._interference = None
+            self._interference_error = str(exc)
+        self._refresh_all()
+
+    def _apply_on_solve(self, enabled):
+        """Reflect the switch in the checkbox and sync this
+        assembly's property (panel transaction)."""
+        self._syncing_on_solve = True
+        try:
+            self.on_solve_check.setChecked(bool(enabled))
+        finally:
+            self._syncing_on_solve = False
+        if self._assembly is not None:
+            self._snapshot_assembly(self._assembly)
+            self._assembly.CheckInterference = bool(enabled)
+
+    def _on_on_solve_toggled(self, checked):
+        if self._syncing_on_solve:
+            return
+        # The checkbox is the D8 switch itself: persist it
+        # (and apply to other open assemblies) through the
+        # canonical setter, which syncs this panel back.
+        set_assembly_interference_on_solve(bool(checked))
+        self._refresh_all()
+
+    # -- selection --------------------------------------------------------
+    def _select_objects(self, objects):
+        objects = [o for o in objects if o is not None]
+        if Gui is None or not objects:
+            return False
+        try:
+            Gui.Selection.clearSelection()
+            for obj in objects:
+                Gui.Selection.addSelection(obj)
+            return True
+        except Exception:
+            return False
+
+    def _objects_for_names(self, names):
+        out = []
+        for name in names or ():
+            obj = self.doc.getObject(name)
+            if obj is not None:
+                out.append(obj)
+        return out
+
+    def _select_row(self, item):
+        if item is None:
+            return
+        names = item.data(QtCore.Qt.UserRole) or ()
+        objects = self._objects_for_names(names)
+        if objects:
+            self._select_objects(objects)
+            self._set_status(
+                "Selected %s." % _names(objects))
+        elif names:
+            self._set_status(
+                "Could not select %s here -- it lives in a "
+                "sub-assembly or another document."
+                % ", ".join(names))
+
+    def _category_objects(self, key):
+        report = self._report or {}
+        if key == "redundant":
+            return [obj for _n, obj in
+                    report.get("redundant", []) if obj]
+        if key == "conflicting":
+            # The solver reports conflicts as redundant today
+            # (labelled in the list); select that same set.
+            objs = [obj for _n, obj in
+                    report.get("conflicting", []) if obj]
+            return objs or self._category_objects("redundant")
+        if key == "malformed":
+            return [obj for _i, obj in
+                    report.get("malformed", []) if obj]
+        if key == "free":
+            objs = list(report.get("free", []))
+            for island in report.get("islands", []):
+                objs.extend(island)
+            return objs
+        return []
+
+    def _select_category(self, key):
+        """Surface the hidden stock select-commands: run the
+        stock command when it is registered, active, and this
+        assembly is the active one; otherwise select the same
+        objects directly from the panel data.  Either way the
+        named objects end up selected, or the status says
+        there is nothing to select."""
+        objects = self._category_objects(key)
+        stock = {
+            "redundant":
+                "Assembly_SelectRedundantConstraints",
+            "conflicting":
+                "Assembly_SelectConflictingConstraints",
+            "malformed":
+                "Assembly_SelectMalformedConstraints",
+            "free": "Assembly_SelectComponentsWithDoFs",
+        }[key]
+        if not objects:
+            self._set_status(
+                "Nothing to select: no %s in the last solve."
+                % {"redundant": "redundant joints",
+                   "conflicting": "conflicting joints",
+                   "malformed": "malformed joints",
+                   "free": "components that can still move",
+                   }[key])
+            return
+        ran_stock = False
+        if Gui is not None and self._assembly is not None \
+                and active_assembly(self.doc) is self._assembly:
+            try:
+                cmd = Gui.Command.get(stock)
+                if cmd is not None and cmd.isActive():
+                    Gui.runCommand(stock)
+                    ran_stock = True
+            except Exception:
+                ran_stock = False
+        selected = []
+        if ran_stock and Gui is not None:
+            try:
+                selected = list(Gui.Selection.getSelection())
+            except Exception:
+                selected = []
+        if set(o.Name for o in selected) \
+                != set(o.Name for o in objects):
+            self._select_objects(objects)
+        self._set_status("Selected %s." % _names(objects))
+
+    # -- refresh ------------------------------------------------------------
+    def _refresh_banner(self):
+        banner = getattr(self, "banner_label", None)
+        if banner is None:
+            return
+        banner.setVisible(assembly_status_banner_enabled())
+        if self._report is not None:
+            banner.setText(
+                "<b>%s</b>" % self._report["status"])
+
+    def _fill_list(self, widget, rows):
+        widget.clear()
+        for text, names in rows:
+            item = QtWidgets.QListWidgetItem(text)
+            item.setData(QtCore.Qt.UserRole, tuple(names))
+            widget.addItem(item)
+
+    def _validation(self):
+        if self._assembly is None:
+            return (["No assembly in this document -- create "
+                     "or activate one with Assembly tools "
+                     "first, then reopen diagnostics."], "")
+        return [], self._report["status"] if self._report \
+            else ""
+
+    def _is_valid(self):
+        return self._assembly is not None
+
+    def _render_status(self):
+        messages, summary = self._validation()
+        text = " ".join(messages + ([summary] if summary
+                                    else []))
+        return ([text] if text else [], None,
+                [self._update_ok_button])
+
+    def _refresh_all(self):
+        if self._assembly is not None:
+            self._report = self._report_override or \
+                diagnostics_report(
+                    self._assembly, self._solve_rc)
+            self._fill_list(
+                self.diag_list,
+                diagnostics_rows(self._report))
+            self._fill_list(
+                self.interference_list,
+                interference_rows(
+                    self._assembly, self._interference,
+                    self._interference_error))
+        else:
+            self._report = None
+            self._fill_list(self.diag_list, [(
+                "No assembly in this document -- create or "
+                "activate one with Assembly tools first.",
+                ())])
+            self._fill_list(self.interference_list, [(
+                "No assembly to check yet.", ())])
+        self._syncing_on_solve = True
+        try:
+            self.on_solve_check.setChecked(
+                assembly_interference_on_solve_enabled())
+        finally:
+            self._syncing_on_solve = False
+        has_assembly = self._assembly is not None
+        self.solve_btn.setEnabled(has_assembly)
+        self.run_check_btn.setEnabled(has_assembly)
+        self.on_solve_check.setEnabled(has_assembly)
+        for key, btn in self._select_buttons.items():
+            btn.setEnabled(
+                has_assembly
+                and bool(self._category_objects(key)))
+        self.assembly_combo.setEnabled(
+            self.assembly_combo.count() > 1)
+        self._refresh_banner()
+        self._refresh_status()
+        self._update_ok_button()
+
+    # -- accept / reap ------------------------------------------------------
+    def accept(self):
+        if self._closed:
+            return False
+        if self._assembly is None:
+            self._refresh_all()
+            return False
+        if not self._commit_open_transaction_or_refuse():
+            return False
+        self._accepted = True
+        assembly = self._assembly
+        self._teardown()
+        if assembly is not None and Gui is not None:
+            try:
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(assembly)
+            except Exception:
+                pass
+        return True
+
+    def _reap_uncommitted(self):
+        if getattr(self, "_reaped", False):
+            return
+        self._reaped = True
+        if getattr(self, "_accepted", False):
+            return
+        if getattr(self, "_txn_open", False):
+            try:
+                self._abort_transaction()
+            except Exception as exc:  # noqa: BLE001 - warn
+                App.Console.PrintWarning(
+                    "Modern Assembly diagnostics: abort "
+                    "failed (%s)\n" % exc)
+            self._txn_open = False
+        # Belt and braces: restore every visited assembly's
+        # placements and CheckInterference property exactly.
+        # No recompute here -- it would re-solve and could
+        # move parts back to the pose Cancel just undid.
+        for name, snapshot in self._snapshots.items():
+            restore_placements(
+                self.doc, snapshot["placements"])
+            assembly = self.doc.getObject(name)
+            if assembly is not None:
+                try:
+                    assembly.CheckInterference = \
+                        snapshot["check"]
+                except Exception:
+                    pass
+
+
+def launch_diagnostics_panel(doc=None, show_dialog=None,
+                             focus="diagnostics",
+                             assembly=None):
+    label = ("Check interference"
+             if focus == "interference"
+             else "Assembly diagnostics")
+    return _launch_component_panel(
+        GuidedDiagnosticsPanel, label, doc=doc,
+        show_dialog=show_dialog, focus=focus,
+        assembly=assembly)
+
+
+class _AssemblyDiagnosticsCommand(object):
+    """Guided diagnostics/interference entry; subclasses
+    preselect the panel section (ASM-6)."""
+
+    _focus = "diagnostics"
+    _menu_text = "Assembly diagnostics"
+    _tooltip = ("Grounded, free, redundant and malformed "
+                "joints in plain words, with "
+                "select-to-highlight")
+    _pixmap = "Assembly_SolveAssembly"
+
+    def GetResources(self):
+        return {
+            "MenuText": self._menu_text,
+            "ToolTip": self._tooltip,
+            "Pixmap": self._pixmap,
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and App.ActiveDocument is not None
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_diagnostics_panel(focus=self._focus)
+
+
+class AssemblyDiagnosticsCommand(
+        _AssemblyDiagnosticsCommand):
+    """Modern_AssemblyDiagnostics -- diagnostics panel."""
+
+
+class AssemblyInterferenceCommand(
+        _AssemblyDiagnosticsCommand):
+    """Modern_AssemblyInterference -- interference panel."""
+
+    _focus = "interference"
+    _menu_text = "Check interference"
+    _tooltip = ("Check for overlapping components, on "
+                "demand or on every solve, with overlap "
+                "volumes")
+    _pixmap = "Assembly_SelectJointsOfComponent"
 
 
 def launch_joint_panel(doc=None, show_dialog=None,

@@ -205,6 +205,21 @@ COMMANDS = (
        menu=(0, 25), panel="assembly_joint_drive",
        panel_cls="GuidedJointPanel", panel_module=_A,
        toggle=("assembly_tools", "guided_joint_panel")),
+    # ASM-6: plain-words diagnostics + interference.  One
+    # guided panel, two entries preselecting its section;
+    # behind the Assembly tools toggle only.
+    _c("Modern_AssemblyDiagnostics", _A,
+       "AssemblyDiagnosticsCommand", "Assembly diagnostics",
+       "Assembly_SolveAssembly", "Assembly", 10,
+       menu=(0, 26), panel="assembly_diagnostics",
+       panel_cls="GuidedDiagnosticsPanel", panel_module=_A,
+       toggle="assembly_tools"),
+    _c("Modern_AssemblyInterference", _A,
+       "AssemblyInterferenceCommand", "Check interference",
+       "Assembly_SelectJointsOfComponent", "Assembly", 11,
+       menu=(0, 27), panel="assembly_interference",
+       panel_cls="GuidedDiagnosticsPanel", panel_module=_A,
+       toggle="assembly_tools"),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same
@@ -348,14 +363,16 @@ MODES = ("feature", "sketch")
 # ---------------------------------------------------------------------------
 
 def _t(tid, label, object_name, tooltip, param, getter, setter,
-       strip_setting=False, controls=None):
+       strip_setting=False, controls=None, default=True):
     return {
         "id": tid,
         "label": label,
         "object_name": object_name,
         "tooltip": tooltip,
         "param": param,            # Mod/ModernDisplay parameter name
-        "default": True,
+        # ASM-6: one stated default-off switch (interference on
+        # solve, cost); every other toggle defaults on.
+        "default": bool(default),
         "getter": getter,          # (module, function) names
         "setter": setter,
         "strip_setting": strip_setting,
@@ -444,7 +461,9 @@ TOGGLES = (
                  "Modern_AssemblyGround",
                  "Modern_AssemblyRigidGroup",
                  "Modern_AssemblySuppress",
-                 "Modern_AssemblyDrive")),
+                 "Modern_AssemblyDrive",
+                 "Modern_AssemblyDiagnostics",
+                 "Modern_AssemblyInterference")),
     _t("guided_joint_panel", "Guided joint panel",
        "ModernStrip_GuidedJointPanel",
        "Guided joint panel: the guided Joint entry in the "
@@ -459,6 +478,30 @@ TOGGLES = (
                  "Modern_AssemblyJointTangent",
                  "Modern_AssemblyJointRatio",
                  "Modern_AssemblyDrive")),
+    _t("assembly_status_banner", "Assembly status banner",
+       "ModernStrip_AssemblyStatusBanner",
+       "Assembly status banner: the plain-words solve status "
+       "at the top of the Assembly diagnostics panel. Off "
+       "hides only that banner; the diagnostics list and the "
+       "interference check stay usable.",
+       "AssemblyStatusBanner",
+       ("ModernDisplayCmd", "assembly_status_banner_enabled"),
+       ("ModernDisplayCmd", "set_assembly_status_banner"),
+       strip_setting=True),
+    _t("assembly_interference_on_solve",
+       "Check interference on solve",
+       "ModernStrip_AssemblyInterferenceOnSolve",
+       "Check interference on solve: also run the overlap "
+       "check after every solve and list the pairs in the "
+       "diagnostics panel. Default off -- the boolean check "
+       "is expensive on large assemblies; the panel's Run "
+       "check button works either way.",
+       "AssemblyCheckInterferenceOnSolve",
+       ("ModernDisplayCmd",
+        "assembly_interference_on_solve_enabled"),
+       ("ModernDisplayCmd",
+        "set_assembly_interference_on_solve"),
+       strip_setting=True, default=False),
     _t("selection_switching", "Selection-driven ribbon switching",
        "ModernStrip_SelectionSwitching",
        "Selection-driven switching: selecting an object "

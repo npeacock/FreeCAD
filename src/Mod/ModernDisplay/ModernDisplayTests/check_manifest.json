@@ -12,7 +12,20 @@
    ],
    "G-ASM-DIAG": [
     "g_asm_diag_modern_entry",
+    "g_asm_diag_free_component_named_selects",
+    "g_asm_diag_banner_toggle",
+    "g_asm_diag_grounded_and_clean_solved",
+    "g_asm_diag_redundant_named_selects",
+    "g_asm_diag_island_named_selects",
+    "g_asm_diag_malformed_named_selects",
+    "g_asm_diag_limit_clamp_named",
+    "g_asm_diag_cancel_restores",
     "g_asm_interference_panel",
+    "g_asm_interference_pair_volume_selects",
+    "g_asm_interference_on_solve_off_and_on",
+    "g_asm_interference_clean_none",
+    "g_asm_diag_coupling_move_named",
+    "g_asm_diag_d8_assembly_off_closes",
     "g_asm_diag_hidden_stock_pin"
    ],
    "G-ASM-DRIVE": [
@@ -149,13 +162,11 @@
    ]
   },
   "known_failing": {
-   "fail": 11,
+   "fail": 9,
    "failing": [
     "g_asm_bom_inactive_without_assembly",
     "g_asm_bom_preview_entry",
-    "g_asm_diag_modern_entry",
     "g_asm_exploded_guided_entry",
-    "g_asm_interference_panel",
     "g_asm_mirror_guided_command",
     "g_asm_pattern_guided_command",
     "g_asm_quickbar_assembly_mode",
@@ -163,10 +174,10 @@
     "g_asm_sim_guided_entry",
     "g_asm_snapshot_guided_entry"
    ],
-   "note": "ASM-5 landed: drive joints by number (panel field, capture, limits refusal, bound parameter, canvas input, drag) passes; remaining desired-behaviour checks fail until ASM-6..ASM-10 flip them; exact set required",
-   "pass": 97
+   "note": "ASM-6 landed: plain-words diagnostics + interference panel (grounded/free/island/redundant/malformed/clamp/coupling named and selectable, D16-in-D12 pair, on-solve default off) passes; remaining desired-behaviour checks fail until ASM-7..ASM-10 flip them; exact set required",
+   "pass": 112
   },
-  "total": 108
+  "total": 121
  },
  "f0_gui": {
   "gates": {
@@ -1006,7 +1017,9 @@
     "g_r3_d_open_Modern_AssemblyGround",
     "g_r3_d_open_Modern_AssemblyRigidGroup",
     "g_r3_d_open_Modern_AssemblySuppress",
-    "g_r3_d_open_Modern_AssemblyDrive"
+    "g_r3_d_open_Modern_AssemblyDrive",
+    "g_r3_d_open_Modern_AssemblyDiagnostics",
+    "g_r3_d_open_Modern_AssemblyInterference"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1167,7 +1180,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 936
+  "total": 938
  },
  "r2_restart_check": {
   "gates": {
@@ -1696,10 +1709,16 @@
      "s14b_strip_icon_Modern_AssemblyRigidGroup",
      "s14b_strip_btn_present_Modern_AssemblySuppress",
      "s14b_strip_label_Modern_AssemblySuppress",
-     "s14b_strip_icon_Modern_AssemblySuppress"
+     "s14b_strip_icon_Modern_AssemblySuppress",
+     "s14b_strip_btn_present_Modern_AssemblyDiagnostics",
+     "s14b_strip_label_Modern_AssemblyDiagnostics",
+     "s14b_strip_icon_Modern_AssemblyDiagnostics",
+     "s14b_strip_btn_present_Modern_AssemblyInterference",
+     "s14b_strip_label_Modern_AssemblyInterference",
+     "s14b_strip_icon_Modern_AssemblyInterference"
     ],
     "file": "verify_s14b_gui.py",
-    "total": 113,
+    "total": 128,
     "trusted": true
    },
    "verify_s1_gui": {

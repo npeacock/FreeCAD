@@ -13,7 +13,8 @@ Gate-to-piece map: G-ASM-MODERN/INSERT/ENTRY -> ASM-1 (landed),
 JOINT/JOINTPANEL -> ASM-2 (landed),
 TANGENT/JOINTVOCAB -> ASM-3 (landed),
 GROUND/ASBUILT/SUPPRESS/EDITDELETE -> ASM-4 (landed),
-DRIVE -> ASM-5, DIAG -> ASM-6,
+DRIVE -> ASM-5 (landed),
+DIAG -> ASM-6 (landed),
 PATTERN -> ASM-7, EXPLODE -> ASM-8, BOM/QUICK -> ASM-9,
 SIM -> ASM-10, STOCK -> regression pin.
 
@@ -2399,8 +2400,476 @@ def g_drive():
 
 
 def g_diag():
-    check("g_asm_diag_modern_entry", has_modern("diagnos"))
-    check("g_asm_interference_panel", has_modern("interference"))
+    # ASM-6: plain-words diagnostics + interference.  The two
+    # ASM-0 checks keep their names, strengthened from
+    # substring probes to real panel behaviour; the rest pin
+    # the acceptance analytically (free/island/redundant/
+    # malformed/clamp/coupling named and selectable, the
+    # D16-in-D12 pair at 879.646 mm3, clean reports none,
+    # on-solve default off and on, banner toggle, Cancel
+    # restores, D8 off closes).
+    import math
+    import re
+
+    import JointObject
+    import ModernDisplayAssembly as Assembly
+    import ModernDisplayPalette as Palette
+    import ModernDisplayRegistry as Registry
+    import UtilsAssembly
+
+    def list_texts(widget):
+        return [widget.item(i).text()
+                for i in range(widget.count())]
+
+    def find_row(widget, needle):
+        for i in range(widget.count()):
+            if needle in widget.item(i).text():
+                return widget.item(i)
+        return None
+
+    def click_row(widget, needle):
+        item = find_row(widget, needle)
+        if item is None:
+            return None
+        widget.itemClicked.emit(item)
+        pump()
+        return item
+
+    def selection_names():
+        return sorted(o.Name
+                      for o in Gui.Selection.getSelection())
+
+    def cyl_face(body):
+        for i, face in enumerate(body.Shape.Faces):
+            if face.Surface.TypeId == "Part::GeomCylinder":
+                return "Face%d" % (i + 1)
+        return None
+
+    def ground(group, obj, name="Ground"):
+        joint = group.newObject("App::FeaturePython", name)
+        JointObject.GroundedJoint(joint, obj)
+        JointObject.ViewProviderGroundedJoint(
+            joint.ViewObject)
+        return joint
+
+    def stock_joint(group, name, type_index, ref1, ref2):
+        joint = group.newObject("App::FeaturePython", name)
+        joint.Label = name
+        JointObject.Joint(joint, type_index)
+        JointObject.ViewProviderJoint(joint.ViewObject)
+        joint.Proxy.setJointConnectors(
+            joint, [[ref1[0], [ref1[1], ref1[1]]],
+                    [ref2[0], [ref2[1], ref2[1]]]])
+        return joint
+
+    Assembly.set_assembly_tools(True)
+    Assembly.set_assembly_status_banner(True)
+    Assembly.set_assembly_interference_on_solve(False)
+    pump()
+
+    # Entry: registry + palette + panel opens on the
+    # diagnostics section, free components named in plain
+    # words (not console-only), row click selects.
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    hits = Palette.search_commands("diagnostics", limit=20)
+    panel = _run_modern("Modern_AssemblyDiagnostics")
+    diag_texts = list_texts(panel.diag_list) if panel else []
+    check("g_asm_diag_modern_entry",
+          "Modern_AssemblyDiagnostics"
+          in list(Registry.command_names())
+          and any(h["name"] == "Modern_AssemblyDiagnostics"
+                  for h in hits)
+          and panel is not None
+          and type(panel).__name__ == "GuidedDiagnosticsPanel"
+          and panel._focus == "diagnostics",
+          "hits=%r panel=%r"
+          % ([h["name"] for h in hits], panel))
+    click_row(panel.diag_list, "Free: Third")
+    check("g_asm_diag_free_component_named_selects",
+          any("Free: Mover" in t for t in diag_texts)
+          and any("Free: Third" in t
+                  and "not grounded" in t for t in diag_texts)
+          and any("Grounded: Base" in t for t in diag_texts)
+          and "cannot solve" in panel.banner_label.text()
+          and selection_names() == ["Third"],
+          "texts=%r banner=%r sel=%r"
+          % (diag_texts, panel.banner_label.text(),
+             selection_names()))
+    # Banner toggle: off hides only the banner.
+    Assembly.set_assembly_status_banner(False)
+    pump()
+    banner_off = (not panel.banner_label.isVisible()
+                  and panel.diag_list.isVisible())
+    Assembly.set_assembly_status_banner(True)
+    pump()
+    check("g_asm_diag_banner_toggle",
+          banner_off and panel.banner_label.isVisible(),
+          "off=%r on=%r"
+          % (banner_off, panel.banner_label.isVisible()))
+    panel.accept()
+    pump()
+    # Clean solved assembly: grounded + connected named,
+    # banner says Solved.
+    stock_joint(group, "FixedJoint1", 0,
+                (base, "Face2"), (mover, "Face1"))
+    ground(group, third, "GroundThird")
+    doc.recompute()
+    pump()
+    panel = _run_modern("Modern_AssemblyDiagnostics")
+    diag_texts = list_texts(panel.diag_list)
+    check("g_asm_diag_grounded_and_clean_solved",
+          panel._solve_rc == 0
+          and panel.banner_label.text().startswith(
+              "<b>Solved.")
+          and any("Grounded: Base" in t for t in diag_texts)
+          and any("Grounded: Third" in t for t in diag_texts)
+          and any("Connected to ground: Mover" in t
+                  for t in diag_texts)
+          and any("Redundant joints: none" in t
+                  for t in diag_texts),
+          "rc=%r banner=%r texts=%r"
+          % (panel._solve_rc, panel.banner_label.text(),
+             diag_texts))
+    panel.accept()
+    pump()
+    # Redundant: a second Fixed joint on the same pair.
+    stock_joint(group, "FixedJoint2", 0,
+                (base, "Face2"), (mover, "Face1"))
+    doc.recompute()
+    pump()
+    panel = _run_modern("Modern_AssemblyDiagnostics")
+    diag_texts = list_texts(panel.diag_list)
+    panel._select_buttons["redundant"].click()
+    pump()
+    check("g_asm_diag_redundant_named_selects",
+          any("Redundant joint: FixedJoint1" in t
+              for t in diag_texts)
+          and any("Redundant joint: FixedJoint2" in t
+              for t in diag_texts)
+          and any("does not report conflicts separately" in t
+                  for t in diag_texts)
+          and selection_names() == ["FixedJoint1",
+                                    "FixedJoint2"],
+          "texts=%r sel=%r" % (diag_texts, selection_names()))
+    panel.accept()
+    pump()
+    _close_panel_fixture(doc)
+
+    # Island: Mover+Third jointed, no path to ground.
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    stock_joint(group, "IslandFixed", 0,
+                (mover, "Face2"), (third, "Face1"))
+    doc.recompute()
+    pump()
+    panel = _run_modern("Modern_AssemblyDiagnostics")
+    click_row(panel.diag_list, "Not connected to ground")
+    check("g_asm_diag_island_named_selects",
+          panel._solve_rc == -5
+          and any("Not connected to ground: Mover, Third" in t
+                  for t in list_texts(panel.diag_list))
+          and selection_names() == ["Mover", "Third"],
+          "rc=%r texts=%r sel=%r"
+          % (panel._solve_rc, list_texts(panel.diag_list),
+             selection_names()))
+    panel.accept()
+    pump()
+    _close_panel_fixture(doc)
+
+    # Malformed: a lone Gears coupling joint.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    cyls = []
+    for name, x in (("Cyl1", 0), ("Cyl2", 100)):
+        body = asm.newObject("PartDesign::Body", name)
+        shaft = body.newObject(
+            "PartDesign::AdditiveCylinder", "Shaft")
+        shaft.Radius, shaft.Height = 6, 40
+        body.Placement = App.Placement(
+            App.Vector(x, 0, 0), App.Rotation())
+        cyls.append(body)
+    doc.recompute()
+    group = UtilsAssembly.getJointGroup(asm)
+    ground(group, cyls[0])
+    gears = stock_joint(group, "GearsJoint", 11,
+                        (cyls[0], cyl_face(cyls[0])),
+                        (cyls[1], cyl_face(cyls[1])))
+    gears.Distance = 6
+    gears.Distance2 = 6
+    doc.recompute()
+    pump()
+    panel = _run_modern("Modern_AssemblyDiagnostics")
+    panel._select_buttons["malformed"].click()
+    pump()
+    check("g_asm_diag_malformed_named_selects",
+          panel._solve_rc == -5
+          and any("Malformed joint: GearsJoint" in t
+                  for t in list_texts(panel.diag_list))
+          and selection_names() == ["GearsJoint"],
+          "rc=%r texts=%r sel=%r"
+          % (panel._solve_rc, list_texts(panel.diag_list),
+             selection_names()))
+    panel.accept()
+    pump()
+    _close_panel_fixture(doc)
+
+    # Bracket/pin: limit clamp, Cancel restores, then the
+    # D16-in-D12 interference fixture.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    bracket = asm.newObject("PartDesign::Body", "Bracket")
+    plate = bracket.newObject(
+        "PartDesign::AdditiveBox", "Plate")
+    plate.Length, plate.Width, plate.Height = 60, 40, 10
+    hole = bracket.newObject(
+        "PartDesign::SubtractiveCylinder", "Hole")
+    hole.Radius, hole.Height = 6, 12
+    hole.Placement = App.Placement(
+        App.Vector(30, 20, -1), App.Rotation())
+    pin = asm.newObject("PartDesign::Body", "Pin")
+    shaft = pin.newObject(
+        "PartDesign::AdditiveCylinder", "PinShaft")
+    shaft.Radius, shaft.Height = 6, 40
+    lug = pin.newObject("PartDesign::AdditiveBox", "Lug")
+    lug.Length, lug.Width, lug.Height = 12, 12, 6
+    lug.Placement = App.Placement(
+        App.Vector(-6, -6, 40), App.Rotation())
+    pin.Placement = App.Placement(
+        App.Vector(100, 0, 0), App.Rotation())
+    doc.recompute()
+    group = UtilsAssembly.getJointGroup(asm)
+    ground(group, bracket)
+    rev = stock_joint(group, "RevoluteJoint", 1,
+                      (bracket, cyl_face(bracket)),
+                      (pin, cyl_face(pin)))
+    doc.recompute()
+    pump()
+    asm.solve()
+    rev.EnableAngleMin = True
+    rev.AngleMin = -45
+    rev.EnableAngleMax = True
+    rev.AngleMax = 45
+    doc.recompute()
+    pin.Placement = App.Placement(
+        App.Vector(30, 20, -15),
+        App.Rotation(App.Vector(0, 0, 1), 90))
+    pump()
+    panel = _run_modern("Modern_AssemblyDiagnostics")
+    yaw = pin.Placement.Rotation.getYawPitchRoll()[0]
+    check("g_asm_diag_limit_clamp_named",
+          abs(yaw - 45.0) < 0.5
+          and any(("Clamped to its limit" in t
+                   or "At its limit" in t)
+                  and "RevoluteJoint" in t
+                  for t in list_texts(panel.diag_list)),
+          "yaw=%r texts=%r"
+          % (yaw, list_texts(panel.diag_list)))
+    # Cancel restores placements and the property exactly,
+    # even after toggling on-solve inside the panel.
+    panel.on_solve_check.setChecked(True)
+    pump()
+    property_on = bool(asm.CheckInterference)
+    click_cancel()
+    yaw = pin.Placement.Rotation.getYawPitchRoll()[0]
+    check("g_asm_diag_cancel_restores",
+          property_on and abs(yaw - 90.0) < 0.5
+          and _near(pin.Placement.Base, (30, 20, -15), 1e-6)
+          and not asm.CheckInterference,
+          "property_on=%r yaw=%r pin=%r check=%r"
+          % (property_on, yaw, pin.Placement,
+             asm.CheckInterference))
+    Assembly.set_assembly_interference_on_solve(False)
+    pump()
+    panel = _run_modern("Modern_AssemblyDiagnostics")
+    panel.accept()
+    pump()
+
+    # Interference: oversize pin, on-demand while the
+    # on-solve switch is off (default), plain solve empty.
+    shaft.Radius = 8
+    doc.recompute()
+    pump()
+    asm.solve()
+    plain_empty = list(asm.getLastInterferences()) == []
+    hits = Palette.search_commands("interference", limit=20)
+    panel = _run_modern("Modern_AssemblyInterference")
+    not_checked = list_texts(panel.interference_list)
+    default_off = (
+        not Assembly.assembly_interference_on_solve_enabled()
+        and not panel.on_solve_check.isChecked()
+        and not asm.CheckInterference)
+    panel.run_check_btn.click()
+    pump()
+    rows = list_texts(panel.interference_list)
+    volume = None
+    for text in rows:
+        match = re.search(r"by ([0-9.]+) mm", text)
+        if match:
+            volume = float(match.group(1))
+    click_row(panel.interference_list, "overlaps")
+    check("g_asm_interference_panel",
+          "Modern_AssemblyInterference"
+          in list(Registry.command_names())
+          and any(h["name"] == "Modern_AssemblyInterference"
+                  for h in hits)
+          and panel is not None
+          and panel._focus == "interference",
+          "hits=%r panel=%r"
+          % ([h["name"] for h in hits], panel))
+    check("g_asm_interference_pair_volume_selects",
+          plain_empty and default_off
+          and any("Not checked yet" in t
+                  for t in not_checked)
+          and len(rows) == 1
+          and "Bracket" in rows[0] and "Pin" in rows[0]
+          and volume is not None
+          and abs(volume - 879.646) <= 1.0
+          and selection_names() == ["Bracket", "Pin"],
+          "plain_empty=%r default_off=%r rows=%r sel=%r"
+          % (plain_empty, default_off, rows,
+             selection_names()))
+    # On-solve: Solve while off clears to not-checked;
+    # toggle on, Solve reports; OK commits the property so
+    # a plain solve reports; switch off, plain solve empty.
+    panel.solve_btn.click()
+    pump()
+    off_clears = any(
+        "Not checked yet" in t
+        for t in list_texts(panel.interference_list)) \
+        and list(asm.getLastInterferences()) == []
+    panel.on_solve_check.setChecked(True)
+    pump()
+    panel.solve_btn.click()
+    pump()
+    on_reports = (
+        len(list(asm.getLastInterferences())) == 1
+        and any("879.646" in t for t in
+                list_texts(panel.interference_list)))
+    panel.accept()
+    pump()
+    asm.solve()
+    plain_on = len(list(asm.getLastInterferences())) == 1
+    Assembly.set_assembly_interference_on_solve(False)
+    pump()
+    asm.solve()
+    plain_off = (not asm.CheckInterference
+                 and list(asm.getLastInterferences()) == [])
+    check("g_asm_interference_on_solve_off_and_on",
+          off_clears and on_reports and plain_on
+          and plain_off,
+          "off_clears=%r on=%r plain_on=%r plain_off=%r"
+          % (off_clears, on_reports, plain_on, plain_off))
+    # Clean: fitting pin reports none after running.
+    shaft.Radius = 6
+    doc.recompute()
+    pump()
+    panel = _run_modern("Modern_AssemblyInterference")
+    panel.run_check_btn.click()
+    pump()
+    check("g_asm_interference_clean_none",
+          list_texts(panel.interference_list) == [
+              "No interference found -- no components "
+              "overlap at the current pose."],
+          "rows=%r" % (list_texts(panel.interference_list),))
+    panel.accept()
+    pump()
+    _close_panel_fixture(doc)
+
+    # Coupling move: gear rig posed off-ratio, panel solve
+    # names the coupling joint that moved the follower.
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    pump()
+    Gui.runCommand("Std_New")
+    pump()
+    doc = App.ActiveDocument
+    asm = Assembly.create_assembly(doc, "Assembly")
+    Assembly.activate_object(asm)
+    bb = asm.newObject("Part::Box", "Base")
+    bb.Length, bb.Width, bb.Height = 200, 40, 10
+
+    def zcyl(name, x):
+        body = asm.newObject("PartDesign::Body", name)
+        cyl = body.newObject(
+            "PartDesign::AdditiveCylinder", "Shaft")
+        cyl.Radius, cyl.Height = 6, 40
+        body.Placement = App.Placement(
+            App.Vector(x, 20, 10), App.Rotation())
+        return body
+
+    posts = [zcyl("Post1", 30), zcyl("Post2", 54)]
+    gears = [zcyl("Gear1", 30), zcyl("Gear2", 54)]
+    doc.recompute()
+    group = UtilsAssembly.getJointGroup(asm)
+    ground(group, bb)
+    for post in posts:
+        ground(group, post, "GroundPost")
+    for post, gear in zip(posts, gears):
+        stock_joint(group, "Rev", 1,
+                    (post, cyl_face(post)),
+                    (gear, cyl_face(gear)))
+    gears_joint = stock_joint(
+        group, "GearsJoint", 11,
+        (gears[0], cyl_face(gears[0])),
+        (gears[1], cyl_face(gears[1])))
+    gears_joint.Distance = 12
+    gears_joint.Distance2 = 6
+    doc.recompute()
+    pump()
+    asm.solve()
+    placement = gears[0].Placement
+    gears[0].Placement = App.Placement(
+        placement.Base,
+        App.Rotation(App.Vector(0, 0, 1), 30))
+    # Pose-then-solve, corpus style: launch without a pump
+    # in between, so the panel's own solve is the one that
+    # moves the follower and reports it (a GUI recompute
+    # first would settle and clear the report).
+    _reject_stock_task()
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    panel = Assembly.launch_diagnostics_panel()
+    pump()
+    click_row(panel.diag_list, "Coupling moved")
+    check("g_asm_diag_coupling_move_named",
+          any("Coupling moved a part" in t
+              and "GearsJoint" in t
+              for t in list_texts(panel.diag_list))
+          and selection_names() == ["GearsJoint"],
+          "texts=%r sel=%r"
+          % (list_texts(panel.diag_list), selection_names()))
+    panel.accept()
+    pump()
+    _close_panel_fixture(doc)
+
+    # D8: Assembly tools off closes the panel and
+    # inactivates both entries.
+    doc, asm, base, mover, third, group = _scratch_fixture()
+    panel = _run_modern("Modern_AssemblyDiagnostics")
+    Assembly.set_assembly_tools(False)
+    pump()
+    pump()
+    tools_off = (
+        active_panel() is None
+        and not Gui.Command.get(
+            "Modern_AssemblyDiagnostics").isActive()
+        and not Gui.Command.get(
+            "Modern_AssemblyInterference").isActive())
+    Assembly.set_assembly_tools(True)
+    pump()
+    check("g_asm_diag_d8_assembly_off_closes",
+          tools_off, "tools_off=%r" % (tools_off,))
+    _close_panel_fixture(doc)
+
+    # Stock pin: the four hidden select-commands stay out of
+    # the stock toolbars/menus (the panel surfaces them).
     Gui.activateWorkbench("AssemblyWorkbench")
     pump()
     texts = visible_texts()

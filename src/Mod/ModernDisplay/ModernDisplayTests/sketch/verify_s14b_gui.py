@@ -112,6 +112,9 @@ STRIP_COMMANDS = [
     # ASM-4: guided ground / rigid group / suppression entries.
     "Modern_AssemblyGround", "Modern_AssemblyRigidGroup",
     "Modern_AssemblySuppress",
+    # ASM-6: diagnostics + interference entries.
+    "Modern_AssemblyDiagnostics",
+    "Modern_AssemblyInterference",
 ]
 
 
@@ -136,7 +139,9 @@ def run():
     # task, three assembly commands, Assembly tools toggle.
     # ASM-2: + Joint command, Guided joint panel toggle.
     # ASM-5: + Drive joint by number command.
-    check("s14b_strip_button_count", len(strip_btns) == 44,
+    # ASM-6: + Diagnostics + Interference commands and the
+    # status-banner / interference-on-solve toggles.
+    check("s14b_strip_button_count", len(strip_btns) == 48,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -152,6 +157,8 @@ def run():
         "ModernStrip_QuickBar", "ModernStrip_FormTools",
         "ModernStrip_AssemblyTools",
         "ModernStrip_GuidedJointPanel",
+        "ModernStrip_AssemblyStatusBanner",
+        "ModernStrip_AssemblyInterferenceOnSolve",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -176,7 +183,9 @@ def run():
         "Modern_AssemblyJointRatio": "Coupling ratio",
         "Modern_AssemblyGround": "Ground component",
         "Modern_AssemblyRigidGroup": "Rigid group",
-        "Modern_AssemblySuppress": "Suppress joints"}
+        "Modern_AssemblySuppress": "Suppress joints",
+        "Modern_AssemblyDiagnostics": "Assembly diagnostics",
+        "Modern_AssemblyInterference": "Check interference"}
     for cmd in STRIP_COMMANDS:
         btn = find_button(strip, "ModernStrip_" + cmd)
         check("s14b_strip_btn_present_%s" % cmd, btn is not None)
@@ -192,7 +201,9 @@ def run():
     task_texts = sorted(
         b.text() for b in strip_btns if b.isCheckable())
     check("s14b_strip_task_labels",
-          task_texts == ["Assembly", "Delete guard",
+          task_texts == ["Assembly", "Assembly status banner",
+                         "Check interference on solve",
+                         "Delete guard",
                          "Double-click edit",
                          "Form tools", "Guided joint panel",
                          "Instant3D", "Part", "S-key quick bar",
