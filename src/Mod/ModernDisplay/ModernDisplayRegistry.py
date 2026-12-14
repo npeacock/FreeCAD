@@ -39,7 +39,7 @@ bar in both modes without a second hand-written list.
 def _c(name, module, cls, label, icon="", section=None, strip_order=0,
        menu=None, panel=None, panel_cls=None,
        panel_module="ModernDisplayGuided", edit_types=(),
-       toggle=None, shown=(), quick=()):
+       reopen=False, toggle=None, shown=(), quick=()):
     # ASM-2: a command may sit behind two D8 toggles (the guided
     # joint entry needs Assembly tools AND the guided joint
     # panel); ``toggle`` stays the first for older readers.
@@ -58,6 +58,11 @@ def _c(name, module, cls, label, icon="", section=None, strip_order=0,
         "panel_cls": panel_cls,    # panel class name
         "panel_module": panel_module,  # module defining panel_cls
         "edit_types": tuple(edit_types),
+        # R-11: a panel that re-opens for guided edit although its
+        # feature TypeId is shared with another panel (Split Body
+        # drives a Pocket, which the Pocket panel also edits --
+        # the split is told apart by its Label + UpToFace tool).
+        "reopen": bool(reopen),
         "toggle": toggles[0] if toggles else None,
         "toggles": toggles,        # every toggle gating visibility
         "shown": tuple(shown),     # ((mode, order), ...) strip defaults
@@ -109,26 +114,38 @@ COMMANDS = (
        shown=(("feature", 7),), quick=(("feature", 6),)),
     # R-3: Pattern / Mirror / Loft / Sweep join the strip overflow
     # (not the default shown subset -- Neal's shown-subset model).
+    # R-11: Pattern / Mirror / Loft / Sweep / Offset plane /
+    # Split Body join guided edit (tree + timeline double-click
+    # re-open the guided panel on the existing feature).
     _c("Modern_Pattern", _G, "ModernPatternCommand", "Pattern",
        "PartDesign_LinearPattern", "Solid", 7, menu=(0, 7),
-       panel="pattern", panel_cls="GuidedPatternPanel"),
+       panel="pattern", panel_cls="GuidedPatternPanel",
+       edit_types=("PartDesign::LinearPattern",
+                   "PartDesign::PolarPattern")),
     _c("Modern_Mirror", _G, "ModernMirrorCommand", "Mirror",
        "PartDesign_Mirrored", "Solid", 8, menu=(0, 8),
-       panel="mirror", panel_cls="GuidedMirrorPanel"),
+       panel="mirror", panel_cls="GuidedMirrorPanel",
+       edit_types=("PartDesign::Mirrored",)),
     _c("Modern_Loft", _G, "ModernLoftCommand", "Loft",
        "PartDesign_AdditiveLoft", "Solid", 9, menu=(0, 9),
-       panel="loft", panel_cls="GuidedLoftPanel"),
+       panel="loft", panel_cls="GuidedLoftPanel",
+       edit_types=("PartDesign::AdditiveLoft",
+                   "PartDesign::SubtractiveLoft")),
     _c("Modern_Sweep", _G, "ModernSweepCommand", "Sweep",
        "PartDesign_AdditivePipe", "Solid", 10, menu=(0, 10),
-       panel="sweep", panel_cls="GuidedSweepPanel"),
+       panel="sweep", panel_cls="GuidedSweepPanel",
+       edit_types=("PartDesign::AdditivePipe",
+                   "PartDesign::SubtractivePipe")),
     _c("Modern_OffsetPlane", _G, "ModernOffsetPlaneCommand",
        "Offset plane", "PartDesign_Plane", "Construct", 0,
        menu=(0, 11), panel="offsetplane",
        panel_cls="GuidedOffsetPlanePanel",
+       edit_types=("PartDesign::Plane",),
        shown=(("sketch", 4),)),
     _c("Modern_SplitBody", _G, "ModernSplitBodyCommand", "Split Body",
        "PartDesign_Boolean", "Modify", 0, menu=(0, 12),
-       panel="splitbody", panel_cls="GuidedSplitBodyPanel"),
+       panel="splitbody", panel_cls="GuidedSplitBodyPanel",
+       reopen=True),
     _c("Modern_Form", "ModernDisplayForm", "FormCommand", "Form",
        section="Form", strip_order=0, menu=(0, 13), toggle="form_tools"),
     # R-3: Versions / Macros join the menu (were strip/palette only).
@@ -772,16 +789,18 @@ def guided_edit_kind():
 def guided_edit_command_label():
     """Panel kind -> snapshot command label ("Modern Extrude")."""
     return dict((e["panel"], "Modern " + e["label"])
-                for e in COMMANDS if e["panel"] and e["edit_types"])
+                for e in COMMANDS
+                if e["panel"] and (e["edit_types"] or e["reopen"]))
 
 
 def reopen_panel_classes():
     """Guided-edit panel kind -> panel class name (the reopen
-    map; only kinds with edit TypeIds re-open)."""
+    map; kinds with edit TypeIds re-open, plus the R-11 Split
+    Body panel whose Pocket TypeId is shared)."""
     return dict((e["panel"], e["panel_cls"])
                 for e in COMMANDS
                 if e["panel"] and e["panel_cls"]
-                and e["edit_types"])
+                and (e["edit_types"] or e["reopen"]))
 
 
 def panel_class(entry):

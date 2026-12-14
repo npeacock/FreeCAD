@@ -5685,20 +5685,21 @@ def gate_f14():
     pad.Profile = sk
     pad.Length = 5.0
     doc.recompute()
-    # Loft in a second body for gate D (a non-guidable feature).
+    # AdditiveBox in a second body for gate D (a genuinely
+    # non-guidable feature; R-11 made Loft guidable, so it can
+    # no longer prove the stock fallback).
     body2 = doc.addObject("PartDesign::Body", "Body2")
     doc.recompute()
-    s1 = _f12_loft_sketch(doc, body2, "LSketch1", 0, _f12_rect_geos(5))
-    s2 = _f12_loft_sketch(doc, body2, "LSketch2", 30, _f12_rect_geos(5))
-    loft = doc.addObject("PartDesign::Loft", "Loft")
-    body2.addObject(loft)
-    loft.Profile = s1
-    loft.Sections = [s2]
+    box = doc.addObject("PartDesign::AdditiveBox", "Box")
+    body2.addObject(box)
+    box.Length = 10.0
+    box.Width = 10.0
+    box.Height = 10.0
     doc.recompute()
     check("g_f14_setup_pad_500", pad is not None
           and abs(pad.Shape.Volume - 500.0) < 1e-6,
           "vol=%s" % (pad.Shape.Volume if pad else None,))
-    check("g_f14_setup_loft", loft is not None and loft.isValid())
+    check("g_f14_setup_box", box is not None and box.isValid())
     # -- A: double-click Pad -> guided Extrude panel, pre-filled --
     delivered = _f14_tree_double_click("Pad")
     check("g_f14_a_dclick_delivered", delivered)
@@ -5787,14 +5788,23 @@ def gate_f14():
     Gui.activateWorkbench("ModernDisplayWorkbench")
     Gui.updateGui()
     time.sleep(0.5)
-    _f14_tree_double_click("Loft")
-    loft_stock = poll(
+    G.LAST_GUIDED_EDIT_FALLBACK = {}
+    _f14_tree_double_click("Box")
+    box_stock = poll(
         lambda: Gui.Control.activeTaskDialog() is not None
         and G._active_panel is None, timeout=8.0)
-    check("g_f14_d_loft_stays_stock", loft_stock)
-    check("g_f14_d_loft_workbench_partdesign",
+    check("g_f14_d_box_stays_stock", box_stock)
+    check("g_f14_d_box_workbench_partdesign",
           Gui.activeWorkbench().name() == "PartDesignWorkbench",
           "wb=%s" % Gui.activeWorkbench().name())
+    # R-11: the fallback is announced in plain words, never
+    # silent -- the status bar and the gate-readable record.
+    check("g_f14_d_fallback_announced",
+          "standard dialog" in
+          G.LAST_GUIDED_EDIT_FALLBACK.get("reason", "")
+          and "standard dialog" in
+          Gui.getMainWindow().statusBar().currentMessage(),
+          "fallback=%r" % (G.LAST_GUIDED_EDIT_FALLBACK,))
     try:
         Gui.Control.closeDialog()
     except Exception:
@@ -9244,6 +9254,679 @@ def gate_r10():
 
 
 
+# ---------------------------------------------------------------- G-R11 --
+def gate_r11():
+    """R-11 guided-edit completion (2026-12-11 review): every guided
+    kind reopens on its existing feature, shows current values,
+    Cancel restores exactly (same object, Label, volume, Tip), OK
+    updates the same object with the Label preserved.  Tree
+    double-click routes Pattern/Mirror/Loft to the guided panel;
+    timeline double-click means Edit (the Tree double-click toggle
+    governs both; off restores Set Tip / stock exactly); a kind
+    that cannot guided-edit announces the fallback in plain words
+    (status bar + LAST_GUIDED_EDIT_FALLBACK), never silently."""
+    global doc
+    V = App.Vector
+    Z = V(0, 0, 1)
+
+    def vol_of(feat):
+        try:
+            shape = feat.Shape
+            if shape is None or shape.isNull():
+                return None
+            if shape.ShapeType in ("Plane", "Face", "Edge"):
+                return None
+            return shape.Volume
+        except Exception:
+            return None
+
+    def cycle(tag, feat, body, values, change, applied):
+        name, label = feat.Name, feat.Label
+        vol0 = vol_of(feat)
+        tip0 = body.Tip.Name if body.Tip is not None else None
+        opened = False
+        shown = False
+        try:
+            opened = bool(G.open_guided_edit(feat))
+            panel = G._active_panel
+            if opened and panel is not None:
+                shown = bool(values(panel))
+                change(panel)
+                Gui.updateGui()
+                time.sleep(0.3)
+        except Exception as exc:
+            log("g_r11_%s open/change failed: %r" % (tag, exc))
+        check("g_r11_%s_opens_guided" % tag, opened
+              and G._active_panel is not None
+              and G._active_panel.feature is feat)
+        check("g_r11_%s_values_shown" % tag, shown)
+        close_any_dialog()
+        poll(lambda: Gui.Control.activeTaskDialog() is None,
+             timeout=5.0)
+        f2 = feat.Document.getObject(name)
+        vol2 = vol_of(f2) if f2 is not None else None
+        check("g_r11_%s_cancel_restores" % tag,
+              f2 is feat and f2.Label == label
+              and (vol0 is None or vol2 is None
+                   or abs(vol2 - vol0) < 1e-4)
+              and (body.Tip.Name if body.Tip else None) == tip0,
+              "vol %s -> %s tip %s" % (vol0, vol2, tip0))
+        ok_click = False
+        try:
+            if G.open_guided_edit(feat) and G._active_panel is not None:
+                change(G._active_panel)
+                Gui.updateGui()
+                time.sleep(0.3)
+                ok_click = click_ok()
+                if not ok_click and G._active_panel is not None:
+                    log("g_r11_%s OK refused: %s"
+                        % (tag,
+                           G._active_panel.status_label.text()))
+        except Exception as exc:
+            log("g_r11_%s reopen/ok failed: %r" % (tag, exc))
+        poll(lambda: Gui.Control.activeTaskDialog() is None,
+             timeout=5.0)
+        f3 = feat.Document.getObject(name)
+        check("g_r11_%s_ok_same_object" % tag,
+              ok_click and f3 is feat and f3.Label == label
+              and (body.Tip.Name if body.Tip else None) == tip0,
+              "label=%s tip=%s" % (f3.Label if f3 else None,
+                                   body.Tip.Name if body.Tip
+                                   else None))
+        try:
+            did = bool(applied(f3)) if f3 is not None else False
+        except Exception as exc:
+            log("g_r11_%s applied read failed: %r" % (tag, exc))
+            did = False
+        check("g_r11_%s_ok_applies" % tag, did)
+        close_any_dialog()
+
+    def block(w=40, h=20, t=10):
+        sk = body.newObject("Sketcher::SketchObject", "Sketch")
+        _attach_sketch(sk, _origin_plane(body, "XY_Plane"))
+        rect(sk, 0, 0, w, h)
+        pad = doc.addObject("PartDesign::Pad", "Pad")
+        body.addObject(pad)
+        pad.Profile = sk
+        pad.Length = t
+        doc.recompute()
+        return pad
+
+    def top_face(pad):
+        for i, f in enumerate(pad.Shape.Faces):
+            u0, u1, v0, v1 = f.ParameterRange
+            n = f.normalAt((u0 + u1) / 2.0, (v0 + v1) / 2.0)
+            if n.z > 0.999:
+                return "Face%d" % (i + 1)
+        return None
+
+    def pocket_at(x, y, depth=10):
+        sk = body.newObject("Sketcher::SketchObject", "SketchP")
+        _attach_sketch(sk, _origin_plane(body, "XY_Plane"))
+        sk.AttachmentOffset = App.Placement(V(0, 0, 10), App.Rotation())
+        rect(sk, x, y, x + 2, y + 2)
+        pk = doc.addObject("PartDesign::Pocket", "Pocket")
+        body.addObject(pk)
+        pk.Profile = sk
+        pk.Length = depth
+        doc.recompute()
+        return pk
+
+    # -- existing kinds: Pad + Pocket (mid-chain Tip preserved) --
+    doc, body = _fresh_doc("R11Pad")
+    pad = block()
+    pocket = pocket_at(2, 2, depth=5)
+    body.Tip = pocket
+    pad.Label = "My Pad"
+    pocket.Label = "My Pocket"
+    cycle("pad", pad, body,
+          lambda p: abs(p.length_spin.value() - 10.0) < 1e-9,
+          lambda p: p.length_spin.setValue(12.0),
+          lambda f: abs(float(f.Length) - 12.0) < 1e-9)
+    cycle("pocket", pocket, body,
+          lambda p: abs(p.depth_spin.value() - 5.0) < 1e-9,
+          lambda p: p.depth_spin.setValue(8.0),
+          lambda f: abs(float(f.Length) - 8.0) < 1e-9)
+
+    # -- Revolution + Groove --
+    doc, body = _fresh_doc("R11Rev")
+    sk = body.newObject("Sketcher::SketchObject", "Sketch")
+    _attach_sketch(sk, _origin_plane(body, "XZ_Plane"))
+    rect(sk, 5, 0, 15, 10)
+    doc.recompute()
+    rev = doc.addObject("PartDesign::Revolution", "Revolution")
+    body.addObject(rev)
+    rev.Profile = sk
+    rev.ReferenceAxis = (_origin_plane(body, "Z_Axis"), [""])
+    rev.Angle = 360.0
+    doc.recompute()
+    body.Tip = rev
+    rev.Label = "My Revolution"
+    cycle("rev", rev, body,
+          lambda p: abs(p.angle_spin.value() - 360.0) < 1e-9,
+          lambda p: p.angle_spin.setValue(270.0),
+          lambda f: abs(float(f.Angle) - 270.0) < 1e-9)
+
+    doc, body = _fresh_doc("R11Groove")
+    sk = body.newObject("Sketcher::SketchObject", "Sketch")
+    _attach_sketch(sk, _origin_plane(body, "XY_Plane"))
+    sk.addGeometry(Part.Circle(V(0, 0, 0), Z, 20), False)
+    pad = doc.addObject("PartDesign::Pad", "Pad")
+    body.addObject(pad)
+    pad.Profile = sk
+    pad.Length = 10.0
+    doc.recompute()
+    sk2 = body.newObject("Sketcher::SketchObject", "SketchG")
+    _attach_sketch(sk2, _origin_plane(body, "XZ_Plane"))
+    rect(sk2, 15, 2, 25, 8)
+    doc.recompute()
+    groove = doc.addObject("PartDesign::Groove", "Groove")
+    body.addObject(groove)
+    groove.Profile = sk2
+    groove.ReferenceAxis = (_origin_plane(body, "Z_Axis"), [""])
+    groove.Angle = 360.0
+    doc.recompute()
+    body.Tip = groove
+    groove.Label = "My Groove"
+    cycle("groove", groove, body,
+          lambda p: abs(p.angle_spin.value() - 360.0) < 1e-9,
+          lambda p: p.angle_spin.setValue(180.0),
+          lambda f: abs(float(f.Angle) - 180.0) < 1e-9)
+
+    # -- Hole --
+    doc, body = _fresh_doc("R11Hole")
+    pad = block()
+    sk2 = body.newObject("Sketcher::SketchObject", "SketchH")
+    sk2.AttachmentSupport = [(pad, top_face(pad))]
+    sk2.MapMode = "FlatFace"
+    sk2.addGeometry(Part.Point(V(20, 10, 0)), False)
+    doc.recompute()
+    hole = doc.addObject("PartDesign::Hole", "Hole")
+    body.addObject(hole)
+    hole.Profile = sk2
+    hole.Diameter = 5.0
+    hole.Depth = 8.0
+    doc.recompute()
+    body.Tip = hole
+    hole.Label = "My Hole"
+    cycle("hole", hole, body,
+          lambda p: abs(p.diameter_spin.value() - 5.0) < 1e-9
+          and abs(p.depth_spin.value() - 8.0) < 1e-9,
+          lambda p: p.diameter_spin.setValue(8.0),
+          lambda f: abs(float(f.Diameter) - 8.0) < 1e-9)
+
+    # -- Fillet + Chamfer + Shell --
+    for tag, typ, prop, val, new, spin in (
+            ("fillet", "PartDesign::Fillet", "Radius", 2.0, 4.0,
+             "radius_spin"),
+            ("chamfer", "PartDesign::Chamfer", "Size", 2.0, 3.0,
+             "size_spin")):
+        doc, body = _fresh_doc("R11" + tag)
+        pad = block(20, 20, 10)
+        edge = None
+        for i, e in enumerate(pad.Shape.Edges):
+            a = e.valueAt(e.FirstParameter)
+            b = e.valueAt(e.LastParameter)
+            if abs(a.z - 10) < 1e-6 and abs(b.z - 10) < 1e-6 \
+                    and abs(a.y) < 1e-6 and abs(b.y) < 1e-6:
+                edge = "Edge%d" % (i + 1)
+                break
+        feat = doc.addObject(typ, tag.title())
+        body.addObject(feat)
+        feat.Base = (pad, [edge])
+        setattr(feat, prop, val)
+        doc.recompute()
+        body.Tip = feat
+        feat.Label = "My " + tag
+        cycle(tag, feat, body,
+              lambda p, s=spin, v=val:
+                  abs(getattr(p, s).value() - v) < 1e-9,
+              lambda p, s=spin, n=new: getattr(p, s).setValue(n),
+              lambda f, pr=prop, n=new:
+                  abs(float(getattr(f, pr)) - n) < 1e-9)
+
+    doc, body = _fresh_doc("R11Shell")
+    pad = block(20, 20, 10)
+    shell = doc.addObject("PartDesign::Thickness", "Thickness")
+    body.addObject(shell)
+    shell.Base = (pad, [top_face(pad)])
+    shell.Value = 2.0
+    doc.recompute()
+    body.Tip = shell
+    shell.Label = "My Shell"
+    cycle("shell", shell, body,
+          lambda p: abs(p.thickness_spin.value() - 2.0) < 1e-9,
+          lambda p: p.thickness_spin.setValue(3.0),
+          lambda f: abs(float(f.Value) - 3.0) < 1e-9)
+
+    # -- Pattern (rectangular + polar) --
+    doc, body = _fresh_doc("R11Linear")
+    pad = block()
+    pocket = pocket_at(2, 2)
+    pat = doc.addObject("PartDesign::LinearPattern", "LinearPattern")
+    body.addObject(pat)
+    pat.Originals = [pocket]
+    pat.Direction = (_origin_plane(body, "X_Axis"), [""])
+    pat.Mode = "Spacing"
+    pat.Offset = 10.0
+    pat.Occurrences = 3
+    doc.recompute()
+    body.Tip = pat
+    doc.recompute()
+    pat.Label = "My Pattern"
+    cycle("linear", pat, body,
+          lambda p: p.occurrences_spin.value() == 3
+          and abs(p.size_spin.value() - 10.0) < 1e-9,
+          lambda p: p.occurrences_spin.setValue(4),
+          lambda f: int(f.Occurrences) == 4)
+
+    doc, body = _fresh_doc("R11Polar")
+    sk = body.newObject("Sketcher::SketchObject", "Sketch")
+    _attach_sketch(sk, _origin_plane(body, "XY_Plane"))
+    sk.addGeometry(Part.Circle(V(0, 0, 0), Z, 20), False)
+    pad = doc.addObject("PartDesign::Pad", "Pad")
+    body.addObject(pad)
+    pad.Profile = sk
+    pad.Length = 10.0
+    doc.recompute()
+    pocket = pocket_at(16, -1)
+    pol = doc.addObject("PartDesign::PolarPattern", "PolarPattern")
+    body.addObject(pol)
+    pol.Originals = [pocket]
+    pol.Axis = (_origin_plane(body, "Z_Axis"), [""])
+    pol.Mode = "Extent"
+    pol.Angle = 360.0
+    pol.Occurrences = 4
+    doc.recompute()
+    body.Tip = pol
+    doc.recompute()
+    pol.Label = "My Polar"
+    cycle("polar", pol, body,
+          lambda p: p.occurrences_spin.value() == 4
+          and abs(p.size_spin.value() - 360.0) < 1e-9,
+          lambda p: p.occurrences_spin.setValue(6),
+          lambda f: int(f.Occurrences) == 6)
+
+    # -- Mirror --
+    doc, body = _fresh_doc("R11Mirror")
+    pad = block()
+    pocket = pocket_at(2, 9)
+    mir = doc.addObject("PartDesign::Mirrored", "Mirrored")
+    body.addObject(mir)
+    mir.Originals = [pocket]
+    mir.MirrorPlane = (_origin_plane(body, "YZ_Plane"), [""])
+    doc.recompute()
+    body.Tip = mir
+    doc.recompute()
+    mir.Label = "My Mirror"
+    cycle("mirror", mir, body,
+          lambda p: p._original is not None and p._plane is not None,
+          lambda p: p.transform_combo.setCurrentIndex(1),
+          lambda f: str(f.TransformMode) != "Features")
+
+    # -- Loft (additive + subtractive) --
+    def loft_sketch(name, z, h, cx=0, cy=0):
+        s = body.newObject("Sketcher::SketchObject", name)
+        _attach_sketch(s, _origin_plane(body, "XY_Plane"))
+        if z:
+            s.AttachmentOffset = App.Placement(V(0, 0, z),
+                                               App.Rotation())
+        rect(s, cx - h, cy - h, cx + h, cy + h)
+        doc.recompute()
+        return s
+
+    doc, body = _fresh_doc("R11Loft")
+    s1 = loft_sketch("P1", 0, 10)
+    s2 = loft_sketch("P2", 30, 5)
+    loft = doc.addObject("PartDesign::AdditiveLoft", "AdditiveLoft")
+    body.addObject(loft)
+    loft.Profile = s1
+    loft.Sections = [s2]
+    doc.recompute()
+    body.Tip = loft
+    doc.recompute()
+    loft.Label = "My Loft"
+    cycle("loft", loft, body,
+          lambda p: len(p._profiles) == 2
+          and not p.ruled_check.isChecked(),
+          lambda p: p.ruled_check.setChecked(True),
+          lambda f: bool(f.Ruled))
+
+    doc, body = _fresh_doc("R11LoftCut")
+    pad = block(40, 40, 10)
+    s1 = loft_sketch("P1", 10, 10, 20, 20)
+    s2 = loft_sketch("P2", 0, 5, 20, 20)
+    loft = doc.addObject("PartDesign::SubtractiveLoft",
+                         "SubtractiveLoft")
+    body.addObject(loft)
+    loft.Profile = s1
+    loft.Sections = [s2]
+    doc.recompute()
+    body.Tip = loft
+    doc.recompute()
+    loft.Label = "My Loft Cut"
+    cycle("loftcut", loft, body,
+          lambda p: len(p._profiles) == 2
+          and p.operation_combo.currentText() == "Cut",
+          lambda p: p.ruled_check.setChecked(True),
+          lambda f: bool(f.Ruled))
+
+    # -- Sweep (additive + subtractive) --
+    def sweep_fixture(cut):
+        prof = body.newObject("Sketcher::SketchObject", "Prof")
+        _attach_sketch(prof, _origin_plane(body, "YZ_Plane"))
+        prof.addGeometry(
+            Part.Circle(V(5, 5, 0) if cut else V(0, 0, 0), Z,
+                        3.0 if cut else 5.0), False)
+        doc.recompute()
+        path = body.newObject("Sketcher::SketchObject", "Path")
+        _attach_sketch(path, _origin_plane(body, "XZ_Plane"))
+        if cut:
+            # Path at global Y=5, through the profile centre
+            # (the XZ plane normal is -Y, hence the -5 offset);
+            # a path that misses the profile is refused inline
+            # by the panel, OK greyed.
+            path.AttachmentOffset = App.Placement(
+                V(0, 0, -5), App.Rotation())
+        y = 5 if cut else 0
+        path.addGeometry(Part.LineSegment(V(0, y, 0), V(50, y, 0)),
+                         False)
+        doc.recompute()
+        pipe = doc.addObject(
+            "PartDesign::SubtractivePipe" if cut
+            else "PartDesign::AdditivePipe",
+            "SubtractivePipe" if cut else "AdditivePipe")
+        body.addObject(pipe)
+        pipe.Profile = prof
+        pipe.Spine = (path, ["Edge1"])
+        pipe.Mode = "Frenet"
+        doc.recompute()
+        body.Tip = pipe
+        doc.recompute()
+        return pipe
+
+    doc, body = _fresh_doc("R11Sweep")
+    pipe = sweep_fixture(False)
+    pipe.Label = "My Sweep"
+    cycle("sweep", pipe, body,
+          lambda p: p._profile is not None and p._path is not None
+          and p.orientation_combo.currentText() == "Perpendicular",
+          lambda p: p.orientation_combo.setCurrentText("Parallel"),
+          lambda f: str(f.Mode) == "Fixed")
+
+    doc, body = _fresh_doc("R11SweepCut")
+    pad = block(60, 20, 10)
+    pipe = sweep_fixture(True)
+    pipe.Label = "My Sweep Cut"
+    cycle("sweepcut", pipe, body,
+          lambda p: p._profile is not None and p._path is not None
+          and p.operation_combo.currentText() == "Cut",
+          lambda p: p.orientation_combo.setCurrentText("Parallel"),
+          lambda f: str(f.Mode) == "Fixed")
+    # Announced fallback: a stock orientation the panel cannot
+    # represent must say so, not fall back silently.
+    pipe.Mode = "Standard"
+    doc.recompute()
+    G.LAST_GUIDED_EDIT_FALLBACK = {}
+    opened_std = G.open_guided_edit(pipe)
+    check("g_r11_fallback_sweep_standard_announced",
+          not opened_std
+          and "standard dialog" in
+          G.LAST_GUIDED_EDIT_FALLBACK.get("reason", "")
+          and "standard dialog" in
+          Gui.getMainWindow().statusBar().currentMessage(),
+          "fallback=%r" % (G.LAST_GUIDED_EDIT_FALLBACK,))
+
+    # -- Offset plane: offset / angle / along path --
+    doc, body = _fresh_doc("R11Offset")
+    pad = block()
+    pocket = pocket_at(2, 2)
+    body.Tip = pocket
+    plane = body.newObject("PartDesign::Plane", "Plane")
+    plane.AttachmentSupport = [(pad, top_face(pad))]
+    plane.MapMode = "FlatFace"
+    plane.AttachmentOffset = App.Placement(V(0, 0, -5),
+                                           App.Rotation())
+    doc.recompute()
+    plane.Label = "My Plane"
+    cycle("offset", plane, body,
+          lambda p: p.method_combo.currentText()
+          == "Offset from face"
+          and abs(p.distance_spin.value() - 5.0 / 25.4) < 0.01,
+          lambda p: p.distance_spin.setValue(0.5),
+          lambda f: abs(f.AttachmentOffset.Base.z + 12.7) < 1e-6)
+
+    doc, body = _fresh_doc("R11OffsetAngle")
+    pad = block()
+    plane = body.newObject("PartDesign::Plane", "Plane")
+    plane.AttachmentSupport = [(pad, top_face(pad))]
+    plane.MapMode = "FlatFace"
+    plane.AttachmentOffset = App.Placement(
+        V(0, 0, -5), App.Rotation(V(1, 0, 0), 30))
+    doc.recompute()
+    plane.Label = "My Angle Plane"
+    cycle("offsetangle", plane, body,
+          lambda p: p.method_combo.currentText() == "Plane at Angle"
+          and abs(p.angle_spin.value() - 30.0) < 1e-6,
+          lambda p: p.angle_spin.setValue(45.0),
+          lambda f: abs(f.AttachmentOffset.Rotation.Angle
+                        * 180.0 / 3.141592653589793 - 45.0) < 1e-6)
+
+    doc, body = _fresh_doc("R11OffsetPath")
+    path = body.newObject("Sketcher::SketchObject", "Path")
+    _attach_sketch(path, _origin_plane(body, "XZ_Plane"))
+    path.addGeometry(Part.LineSegment(V(0, 0, 0), V(50, 0, 0)),
+                     False)
+    doc.recompute()
+    plane = body.newObject("PartDesign::Plane", "Plane")
+    plane.AttachmentSupport = [(path, "Edge1")]
+    plane.MapMode = "FrenetNB"
+    plane.MapPathParameter = 0.5
+    doc.recompute()
+    plane.Label = "My Path Plane"
+    cycle("offsetpath", plane, body,
+          lambda p: p.method_combo.currentText()
+          == "Plane Along Path"
+          and abs(p.param_spin.value() - 0.5) < 1e-9,
+          lambda p: p.param_spin.setValue(0.25),
+          lambda f: abs(float(f.MapPathParameter) - 0.25) < 1e-9)
+
+    # -- Split Body --
+    doc, body = _fresh_doc("R11Split")
+    pad = block()
+    plane = body.newObject("PartDesign::Plane", "Plane")
+    plane.AttachmentSupport = [(pad, top_face(pad))]
+    plane.MapMode = "FlatFace"
+    plane.AttachmentOffset = App.Placement(V(0, 0, -5),
+                                           App.Rotation())
+    doc.recompute()
+    sk3 = body.newObject("Sketcher::SketchObject", "SplitProfile")
+    _attach_sketch(sk3, _origin_plane(body, "XY_Plane"))
+    sk3.AttachmentOffset = App.Placement(V(0, 0, 10), App.Rotation())
+    rect(sk3, -1, -1, 41, 21)
+    split = doc.addObject("PartDesign::Pocket", "Pocket001")
+    body.addObject(split)
+    split.Profile = sk3
+    split.Type = "UpToFace"
+    split.UpToFace = (plane, [""])
+    split.Label = "Split Body"
+    doc.recompute()
+    body.Tip = split
+    doc.recompute()
+    sketches0 = len([o for o in doc.Objects
+                     if o.isDerivedFrom("Sketcher::SketchObject")])
+    cycle("split", split, body,
+          lambda p: p._tool is not None
+          and p._profile_sketch is not None,
+          lambda p: p.extend_check.setChecked(True),
+          lambda f: f.Profile is not None
+          and len([o for o in f.Document.Objects
+                   if o.isDerivedFrom("Sketcher::SketchObject")])
+          == sketches0)
+
+    # -- Tree double-click routing: Pattern / Mirror / Loft --
+    doc, body = _fresh_doc("R11Tree")
+    Gui.updateGui()
+    time.sleep(0.5)
+    pad = block()
+    pocket = pocket_at(2, 9)
+    pat = doc.addObject("PartDesign::LinearPattern", "LinearPattern")
+    body.addObject(pat)
+    pat.Originals = [pocket]
+    pat.Direction = (_origin_plane(body, "X_Axis"), [""])
+    pat.Mode = "Spacing"
+    pat.Offset = 10.0
+    pat.Occurrences = 3
+    doc.recompute()
+    body.Tip = pat
+    doc.recompute()
+    _f14_tree_double_click("LinearPattern")
+    opened = poll(lambda: G._active_panel is not None, timeout=8.0)
+    check("g_r11_tree_pattern_guided", opened
+          and G._active_panel.feature is pat)
+    close_any_dialog()
+    mir = doc.addObject("PartDesign::Mirrored", "Mirrored")
+    body.addObject(mir)
+    mir.Originals = [pocket]
+    mir.MirrorPlane = (_origin_plane(body, "YZ_Plane"), [""])
+    doc.recompute()
+    body.Tip = mir
+    doc.recompute()
+    _f14_tree_double_click("Mirrored")
+    opened = poll(lambda: G._active_panel is not None, timeout=8.0)
+    check("g_r11_tree_mirror_guided", opened
+          and G._active_panel.feature is mir)
+    close_any_dialog()
+    s1 = loft_sketch("P1", 0, 10)
+    s2 = loft_sketch("P2", 30, 5)
+    loft = doc.addObject("PartDesign::AdditiveLoft", "AdditiveLoft")
+    body.addObject(loft)
+    loft.Profile = s1
+    loft.Sections = [s2]
+    doc.recompute()
+    body.Tip = loft
+    doc.recompute()
+    _f14_tree_double_click("AdditiveLoft")
+    opened = poll(lambda: G._active_panel is not None, timeout=8.0)
+    check("g_r11_tree_loft_guided", opened
+          and G._active_panel.feature is loft)
+    close_any_dialog()
+
+    # -- Timeline double-click = Edit; Set Tip keeps its button --
+    import ModernDisplayTimeline as _Timeline
+    doc, body = _fresh_doc("R11Timeline")
+    Gui.updateGui()
+    time.sleep(0.5)
+    pad = block()
+    pocket = pocket_at(2, 2, depth=5)
+    body.Tip = pocket
+    doc.recompute()
+    strip = _Timeline.timeline_strip()
+    if strip is None:
+        _Timeline.ensure_timeline_dock()
+        strip = _Timeline.timeline_strip()
+    strip.refresh()
+    Gui.updateGui()
+    time.sleep(0.5)
+
+    def timeline_item(name):
+        for i in range(strip.list.count()):
+            item = strip.list.item(i)
+            if item.data(QtCore.Qt.UserRole) == name:
+                return item
+        return None
+
+    def timeline_double_click(name):
+        strip.refresh()
+        Gui.updateGui()
+        time.sleep(0.3)
+        item = timeline_item(name)
+        if item is None:
+            return False
+        strip.list.setCurrentItem(item)
+        # QTest synthetic clicks do not generate itemDoubleClicked
+        # on a QListWidget (measured: two mouseClicks and
+        # mouseDClick on the viewport both deliver itemClicked
+        # only), so emit the widget's own double-click signal --
+        # the handler, toggle read and edit routing under test
+        # are the real ones.
+        strip.list.itemDoubleClicked.emit(item)
+        Gui.updateGui()
+        time.sleep(0.8)
+        return True
+
+    timeline_double_click(pocket.Name)
+    opened = poll(lambda: G._active_panel is not None, timeout=8.0)
+    check("g_r11_timeline_dclick_edits", opened
+          and G._active_panel.feature is pocket)
+    check("g_r11_timeline_tip_unchanged_on_edit",
+          body.Tip is pocket)
+    close_any_dialog()
+    # Set Tip button still moves the Tip.
+    strip.refresh()
+    item = timeline_item(pad.Name)
+    if item is not None:
+        strip.list.setCurrentItem(item)
+    QTest.mouseClick(strip.btn_tip, QtCore.Qt.LeftButton)
+    Gui.updateGui()
+    time.sleep(0.8)
+    check("g_r11_timeline_set_tip_button", body.Tip is pad,
+          "tip=%s" % (body.Tip.Name if body.Tip else None))
+    # Toggle off: timeline double-click sets the Tip again, and
+    # the tree double-click is the standard dialog (F14 covers
+    # the tree half; the timeline half is R-11).
+    F.set_tree_double_click_guided_edit(False)
+    timeline_double_click(pocket.Name)
+    check("g_r11_toggle_off_timeline_sets_tip",
+          body.Tip is pocket and G._active_panel is None,
+          "tip=%s panel=%s" % (body.Tip.Name if body.Tip else None,
+                               G._active_panel))
+    F.set_tree_double_click_guided_edit(True)
+    Gui.activateWorkbench("ModernDisplayWorkbench")
+    Gui.updateGui()
+    time.sleep(0.5)
+
+    # -- Announced fallback: non-guidable + multi-original --
+    doc, body = _fresh_doc("R11Box")
+    box = doc.addObject("PartDesign::AdditiveBox", "Box")
+    body.addObject(box)
+    box.Length = 10.0
+    box.Width = 10.0
+    box.Height = 10.0
+    doc.recompute()
+    G.LAST_GUIDED_EDIT_FALLBACK = {}
+    opened_box = G.open_guided_edit(box)
+    check("g_r11_fallback_box_announced",
+          not opened_box
+          and "standard dialog" in
+          G.LAST_GUIDED_EDIT_FALLBACK.get("reason", "")
+          and "standard dialog" in
+          Gui.getMainWindow().statusBar().currentMessage(),
+          "fallback=%r" % (G.LAST_GUIDED_EDIT_FALLBACK,))
+
+    doc, body = _fresh_doc("R11Multi")
+    pad = block()
+    pk1 = pocket_at(2, 2)
+    pk2 = pocket_at(2, 10)
+    pat = doc.addObject("PartDesign::LinearPattern", "LinearPattern")
+    body.addObject(pat)
+    pat.Originals = [pk1, pk2]
+    pat.Direction = (_origin_plane(body, "X_Axis"), [""])
+    pat.Mode = "Spacing"
+    pat.Offset = 10.0
+    pat.Occurrences = 3
+    doc.recompute()
+    body.Tip = pat
+    doc.recompute()
+    G.LAST_GUIDED_EDIT_FALLBACK = {}
+    opened_multi = G.open_guided_edit(pat)
+    check("g_r11_fallback_multi_announced",
+          not opened_multi
+          and "one feature at a time" in
+          G.LAST_GUIDED_EDIT_FALLBACK.get("reason", ""),
+          "fallback=%r" % (G.LAST_GUIDED_EDIT_FALLBACK,))
+
+
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the
 # verifier has 13 gates now and no longer fits in 10 minutes);
 # finish() closed the documents while gate_f12 was mid-flight and
@@ -9265,7 +9948,7 @@ for _gate in (gate_r1, gate_del, gate_f13, gate_2l, gate_inc, gate_pb,
               gate_f10, gate_f11, gate_f12, gate_f14, gate_f15, gate_f16,
               gate_f17, gate_f18, gate_f19, gate_r2, gate_r3, gate_r4,
               gate_r5, gate_r6, gate_r7, gate_r8, gate_r9,
-              gate_r10):
+              gate_r10, gate_r11):
     _rec.begin_gate(_gate.__name__)
     try:
         _gate()

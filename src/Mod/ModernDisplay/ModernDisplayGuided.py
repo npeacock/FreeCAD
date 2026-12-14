@@ -321,10 +321,8 @@ Suppression (``SuppressedIndices`` / ``SuppressedPositions``),
 whole-shape ``TransformMode``, the closed-loop warning on
 circular patterns, and the high-quantity warning dialog;
 Compute Type has no stock property (C-SH14) and there is no
-stock path pattern to carry a Start Point (C-SH15). Timeline
-Edit falls back to the stock panel (no ``_GUIDED_EDIT_KIND``
-entry — the P10a Shell precedent); the kind-map entry "pattern"
-exists for the snapshot round-trip.
+stock path pattern to carry a Start Point (C-SH15). Timeline / tree Edit re-opens this panel on the existing
+feature (R-11).
 
 Piece 10c (guided Mirror, ``Modern_Mirror``) drives the stock
 ``PartDesign::Mirrored`` through its public properties,
@@ -359,10 +357,8 @@ panel opens EMPTY with the Feature and Mirror plane rows on
 "Select" and OK greyed; the feature and the plane are picked
 INSIDE the panel, in the canvas (a planar face) or from the
 standard-plane list / tree (origin and datum planes); a
-non-planar face is refused inline. Timeline Edit falls back to
-the stock panel (no ``_GUIDED_EDIT_KIND`` entry — the P10a Shell
-precedent); the kind-map entry "mirror" exists for the snapshot
-round-trip.
+non-planar face is refused inline. Timeline / tree Edit
+re-opens this panel on the existing mirror (R-11).
 
 Piece 10d (guided Loft, ``Modern_Loft``) drives the stock
 ``PartDesign::AdditiveLoft`` through its public properties,
@@ -411,9 +407,8 @@ region at the same screen point). Face profiles are stock-proven
 recorded follow-up). Subtractive loft is stock-proven too
 (``PartDesign::SubtractiveLoft``, same properties, 870.0 mm³ on
 the inside-solid fixture — probe2 §3) but NOT built in v1
-(recorded follow-up). Timeline Edit falls back to the stock panel
-(no ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent); the
-kind-map entry "loft" exists for the snapshot round-trip.
+(recorded follow-up). Timeline / tree Edit re-opens this panel on the existing
+feature (R-11).
 
 Piece 10e (guided Sweep, ``Modern_Sweep``) drives the stock
 ``PartDesign::AdditivePipe`` through its public properties,
@@ -464,10 +459,8 @@ through a 2000 mm³ block — probe §10) but NOT built in v1
 (recorded follow-up). The panel opens EMPTY with the Profile and
 Path rows on "Select" and OK greyed; the profile is picked first
 and auto-arms the Path row (the Mirror precedent); the solid is
-hidden while picking (the P1/P2 profile-row pattern). Timeline
-Edit falls back to the stock panel (no ``_GUIDED_EDIT_KIND``
-entry — the P10a Shell precedent); the kind-map entry "sweep"
-exists for the snapshot round-trip.
+hidden while picking (the P1/P2 profile-row pattern). Timeline / tree Edit re-opens this panel on the existing
+feature (R-11).
 
 Piece 11 (guided Offset Plane, ``Modern_OffsetPlane``) drives
 the stock ``PartDesign::Plane`` through its public properties,
@@ -498,9 +491,8 @@ panels); Distance defaults to 0.00 in and auto-focuses on the face
 pick (P1 QA SF-4), so typing moves the plane preview live per
 keystroke with no extra click — the v1 answer to recording §4 gap 7
 (in-canvas input at the cursor); no floating input widget is built.
-Timeline Edit falls back to the stock panel (no ``_GUIDED_EDIT_KIND``
-entry — the P10a Shell precedent); the kind-map entry "offsetplane"
-exists for the snapshot round-trip. The CONSTRUCT strip button goes
+Timeline / tree Edit re-opens this panel on the existing
+plane (R-11). The CONSTRUCT strip button goes
 live in this piece (Modify / Split Body stays reserved for P12).
 
 Piece 12 (guided Split Body, ``Modern_SplitBody``) drives the
@@ -535,10 +527,10 @@ offers "create offset plane" inline, which opens the P11 panel and
 returns with the new plane already the tool (the P5 return-watcher
 pattern). The panel opens EMPTY with the tool on "Select" and OK
 greyed; the Body defaults to the active Body, shown explicitly,
-changeable by clicking another body in-canvas. Timeline Edit falls
-back to the guided Pocket panel (``PartDesign::Pocket`` maps to
-"pocket" — the P10a Shell precedent); the kind-map entry
-"splitbody" exists for the snapshot round-trip. The MODIFY strip
+changeable by clicking another body in-canvas. Timeline /
+tree Edit re-opens this panel on the existing split (R-11;
+told apart from an ordinary Pocket by its "Split Body"
+Label + UpToFace tool). The MODIFY strip
 button goes live in this piece; with it the guided set is complete
 (P1-P12).
 
@@ -1008,6 +1000,217 @@ def _linksub_pair(link):
         return None
 
 
+def _link_pair(link):
+    """[object name, subname] for a LinkSub value, or None when
+    the link is empty.  A link naming several subelements keeps
+    only the first subname -- callers that cannot represent a
+    multi-sub link check the raw value themselves (R-11)."""
+    try:
+        obj, subs = link
+        if obj is None:
+            return None
+        subs = list(subs or [])
+        return [obj.Name, subs[0] if subs else ""]
+    except Exception:
+        return None
+
+
+def _link_sub_count(link):
+    try:
+        _obj, subs = link
+        return len(list(subs or []))
+    except Exception:
+        return 0
+
+
+def _whole_sketch_link(link):
+    """[sketch name, ""] when ``link`` names a whole sketch (the
+    only profile form the Loft / Sweep panels pick), else None:
+    a face profile, a region sub, or a ShapeBinder profile is
+    not offered by those panels, so editing one guided would
+    rewrite it into a different profile (R-11)."""
+    pair = _link_pair(link)
+    if pair is None or pair[1] not in ("", None):
+        return None
+    try:
+        obj = link[0]
+        if not obj.isDerivedFrom("Sketcher::SketchObject"):
+            return None
+    except Exception:
+        return None
+    return [pair[0], ""]
+
+
+def _split_body_tool(feature, body):
+    """The Split Body tool snapshot value for ``feature``, or
+    None when it is not a split the panel can re-open.
+
+    A split is a Pocket (there is no split feature type) whose
+    Label is "Split Body" -- the marker the panel has always
+    written -- with Type UpToFace pointing at a datum plane in
+    the Body (tool = that plane) or a planar face of a Body
+    feature (tool = that face).  A renamed split is
+    indistinguishable from an ordinary up-to-face Pocket and
+    edits as one; that is the documented cost of the Label
+    marker."""
+    try:
+        if feature.TypeId != "PartDesign::Pocket":
+            return None
+        if str(feature.Label) != "Split Body":
+            return None
+        if str(feature.Type) != "UpToFace":
+            return None
+        pair = _link_pair(feature.UpToFace)
+        if pair is None or body is None:
+            return None
+        target = feature.Document.getObject(pair[0])
+        if target is None or not body.hasObject(target):
+            return None
+        if target.TypeId == "PartDesign::Plane":
+            return ["plane", target.Name]
+        if pair[1].startswith("Face"):
+            return ["face", [target.Name, pair[1]]]
+    except Exception:
+        return None
+    return None
+
+
+def _friendly_type_name(type_id):
+    """Plain-words feature kind for fallback messages:
+    "PartDesign::AdditiveBox" -> "additive box"."""
+    name = str(type_id or "").split("::")[-1]
+    words = []
+    for ch in name:
+        if ch.isupper() and words and not words[-1].endswith(" "):
+            words.append(" ")
+        words.append(ch.lower())
+    return "".join(words).strip() or "feature"
+
+
+# R-11: the last announced guided-edit fallback (gate-readable,
+# like the timeline's LAST_POLL_CORRECTION).  No silent fallback:
+# when a feature cannot guided-edit, the reason is said in the
+# status bar in plain words before the standard dialog opens.
+LAST_GUIDED_EDIT_FALLBACK = {}
+
+
+def guided_edit_fallback_reason(feature):
+    """Why ``feature`` cannot open in a guided edit panel, in
+    plain words (R-11) -- the sentence shown in the status bar
+    when the standard dialog opens instead.  Mirrors the guards
+    in ``edit_snapshot_for_feature`` for the cases a user can
+    act on; anything else gets the honest generic sentence."""
+    label = "This feature"
+    try:
+        label = str(feature.Label or feature.Name)
+    except Exception:
+        pass
+    try:
+        if getattr(feature, "Suppressed", False):
+            return ("%s is suppressed, so the guided panel cannot "
+                    "show its live values -- unsuppress it first, "
+                    "or edit it in the standard dialog opening "
+                    "now." % label)
+    except Exception:
+        pass
+    kind = None
+    try:
+        kind = _GUIDED_EDIT_KIND.get(feature.TypeId)
+        if kind is None and str(feature.Label) == "Split Body":
+            kind = "splitbody"
+    except Exception:
+        kind = None
+    if kind is None:
+        return ("The guided panels cannot edit a %s yet, so %s "
+                "opens in the standard dialog instead."
+                % (_friendly_type_name(
+                    getattr(feature, "TypeId", "")), label))
+    body = feature_parent_body(feature)
+    if body is None:
+        return ("%s does not belong to a Body, so the guided "
+                "panel cannot edit it -- the standard dialog "
+                "opens instead." % label)
+    try:
+        if kind in ("pattern", "mirror"):
+            originals = list(feature.Originals or [])
+            if len(originals) > 1:
+                return ("The guided %s panel works on one feature "
+                        "at a time, and %s lists %d -- the "
+                        "standard dialog opens instead."
+                        % (kind, label, len(originals)))
+        elif kind == "loft":
+            links = [feature.Profile] + list(feature.Sections or [])
+            if any(_whole_sketch_link(link) is None
+                   for link in links):
+                return ("The guided Loft panel picks whole "
+                        "sketches, and %s uses a face, region or "
+                        "binder profile -- the standard dialog "
+                        "opens instead." % label)
+        elif kind == "sweep":
+            if _whole_sketch_link(feature.Profile) is None:
+                return ("The guided Sweep panel picks a whole "
+                        "sketch profile, and %s does not use one "
+                        "-- the standard dialog opens instead."
+                        % label)
+            if str(feature.Mode) not in ("Frenet", "Fixed",
+                                         "Auxiliary"):
+                return ("The guided Sweep panel offers "
+                        "Perpendicular, Parallel and guide-rail "
+                        "orientation, and %s uses %s -- the "
+                        "standard dialog opens instead."
+                        % (label, feature.Mode))
+        elif kind == "offsetplane":
+            if str(feature.MapMode) not in ("FlatFace",
+                                            "FrenetNB"):
+                return ("The guided Offset Plane panel offsets "
+                        "from a flat face, tilts from one, or "
+                        "sits on a path, and %s is attached "
+                        "another way (%s) -- the standard dialog "
+                        "opens instead."
+                        % (label, feature.MapMode))
+        elif kind == "splitbody":
+            if _split_body_tool(feature, body) is None:
+                return ("%s is labelled Split Body but its "
+                        "splitting tool is no longer a datum "
+                        "plane or face in its Body -- the "
+                        "standard dialog opens instead." % label)
+    except Exception:
+        pass
+    return ("The guided panel cannot show the current settings "
+            "of %s, so it opens in the standard dialog instead."
+            % label)
+
+
+def _announce_guided_edit_fallback(feature):
+    """Say, in the status bar and the console, why the standard
+    dialog is opening instead of a guided panel (R-11: no
+    silent fallback).  Records LAST_GUIDED_EDIT_FALLBACK."""
+    reason = guided_edit_fallback_reason(feature)
+    try:
+        LAST_GUIDED_EDIT_FALLBACK.clear()
+        LAST_GUIDED_EDIT_FALLBACK.update({
+            "feature": feature.Name if feature is not None else None,
+            "label": (str(feature.Label)
+                      if feature is not None else None),
+            "reason": reason,
+        })
+    except Exception:
+        pass
+    try:
+        App.Console.PrintMessage(
+            "ModernDisplay: %s\n" % reason)
+    except Exception:
+        pass
+    if Gui is not None:
+        try:
+            mw = Gui.getMainWindow()
+            if mw is not None:
+                mw.statusBar().showMessage(reason, 8000)
+        except Exception:
+            pass
+    return reason
+
+
 def edit_snapshot_for_feature(feature):
     """Build the Piece 5 snapshot for EDITING ``feature`` in its
     guided panel (Piece 8), from the feature's live values — or
@@ -1034,11 +1237,18 @@ def edit_snapshot_for_feature(feature):
             return None
     except Exception:
         pass
-    kind = _GUIDED_EDIT_KIND.get(feature.TypeId)
-    if kind is None:
-        return None
     body = feature_parent_body(feature)
     if body is None:
+        return None
+    # R-11: a Split Body Pocket edits in the Split panel, not
+    # the Pocket panel (its UpToFace tool is a datum plane the
+    # Pocket panel cannot show).  The Label is the marker.
+    kind = None
+    if _split_body_tool(feature, body) is not None:
+        kind = "splitbody"
+    else:
+        kind = _GUIDED_EDIT_KIND.get(feature.TypeId)
+    if kind is None:
         return None
     try:
         doc = feature.Document
@@ -1291,6 +1501,285 @@ def edit_snapshot_for_feature(feature):
                       "multi": True if per_face else None,
                       "per_face": per_face}
             operation = "Shell"
+        elif kind == "pattern":
+            # R-11: Pattern first.  One original (the panel's
+            # rule); no original / no direction still opens --
+            # the panel waits for the pick, OK greyed, exactly
+            # as on the create path.
+            originals = list(feature.Originals or [])
+            if len(originals) > 1:
+                return None
+            circ = feature.TypeId == "PartDesign::PolarPattern"
+            direction_link = (feature.Axis if circ
+                              else feature.Direction)
+            if _link_sub_count(direction_link) > 1:
+                return None
+            direction = _link_pair(direction_link)
+            size_mode = str(feature.Mode)
+            if size_mode not in ("Spacing", "Extent"):
+                return None
+            if size_mode == "Spacing":
+                size = float(feature.Offset)
+            elif circ:
+                size = float(feature.Angle)
+            else:
+                size = float(feature.Length)
+            occurrences = int(feature.Occurrences)
+            # Second direction / Symmetric (rectangular only).
+            # Symmetric is the emulation the panel writes:
+            # Direction2 mirrors Direction, Reversed2, same
+            # size, Occurrences2 == Occurrences -- the spin then
+            # counts TOTAL instances (odd).  A hand-built pattern
+            # with exactly those values is the same solid either
+            # way, so reading it as Symmetric loses nothing.
+            direction2 = None
+            size_mode2 = "Spacing"
+            size2 = 10.0
+            occurrences2 = 2
+            reversed2 = False
+            dir2_enabled = False
+            symmetric = False
+            if not circ:
+                if _link_sub_count(feature.Direction2) > 1:
+                    return None
+                direction2 = _link_pair(feature.Direction2)
+                size_mode2 = str(feature.Mode2)
+                if size_mode2 not in ("Spacing", "Extent"):
+                    return None
+                size2 = float(feature.Offset2
+                              if size_mode2 == "Spacing"
+                              else feature.Length2)
+                occurrences2 = int(feature.Occurrences2)
+                reversed2 = bool(feature.Reversed2)
+                symmetric = bool(
+                    direction is not None
+                    and direction2 == direction
+                    and reversed2
+                    and size_mode2 == size_mode
+                    and abs(size2 - size) < 1e-9
+                    and occurrences2 == occurrences
+                    and occurrences > 1)
+                dir2_enabled = bool(direction2 is not None
+                                    and not symmetric)
+                if symmetric:
+                    occurrences = 2 * occurrences - 1
+            suppressed = []
+            try:
+                for pos in (getattr(feature,
+                                    "SuppressedPositions", None)
+                            or []):
+                    suppressed.append([int(pos[0]), int(pos[1])])
+            except Exception:
+                suppressed = []
+            if not suppressed:
+                suppressed = [int(i) for i in
+                              (feature.SuppressedIndices or [])]
+            params = {
+                "occurrences": occurrences,
+                "reversed": bool(feature.Reversed),
+                "mode": "circ" if circ else "rect",
+                "size_mode": size_mode,
+                "size": size,
+                "original": (originals[0].Name
+                             if originals else None),
+                "direction": direction,
+                "dir2_enabled": dir2_enabled,
+                "symmetric": symmetric,
+                "size_mode2": size_mode2,
+                "size2": size2,
+                "occurrences2": occurrences2,
+                "reversed2": reversed2,
+                "direction2": direction2,
+                "transform_mode": str(feature.TransformMode),
+                "suppression_on": bool(suppressed),
+                "suppressed": suppressed,
+            }
+            operation = "Pattern"
+        elif kind == "mirror":
+            originals = list(feature.Originals or [])
+            if len(originals) > 1:
+                return None
+            if _link_sub_count(feature.MirrorPlane) > 1:
+                return None
+            plane = _link_pair(feature.MirrorPlane)
+            if plane is not None:
+                # A plane object's own face is the plane itself;
+                # the panel writes the bare link for planes.
+                target = doc.getObject(plane[0])
+                if target is not None and (
+                        target.isDerivedFrom("App::Plane")
+                        or target.TypeId == "PartDesign::Plane"):
+                    plane = [plane[0], ""]
+            params = {
+                "original": (originals[0].Name
+                             if originals else None),
+                "plane": plane,
+                "transform_mode": str(feature.TransformMode),
+            }
+            operation = "Mirror"
+        elif kind == "loft":
+            links = [feature.Profile] + list(feature.Sections or [])
+            profiles = [_whole_sketch_link(link) for link in links]
+            if any(profile is None for profile in profiles):
+                return None
+            if feature.TypeId == "PartDesign::SubtractiveLoft":
+                operation = ("Intersect"
+                             if str(feature.Operation) == "Common"
+                             else "Cut")
+            elif feature.BaseFeature is not None:
+                operation = "Join"
+            else:
+                operation = "New Body"
+            params = {
+                "profiles": profiles,
+                "operation": operation,
+                "ruled": bool(feature.Ruled),
+                "closed": bool(feature.Closed),
+                "conditions": [
+                    {"condition": "Connected", "weight": 1.0,
+                     "angle": 0.0} for _p in profiles],
+                "guide_type": "None",
+            }
+        elif kind == "sweep":
+            profile = _whole_sketch_link(feature.Profile)
+            if profile is None:
+                return None
+            mode = str(feature.Mode)
+            if mode not in ("Frenet", "Fixed", "Auxiliary"):
+                return None
+            spine = feature.Spine
+            path = None
+            if spine is not None and _link_pair(spine) is not None:
+                path_obj, path_subs = spine
+                path = [path_obj.Name,
+                        list(path_subs or ["Edge1"])]
+            sections = []
+            for link in (feature.Sections or []):
+                section = _whole_sketch_link(link)
+                if section is None:
+                    return None
+                sections.append(section[0])
+            guide_rail = _link_pair(feature.AuxiliarySpine)
+            if feature.TypeId == "PartDesign::SubtractivePipe":
+                operation = ("Intersect"
+                             if str(feature.Operation) == "Common"
+                             else "Cut")
+            elif feature.BaseFeature is not None:
+                operation = "Join"
+            else:
+                operation = "New Body"
+            params = {
+                "profile": profile,
+                "path": path,
+                "operation": operation,
+                "sweep_type": ("Path + Guide Rail"
+                               if mode == "Auxiliary"
+                               else "Single Path"),
+                "orientation": ("Parallel" if mode == "Fixed"
+                                else "Perpendicular"),
+                "transition": str(feature.Transition),
+                "transformation": str(feature.Transformation),
+                "sections": sections,
+                "guide_rail": guide_rail,
+                "chain": True,
+                "taper_angle": 0.0,
+                "twist_angle": 0.0,
+                "path_distance": 0.0,
+                "full_extents": False,
+            }
+        elif kind == "offsetplane":
+            support = list(feature.AttachmentSupport or [])
+            offset = feature.AttachmentOffset
+            map_mode = str(feature.MapMode)
+            if map_mode == "FrenetNB":
+                if len(support) != 1:
+                    return None
+                path_obj, path_subs = support[0]
+                params = {
+                    "face": None,
+                    "distance_in": 0.0,
+                    "flip": False,
+                    "method": "Plane Along Path",
+                    "angle": 0.0,
+                    "angle_axis": "X",
+                    "path": [path_obj.Name,
+                             list(path_subs or ["Edge1"])],
+                    "path_parameter": float(
+                        feature.MapPathParameter),
+                }
+            elif map_mode == "FlatFace":
+                if len(support) != 1:
+                    return None
+                face = _link_pair(support[0])
+                if face is None or not face[1].startswith("Face"):
+                    return None
+                # The panel writes AttachmentOffset (0, 0, z)
+                # plus an optional tilt about local X or Y.
+                # Anything else (an in-plane shift, a tilt
+                # about Z) is not a panel setting -- refuse
+                # rather than silently drop it on OK.
+                if (abs(float(offset.Base.x)) > 1e-9
+                        or abs(float(offset.Base.y)) > 1e-9):
+                    return None
+                rotation = offset.Rotation
+                axis = rotation.Axis
+                angle = float(rotation.Angle) * 180.0 / 3.141592653589793
+                if angle > 180.0:
+                    angle -= 360.0
+                if abs(angle) < 1e-9:
+                    method = "Offset from face"
+                    angle_axis = "X"
+                    angle = 0.0
+                elif (abs(abs(axis.x) - 1.0) < 1e-9
+                      and abs(axis.y) < 1e-9
+                      and abs(axis.z) < 1e-9):
+                    method = "Plane at Angle"
+                    angle_axis = "X"
+                    if axis.x < 0:
+                        angle = -angle
+                elif (abs(abs(axis.y) - 1.0) < 1e-9
+                      and abs(axis.x) < 1e-9
+                      and abs(axis.z) < 1e-9):
+                    method = "Plane at Angle"
+                    angle_axis = "Y"
+                    if axis.y < 0:
+                        angle = -angle
+                else:
+                    return None
+                z = float(offset.Base.z)
+                params = {
+                    "face": face,
+                    "distance_in": abs(z) / MM_PER_IN,
+                    "flip": z > 0,
+                    "method": method,
+                    "angle": angle,
+                    "angle_axis": angle_axis,
+                    "path": None,
+                    "path_parameter": 1.0,
+                }
+            else:
+                return None
+            operation = "Offset Plane"
+        elif kind == "splitbody":
+            tool = _split_body_tool(feature, body)
+            if tool is None:
+                return None
+            profile_sketch = None
+            try:
+                prof = feature.Profile
+                prof_obj = (prof[0] if isinstance(prof, tuple)
+                            else prof)
+                if prof_obj is not None:
+                    profile_sketch = prof_obj.Name
+            except Exception:
+                profile_sketch = None
+            params = {
+                "body": body.Name,
+                "tool": tool,
+                "extend": False,
+                "profile_sketch": profile_sketch,
+            }
+            operation = "Split Body"
     except Exception:
         return None
     try:
@@ -7900,6 +8389,17 @@ if Gui is not None and QtWidgets is not None:
             self.body = body
             self.feature = feature
             self._feature_body = body
+            # R-11: the Tip as the panel found it.  An edit OK
+            # restores it exactly (editing a mid-chain feature
+            # must not truncate the Tip to that feature and roll
+            # the downstream features back); a create OK advances
+            # it to the new feature, as before.
+            try:
+                _tip = body.Tip
+                self._open_tip_name = (_tip.Name
+                                       if _tip is not None else None)
+            except Exception:
+                self._open_tip_name = None
             # The feature lives in the transaction opened by the
             # command.  If a sketch is created mid-panel the command
             # commits that transaction first (so the sketch survives
@@ -9311,6 +9811,63 @@ if Gui is not None and QtWidgets is not None:
             except Exception as _exc:  # noqa: BLE001 - warn (R-10)
                 _warn_dangerous_swallow('removeObject', _exc)
 
+        def _set_tip_for_accept(self):
+            """Tip handling for the panels that advance it on OK
+            (Pattern / Mirror / Loft / Sweep).  Create: the new
+            feature becomes the Tip.  Edit (R-11): the Tip the
+            panel found is restored exactly -- the edited
+            feature keeps its place in the chain and downstream
+            features stay live.  False (with the reason
+            reported) when the Tip write failed."""
+            try:
+                if getattr(self, "_is_edit", False):
+                    name = getattr(self, "_open_tip_name", None)
+                    tip = (self.doc.getObject(name)
+                           if name else None)
+                    if tip is not None:
+                        self.body.Tip = tip
+                else:
+                    self.body.Tip = self.feature
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the Tip of Body “%s”: %s"
+                    % (self.body.Label, exc))
+                return False
+            return True
+
+        def _restore_tip_after_refused_accept(self):
+            """Undo _set_tip_for_accept after a refused OK:
+            edit restores the open Tip, create restores the
+            cached base solid (the pre-R-11 behaviour)."""
+            target = None
+            if getattr(self, "_is_edit", False):
+                name = getattr(self, "_open_tip_name", None)
+                target = self.doc.getObject(name) if name else None
+            if target is None:
+                target = getattr(self, "_base_obj", None)
+            if target is None:
+                return
+            try:
+                self.body.Tip = target
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not restore the Tip to %s after the "
+                    "refused OK: %s" % (target.Label, exc))
+
+        def _preserve_edit_label(self, old_label, feat):
+            """R-11: a flip inside an edit session (Pad<->Pocket,
+            Rectangular<->Circular, Join<->Cut) replaces the
+            object, but the user's Label survives the replace.
+            Create-path flips keep the new kind's default label,
+            as before."""
+            if not getattr(self, "_is_edit", False):
+                return
+            if old_label:
+                try:
+                    feat.Label = old_label
+                except Exception:
+                    pass
+
         def _refresh_new_body_offer(self):
             """Show the "separate Body object" checkbox only while
             a profile is picked AND the resolved operation is New
@@ -9326,7 +9883,11 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 op = None
             try:
-                show = self.sketch is not None and op == "NewBody"
+                # R-11: never offer to move an existing feature
+                # into a second Body from its edit panel -- OK
+                # updates the same object in the same Body.
+                show = (self.sketch is not None and op == "NewBody"
+                        and not getattr(self, "_is_edit", False))
                 box.setVisible(show)
                 if not show:
                     box.setChecked(False)
@@ -12610,6 +13171,7 @@ if Gui is not None and QtWidgets is not None:
             if self._profile_broken_reason() is not None:
                 return
             old = self.feature
+            _old_label = old.Label if old is not None else None
             try:
                 if old is not None:
                     try:
@@ -12636,6 +13198,7 @@ if Gui is not None and QtWidgets is not None:
                 feat = self.doc.addObject("PartDesign::Pad", "Pad")
             body.addObject(feat)
             self._set_feature(feat)  # notifies listeners (SF-4)
+            self._preserve_edit_label(_old_label, feat)
             self._feature_kind = kind
             self._feature_body = body
             self._apply_params()
@@ -13707,8 +14270,15 @@ if Gui is not None and QtWidgets is not None:
             return False
         snapshot = edit_snapshot_for_feature(feature)
         if snapshot is None:
+            # R-11: no silent fallback -- say why, in plain
+            # words, before the caller opens the standard
+            # dialog.
+            _announce_guided_edit_fallback(feature)
             return False
-        return _reopen_guided_panel(snapshot)
+        opened = _reopen_guided_panel(snapshot)
+        if not opened:
+            _announce_guided_edit_fallback(feature)
+        return opened
 
     class ModernExtrudeCommand:
         """Guided Extrude — Modern-style extrude driving PartDesign::Pad
@@ -14443,6 +15013,7 @@ if Gui is not None and QtWidgets is not None:
             if self._profile_broken_reason() is not None:
                 return
             old = self.feature
+            _old_label = old.Label if old is not None else None
             try:
                 if old is not None:
                     try:
@@ -14470,6 +15041,7 @@ if Gui is not None and QtWidgets is not None:
                                           "Revolution")
             body.addObject(feat)
             self._set_feature(feat)  # notifies listeners (SF-4)
+            self._preserve_edit_label(_old_label, feat)
             self._feature_kind = kind
             self._feature_body = body
             self._apply_params()
@@ -22468,8 +23040,8 @@ if Gui is not None and QtWidgets is not None:
           feature's first compute is ignored forever (probes
           f11_probe_beh5) — the panel writes direction 1,
           recomputes, then writes direction 2.
-        * Timeline Edit falls back to the stock panel (no
-          ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent).
+        * Timeline / tree Edit re-opens this panel on the
+          existing feature (R-11).
         """
 
         def __init__(self, doc, body, feature):
@@ -22518,17 +23090,32 @@ if Gui is not None and QtWidgets is not None:
             # computes — ``body.addObject`` leaves BaseFeature None
             # for a Transformed feature, probe5, so the Tip at open
             # is the source of truth, not the feature property).
+            # R-11 edit: an existing pattern (Originals set)
+            # already computed its BaseFeature -- that is the
+            # base, even when the Tip has moved downstream.
+            # A fresh pattern has no Originals yet, and the Tip
+            # at open is the base (the create rule above).
             try:
-                tip = body.Tip
+                _existing = bool(feature.Originals)
             except Exception:
-                tip = None
-            if tip is not None and tip is not feature:
-                self._base_obj = tip
-            else:
+                _existing = False
+            if _existing:
                 try:
                     self._base_obj = feature.BaseFeature
                 except Exception:
                     self._base_obj = None
+            else:
+                try:
+                    tip = body.Tip
+                except Exception:
+                    tip = None
+                if tip is not None and tip is not feature:
+                    self._base_obj = tip
+                else:
+                    try:
+                        self._base_obj = feature.BaseFeature
+                    except Exception:
+                        self._base_obj = None
             # Sketches hidden while picking (see
             # _apply_pick_visibility): a sketch region would win the
             # pick over a solid face at the same screen point
@@ -23310,6 +23897,7 @@ if Gui is not None and QtWidgets is not None:
             default for that mode; a face direction is dropped on
             the way to circular — it cannot be an axis (probe5)."""
             old = self.feature
+            _old_label = old.Label if old is not None else None
             try:
                 if old is not None:
                     try:
@@ -23342,6 +23930,7 @@ if Gui is not None and QtWidgets is not None:
                 body = self.body
             body.addObject(feat)
             self._set_feature(feat)  # notifies listeners (SF-4)
+            self._preserve_edit_label(_old_label, feat)
             self._feature_kind = feat.TypeId
             # The size mode resets to the new mode's default (see
             # the docstring): _update_size_row reads the fresh
@@ -24816,23 +25405,11 @@ if Gui is not None and QtWidgets is not None:
                     except Exception:
                         pass
                     return False
-                try:
-                    self.body.Tip = self.feature
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not make the new feature the Tip of "
-                        "Body “%s”: %s"
-                        % (self.body.Label, exc))
+                if not self._set_tip_for_accept():
                     return False
             ret = super().accept()
             if not ret:
-                try:
-                    if self._base_obj is not None:
-                        self.body.Tip = self._base_obj
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not restore the Tip to %s after the "
-                        "refused OK: %s" % (self._base_obj.Label, exc))
+                self._restore_tip_after_refused_accept()
             return ret
 
 
@@ -25096,8 +25673,8 @@ if Gui is not None and QtWidgets is not None:
           panel never leaves for sketch edit (the Piece 5 snapshot
           carries original + plane anyway, and the kind-map entry
           "mirror" exists).
-        * Timeline Edit falls back to the stock panel (no
-          ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent).
+        * Timeline / tree Edit re-opens this panel on the
+          existing feature (R-11).
         """
 
         def __init__(self, doc, body, feature):
@@ -25127,17 +25704,30 @@ if Gui is not None and QtWidgets is not None:
             # open is the source of truth, not the feature
             # property). The mirror is created last, so the cached
             # Tip IS the BaseFeature (probe4).
+            # R-11 edit: an existing mirror (Originals set)
+            # already computed its BaseFeature -- that is the
+            # base, even when the Tip has moved downstream.
             try:
-                tip = body.Tip
+                _existing = bool(feature.Originals)
             except Exception:
-                tip = None
-            if tip is not None and tip is not feature:
-                self._base_obj = tip
-            else:
+                _existing = False
+            if _existing:
                 try:
                     self._base_obj = feature.BaseFeature
                 except Exception:
                     self._base_obj = None
+            else:
+                try:
+                    tip = body.Tip
+                except Exception:
+                    tip = None
+                if tip is not None and tip is not feature:
+                    self._base_obj = tip
+                else:
+                    try:
+                        self._base_obj = feature.BaseFeature
+                    except Exception:
+                        self._base_obj = None
             # Sketches hidden while picking (see
             # _apply_pick_visibility): a sketch region would win the
             # pick over a solid face at the same screen point
@@ -25929,8 +26519,13 @@ if Gui is not None and QtWidgets is not None:
                 # base. Guarded: without the timeline the move is
                 # skipped and the panel keeps its old behaviour.
                 try:
-                    _Events.roll_tip_forward(
-                        self.doc, self.body, self.feature)
+                    # R-11: never roll the Tip on the edit
+                    # path -- the feature already has its place
+                    # in the chain, and moving the Tip to it
+                    # would roll downstream features back.
+                    if not getattr(self, "_is_edit", False):
+                        _Events.roll_tip_forward(
+                            self.doc, self.body, self.feature)
                 except Exception:
                     pass
                 try:
@@ -26180,23 +26775,11 @@ if Gui is not None and QtWidgets is not None:
                     except Exception:
                         pass
                     return False
-                try:
-                    self.body.Tip = self.feature
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not make the new feature the Tip of "
-                        "Body “%s”: %s"
-                        % (self.body.Label, exc))
+                if not self._set_tip_for_accept():
                     return False
             ret = super().accept()
             if not ret:
-                try:
-                    if self._base_obj is not None:
-                        self.body.Tip = self._base_obj
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not restore the Tip to %s after the "
-                        "refused OK: %s" % (self._base_obj.Label, exc))
+                self._restore_tip_after_refused_accept()
             return ret
 
 
@@ -26300,15 +26883,15 @@ if Gui is not None and QtWidgets is not None:
           for sketch edit (no "New sketch" inline in v1 — recorded
           follow-up; the Piece 5 snapshot carries the profile list
           anyway, and the kind-map entry "loft" exists).
-        * Timeline Edit falls back to the stock panel (no
-          ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent).
+        * Timeline / tree Edit re-opens this panel on the
+          existing feature (R-11).
         """
 
         def __init__(self, doc, body, feature):
             super().__init__(doc, body, feature)
             self._command_name = "Modern Loft"
             self._panel_kind = "loft"
-            self._feature_kind = feature.TypeId
+            self._feature_kind = feature.TypeId.split("::")[-1]
             # Shared-base profile state (no single profile sketch is
             # ever picked — the panel holds a LIST of profiles — but
             # the base helpers read these, so keep them None/[]).
@@ -26939,6 +27522,7 @@ if Gui is not None and QtWidgets is not None:
             is written by _apply_params from the resolved
             operation."""
             old = self.feature
+            _old_label = old.Label if old is not None else None
             try:
                 if old is not None:
                     try:
@@ -26955,6 +27539,7 @@ if Gui is not None and QtWidgets is not None:
             feat = self.doc.addObject("PartDesign::%s" % kind, kind)
             body.addObject(feat)
             self._set_feature(feat)  # notifies listeners (SF-4)
+            self._preserve_edit_label(_old_label, feat)
             self._feature_kind = kind
             self._apply_params()
             try:
@@ -27215,8 +27800,13 @@ if Gui is not None and QtWidgets is not None:
                 # already on the feature. accept() sets the same
                 # Tip; reject() restores the cached base.
                 try:
-                    _Events.roll_tip_forward(
-                        self.doc, self.body, self.feature)
+                    # R-11: never roll the Tip on the edit
+                    # path -- the feature already has its place
+                    # in the chain, and moving the Tip to it
+                    # would roll downstream features back.
+                    if not getattr(self, "_is_edit", False):
+                        _Events.roll_tip_forward(
+                            self.doc, self.body, self.feature)
                 except Exception:
                     pass
                 try:
@@ -27514,23 +28104,11 @@ if Gui is not None and QtWidgets is not None:
                     except Exception:
                         pass
                     return False
-                try:
-                    self.body.Tip = self.feature
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not make the new feature the Tip of "
-                        "Body “%s”: %s"
-                        % (self.body.Label, exc))
+                if not self._set_tip_for_accept():
                     return False
             ret = super().accept()
             if not ret:
-                try:
-                    if self._base_obj is not None:
-                        self.body.Tip = self._base_obj
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not restore the Tip to %s after the "
-                        "refused OK: %s" % (self._base_obj.Label, exc))
+                self._restore_tip_after_refused_accept()
             return ret
 
 
@@ -27711,15 +28289,15 @@ if Gui is not None and QtWidgets is not None:
           recorded follow-up; the Piece 5 snapshot carries the
           profile + path anyway, and the kind-map entry "sweep"
           exists).
-        * Timeline Edit falls back to the stock panel (no
-          ``_GUIDED_EDIT_KIND`` entry — the P10a Shell precedent).
+        * Timeline / tree Edit re-opens this panel on the
+          existing feature (R-11).
         """
 
         def __init__(self, doc, body, feature):
             super().__init__(doc, body, feature)
             self._command_name = "Modern Sweep"
             self._panel_kind = "sweep"
-            self._feature_kind = feature.TypeId
+            self._feature_kind = feature.TypeId.split("::")[-1]
             # Shared-base profile state (the profile half of the
             # panel — the base helpers read these, so keep them in
             # sync with _profile).
@@ -29003,6 +29581,7 @@ if Gui is not None and QtWidgets is not None:
             is written by _apply_params from the resolved
             operation."""
             old = self.feature
+            _old_label = old.Label if old is not None else None
             try:
                 if old is not None:
                     try:
@@ -29019,6 +29598,7 @@ if Gui is not None and QtWidgets is not None:
             feat = self.doc.addObject("PartDesign::%s" % kind, kind)
             body.addObject(feat)
             self._set_feature(feat)  # notifies listeners (SF-4)
+            self._preserve_edit_label(_old_label, feat)
             self._feature_kind = kind
             self._apply_params()
             try:
@@ -29157,8 +29737,13 @@ if Gui is not None and QtWidgets is not None:
                 # already on the feature. accept() sets the same
                 # Tip; reject() restores the cached base.
                 try:
-                    _Events.roll_tip_forward(
-                        self.doc, self.body, self.feature)
+                    # R-11: never roll the Tip on the edit
+                    # path -- the feature already has its place
+                    # in the chain, and moving the Tip to it
+                    # would roll downstream features back.
+                    if not getattr(self, "_is_edit", False):
+                        _Events.roll_tip_forward(
+                            self.doc, self.body, self.feature)
                 except Exception:
                     pass
                 try:
@@ -29537,23 +30122,11 @@ if Gui is not None and QtWidgets is not None:
                     except Exception:
                         pass
                     return False
-                try:
-                    self.body.Tip = self.feature
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not make the new feature the Tip of "
-                        "Body “%s”: %s"
-                        % (self.body.Label, exc))
+                if not self._set_tip_for_accept():
                     return False
             ret = super().accept()
             if not ret:
-                try:
-                    if self._base_obj is not None:
-                        self.body.Tip = self._base_obj
-                except Exception as exc:  # noqa: BLE001 - loud (F4)
-                    self._report_apply_error(
-                        "Could not restore the Tip to %s after the "
-                        "refused OK: %s" % (self._base_obj.Label, exc))
+                self._restore_tip_after_refused_accept()
             return ret
 
 
@@ -29843,10 +30416,8 @@ if Gui is not None and QtWidgets is not None:
           abort a no-op, so reject() verifies the removal).
         * No profile section, no region list, no gap section, no
           sketch edit from this panel: an offset plane picks a
-          model face, not a sketch. Timeline Edit falls back to
-          the stock panel (no ``_GUIDED_EDIT_KIND`` entry — the
-          P10a Shell precedent); the kind-map entry "offsetplane"
-          exists for the snapshot round-trip.
+          model face, not a sketch. Timeline / tree Edit
+          re-opens this panel on the existing plane (R-11).
         """
 
         def __init__(self, doc, body, feature):
@@ -31025,10 +31596,8 @@ if Gui is not None and QtWidgets is not None:
           exist.
         * No profile section, no region list, no gap section, no
           sketch edit from this panel: the profile sketch is
-          internal. Timeline Edit falls back to the guided Pocket
-          panel (PartDesign::Pocket maps to "pocket" — the P10a
-          Shell precedent); the kind-map entry "splitbody" exists
-          for the snapshot round-trip.
+          internal. Timeline / tree Edit re-opens this panel on the existing
+          split (R-11).
         """
 
         def __init__(self, doc, body, feature):
@@ -31564,6 +32133,16 @@ if Gui is not None and QtWidgets is not None:
             if self._same_obj(new_body, self.body):
                 self._last_pick = "body"
                 return "confirmed"
+            if getattr(self, "_is_edit", False):
+                # R-11: an edit updates the split in its own
+                # Body; moving it to another Body is a create-
+                # path choice, refused here in plain words.
+                self.status_label.setText(
+                    "This split belongs to %s -- editing it "
+                    "cannot move it to %s. Cancel, then create "
+                    "a new split there instead."
+                    % (self.body.Label, new_body.Label))
+                return "refused"
             old_body = self.body
             if not self._retarget_body(new_body):
                 return "refused"
@@ -31932,12 +32511,16 @@ if Gui is not None and QtWidgets is not None:
             # here at all). The links are set with the Tip already
             # the Pocket, so they precede it in the chain and the
             # set is clean (no 'links are out of scope' warning).
-            try:
-                self.feature.Label = "Split Body"
-            except Exception as exc:  # noqa: BLE001 - loud (F4)
-                self._report_apply_error(
-                    "Could not label the split feature: %s" % exc)
-                return
+            # R-11: the Label is the split marker on the create
+            # path; an edit keeps the Label it found exactly.
+            if not getattr(self, "_is_edit", False):
+                try:
+                    self.feature.Label = "Split Body"
+                except Exception as exc:  # noqa: BLE001 - loud
+                    self._report_apply_error(
+                        "Could not label the split feature: %s"
+                        % exc)
+                    return
             try:
                 self.feature.Profile = sk
             except Exception as exc:  # noqa: BLE001 - loud (F4)
@@ -32160,7 +32743,22 @@ if Gui is not None and QtWidgets is not None:
                 ("custom", "tool", "_snapshot_tool",
                  "_restore_tool"),
                 ("check", "extend", "extend_check", False),
+                # R-11: the existing profile sketch, so an edit
+                # rebuild replaces it instead of orphaning it
+                # beside the new one (Cancel's abort restores
+                # it with the rest of the transaction).
+                ("custom", "profile_sketch",
+                 "_snapshot_profile_sketch",
+                 "_restore_profile_sketch"),
             ]
+
+        def _snapshot_profile_sketch(self):
+            sk = getattr(self, "_profile_sketch", None)
+            return sk.Name if sk is not None else None
+
+        def _restore_profile_sketch(self, value, _params):
+            self._profile_sketch = (
+                self.doc.getObject(value) if value else None)
 
         def _snapshot_params(self):
             try:

@@ -1733,6 +1733,25 @@ def toggle_suppress(feature):
     return bool(feature.Suppressed), volume
 
 
+def _double_click_edit_enabled():
+    """The D8 "Tree double-click" toggle, read live (R-11: it
+    governs the timeline double-click meaning too).  The
+    parameter name derives from the leaf registry; a failed
+    read defaults ON, matching the C++ tree hook."""
+    try:
+        import ModernDisplayRegistry as _Registry
+
+        param = _Registry.toggle("tree_double_click")["param"]
+    except Exception:
+        param = "TreeDoubleClickGuidedEdit"
+    try:
+        group = App.ParamGet(
+            "User parameter:BaseApp/Preferences/Mod/ModernDisplay")
+        return bool(group.GetBool(param, True))
+    except Exception:
+        return True
+
+
 def edit_feature(feature):
     """Open the feature's edit task panel (double-click equivalent).
     Returns True if an edit session started.  Gui only.
@@ -1764,8 +1783,8 @@ def edit_feature(feature):
             return True
     except Exception as exc:
         App.Console.PrintWarning(
-            "ModernDisplay: guided edit failed (%s) — falling back "
-            "to the stock panel\n" % exc)
+            "ModernDisplay: guided edit failed (%s) — opening "
+            "the standard dialog instead\n" % exc)
     for target in (feature, feature.Name):
         try:
             doc.setEdit(target, 0)
@@ -2140,7 +2159,20 @@ class TimelineStrip(object):
         self._update_action_states()
 
     def _on_row_double_clicked(self, item):
-        self._on_set_tip()
+        # R-11: one double-click meaning everywhere.  With the
+        # "Tree double-click" toggle on (default), a timeline
+        # double-click edits the feature -- the guided panel
+        # when the kind has one, the standard dialog (with the
+        # reason said in the status bar) when it does not --
+        # exactly like a tree double-click.  Set Tip keeps its
+        # own controls: the button, the slider, and the
+        # right-click menu.  Toggle off restores the prior
+        # behaviour exactly: timeline double-click sets the
+        # Tip, tree double-click is the standard dialog.
+        if _double_click_edit_enabled():
+            self._on_edit()
+        else:
+            self._on_set_tip()
 
     def _on_set_tip(self):
         body, features, feat = self._selected_feature()

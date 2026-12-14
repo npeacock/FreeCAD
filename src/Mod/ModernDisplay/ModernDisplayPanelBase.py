@@ -860,6 +860,17 @@ class GuidedTaskPanelBase:
         if kind == "call":
             return {"kind": kind, "method": spec[1]}
         out = {"kind": kind, "key": spec[1], "attr": spec[2]}
+        if kind == "custom":
+            # ("custom", key, getter, setter): the fourth item
+            # is the restore setter, not a default.  Reading it
+            # as a default left every tuple-custom restore
+            # calling None, swallowed by the best-effort field
+            # guard -- Loft profiles / Sweep profile+path /
+            # Split tool silently never restored (R-11).
+            out["getter"] = spec[2]
+            if len(spec) > 3:
+                out["setter"] = spec[3]
+            return out
         if len(spec) > 3:
             out["default"] = spec[3]
         if len(spec) > 4:
