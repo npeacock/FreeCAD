@@ -9,7 +9,7 @@ fine -- that is the R-1 gate-trust contract.
 
 Usage:
   python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
-      [--suite f0|walkthrough|sketch|sketch-all|r2|r4|asm0|hx1|r12|r13|r14|r15|r16|r17|all] [--only NAME] \
+      [--suite f0|walkthrough|sketch|sketch-all|r2|r4|asm0|hx1|r12|r13|r14|r15|r16|r17|r18|all] [--only NAME] \
       [--repeat N] [--timeout SECONDS] [--log-dir DIR]
 
 Exit code 0 only when every selected script is green and
@@ -68,6 +68,8 @@ SUITES = {
     "r16": [("verify_r16_gui", "verify_r16_gui.py", "r16_gui")],
     # R-17 seam tidy.
     "r17": [("verify_r17_gui", "verify_r17_gui.py", "r17_gui")],
+    # R-18 file splits, slice 1 (packs out of Cmd behind shim).
+    "r18": [("verify_r18_gui", "verify_r18_gui.py", "r18_gui")],
 }
 
 # Restart suites share one HOME per suite per repeat; the phase
@@ -246,7 +248,7 @@ def main(argv=None):
     ap.add_argument("--suite", default="all",
                     choices=["f0", "walkthrough", "sketch", "sketch-all",
                          "r2", "r4", "asm0", "hx1", "r12", "r13",
-                         "r14", "r15", "r16", "r17", "all"])
+                         "r14", "r15", "r16", "r17", "r18", "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -284,12 +286,14 @@ def main(argv=None):
         selected += SUITES["r16"]
     if args.suite in ("r17", "all"):
         selected += SUITES["r17"]
+    if args.suite in ("r18", "all"):
+        selected += SUITES["r18"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
                 + SUITES["r2"] + SUITES["r4"] + SUITES["asm0"]
                 + SUITES["hx1"] + SUITES["r12"] + SUITES["r13"]
                 + SUITES["r14"] + SUITES["r15"] + SUITES["r16"]
-                + SUITES["r17"]
+                + SUITES["r17"] + SUITES["r18"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:

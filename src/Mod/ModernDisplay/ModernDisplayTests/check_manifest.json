@@ -3284,5 +3284,31 @@
    ]
   },
   "total": 32
+ },
+ "r18_gui": {
+  "gates": {
+   "gate_r18": [
+    "r18_packs_module_imports",
+    "r18_identity_apply_pack",
+    "r18_identity_revert_to_stock",
+    "r18_identity_read_back",
+    "r18_identity_apply_ribbon_layout",
+    "r18_identity_apply_piemenu_presets",
+    "r18_identity_apply_searchbar_defaults",
+    "r18_identity_warm_searchbar_cache",
+    "r18_identity_PACK_PARAMS",
+    "r18_all_moved_names_identity",
+    "r18_moved_defs_live_in_packs",
+    "r18_cmd_source_has_no_moved_defs",
+    "r18_packs_never_imports_cmd",
+    "r18_fresh_packs_first_no_cycle",
+    "r18_fresh_cmd_first_identity",
+    "r18_addon_dir_and_pack_cfg_resolve",
+    "r18_command_classes_stayed_in_cmd",
+    "r18_pack_apply_writes",
+    "r18_pack_revert_restores"
+   ]
+  },
+  "total": 19
  }
 }

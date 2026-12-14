@@ -355,11 +355,14 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
 - `package.xml` — Addon Manager metadata (workbench + preference pack).
 - `InitGui.py` — workbench registration + menu commands, observer
   install, old palette-hotkey retirement, and dock creation on activation.
-- `ModernDisplayCmd.py` — the apply / alternative-nav / revert logic, plus
-  the ribbon-layout apply / revert, the PieMenu-preset and
-  SearchBar-defaults apply / revert, the selection-driven switching
-  observer, and the timeline-strip command classes (piece (b) delegates
-  to `ModernDisplayTimeline.py`).
+- `ModernDisplayPacks.py` — the apply / alternative-nav / revert logic,
+  plus the ribbon-layout apply / revert and the PieMenu-preset and
+  SearchBar-defaults apply / revert (split out of `ModernDisplayCmd.py`
+  in R-18; Cmd re-exports every name, so old paths still work).
+- `ModernDisplayCmd.py` — the Gui command classes, the selection-driven
+  switching observer, the selection status readout, the delete guard,
+  and the Settings toggle accessors (piece (b) delegates to
+  `ModernDisplayTimeline.py`).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature
   list / Tip scrub / suppress-guard logic + the bottom dock widget.
   The logic functions (`body_features`, `set_tip`, `toggle_suppress`,

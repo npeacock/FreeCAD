@@ -64,6 +64,10 @@ they differ, this package wins and the mirror is re-synced
   the seven formerly known-failing pins, so `--suite sketch-all`
   now runs the same set. `sketch/skh1_core.py` and
   `sketch/s8b_core.py` are the headless core checks.
+- `verify_r18_gui.py` — R-18 file splits, slice 1: the
+  preference-pack cluster in `ModernDisplayPacks.py` behind the
+  `ModernDisplayCmd` re-export shim (identity, no cycle either
+  import order, pack apply/revert round-trip; `--suite r18`).
 - `run_gui_gates.py` — external runner: one fresh-HOME xvfb
   process per script, marker + manifest verification, `--repeat`
   for flake proof.
