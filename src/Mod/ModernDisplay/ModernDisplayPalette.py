@@ -131,6 +131,25 @@ def _score(query, entry):
     return None
 
 
+def starter_entries(limit=8):
+    """R-13 empty-state teaching: the tools shown before the
+    user types -- the S-key quick bar's feature defaults,
+    derived from the registry, resolved against the live
+    command entries so titles/shortcuts are the real ones and
+    a tool hidden by its own switch stays hidden.  Clicking
+    one runs it, exactly like a search result."""
+    by_name = dict((entry["name"], entry)
+                   for entry in _entries())
+    out = []
+    for name in _Registry.quickbar_defaults("feature"):
+        entry = by_name.get(name)
+        if entry is not None:
+            out.append(entry)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def search_commands(query, limit=12):
     """Ranked command entries matching ``query`` (best first).  Pure
     over the live registry; unit-checkable from a GUI script."""
@@ -284,13 +303,11 @@ def open_palette(parent=None):
             self._list = QtWidgets.QListWidget(self)
             self._list.itemActivated.connect(self._run_item)
             layout.addWidget(self._list)
-            hint = QtWidgets.QLabel(
-                "Type to search every tool. Enter runs the top "
-                "result; Esc closes.",
-                self,
-            )
+            hint = QtWidgets.QLabel("", self)
+            hint.setObjectName("ModernPaletteHint")
             hint.setWordWrap(True)
             layout.addWidget(hint)
+            self._hint = hint
             self._results = []
             self._refresh("")
 
@@ -315,9 +332,24 @@ def open_palette(parent=None):
 
         def _refresh(self, text):
             text = (text or "").strip()
-            self._results = (
-                search_commands(text) if text else []
-            )
+            if text:
+                self._results = search_commands(text)
+                self._hint.setText(
+                    "Enter runs the top result; Esc closes. "
+                    "S opens your quick bar; D raises the "
+                    "\u2713 confirm check while a panel is open.")
+            else:
+                # R-13: never a blank list.  The empty state
+                # teaches: starter tools to click (the S-key
+                # set), how search works, and the other keys.
+                self._results = starter_entries()
+                self._hint.setText(
+                    "Start typing to search every tool \u2014 "
+                    "try \u201cfillet\u201d or \u201cpocket\u201d. "
+                    "Or click a starter tool above (your S-key "
+                    "quick bar set). Enter runs the top result; "
+                    "Esc closes. D raises the \u2713 confirm "
+                    "check while a panel is open.")
             self._list.clear()
             for entry in self._results:
                 self._list.addItem(format_row(entry))

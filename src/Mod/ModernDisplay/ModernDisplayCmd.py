@@ -1398,6 +1398,50 @@ def selection_status_text(sel_ex):
     return "%d subelements selected" % total_subs
 
 
+def status_readout_enabled():
+    """Status-bar selection readout on/off (R-13 D8 switch,
+    persisted, default ON).  The observer and the Settings
+    home read this."""
+    try:
+        return bool(_moderndisplay_param_group().GetBool(
+            _Registry.toggle("status_readout")["param"], True))
+    except Exception:
+        return True
+
+
+def set_status_readout(enabled):
+    """Set the selection readout switch and persist it (D8).
+    Off clears the readout and leaves the status bar exactly
+    as it was before the readout existed; on (re)installs the
+    observer and refreshes at once."""
+    _moderndisplay_param_group().SetBool(
+        _Registry.toggle("status_readout")["param"], bool(enabled))
+    App.saveParameter()
+    if enabled:
+        install_statusbar_observer()
+        _schedule_statusbar_refresh()
+    else:
+        # Clear only our own text: a measurement readout that
+        # starts with "Volume:" is not ours to erase.
+        try:
+            import FreeCADGui as Gui
+            from PySide import QtWidgets
+
+            mw = Gui.getMainWindow()
+            label = mw.statusBar().findChild(
+                QtWidgets.QLabel, "rightSideLabel") \
+                if mw is not None else None
+            if label is not None and not label.text().startswith(
+                    "Volume:"):
+                mw.setRightSideMessage("")
+        except Exception:
+            pass
+    App.Console.PrintMessage(
+        "ModernDisplay: selection readout %s.\n"
+        % ("ON" if enabled else "OFF"))
+    return bool(enabled)
+
+
 class _StatusBarSelectionObserver:
     """Gui.Selection observer: on any selection change, schedule a
     (debounced) refresh of the status-bar selection readout."""
@@ -1418,6 +1462,8 @@ def _schedule_statusbar_refresh():
     re-started on every selection event, so a burst of selections
     costs one refresh."""
     global _STATUSBAR_TIMER
+    if not status_readout_enabled():
+        return
     try:
         from PySide import QtCore
     except Exception:
@@ -1436,6 +1482,8 @@ def _refresh_statusbar_selection():
     in the label (it fires at 100 ms, before this 250 ms refresh), compose
     with it — "Body — Volume: ..., Area: ..." — instead of replacing it,
     so a solid selection shows its name and its volume together."""
+    if not status_readout_enabled():
+        return
     try:
         import FreeCADGui as Gui
         from PySide import QtWidgets
@@ -2345,6 +2393,63 @@ class WarmSearchBarCacheCommand:
 # plain-Qt top dock).  These command classes only delegate to it.
 
 
+class SettingsCommand:
+    """R-13: open the one Settings home (the strip Settings
+    popup, every switch registry-rendered).  Menu/palette
+    route to the same surface the strip button opens, so the
+    switches are findable with the strip hidden."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Modern Display settings",
+            "ToolTip": "Open Settings: every Modern Display "
+                       "switch in one place. Turning a switch "
+                       "off restores the earlier behaviour.",
+        }
+
+    def Activated(self):
+        try:
+            import ModernDisplayTaskStrip as TaskStrip
+
+            if TaskStrip.open_settings_home() is None:
+                _visible_refusal(
+                    "Settings could not be opened \u2014 the "
+                    "task strip needs the FreeCAD GUI.")
+        except Exception as exc:
+            _visible_refusal(
+                "Settings could not be opened (%s)." % exc)
+
+    def IsActive(self):
+        return True
+
+
+class KeyMapCommand:
+    """R-13: open the key map + setup summary (the teaching
+    surface, re-openable any time)."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Key map and setup summary",
+            "ToolTip": "What S, D and Ctrl+K do, and what "
+                       "turning on Modern Display set up.",
+        }
+
+    def Activated(self):
+        try:
+            import ModernDisplayFirstRun as FirstRun
+
+            if FirstRun.open_key_map() is None:
+                _visible_refusal(
+                    "The key map could not be opened \u2014 "
+                    "it needs the FreeCAD GUI.")
+        except Exception as exc:
+            _visible_refusal(
+                "The key map could not be opened (%s)." % exc)
+
+    def IsActive(self):
+        return True
+
+
 class ShowTaskStripCommand:
     def GetResources(self):
         return {
@@ -2784,12 +2889,33 @@ def set_form_tools(enabled):
 
 
 def set_quick_bar(enabled):
-    """Set the S-key quick bar toggle and persist it (D8). Off hides
-    the bar and the confirmation check and leaves S and D exactly
-    as they were before F18; Ctrl+K is untouched either way."""
+    """Set the S-key quick bar toggle and persist it (D8). Off
+    hides the bar and leaves S exactly as it was before F18;
+    the D check has its own switch (R-13) and Ctrl+K is
+    untouched either way."""
     import ModernDisplayQuickBar as QuickBar
 
     return QuickBar.set_quick_bar(enabled)
+
+
+def confirm_key_enabled():
+    """R-13: is the D-key confirm check on? (D8, default ON).
+    Canonical state in ModernDisplayQuickBar; strip wrapper."""
+    try:
+        import ModernDisplayQuickBar as QuickBar
+
+        return QuickBar.confirm_key_enabled()
+    except Exception:
+        return True
+
+
+def set_confirm_key(enabled):
+    """Set the D-key confirm check toggle and persist it (D8).
+    Off hides the check and leaves D exactly as it was before
+    F18; the S quick bar has its own switch."""
+    import ModernDisplayQuickBar as QuickBar
+
+    return QuickBar.set_confirm_key(enabled)
 
 
 def _body_name_of(doc, obj):

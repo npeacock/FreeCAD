@@ -644,7 +644,7 @@
     "g_f18_e_s_types_in_line_edit",
     "g_f18_f_toggle_off",
     "g_f18_f_s_does_nothing_off",
-    "g_f18_f_d_does_nothing_off",
+    "g_f18_f_d_works_with_s_off",
     "g_f18_f_ctrlk_palette_unchanged",
     "g_f18_f_toggle_on_restores",
     "g_f18_f_s_works_again",
@@ -3037,5 +3037,72 @@
     "r12_split_no_visible_single_combo"
    ]
   }
+ },
+ "r13_gui": {
+  "gates": {
+   "gate_r13": [
+    "r13_registry_coverage_clean",
+    "r13_lint_user_strings_clean",
+    "r13_first_run_banner_shows",
+    "r13_banner_teaches_keys_and_settings",
+    "r13_banner_dismiss_persists",
+    "r13_banner_stays_gone_on_reactivate",
+    "r13_settings_home_all_toggles",
+    "r13_settings_home_grouped",
+    "r13_settings_summary_plain",
+    "r13_menu_settings_and_keymap",
+    "r13_keymap_reopenable_from_settings",
+    "r13_keymap_teaching_checkbox_flips",
+    "r13_keymap_reopenable_from_menu",
+    "r13_selection_switching_off_in_settings",
+    "r13_selection_switching_off_no_switch",
+    "r13_selection_switching_on_in_settings",
+    "r13_selection_switching_on_switches",
+    "r13_status_readout_shows_selection",
+    "r13_status_readout_off_in_settings",
+    "r13_status_readout_off_stays_silent",
+    "r13_status_readout_on_restores",
+    "r13_panel_open_for_d",
+    "r13_s_off_in_settings",
+    "r13_s_off_does_nothing",
+    "r13_d_works_with_s_off",
+    "r13_esc_dismisses_check",
+    "r13_d_off_in_settings",
+    "r13_d_off_does_nothing",
+    "r13_s_works_with_d_off",
+    "r13_sd_both_restored",
+    "r13_palette_empty_state_teaches",
+    "r13_palette_starters_from_registry",
+    "r13_palette_search_still_works",
+    "r13_timeline_shows_label_plain",
+    "r13_banner_returns_when_unshown",
+    "r13_teaching_off_hides_banner",
+    "r13_teaching_on_restores_banner",
+    "r13_banner_final_dismiss"
+   ]
+  },
+  "total": 38
+ },
+ "r13_restart_first": {
+  "gates": {
+   "gate_r13_restart": [
+    "g_r13r_banner_present",
+    "g_r13r_first_run_banner_shows",
+    "g_r13r_dismiss_hides_and_persists",
+    "g_r13r_shown_flag_in_parameter"
+   ]
+  },
+  "total": 4
+ },
+ "r13_restart_second": {
+  "gates": {
+   "gate_r13_restart": [
+    "g_r13r_banner_present",
+    "g_r13r_banner_not_shown_after_restart",
+    "g_r13r_keymap_still_reopenable",
+    "g_r13r_teaching_still_on"
+   ]
+  },
+  "total": 4
  }
 }

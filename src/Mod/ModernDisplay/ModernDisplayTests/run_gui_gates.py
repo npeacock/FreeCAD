@@ -9,7 +9,7 @@ fine -- that is the R-1 gate-trust contract.
 
 Usage:
   python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
-      [--suite f0|walkthrough|sketch|sketch-all|r2|r4|asm0|hx1|r12|all] [--only NAME] \
+      [--suite f0|walkthrough|sketch|sketch-all|r2|r4|asm0|hx1|r12|r13|all] [--only NAME] \
       [--repeat N] [--timeout SECONDS] [--log-dir DIR]
 
 Exit code 0 only when every selected script is green and
@@ -53,6 +53,13 @@ SUITES = {
     # HX-1 hands-on defect gates (2026-12-12 video sequence).
     "hx1": [("verify_hx1_gui", "verify_hx1_gui.py", "hx1_gui")],
     "r12": [("verify_r12_gui", "verify_r12_gui.py", "r12_gui")],
+    # R-13 settings home + first-run teaching, plus the
+    # cross-restart shown-flag gate (shared HOME, two phases).
+    "r13": [("verify_r13_gui", "verify_r13_gui.py", "r13_gui"),
+            ("verify_r13_restart_first", "verify_r13_restart.py",
+             "r13_restart_first"),
+            ("verify_r13_restart_second", "verify_r13_restart.py",
+             "r13_restart_second")],
 }
 
 # Restart suites share one HOME per suite per repeat; the phase
@@ -60,6 +67,7 @@ SUITES = {
 RESTART_SUITES = {
     "r2_restart": "MODERN_R2_PHASE",
     "r4_restart": "MODERN_R4_PHASE",
+    "r13_restart": "MODERN_R13_PHASE",
 }
 
 
@@ -229,7 +237,8 @@ def main(argv=None):
                     help="path to the FreeCAD GUI binary")
     ap.add_argument("--suite", default="all",
                     choices=["f0", "walkthrough", "sketch", "sketch-all",
-                         "r2", "r4", "asm0", "hx1", "r12", "all"])
+                         "r2", "r4", "asm0", "hx1", "r12", "r13",
+                         "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -257,10 +266,12 @@ def main(argv=None):
         selected += SUITES["hx1"]
     if args.suite in ("r12", "all"):
         selected += SUITES["r12"]
+    if args.suite in ("r13", "all"):
+        selected += SUITES["r13"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
                 + SUITES["r2"] + SUITES["r4"] + SUITES["asm0"]
-                + SUITES["hx1"] + SUITES["r12"]
+                + SUITES["hx1"] + SUITES["r12"] + SUITES["r13"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:

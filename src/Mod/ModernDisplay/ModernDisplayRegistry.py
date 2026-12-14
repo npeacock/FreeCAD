@@ -396,9 +396,18 @@ COMMANDS = (
        menu=(4, 4)),
     _c("ModernDisplay_CommandPalette", _C, "CommandPaletteCommand",
        "Command palette (Ctrl+K)", menu=(5, 0)),
+    # R-13: the one Settings home and the key map are menu
+    # commands too, so they are findable even with the strip
+    # hidden; both open the same surfaces the strip opens.
+    _c("ModernDisplay_Settings", _C, "SettingsCommand",
+       "Modern Display settings", menu=(5, 1)),
+    _c("ModernDisplay_KeyMap", _C, "KeyMapCommand",
+       "Key map and setup summary", menu=(5, 2)),
+    # R-13: no menu entry -- the Settings home owns this switch
+    # now (the command stays registered for the palette).
     _c("ModernDisplay_ToggleSelectionSwitching", _C,
        "ToggleSelectionSwitchingCommand",
-       "Selection-driven ribbon switching", menu=(6, 0),
+       "Selection-driven ribbon switching",
        toggle="selection_switching"),
     _c("ModernDisplay_ShowTaskStrip", _C, "ShowTaskStripCommand",
        "Show task strip", menu=(7, 0)),
@@ -440,8 +449,16 @@ QUICKBAR_MODES = MODES + ("assembly",)
 # Toggles (D8 off-switches)
 # ---------------------------------------------------------------------------
 
+# R-13: Settings-home group order.  Every toggle names its
+# group here; the Settings popup renders groups in this order
+# and never restates the list.
+SETTINGS_GROUPS = ("Automatic behaviour", "Keys", "Tools",
+                   "Assembly", "Teaching")
+
+
 def _t(tid, label, object_name, tooltip, param, getter, setter,
-       strip_setting=False, controls=None, default=True):
+       strip_setting=True, controls=None, default=True,
+       group="Tools"):
     return {
         "id": tid,
         "label": label,
@@ -454,6 +471,7 @@ def _t(tid, label, object_name, tooltip, param, getter, setter,
         "getter": getter,          # (module, function) names
         "setter": setter,
         "strip_setting": strip_setting,
+        "group": group,
         # Commands hidden while off (tuple; a bare name is
         # normalised to a one-tuple).
         "controls": ((controls,) if isinstance(controls, str)
@@ -469,14 +487,14 @@ TOGGLES = (
        "panel-only editing.",
        "Instant3D",
        ("ModernDisplayCmd", "instant3d_enabled"),
-       ("ModernDisplayCmd", "set_instant3d"), strip_setting=True),
+       ("ModernDisplayCmd", "set_instant3d"), strip_setting=True, group="Automatic behaviour"),
     _t("delete_guard", "Delete guard", "ModernStrip_DeleteGuard",
        "Delete protection: deleting a Body that other "
        "features depend on warns first (Remove / Delete "
        "Anyway / Cancel). Off restores the silent delete.",
        "DeleteGuard",
        ("ModernDisplayCmd", "delete_guard_enabled"),
-       ("ModernDisplayCmd", "set_delete_guard"), strip_setting=True),
+       ("ModernDisplayCmd", "set_delete_guard"), strip_setting=True, group="Automatic behaviour"),
     _t("tree_double_click", "Double-click edit",
        "ModernStrip_TreeDoubleClick",
        "Tree double-click: double-clicking a feature in the "
@@ -485,7 +503,7 @@ TOGGLES = (
        "TreeDoubleClickGuidedEdit",
        ("ModernDisplayCmd", "tree_double_click_guided_edit_enabled"),
        ("ModernDisplayCmd", "set_tree_double_click_guided_edit"),
-       strip_setting=True),
+       strip_setting=True, group="Automatic behaviour"),
     _t("versions", "Show Versions", "ModernStrip_VersionsPanel",
        "Versions panel: local version history of the open "
        "document. Off hides the Versions tool and closes "
@@ -493,7 +511,7 @@ TOGGLES = (
        "VersionsPanel",
        ("ModernDisplayCmd", "versions_enabled"),
        ("ModernDisplayCmd", "set_versions_panel"),
-       strip_setting=True, controls="Modern_Versions"),
+       strip_setting=True, controls="Modern_Versions", group="Tools"),
     _t("macros", "Show Macros", "ModernStrip_MacrosPanel",
        "Macros panel: record guided-panel steps as a named "
        "macro and replay them. Off hides the Macros tool "
@@ -501,17 +519,17 @@ TOGGLES = (
        "MacrosPanel",
        ("ModernDisplayCmd", "macros_enabled"),
        ("ModernDisplayCmd", "set_macros_panel"),
-       strip_setting=True, controls="Modern_Macros"),
+       strip_setting=True, controls="Modern_Macros", group="Tools"),
     _t("quick_bar", "S-key quick bar", "ModernStrip_QuickBar",
        "S-key quick bar: press S for a small bar of your "
        "commands at the cursor (Add… pins or unpins tools "
        "for each view; a different set shows while "
        "sketching, and the assembly set while an assembly "
-       "is in edit), and D for the confirmation check at "
-       "the cursor. Off restores S and D exactly as before.",
+       "is in edit). Off restores S exactly as before; "
+       "the D confirmation check has its own switch.",
        "QuickBar",
        ("ModernDisplayCmd", "quick_bar_enabled"),
-       ("ModernDisplayCmd", "set_quick_bar"), strip_setting=True),
+       ("ModernDisplayCmd", "set_quick_bar"), strip_setting=True, group="Keys"),
     _t("form_tools", "Form tools", "ModernStrip_FormTools",
        "Form tools: sculpt a smooth form (primitive cage, "
        "subdivide, push/pull, convert to a solid). Off "
@@ -520,7 +538,7 @@ TOGGLES = (
        "FormTools",
        ("ModernDisplayCmd", "form_tools_enabled"),
        ("ModernDisplayCmd", "set_form_tools"),
-       strip_setting=True, controls="Modern_Form"),
+       strip_setting=True, controls="Modern_Form", group="Tools"),
     _t("assembly_tools", "Show Assembly tools",
        "ModernStrip_AssemblyTools",
        "Assembly tools: guided assembly entry, insert, "
@@ -549,7 +567,7 @@ TOGGLES = (
                  "Modern_AssemblySnapshot",
                  "Modern_AssemblyBom",
                  "Modern_AssemblyIsolate",
-                 "Modern_AssemblySimulation")),
+                 "Modern_AssemblySimulation"), group="Assembly"),
     _t("guided_joint_panel", "Guided joint panel",
        "ModernStrip_GuidedJointPanel",
        "Guided joint panel: the guided Joint entry in the "
@@ -563,7 +581,7 @@ TOGGLES = (
        controls=("Modern_AssemblyJoint",
                  "Modern_AssemblyJointTangent",
                  "Modern_AssemblyJointRatio",
-                 "Modern_AssemblyDrive")),
+                 "Modern_AssemblyDrive"), group="Assembly"),
     _t("assembly_status_banner", "Assembly status banner",
        "ModernStrip_AssemblyStatusBanner",
        "Assembly status banner: the plain-words solve status "
@@ -573,7 +591,7 @@ TOGGLES = (
        "AssemblyStatusBanner",
        ("ModernDisplayCmd", "assembly_status_banner_enabled"),
        ("ModernDisplayCmd", "set_assembly_status_banner"),
-       strip_setting=True),
+       strip_setting=True, group="Assembly"),
     _t("assembly_interference_on_solve",
        "Check interference on solve",
        "ModernStrip_AssemblyInterferenceOnSolve",
@@ -587,7 +605,7 @@ TOGGLES = (
         "assembly_interference_on_solve_enabled"),
        ("ModernDisplayCmd",
         "set_assembly_interference_on_solve"),
-       strip_setting=True, default=False),
+       strip_setting=True, default=False, group="Assembly"),
     _t("selection_switching", "Selection-driven ribbon switching",
        "ModernStrip_SelectionSwitching",
        "Selection-driven switching: selecting an object "
@@ -595,14 +613,47 @@ TOGGLES = (
        "the active workbench alone.",
        "SelectionSwitching",
        ("ModernDisplayCmd", "selection_switching_enabled"),
-       ("ModernDisplayCmd", "set_selection_switching")),
+       ("ModernDisplayCmd", "set_selection_switching"), group="Automatic behaviour"),
     _t("sketch_health", "Sketch health", "ModernStrip_SketchHealth",
        "Sketch health: the one-click cleanup of extra "
        "constraints in the sketch palette. Off hides it.",
        "SketchHealthEnabled",
        ("ModernDisplaySketch", "sketch_health_enabled"),
        ("ModernDisplaySketch", "set_sketch_health_enabled"),
-       controls="Modern_SketchCleanup"),
+       controls="Modern_SketchCleanup", group="Tools"),
+    # R-13: the switches that had no home in Settings (or no
+    # switch at all) join the one Settings home.  Each defaults
+    # ON; off restores the earlier behaviour exactly.
+    _t("status_readout", "Selection readout",
+       "ModernStrip_StatusReadout",
+       "Selection readout: the status bar names what is "
+       "selected (and a picked face's area). Off leaves the "
+       "status bar exactly as it was before.",
+       "StatusReadout",
+       ("ModernDisplayCmd", "status_readout_enabled"),
+       ("ModernDisplayCmd", "set_status_readout"),
+       group="Automatic behaviour"),
+    _t("confirm_key", "D-key confirm check",
+       "ModernStrip_ConfirmKey",
+       "D-key confirm check: while a panel is open or a "
+       "sketch is in edit, press D to raise the \u2713 check "
+       "at the cursor, then click \u2713 to confirm. Off "
+       "restores D exactly as before; the S quick bar has "
+       "its own switch.",
+       "ConfirmKey",
+       ("ModernDisplayCmd", "confirm_key_enabled"),
+       ("ModernDisplayCmd", "set_confirm_key"),
+       group="Keys"),
+    _t("first_run_teaching", "First-run welcome",
+       "ModernStrip_FirstRunTeaching",
+       "First-run welcome: a one-time banner in the strip "
+       "teaching the S, D and Ctrl+K keys and where the "
+       "settings live. Off never shows it; the key map "
+       "stays in Settings and the menu either way.",
+       "FirstRunTeaching",
+       ("ModernDisplayFirstRun", "teaching_enabled"),
+       ("ModernDisplayFirstRun", "set_teaching"),
+       group="Teaching"),
 )
 
 _TOGGLE_BY_ID = dict((t["id"], t) for t in TOGGLES)
@@ -820,9 +871,30 @@ def toggle(toggle_id):
     return _TOGGLE_BY_ID.get(toggle_id)
 
 
-def strip_toggles():
-    """The Settings-popup toggles, in display order."""
+def settings_toggles():
+    """Every toggle in the one Settings home (R-13), in
+    registry order.  The Settings popup renders exactly this
+    list, grouped by ``settings_groups`` -- a switch added to
+    the registry appears there with no second list to update."""
     return tuple(t for t in TOGGLES if t["strip_setting"])
+
+
+def strip_toggles():
+    """Back-compatible name for ``settings_toggles``."""
+    return settings_toggles()
+
+
+def settings_groups():
+    """((group, (toggle, ...)), ...) for the Settings home:
+    groups in SETTINGS_GROUPS order, toggles in registry
+    order within each group, empty groups dropped."""
+    out = []
+    for group in SETTINGS_GROUPS:
+        members = tuple(t for t in settings_toggles()
+                        if t["group"] == group)
+        if members:
+            out.append((group, members))
+    return tuple(out)
 
 
 def toggles_for_command(name):
@@ -917,6 +989,17 @@ def coverage_errors():
             if controlled not in known:
                 errors.append("toggle %s controls unregistered %s"
                               % (t["id"], controlled))
+        # R-13: one Settings home -- every toggle renders there,
+        # in a named group, with a unique widget name.
+        if not t["strip_setting"]:
+            errors.append("toggle %s missing from Settings home"
+                          % t["id"])
+        if t["group"] not in SETTINGS_GROUPS:
+            errors.append("toggle %s in unknown Settings group %r"
+                          % (t["id"], t["group"]))
+    object_names = [t["object_name"] for t in TOGGLES]
+    if len(object_names) != len(set(object_names)):
+        errors.append("duplicate toggle object names")
     kinds = [e["panel"] for e in COMMANDS if e["panel"]]
     if len(kinds) != len(set(kinds)):
         errors.append("duplicate panel kinds")

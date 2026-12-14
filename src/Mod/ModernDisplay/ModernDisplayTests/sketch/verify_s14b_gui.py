@@ -153,7 +153,11 @@ def run():
     # ASM-8: + Exploded view + Snapshot commands.
     # ASM-9: + Bill of materials + Isolate commands.
     # ASM-10: + Simulation command.
-    check("s14b_strip_button_count", len(strip_btns) == 55,
+    # R-13: + selection-switching / sketch-health / readout /
+    # D-check / first-run toggles in Settings, + Settings key
+    # map button.  (The welcome banner floats over the canvas,
+    # so its buttons are not strip children.)
+    check("s14b_strip_button_count", len(strip_btns) == 61,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -171,6 +175,10 @@ def run():
         "ModernStrip_GuidedJointPanel",
         "ModernStrip_AssemblyStatusBanner",
         "ModernStrip_AssemblyInterferenceOnSolve",
+        "ModernStrip_SelectionSwitching",
+        "ModernStrip_SketchHealth",
+        "ModernStrip_StatusReadout", "ModernStrip_ConfirmKey",
+        "ModernStrip_FirstRunTeaching", "ModernStrip_KeyMap",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -219,17 +227,22 @@ def run():
     # Task buttons keep their labels; Clarify takes the menu name.
     task_texts = sorted(
         b.text() for b in strip_btns if b.isCheckable())
+    # R-13: + D-key confirm check, First-run welcome,
+    # Selection readout, Selection-driven ribbon switching,
+    # Sketch health (Settings home completed).
     check("s14b_strip_task_labels",
           task_texts == ["Assembly", "Assembly status banner",
                          "Check interference on solve",
-                         "Delete guard",
-                         "Double-click edit",
+                         "D-key confirm check", "Delete guard",
+                         "Double-click edit", "First-run welcome",
                          "Form tools", "Guided joint panel",
                          "Instant3D", "Part", "S-key quick bar",
+                         "Selection readout",
+                         "Selection-driven ribbon switching",
                          "Show Assembly tools",
                          "Show Macros",
-                         "Show Versions", "Sketch", "Solid",
-                         "Surface"],
+                         "Show Versions", "Sketch", "Sketch health",
+                         "Solid", "Surface"],
           "%s" % (task_texts,))
     clarify = find_button(strip, "ModernClarifyButton")
     check("s14b_strip_clarify",

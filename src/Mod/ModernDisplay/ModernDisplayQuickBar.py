@@ -22,11 +22,17 @@ the Modern Display workbench first activates.  Stock S/D are sketch
 shortcuts claimed at ShortcutOverride stage (no KeyPress is ever
 delivered while a sketch is in edit), so the filter accepts the
 override for exactly the keys it would handle and Qt then delivers
-the KeyPress; with the bar off the override is never claimed.  The filter is inert
-unless the bar is enabled (D8: the strip "S-key quick bar" toggle,
-persisted ``Mod/ModernDisplay/QuickBar``, default ON): with it off,
-S and D do exactly what they did before F18, and Ctrl+K (the
-command palette) is untouched either way.  The filter never steals
+the KeyPress; with a key's switch off its override is never claimed.
+R-13 split the one F18 switch in two (D8): "S-key quick bar"
+(persisted ``Mod/ModernDisplay/QuickBar``) governs S only and
+"D-key confirm check" (``Mod/ModernDisplay/ConfirmKey``) governs
+D only, both default ON.  A profile from before the split has no
+ConfirmKey value: D then follows the old joint switch until
+either switch is touched, and touching one first writes the
+other key's current state explicitly -- so splitting never
+silently turns a key back on.  With a switch off its key does
+exactly what it did before F18, and Ctrl+K (the command palette)
+is untouched either way.  The filter never steals
 a key from a text field (line edits, spin boxes, the Python
 console, an editable combo), from a modal dialog, or from a
 modified keypress (Ctrl/Alt/Meta) — typing is never intercepted.
@@ -46,6 +52,7 @@ import ModernDisplayRegistry as _Registry
 
 PARAM_GROUP = _Registry.PARAM_GROUP
 ENABLED_KEY = _Registry.toggle("quick_bar")["param"]
+CONFIRM_KEY = _Registry.toggle("confirm_key")["param"]
 FEATURE_KEY = "QuickBarFeatureCommands"
 SKETCH_KEY = "QuickBarSketchCommands"
 ASSEMBLY_KEY = "QuickBarAssemblyCommands"
@@ -285,18 +292,66 @@ def quick_bar_enabled():
         return True
 
 
+def _param_present(key):
+    """True when ``key`` has an explicitly persisted value."""
+    try:
+        group = _param_group()
+        for listing in (group.GetBools(),):
+            for item in listing:
+                name = item[0] if isinstance(item, (list, tuple)) \
+                    else item
+                if name == key:
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def confirm_key_enabled():
+    """D-key confirm check on/off (persisted, default ON).
+    R-13 split: with no explicit ConfirmKey value yet (a profile
+    from before the split) D follows the old joint QuickBar
+    switch, so a user who turned S/D off together stays off."""
+    try:
+        if not _param_present(CONFIRM_KEY):
+            return quick_bar_enabled()
+        return bool(_param_group().GetBool(CONFIRM_KEY, True))
+    except Exception:
+        return True
+
+
+def set_confirm_key(enabled):
+    """Set the D-key confirm check toggle and persist it (D8).
+    Turning it off hides the check at once and leaves D exactly
+    as before F18; S is governed by its own switch."""
+    _param_group().SetBool(CONFIRM_KEY, bool(enabled))
+    App.saveParameter()
+    if enabled:
+        install_quick_bar()
+    else:
+        hide_confirmation()
+    App.Console.PrintMessage(
+        "ModernDisplay: D-key confirm check %s.\n"
+        % ("ON" if enabled else "OFF"))
+    return bool(enabled)
+
+
 def set_quick_bar(enabled):
-    """Set the quick bar toggle and persist it (D8).  Turning it
-    off hides the bar and the confirmation check at once and leaves
-    the key filter inert, so S and D behave exactly as before F18;
-    turning it on (re)installs the filter."""
+    """Set the S-key quick bar toggle and persist it (D8).
+    Turning it off hides the bar at once and leaves S exactly
+    as before F18; turning it on (re)installs the filter.  The
+    D check has its own switch since R-13: the first touch of
+    this switch in a pre-split profile writes D's current
+    (joint-switch) state explicitly first, so splitting the
+    switches never silently turns D back on."""
+    if not _param_present(CONFIRM_KEY):
+        _param_group().SetBool(CONFIRM_KEY, confirm_key_enabled())
     _param_group().SetBool(ENABLED_KEY, bool(enabled))
     App.saveParameter()
     if enabled:
         install_quick_bar()
     else:
         hide_quick_bar()
-        hide_confirmation()
     App.Console.PrintMessage(
         "ModernDisplay: S-key quick bar %s.\n"
         % ("ON" if enabled else "OFF"))
@@ -1046,7 +1101,7 @@ def show_confirmation(pos=None):
     """Show the green check at ``pos`` (default: the cursor) when
     there is something to confirm.  Returns the widget or None."""
     global _CONFIRM, _CONFIRM_CONTEXT
-    if not quick_bar_enabled():
+    if not confirm_key_enabled():
         return None
     context = confirmation_context()
     if context is None:
@@ -1206,17 +1261,21 @@ def _focus_is_text_entry():
 
 
 def _would_handle(event):
-    """True when this S/D keypress is ours to take: bar enabled,
-    no Ctrl/Alt/Meta, focus not in a text field, no modal dialog,
-    and (for D) something to confirm.  Shared by the
-    ShortcutOverride claim and the KeyPress handler so the two
-    can never disagree."""
+    """True when this S/D keypress is ours to take: that key's
+    own switch on (R-13 split), no Ctrl/Alt/Meta, focus not in
+    a text field, no modal dialog, and (for D) something to
+    confirm.  Shared by the ShortcutOverride claim and the
+    KeyPress handler so the two can never disagree."""
     from PySide import QtCore
 
-    if not quick_bar_enabled():
-        return False
     key = event.key()
-    if key not in (QtCore.Qt.Key_S, QtCore.Qt.Key_D):
+    if key == QtCore.Qt.Key_S:
+        if not quick_bar_enabled():
+            return False
+    elif key == QtCore.Qt.Key_D:
+        if not confirm_key_enabled():
+            return False
+    else:
         return False
     if event.modifiers() & (QtCore.Qt.ControlModifier
                             | QtCore.Qt.AltModifier
@@ -1238,11 +1297,10 @@ def _would_handle(event):
 
 def _handle_key(event):
     """S toggles the bar, D raises the confirmation check, Esc
-    dismisses either.  Returns True when the key was consumed."""
+    dismisses either.  Each key answers to its own switch
+    (R-13 split).  Returns True when the key was consumed."""
     from PySide import QtCore
 
-    if not quick_bar_enabled():
-        return False
     key = event.key()
     if key == QtCore.Qt.Key_Escape:
         if quick_bar_picker_visible():
@@ -1277,12 +1335,16 @@ def _handle_key(event):
         # still types.
         return True
     if key == QtCore.Qt.Key_S:
+        if not quick_bar_enabled():
+            return False
         if quick_bar_visible():
             hide_quick_bar()
         else:
             show_quick_bar()
         return True
-    # D: only when there is something to confirm.
+    # D: only with its switch on and something to confirm.
+    if not confirm_key_enabled():
+        return False
     if confirmation_context() is None:
         return False
     show_confirmation()
@@ -1291,8 +1353,9 @@ def _handle_key(event):
 
 def install_quick_bar():
     """Install the S/D key filter once per session (GUI only).
-    The filter stays installed; the persisted toggle gates whether
-    it acts, so turning the bar off restores S and D exactly."""
+    The filter stays installed; each key's persisted switch
+    gates whether it acts, so turning a switch off restores
+    that key exactly."""
     global _KEY_FILTER
     if _KEY_FILTER is not None:
         return False

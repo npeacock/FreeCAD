@@ -21,7 +21,10 @@ Layout"; the PieMenu preset / SearchBar defaults only via their own
 commands.  Selection-driven switching is ON by default once this
 workbench has been activated (it is the piece-(c) behaviour, repaired
 to ON on activation when it was never explicitly set — A0b), and can be
-toggled off from the same menu; the toggle is a persisted parameter.
+toggled off in Settings (the one home for every switch, R-13;
+also in the menu as "Modern Display settings"); the toggle is a
+persisted parameter.  First activation also shows a one-time
+welcome banner in the strip teaching S / D / Ctrl+K (R-13).
 
 NOTE ON NAMES: FreeCAD execs this file in the InitGui loader's scope, so
 module-level names defined here are NOT visible inside method or class

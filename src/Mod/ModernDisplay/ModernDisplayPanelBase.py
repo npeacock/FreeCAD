@@ -933,7 +933,7 @@ class GuidedTaskPanelBase:
     def _d_confirm_enabled(self):
         try:
             import ModernDisplayQuickBar as _QuickBar
-            return bool(_QuickBar.quick_bar_enabled())
+            return bool(_QuickBar.confirm_key_enabled())
         except Exception:
             return False
 
@@ -941,7 +941,7 @@ class GuidedTaskPanelBase:
         """Teach D-confirm in-panel (R-12): what D does, and --
         when OK is greyed -- that D cannot confirm yet and the
         status line above says what to fix first.  Hidden when
-        the S/D quick bar toggle is off (D then does nothing)."""
+        the D-key confirm switch is off (D then does nothing)."""
         if not self._ensure_r12_labels():
             return
         try:

@@ -516,6 +516,7 @@ class TaskStrip:
         clarify.clicked.connect(lambda _checked=False: _on_clarify_clicked())
         layout.addWidget(clarify)
         self._clarify_button = clarify
+        self._build_first_run_banner(outer)
         self._build_command_row(outer)
         self._timer = QtCore.QTimer(self.widget)
         self._timer.setInterval(500)
@@ -524,6 +525,114 @@ class TaskStrip:
         self._last_active = None
         self._refresh_task_visibility()
         self._refresh_checked()
+
+    def _build_first_run_banner(self, outer):
+        """R-13 first-run teaching: a one-time welcome banner
+        teaching S / D / Ctrl+K and where Settings lives.
+        Shown only while
+        ModernDisplayFirstRun.should_show_banner() (teaching
+        on, not yet dismissed); the poll keeps visibility in
+        sync, so dismissing it -- or turning the teaching
+        switch off in Settings -- hides it at once and it
+        never returns.
+
+        The banner floats over the top of the canvas instead
+        of sitting in the strip layout: in-layout it resized
+        the strip (and with it the canvas) for exactly the
+        first session, shifting every canvas pick under the
+        user -- measured breaking the s5/s7/s9 sketch gates
+        deterministically.  Floating, it changes no layout;
+        the frame and text are mouse-transparent so canvas
+        clicks pass through, only its two buttons take
+        clicks, and it never steals focus."""
+        from PySide import QtCore, QtWidgets
+
+        import ModernDisplayFirstRun as FirstRun
+
+        try:
+            import FreeCADGui as Gui
+
+            parent = Gui.getMainWindow() or self.widget
+        except Exception:
+            parent = self.widget
+        banner = QtWidgets.QFrame(parent)
+        banner.setObjectName("ModernFirstRunBanner")
+        banner.setFrameShape(QtWidgets.QFrame.StyledPanel)
+        banner.setAutoFillBackground(True)
+        banner.setAttribute(
+            QtCore.Qt.WA_TransparentForMouseEvents, True)
+        banner.setAttribute(
+            QtCore.Qt.WA_ShowWithoutActivating, True)
+        banner.setFocusPolicy(QtCore.Qt.NoFocus)
+        row = QtWidgets.QHBoxLayout(banner)
+        row.setContentsMargins(6, 4, 6, 4)
+        label = QtWidgets.QLabel(FirstRun.banner_text(), banner)
+        label.setObjectName("ModernFirstRunBannerText")
+        label.setWordWrap(True)
+        row.addWidget(label, 1)
+        key_map = QtWidgets.QPushButton("Show key map", banner)
+        key_map.setObjectName("ModernFirstRunKeyMap")
+        key_map.setToolTip(
+            "The full key map and a summary of what turning on "
+            "Modern Display set up.")
+        key_map.clicked.connect(self._on_banner_key_map)
+        key_map.setAttribute(
+            QtCore.Qt.WA_TransparentForMouseEvents, False)
+        row.addWidget(key_map)
+        dismiss = QtWidgets.QPushButton("Got it", banner)
+        dismiss.setObjectName("ModernFirstRunDismiss")
+        dismiss.setToolTip(
+            "Dismiss the welcome banner. It will not show "
+            "again; the key map stays in Settings and the menu.")
+        dismiss.clicked.connect(self._on_banner_dismiss)
+        dismiss.setAttribute(
+            QtCore.Qt.WA_TransparentForMouseEvents, False)
+        row.addWidget(dismiss)
+        self._first_run_banner = banner
+        banner.setVisible(FirstRun.should_show_banner())
+        self._position_first_run_banner()
+
+    def _position_first_run_banner(self):
+        """Float the banner centred under the strip, over the
+        canvas top edge.  Called on build and on every poll
+        tick while visible, so window resizes and dock moves
+        keep it placed; it is in no layout, so placing it
+        moves nothing else."""
+        banner = getattr(self, "_first_run_banner", None)
+        if banner is None or not banner.isVisible():
+            return
+        try:
+            from PySide import QtCore
+
+            parent = banner.parentWidget()
+            if parent is None:
+                return
+            width = min(920, max(320, parent.width() - 32))
+            banner.setFixedWidth(width)
+            banner.adjustSize()
+            # Just below the strip widget, in parent coords.
+            origin = self.widget.mapTo(
+                parent, QtCore.QPoint(0, self.widget.height()))
+            x = max(8, (parent.width() - width) // 2)
+            banner.move(x, origin.y() + 6)
+            banner.raise_()
+        except Exception:
+            pass
+
+    def _on_banner_dismiss(self):
+        import ModernDisplayFirstRun as FirstRun
+
+        FirstRun.mark_first_run_shown()
+        self._first_run_banner.hide()
+
+    def _on_banner_key_map(self):
+        import ModernDisplayFirstRun as FirstRun
+
+        # Reading the key map is the teaching delivered; the
+        # banner has done its one-time job.
+        FirstRun.mark_first_run_shown()
+        self._first_run_banner.hide()
+        FirstRun.open_key_map()
 
     def _build_command_row(self, outer):
         """R-2 shown-subset model: the row shows only the current
@@ -638,32 +747,90 @@ class TaskStrip:
         return button
 
     def _build_settings_popup(self):
-        """The D8 toggles, labelled as settings (R-2: they used to
-        sit unlabelled in the command row, with Versions and Macros
-        each appearing twice).  R-3: the toggle list -- label,
-        object name, tooltip, getter, setter -- derives from the
-        registry; nothing is restated here."""
-        from PySide import QtWidgets
+        """The one Settings home (R-13): every D8 toggle,
+        grouped, registry-rendered.  R-2 moved the toggles off
+        the command row into this labelled popup; R-3 made the
+        list derive from the registry; R-13 completed it --
+        selection switching and sketch health join from the
+        menu / sketch palette, and the selection readout, the
+        D check and the first-run welcome get switches here.
+        Nothing is restated: groups, labels, object names,
+        tooltips, getters and setters all come from the
+        registry leaf.  The list scrolls so the popup fits a
+        laptop screen however many switches there are, and
+        the key map is one click from here."""
+        from PySide import QtCore, QtWidgets
 
         panel = QtWidgets.QWidget(self.widget)
         panel.setObjectName("ModernStrip_SettingsPanel")
+        panel.setMinimumWidth(360)
         layout = QtWidgets.QVBoxLayout(panel)
         layout.setContentsMargins(8, 6, 8, 6)
         heading = QtWidgets.QLabel("Settings", panel)
         layout.addWidget(heading)
+        summary = QtWidgets.QLabel(
+            "Every Modern Display switch lives here. Turning "
+            "one off restores the earlier behaviour.", panel)
+        summary.setObjectName("ModernStrip_SettingsSummary")
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+
+        scroll = QtWidgets.QScrollArea(panel)
+        scroll.setObjectName("ModernStrip_SettingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(
+            QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setMaximumHeight(480)
+        content = QtWidgets.QWidget(scroll)
+        content_layout = QtWidgets.QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 4, 0)
         self._toggle_buttons = {}
-        for toggle in _Registry.strip_toggles():
-            button = self._make_toggle(
-                toggle["label"], toggle["object_name"],
-                toggle["tooltip"],
-                self._toggle_fn(toggle, "getter"),
-                lambda tid=toggle["id"]: self._on_toggle_clicked(tid))
-            self._toggle_buttons[toggle["id"]] = button
-            layout.addWidget(button)
+        for group, toggles in _Registry.settings_groups():
+            group_label = QtWidgets.QLabel(group, content)
+            group_label.setObjectName(
+                "ModernStrip_SettingsGroup_" + group.replace(
+                    " ", "_"))
+            content_layout.addWidget(group_label)
+            for toggle in toggles:
+                button = self._make_toggle(
+                    toggle["label"], toggle["object_name"],
+                    toggle["tooltip"],
+                    self._toggle_fn(toggle, "getter"),
+                    lambda tid=toggle["id"]:
+                        self._on_toggle_clicked(tid))
+                self._toggle_buttons[toggle["id"]] = button
+                content_layout.addWidget(button)
+        content_layout.addStretch(1)
+        scroll.setWidget(content)
+        layout.addWidget(scroll)
+        self._settings_scroll = scroll
+
+        key_map = QtWidgets.QPushButton(
+            "Show key map and setup summary", panel)
+        key_map.setObjectName("ModernStrip_KeyMap")
+        key_map.setToolTip(
+            "What S, D and Ctrl+K do, and what turning on "
+            "Modern Display set up.")
+        key_map.clicked.connect(self._on_settings_key_map)
+        layout.addWidget(key_map)
+        self._settings_key_map_button = key_map
+
         action = QtWidgets.QWidgetAction(self._settings_menu)
         action.setDefaultWidget(panel)
         self._settings_menu.addAction(action)
         self._settings_panel = panel
+
+    def _on_settings_key_map(self):
+        self._settings_menu.hide()
+        try:
+            import ModernDisplayFirstRun as FirstRun
+
+            FirstRun.open_key_map()
+        except Exception as exc:
+            import ModernDisplayPanelBase as _PanelBase
+            _PanelBase.visible_refusal(
+                "The key map could not be opened (%s)." % exc)
 
     @staticmethod
     def _toggle_fn(toggle, which):
@@ -856,6 +1023,17 @@ class TaskStrip:
             except Exception:
                 pass
         self._refresh_task_visibility()
+        # R-13: the welcome banner follows the teaching state
+        # (dismissed, or its Settings switch flipped either way).
+        try:
+            import ModernDisplayFirstRun as _FirstRun
+
+            banner = getattr(self, "_first_run_banner", None)
+            if banner is not None:
+                banner.setVisible(_FirstRun.should_show_banner())
+                self._position_first_run_banner()
+        except Exception:
+            pass
         # R-2: the shown list is per mode; entering/leaving sketch
         # edit swaps the row.  _apply_shown is signature-guarded,
         # so this is free when nothing changed.
@@ -876,6 +1054,36 @@ class TaskStrip:
         current_task = task_for_workbench(active)
         for label, button in self._buttons.items():
             button.setChecked(label == current_task)
+
+def open_settings_home():
+    """Open the one Settings home (R-13): the strip Settings
+    popup with every switch, shown at the Settings button.
+    The menu/palette Settings command routes here, so the
+    switches are findable even with the strip hidden (the
+    strip dock is shown first).  Returns the popup menu, or
+    None with no GUI."""
+    try:
+        import FreeCADGui as Gui
+        from PySide import QtCore, QtWidgets
+    except Exception:
+        return None
+    if ensure_task_strip_dock() is None:
+        return None
+    mw = Gui.getMainWindow()
+    if mw is None:
+        return None
+    if _TASK_STRIP is not None:
+        _TASK_STRIP._refresh_checked()
+    button = mw.findChild(QtWidgets.QPushButton,
+                          "ModernStrip_Settings")
+    menu = mw.findChild(QtWidgets.QMenu,
+                        "ModernStrip_SettingsMenu")
+    if button is None or menu is None:
+        return None
+    menu.popup(button.mapToGlobal(
+        QtCore.QPoint(0, button.height())))
+    return menu
+
 
 def ensure_task_strip_dock():
     """Re-create (if needed) and place the task strip dock at the top

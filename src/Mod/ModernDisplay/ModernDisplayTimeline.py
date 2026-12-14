@@ -1914,6 +1914,9 @@ class TimelineStrip(object):
             tuple(
                 (
                     f.Name,
+                    # R-13: rows show the user's Label, so a
+                    # rename must rebuild the row.
+                    f.Label,
                     _same_feature(f, body.Tip),
                     bool(getattr(f, "Suppressed", False)),
                     feature_error(f),

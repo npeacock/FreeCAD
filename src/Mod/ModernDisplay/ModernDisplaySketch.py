@@ -10638,7 +10638,7 @@ if QtWidgets is not None:
 
         def _refresh_r12_notes(self):
             """R-12: pinned visible reasons for disabled rows and
-            the D-confirm hint (hidden when the S/D bar is off)."""
+            the D-confirm hint (hidden when the D switch is off)."""
             try:
                 import ModernDisplayPanelBase as _PanelBase
                 notes = _PanelBase.unavailable_notes(self)
@@ -10651,7 +10651,7 @@ if QtWidgets is not None:
             try:
                 import ModernDisplayQuickBar as _QuickBar
                 self.d_hint_label.setVisible(
-                    bool(_QuickBar.quick_bar_enabled()))
+                    bool(_QuickBar.confirm_key_enabled()))
             except Exception:
                 pass
 

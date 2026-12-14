@@ -9,6 +9,28 @@ repair (A0b), status-bar selection info (A1), stock-independent command
 palette on Ctrl+K (A2.1), automated SearchBar cache warming (A2.2),
 selection-behaviour contract (A5a), and the task strip (A4).
 
+## Settings, keys, and first run (R-13)
+
+- **One Settings home:** the **Settings** button at the right end of
+  the strip's tool row (also **Modern Display → Modern Display
+  settings**) holds every Modern Display switch, grouped: automatic
+  behaviour (drag-face editing, delete protection, double-click edit,
+  selection switching, the selection readout), keys (S quick bar and
+  D confirm check are separate switches), tools, assembly, and the
+  first-run welcome. Turning a switch off restores the earlier
+  behaviour exactly.
+- **Keys:** **S** opens a quick bar of your tools at the cursor;
+  **D** while a panel is open or a sketch is in edit raises the
+  ✓ confirm check at the cursor (click ✓ to confirm);
+  **Ctrl+K** opens the command palette (type to search every tool;
+  before you type it shows your S-key starter tools). The full key
+  map is in **Modern Display → Key map and setup summary**, also
+  one click from Settings.
+- **First run:** a one-time welcome banner in the strip teaches
+  S / D / Ctrl+K and where Settings lives. Dismiss it with **Got
+  it** and it never shows again; the **First-run welcome** switch
+  in Settings turns it off before it ever appears.
+
 ## What it is / is not
 
 - **Is:** pieces (d), (a), (c) and (b) of the Modern display layer plan —
@@ -52,15 +74,15 @@ selection-behaviour contract (A5a), and the task strip (A4).
   selection — select a sketch and the Sketcher tab appears; select a
   solid and the Part Design tab appears — without you switching
   workbenches. It is ON by default once the Modern Display workbench
-  has been activated, and toggled from **Selection-driven ribbon
-  switching (ON/OFF)** in the same menu. Selecting nothing never
+  has been activated, and toggled in **Settings** (the one home
+  for every switch). Selecting nothing never
   switches the tab back.
   - **Persisted-toggle repair (A0b):** an old profile could hold a
     stale `SelectionSwitching=False` (left by an earlier session) that
     silently turned the switch off. On activation the workbench now
     checks whether you ever explicitly set the toggle: if not, it
     defaults ON (repairing a stale OFF) and says so in the report view.
-    Toggling it off from the menu marks the choice explicit, so OFF
+    Toggling it off in Settings marks the choice explicit, so OFF
     then sticks.
 - **Status-bar selection info (A1):** the status bar's right-hand label
   now always answers "what do I have selected" — a single object shows
@@ -234,7 +256,9 @@ Switch to the **Modern Display** workbench, then use its menu:
 | **Revert SearchBar Modern defaults** | Undoes the defaults above: restores the SearchBar settings saved before they were applied. |
 | **Warm SearchBar cache (activate all workbenches once)** | (A2.2) Activates every workbench once via SearchBar's own cache build, so the first S search finds commands on a fresh profile. Also runs automatically when the SearchBar defaults are applied. |
 | **Command palette (Ctrl+K)** | (A2.1) Opens the stock-independent command palette: type to search the live command registry, Enter runs the top result. No SearchBar needed. |
-| **Selection-driven ribbon switching (ON/OFF)** | Toggles whether the ribbon tab follows the current selection (sketch → Sketcher tab, solid → Part Design tab). ON by default once this workbench has been activated. A stale OFF in a reused profile is repaired to ON on activation unless you explicitly set it (A0b). |
+| **Modern Display settings** | Opens Settings, the one home for every switch (including selection-driven ribbon switching). |
+| **Key map and setup summary** | What S, D and Ctrl+K do, and what turning on Modern Display set up. |
+| **Selection-driven ribbon switching** (in Settings) | Toggles whether the ribbon tab follows the current selection (sketch → Sketcher tab, solid → Part Design tab). ON by default once this workbench has been activated. A stale OFF in a reused profile is repaired to ON on activation unless you explicitly set it (A0b). |
 | **Show task strip** | (A4) (Re-)creates and shows the task strip dock at the top: Sketch / Solid / Part / Surface buttons that activate the owning workbench. Task strip, not true tabs. The strip is also created automatically when the workbench is activated. |
 | **Hide task strip** | Hides the task strip dock (re-created on next activation or via Show). |
 | **Show timeline strip** | (Re-)creates and shows the Modern Timeline dock at the bottom. The strip is also created automatically when the workbench is activated. |

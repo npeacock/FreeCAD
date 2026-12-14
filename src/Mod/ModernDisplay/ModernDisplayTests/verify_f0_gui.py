@@ -6555,8 +6555,9 @@ def gate_f18():
     (stock S/D sketch shortcuts are claimed at ShortcutOverride),
     Esc dismisses, D + green check finishes the sketch;
     E typing guard: S in a line edit types, no bar;
-    F D8 off via the strip toggle: S and D do nothing (even with
-    a sketch in edit), Ctrl+K still opens the palette; on again
+    F D8 off via the strip toggle: S does nothing, D still
+    raises the check (R-13 split switches, even with a sketch
+    in edit), Ctrl+K still opens the palette; on again
     restores the bar."""
     global doc
     import ModernDisplayQuickBar as Q
@@ -6772,6 +6773,8 @@ def gate_f18():
     Gui.updateGui()
 
     # -- F: D8 off (strip toggle) + Ctrl+K unchanged ------------------
+    # R-13: S and D have separate switches; turning S off must
+    # not take D with it.
     click_settings_toggle("ModernStrip_QuickBar")
     off = poll(lambda: not F.quick_bar_enabled()
                and not _toggle().isChecked(), timeout=5.0)
@@ -6784,8 +6787,9 @@ def gate_f18():
     Gui.updateGui()
     time.sleep(0.5)
     _press(QtCore.Qt.Key_D)
-    check("g_f18_f_d_does_nothing_off",
-          not Q.confirmation_visible())
+    check("g_f18_f_d_works_with_s_off",
+          Q.confirmation_visible())
+    _press(QtCore.Qt.Key_Escape)
     close_any_dialog()
     Gui.updateGui()
     time.sleep(0.5)

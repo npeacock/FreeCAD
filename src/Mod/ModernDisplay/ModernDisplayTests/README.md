@@ -37,6 +37,12 @@ they differ, this package wins and the mirror is re-synced
   refusals: placeholder reasons, single-option labels,
   D-confirm teaching/refusal, new-sketch consistency, and the
   static user-string lint (seeded defects caught).
+- `verify_r13_gui.py` + `verify_r13_restart.py` — R-13 settings
+  home + first-run teaching: banner shows once in a fresh HOME
+  and stays gone across a restart (shared-HOME phases), every
+  switch in the one Settings home flips its behaviour, S/D
+  separate switches, palette empty-state teaching, timeline
+  Label (`--suite r13`).
 - `verify_hx1_gui.py` — HX-1 hands-on defect gates: Neal's
   2026-12-12 video sequence scripted (white canvas contrast,
   eye-toggle restore, happy-path report-view silence, status
@@ -84,6 +90,8 @@ python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
     --suite asm0            # assembly baseline, exact known-fail
 python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
     --suite hx1             # hands-on defect gates
+python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
+    --suite r13             # settings + first-run gates
 ```
 
 Headless corpora (shapes/sketch/TNP/rollback cases) stay in the
