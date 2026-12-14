@@ -9188,14 +9188,127 @@ if Gui is not None and QtWidgets is not None:
 
         def _chain_on(self):
             """True when this panel's Tangent Chain checkbox is on
-            (F10).  Panels without the checkbox (everything but
-            Fillet / Chamfer / Shell) report False — the helper is
-            safe to call anywhere."""
+            (F10) and chain expansion was not declined (No+) in
+            this panel (R-14).  Panels without the checkbox
+            (everything but Fillet / Chamfer / Shell) report
+            False — the helper is safe to call anywhere."""
+            if self.assumption_suppressed("tangent-chain"):
+                return False
             try:
                 return bool(self.tangent_chain_check.isChecked())
             except Exception:
                 return False
 
+        def _note_chain_expansion(self, seed, added, kind, remove):
+            """Record one tangent-chain expansion (R-14).  ``added``
+            is every sub the pick added (seed first); ``remove``
+            drops the extras again for Undo/No+."""
+            extras = [e for e in added if e != seed]
+            if not extras:
+                return
+            def _undo(_extras=tuple(extras)):
+                remove(list(_extras))
+                self._chain_note = None
+                self._sync_feature()
+                self._update_ok_button()
+                self._refresh_status()
+            self.record_assumption(
+                "tangent-chain",
+                "Tangent chain: picking %s also picked %d more "
+                "%s joined smoothly to it (%s)."
+                % (seed, len(extras), kind,
+                   ", ".join(extras)),
+                key=(seed, tuple(added)), undo=_undo,
+                rule_label="tangent-chain expansion",
+                supersede=False)
+
+
+        # -- automatic operation assumption (R-14) ----------------------
+        def _set_automatic_item_enabled(self, enabled):
+            """Enable/disable the Operation combo's Automatic entry.
+            Declining the automatic operation (No+) disables it for
+            this panel, with the reason on the entry; Allow again
+            in Assumptions re-enables it."""
+            combo = getattr(self, "operation_combo", None)
+            if combo is None:
+                return
+            try:
+                idx = combo.findText("Automatic")
+                model = combo.model()
+                item = model.item(idx) \
+                    if hasattr(model, "item") else None
+                if item is not None:
+                    item.setEnabled(bool(enabled))
+                    item.setToolTip(
+                        "" if enabled else
+                        "Automatic is off for this panel \u2014 "
+                        "you declined it in Assumptions below. "
+                        "Allow again there to use it.")
+            except Exception:
+                pass
+
+        def _note_auto_operation(self, op, auto):
+            """Record the automatic operation choice (R-14), in
+            plain words, once per distinct choice.  Undo pins the
+            same operation as a manual choice (geometry identical,
+            nothing automatic any more); No+ pins it and disables
+            Automatic for this panel.  Recording only -- the
+            choice itself was already made exactly as before."""
+            combo = getattr(self, "operation_combo", None)
+            if combo is None:
+                return
+            try:
+                choice = combo.currentText()
+            except Exception:
+                return
+            if not auto or choice != "Automatic":
+                return
+            # No profile (or no revolve axis) yet: the resolved
+            # operation is a placeholder, not an assumption.
+            try:
+                ready = self._has_profile()
+            except Exception:
+                ready = False
+            if getattr(self, "axis", True) is None:
+                ready = False
+            if not ready:
+                for _e in self.assumption_entries():
+                    if _e.get("rule") == "auto-operation" \
+                            and _e.get("status") == "active":
+                        self._assumption_engine.mark(
+                            _e["id"], "superseded")
+                return
+            names = {"Join": "Join", "Cut": "Cut",
+                     "NewBody": "New Body",
+                     "Intersect": "Intersect"}
+            reasons = {
+                "Join": "the new volume touches the existing "
+                        "solid without overlapping it",
+                "Cut": "the new volume overlaps the existing solid",
+                "NewBody": "the new volume touches nothing",
+                "Intersect": "only the overlap with the existing "
+                             "solid is kept",
+            }
+            if op not in names:
+                return
+            manual = names[op]
+            def _pin(_manual=manual):
+                idx = combo.findText(_manual)
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+            def _reenable():
+                self._set_automatic_item_enabled(True)
+                idx = combo.findText("Automatic")
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+            self.record_assumption(
+                "auto-operation",
+                "Operation set to %s automatically \u2014 %s."
+                % (manual, reasons[op]),
+                key=op, undo=_pin, reenable=_reenable,
+                on_decline=lambda:
+                    self._set_automatic_item_enabled(False),
+                rule_label="choosing the operation automatically")
 
         # -- shared profile behaviour (P1 + P2) -------------------------
         # Every guided panel picks its profile the same way (recording
@@ -9311,8 +9424,23 @@ if Gui is not None and QtWidgets is not None:
                     return False
                 if self.sketch is target and not self._subs:
                     return False
+                # R-14: taking the whole sketch when it holds
+                # several regions assumes every region is wanted.
+                # Declined (No+) in this panel: ask for a region.
+                regions = sketch_regions(target)
+                if len(regions) > 1 and self.assumption_suppressed(
+                        "whole-sketch-profile"):
+                    self.status_label.setText(
+                        "Pick a region of \u201c%s\u201d \u2014 "
+                        "using the whole sketch is off for this "
+                        "panel (see Assumptions)."
+                        % target.Label)
+                    return False
                 self.sketch = target
                 self._subs = []
+                if len(regions) > 1:
+                    self._note_whole_sketch_profile(
+                        target, len(regions))
             else:
                 return False
             # A sketch pick replaces a face profile (see the face
@@ -9359,6 +9487,23 @@ if Gui is not None and QtWidgets is not None:
             if self._subs:
                 return len(self._subs)
             return 1
+
+        def _note_whole_sketch_profile(self, target, count):
+            """Record the whole-sketch assumption (R-14): every
+            region of the sketch is the profile.  Undo clears the
+            profile so a single region can be picked instead."""
+            def _undo():
+                self._on_clear_profile()
+                self._sync_region_selection()
+                self._update_profile_button()
+                self._update_ok_button()
+                self._refresh_status()
+            self.record_assumption(
+                "whole-sketch-profile",
+                "Whole sketch used: all %d regions of \u201c%s\u201d "
+                "are the profile." % (count, target.Label),
+                key=target.Name, undo=_undo,
+                rule_label="using the whole sketch as the profile")
 
         def _has_profile(self):
             """True when any profile is picked — sketch or face (F2)."""
@@ -9611,7 +9756,25 @@ if Gui is not None and QtWidgets is not None:
 
         def _offer_shape_binder(self, target, sub):
             """Stage the ShapeBinder offer for a cross-Body pick."""
+            # R-14: declined (No+) in this panel -- no more offers
+            # until the panel closes; say so instead of staging.
+            if self.assumption_suppressed("binder-offer"):
+                self.status_label.setText(
+                    "That sketch belongs to another Body. "
+                    "Linked-sketch offers are off for this panel "
+                    "(see Assumptions) \u2014 pick a sketch in %s."
+                    % self.body.Label)
+                return
             self._cross_body = (target, sub)
+            self.record_assumption(
+                "binder-offer",
+                "Sketch \u201c%s\u201d belongs to another Body "
+                "\u2014 offering to link it into %s."
+                % (target.Label, self.body.Label),
+                key=target.Name,
+                undo=self._on_dismiss_shape_binder,
+                rule_label="linked-sketch offers",
+                supersede=False)
             label = getattr(self, "binder_label", None)
             if label is not None:
                 label.setText(
@@ -9671,6 +9834,27 @@ if Gui is not None and QtWidgets is not None:
             self._restore_hidden_for_pick()
             # P9: accepting the binder offer is an explicit user pick.
             self._profile_pick_explicit = True
+            # R-14: the link itself is now the assumption on record
+            # (the offer row is spent); Undo clears the profile and
+            # drops the linked sketch, No+ also stops new offers.
+            for _e in self.assumption_entries():
+                if _e.get("rule") == "binder-offer" \
+                        and _e.get("status") == "active":
+                    self._assumption_engine.mark(
+                        _e["id"], "accepted")
+            def _undo_link():
+                self._on_clear_profile()
+                self._sync_region_selection()
+                self._update_profile_button()
+                self._update_ok_button()
+                self._refresh_status()
+            self.record_assumption(
+                "binder-link",
+                "Linked sketch \u201c%s\u201d into %s and used it "
+                "as the profile." % (target.Label, self.body.Label),
+                key=target.Name, undo=_undo_link,
+                rule_label="linked-sketch offers",
+                suppress_rule="binder-offer", supersede=False)
             self._sync_feature()
             self._sync_region_selection()
             self._update_profile_button()
@@ -12160,10 +12344,14 @@ if Gui is not None and QtWidgets is not None:
             if self.feature is None:
                 return
             try:
+                op, _auto = self._resolved_operation()
+                # R-14: this runs on every sync/status refresh, so
+                # the automatic operation is recorded (deduped)
+                # wherever it is resolved for the preview.
+                self._note_auto_operation(op, _auto)
                 vobj = self.feature.ViewObject
                 if vobj is None:
                     return
-                op, _auto = self._resolved_operation()
                 if op == "Cut" and self.sketch is not None:
                     vobj.PreviewColor = (1.0, 0.0, 0.0)
                 else:
@@ -19863,6 +20051,13 @@ if Gui is not None and QtWidgets is not None:
                     "Tangent chain: %s expanded to %d edges "
                     "(pick-time — later edits do not re-chain)."
                     % (edge_sub, len(added)))
+                def _remove_chain(extras, _cur=cur):
+                    for _e in extras:
+                        if _e in _cur["edges"]:
+                            _cur["edges"].remove(_e)
+                    self._sync_set_mirror()
+                self._note_chain_expansion(
+                    edge_sub, list(added), "edges", _remove_chain)
             return True
 
         def _add_face(self, face_sub):
@@ -21092,6 +21287,12 @@ if Gui is not None and QtWidgets is not None:
                     "Tangent chain: %s expanded to %d edges "
                     "(pick-time — later edits do not re-chain)."
                     % (edge_sub, len(added)))
+                def _remove_chain(extras):
+                    for _e in extras:
+                        if _e in self._edges:
+                            self._edges.remove(_e)
+                self._note_chain_expansion(
+                    edge_sub, list(added), "edges", _remove_chain)
             return True
 
         def _add_face(self, face_sub):
@@ -22099,6 +22300,12 @@ if Gui is not None and QtWidgets is not None:
                     "Tangent chain: %s expanded to %d faces "
                     "(pick-time — later edits do not re-chain)."
                     % (face_sub, len(added)))
+                def _remove_chain(extras):
+                    for _f in extras:
+                        if _f in self._faces:
+                            self._faces.remove(_f)
+                self._note_chain_expansion(
+                    face_sub, list(added), "faces", _remove_chain)
             return True
 
         def _remove_face(self, face_sub):
@@ -25300,6 +25507,26 @@ if Gui is not None and QtWidgets is not None:
             if self._applying:
                 return
             want = bool(self.symmetric_check.isChecked())
+            if want and self.assumption_suppressed(
+                    "symmetric-pattern"):
+                # R-14: declined (No+) in this panel.  The
+                # uncheck is deferred: setChecked inside the
+                # stateChanged emission desyncs the checkbox
+                # (isChecked False, internal state Checked, the
+                # next click then emits nothing -- measured).
+                def _uncheck_symmetric():
+                    self._applying = True
+                    try:
+                        self.symmetric_check.setChecked(False)
+                    finally:
+                        self._applying = False
+                QtCore.QTimer.singleShot(0, _uncheck_symmetric)
+                self._f11_note = (
+                    "Symmetric is off for this panel \u2014 you "
+                    "declined it in Assumptions below. Allow "
+                    "again there to use it.")
+                self._refresh_status()
+                return
             if want:
                 # Symmetric + a bound Occurrences count cannot both
                 # hold: the spin counts the total while the property
@@ -25339,6 +25566,26 @@ if Gui is not None and QtWidgets is not None:
             self._sync_feature()
             self._update_ok_button()
             self._refresh_status()
+            if want:
+                # R-14: Symmetric is written for the user -- the
+                # second direction mirrors the first and the count
+                # splits per side.  Record it; Undo/No+ turn
+                # Symmetric back off.
+                def _undo_symmetric():
+                    self.symmetric_check.setChecked(False)
+                self.record_assumption(
+                    "symmetric-pattern",
+                    "Symmetric: copies are mirrored about the "
+                    "original \u2014 the second direction and "
+                    "the per-side count are set for you.",
+                    key="symmetric", undo=_undo_symmetric,
+                    rule_label="symmetric copies")
+            else:
+                for _e in self.assumption_entries():
+                    if _e.get("rule") == "symmetric-pattern" \
+                            and _e.get("status") == "active":
+                        self._assumption_engine.mark(
+                            _e["id"], "superseded")
 
         def _on_dir2_enable_changed(self, _state=None):
             if self._applying:
@@ -27749,7 +27996,32 @@ if Gui is not None and QtWidgets is not None:
             if reason is not None:
                 self.status_label.setText(reason)
                 return False
+            if sub.startswith("InternalFace") \
+                    and self.assumption_suppressed(
+                        "whole-sketch-profile"):
+                self.status_label.setText(
+                    "Using the whole sketch from a region click "
+                    "is off for this panel (see Assumptions) "
+                    "\u2014 click the sketch in the tree to use "
+                    "the whole sketch.")
+                return False
             self._profiles.append((target, ""))
+            if sub.startswith("InternalFace"):
+                # R-14: a region click names the whole sketch.
+                def _undo_loft_profile(_t=target):
+                    self._profiles = [
+                        (o, s_) for (o, s_) in self._profiles
+                        if not self._same_obj(o, _t)]
+                    self._after_pick_change()
+                self.record_assumption(
+                    "whole-sketch-profile",
+                    "Whole sketch used: a loft profile is the "
+                    "whole of \u201c%s\u201d, not just the "
+                    "region clicked." % target.Label,
+                    key=target.Name, undo=_undo_loft_profile,
+                    rule_label="using the whole sketch as the "
+                               "profile",
+                    supersede=False)
             return True
 
         def _on_canvas_pick(self, target, sub):
@@ -29067,6 +29339,15 @@ if Gui is not None and QtWidgets is not None:
             if reason is not None:
                 self.status_label.setText(reason)
                 return False
+            if sub.startswith("InternalFace") \
+                    and self.assumption_suppressed(
+                        "whole-sketch-profile"):
+                self.status_label.setText(
+                    "Using the whole sketch from a region click "
+                    "is off for this panel (see Assumptions) "
+                    "\u2014 click the sketch in the tree to use "
+                    "the whole sketch.")
+                return False
             if self._path is not None:
                 meet = self._meet_reason_for(target, self._path)
                 if meet is not None:
@@ -29075,6 +29356,22 @@ if Gui is not None and QtWidgets is not None:
             self._profile = (target, "")
             self.sketch = target
             self._subs = []
+            if sub.startswith("InternalFace"):
+                # R-14: a region click names the whole sketch.
+                def _undo_sweep_profile():
+                    self._profile = None
+                    self.sketch = None
+                    self._subs = []
+                    self._after_pick_change()
+                self.record_assumption(
+                    "whole-sketch-profile",
+                    "Whole sketch used: a sweep profile is the "
+                    "whole of \u201c%s\u201d, not just the "
+                    "region clicked." % target.Label,
+                    key=target.Name, undo=_undo_sweep_profile,
+                    rule_label="using the whole sketch as the "
+                               "profile",
+                    supersede=False)
             return True
 
         def _try_path_pick(self, target, sub):
@@ -29135,7 +29432,8 @@ if Gui is not None and QtWidgets is not None:
                             return self._add_path_edge(target, sub)
                     except Exception:
                         pass
-                if self._chain:
+                if self._chain and not self.assumption_suppressed(
+                        "path-chain"):
                     chained = chain_wire_for_edge(target, sub)
                     if chained is None:
                         self.status_label.setText(
@@ -29152,6 +29450,21 @@ if Gui is not None and QtWidgets is not None:
                         self.status_label.setText(meet)
                         return False
                 self._path = (obj, list(subs))
+                if len(subs) > 1:
+                    def _undo_path_chain(_obj=obj, _sub=sub):
+                        self._path = (_obj, [_sub])
+                        self._sync_feature()
+                        self._update_ok_button()
+                        self._refresh_status()
+                    self.record_assumption(
+                        "path-chain",
+                        "Chain selection: picking %s also picked "
+                        "the other %d edges of its wire as the "
+                        "path." % (sub, len(subs) - 1),
+                        key=(obj.Name, sub, tuple(subs)),
+                        undo=_undo_path_chain,
+                        rule_label="chain selection for the path",
+                        supersede=False)
                 return True
             return False
 

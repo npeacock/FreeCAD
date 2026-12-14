@@ -9,6 +9,7 @@ SET(ModernDisplay_SRCS
     ModernDisplayCmd.py
     ModernDisplayRegistry.py
     ModernDisplayEvents.py
+    ModernDisplayAssumptions.py
     ModernDisplayPanelBase.py
     ModernDisplayPalette.py
     ModernDisplayTaskStrip.py
@@ -53,6 +54,7 @@ SET(ModernDisplay_Test_SRCS
     ModernDisplayTests/verify_r12_gui.py
     ModernDisplayTests/verify_r13_gui.py
     ModernDisplayTests/verify_r13_restart.py
+    ModernDisplayTests/verify_r14_gui.py
     ModernDisplayTests/run_gui_gates.py
     ModernDisplayTests/update_manifest.py
     ModernDisplayTests/README.md

@@ -3104,5 +3104,57 @@
    ]
   },
   "total": 4
+ },
+ "r14_gui": {
+  "gates": {
+   "gate_r14": [
+    "r14_leaf_imports_nothing",
+    "r14_registry_toggle_default_on",
+    "r14_sketch_delegates_to_leaf",
+    "r14_lint_user_strings_clean",
+    "r14_settings_home_has_toggle",
+    "r14_settings_toggle_off",
+    "r14_settings_toggle_back_on",
+    "r14_extrude_panel_open",
+    "r14_auto_operation_row_plain",
+    "r14_section_visible_wraps",
+    "r14_auto_new_body_geometry",
+    "r14_auto_undo_pins_manual",
+    "r14_auto_undo_geometry_identical",
+    "r14_auto_row_again_after_undo",
+    "r14_auto_decline_pins_and_disables",
+    "r14_auto_suppressed_within_panel",
+    "r14_auto_allow_again_restores",
+    "r14_suppression_lifts_on_close",
+    "r14_next_panel_logs_again",
+    "r14_d8_off_no_rows",
+    "r14_d8_off_silent_inference_identical",
+    "r14_fillet_panel_open",
+    "r14_chain_expansion_row",
+    "r14_chain_undo_keeps_seed_only",
+    "r14_chain_decline_removes_extras",
+    "r14_chain_suppressed_within_panel",
+    "r14_chain_allow_again_expands",
+    "r14_whole_sketch_row",
+    "r14_whole_sketch_decline_clears",
+    "r14_whole_sketch_suppressed_refuses",
+    "r14_region_pick_still_works",
+    "r14_whole_sketch_allow_again",
+    "r14_binder_panel_in_first_body",
+    "r14_binder_offer_row",
+    "r14_binder_offer_decline_dismisses",
+    "r14_binder_offer_suppressed_within_panel",
+    "r14_binder_offer_allow_again",
+    "r14_binder_link_row",
+    "r14_binder_link_undo_clears",
+    "r14_pattern_panel_open",
+    "r14_symmetric_row",
+    "r14_symmetric_decline_turns_off",
+    "r14_symmetric_suppressed_within_panel",
+    "r14_symmetric_allow_again",
+    "r14_report_view_clean"
+   ]
+  },
+  "total": 45
  }
 }

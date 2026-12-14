@@ -42,14 +42,15 @@ Subclass hooks (defaults are safe no-ops / refuse):
 
 Headless-safe: importing this module needs no Gui.  The class is
 defined either way; Gui-only behaviour guards on availability.
-Gui-layer Python only; imports the leaf events module and
-nothing else from Modern Display.
+Gui-layer Python only; imports the leaf events and assumption-log
+modules and nothing else from Modern Display.
 """
 
 import re
 
 import FreeCAD as App
 
+import ModernDisplayAssumptions as _Assumptions
 import ModernDisplayEvents as _Events
 
 try:
@@ -101,6 +102,47 @@ def guided_task_panel_open():
         return Gui.Control.activeTaskDialog() is not None
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------------------
+# Assumption log switch (R-14 D8)
+# ---------------------------------------------------------------------------
+
+ASSUMPTION_LOG_PARAM = "AssumptionLog"
+_PARAM_GROUP = "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+
+
+def assumption_log_enabled():
+    """Guided-panel assumption log on/off (persisted, default ON).
+
+    On: guided inference (automatic operation, tangent-chain
+    expansion, linked-sketch offers, whole-sketch profile, ...)
+    is listed in the panel with per-entry Undo and No+ decline.
+    Off: silent inference exactly as before R-14 -- no rows, no
+    suppression, the same choices made the same way.  The sketch
+    assumption log predates this switch and is not governed by it.
+    """
+    try:
+        return bool(App.ParamGet(_PARAM_GROUP).GetBool(
+            ASSUMPTION_LOG_PARAM, True))
+    except Exception:
+        return True
+
+
+def set_assumption_log(enabled):
+    """Set the assumption-log switch and persist it (D8).  A panel
+    already open follows it on its next status refresh: off hides
+    the section and stops recording/suppressing at once."""
+    App.ParamGet(_PARAM_GROUP).SetBool(
+        ASSUMPTION_LOG_PARAM, bool(enabled))
+    App.saveParameter()
+    panel = get_active_panel()
+    if panel is not None:
+        try:
+            panel._refresh_assumption_section()
+        except Exception:
+            pass
+    return bool(enabled)
 
 
 # ---------------------------------------------------------------------------
@@ -482,6 +524,13 @@ class GuidedTaskPanelBase:
         self.status_label = None
         self._unavailable_label = None
         self._d_hint_label = None
+        # R-14: this panel operation's assumption log (leaf
+        # engine).  Suppressions live and die with the panel:
+        # teardown closes the log, lifting every No+.
+        self._assumption_engine = _Assumptions.AssumptionLog()
+        self._assumption_section = None
+        self._assumption_rows_layout = None
+        self._assumption_signature = None
 
     # -- subclass hooks (safe defaults) ------------------------------
     def _is_valid(self):
@@ -987,10 +1036,12 @@ class GuidedTaskPanelBase:
         if self._status_blocked():
             self._refresh_d_hint()
             self._refresh_unavailable_notes()
+            self._refresh_assumption_section()
             self._reapply_preview()
             return
         result = self._render_status()
         if result is None:
+            self._refresh_assumption_section()
             return
         if isinstance(result, dict):
             messages = result.get("messages")
@@ -1017,6 +1068,7 @@ class GuidedTaskPanelBase:
             callback()
         self._refresh_d_hint()
         self._refresh_unavailable_notes()
+        self._refresh_assumption_section()
         self._reapply_preview()
 
     def _reapply_preview(self):
@@ -1072,6 +1124,259 @@ class GuidedTaskPanelBase:
         except Exception:
             pass
         return False
+
+
+    # -- assumption log (R-14) ---------------------------------------
+    # Guided inference is recorded here, in plain words, with a
+    # per-entry Undo and a No+ decline scoped to this panel
+    # operation.  The engine is the leaf AssumptionLog; this base
+    # owns the section widget and the D8 switch check, so every
+    # guided/assembly panel gets the log without restating it.
+    # Recording never changes the inference: callers infer first,
+    # exactly as before, then record what they did.  With the
+    # switch off, record/suppression are no-ops and inference is
+    # silent exactly as before R-14.
+    def assumption_entries(self):
+        """This operation's log entries, oldest first (copies)."""
+        try:
+            return [dict(e) for e in self._assumption_engine.entries]
+        except Exception:
+            return []
+
+    def assumption_suppressed(self, rule):
+        """True when ``rule`` was declined (No+) in this panel and
+        the log switch is on.  Callers check this before inferring;
+        off means never suppressed -- silent inference exactly."""
+        if not assumption_log_enabled():
+            return False
+        try:
+            return self._assumption_engine.is_suppressed(rule)
+        except Exception:
+            return False
+
+    def record_assumption(self, rule, note, key=None, undo=None,
+                          rule_label=None, suppress_rule=None,
+                          reenable=None, supersede=True,
+                          on_decline=None):
+        """Record one guided inference in plain words.  Returns the
+        entry, or None when the switch is off or the rule was
+        declined for this panel.  ``undo`` reverts the choice;
+        ``reenable`` runs if the user lifts a No+ suppression."""
+        if not assumption_log_enabled():
+            return None
+        try:
+            entry = self._assumption_engine.record(
+                rule, plain_user_text(note), key=key, undo=undo,
+                suppress_rule=suppress_rule, supersede=supersede,
+                on_decline=on_decline)
+        except Exception:
+            return None
+        if entry is not None:
+            labels = getattr(self, "_assumption_rule_labels", None)
+            if labels is None:
+                labels = self._assumption_rule_labels = {}
+            labels[entry["suppress_rule"]] = (
+                rule_label or plain_user_text(note))
+            if reenable is not None:
+                hooks = getattr(self, "_assumption_reenable", None)
+                if hooks is None:
+                    hooks = self._assumption_reenable = {}
+                hooks[entry["suppress_rule"]] = reenable
+            self._refresh_assumption_section()
+        return entry
+
+    def undo_assumption(self, entry_id):
+        """Undo one logged assumption only; the rule stays on."""
+        try:
+            ok = self._assumption_engine.undo_entry(entry_id)
+        except Exception:
+            ok = False
+        self._schedule_assumption_refresh()
+        return ok
+
+    def decline_assumption(self, entry_id):
+        """Decline one assumption for this panel (No+): revert it
+        and do not infer it again until the panel closes."""
+        try:
+            ok = self._assumption_engine.decline_entry(entry_id)
+        except Exception:
+            ok = False
+        self._schedule_assumption_refresh()
+        return ok
+
+    def reenable_assumption(self, rule):
+        """Lift one No+ suppression in this panel (Allow again)."""
+        try:
+            ok = self._assumption_engine.unsuppress(rule)
+        except Exception:
+            ok = False
+        hooks = getattr(self, "_assumption_reenable", {}) or {}
+        hook = hooks.pop(rule, None)
+        if hook is not None:
+            try:
+                hook()
+            except Exception:
+                pass
+        self._schedule_assumption_refresh()
+        return ok
+
+    def _schedule_assumption_refresh(self):
+        # Deferred: a button click must not rebuild the row that
+        # is handling the click.
+        if QtCore is not None:
+            try:
+                QtCore.QTimer.singleShot(
+                    0, self._refresh_assumption_section)
+                return
+            except Exception:
+                pass
+        self._refresh_assumption_section()
+
+    def _ensure_assumption_section(self):
+        """Append the Assumptions section at the end of the form,
+        once per form.  Hidden until there is an entry or a
+        suppression to show.  End-of-form on purpose: a row
+        appearing mid-panel must never push the controls the user
+        is about to click down the dock (measured: it moved the
+        Pattern Symmetric checkbox out from under its click)."""
+        if QtWidgets is None:
+            return False
+        if self._assumption_section is not None:
+            return True
+        form = getattr(self, "form", None)
+        status = getattr(self, "status_label", None)
+        if form is None or status is None:
+            return False
+        try:
+            layout = form.layout()
+            if layout is None and status.parentWidget() is not None:
+                layout = status.parentWidget().layout()
+            if layout is None:
+                return False
+            section = QtWidgets.QGroupBox("Assumptions", form)
+            section.setObjectName("ModernAssumptionLogSection")
+            rows = QtWidgets.QVBoxLayout(section)
+            rows.setContentsMargins(6, 6, 6, 6)
+            # Before a trailing stretch, so the section sits with
+            # the controls instead of below the empty space.
+            index = layout.count()
+            if index > 0 and layout.itemAt(index - 1).spacerItem() \
+                    is not None:
+                index -= 1
+            layout.insertWidget(index, section)
+            section.hide()
+            self._assumption_section = section
+            self._assumption_rows_layout = rows
+            fit_panel_form(form)
+            return True
+        except Exception:
+            return False
+
+    def _refresh_assumption_section(self):
+        """Rebuild the Assumptions rows when anything changed.
+        Never raises -- the status template calls this on every
+        refresh, and the signature guard keeps that cheap."""
+        try:
+            engine = self._assumption_engine
+            enabled = assumption_log_enabled()
+            signature = (
+                enabled,
+                tuple((e.get("id"), e.get("status"),
+                       e.get("note")) for e in engine.entries),
+                tuple(engine.suppressed_rules()))
+            if signature == self._assumption_signature:
+                return
+            if not self._ensure_assumption_section():
+                return
+            self._assumption_signature = signature
+            section = self._assumption_section
+            rows = self._assumption_rows_layout
+            while rows.count():
+                item = rows.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+            entries = list(engine.entries)
+            suppressed = engine.suppressed_rules()
+            if not enabled or (not entries and not suppressed):
+                section.hide()
+                return
+            labels = getattr(self, "_assumption_rule_labels", {})
+            for entry in entries:
+                rows.addWidget(self._assumption_row(entry))
+            for rule in suppressed:
+                rows.addWidget(self._assumption_suppressed_row(
+                    rule, labels.get(rule, rule)))
+            section.show()
+            fit_panel_form(getattr(self, "form", None))
+        except Exception:
+            pass
+
+    def _assumption_row(self, entry):
+        row = QtWidgets.QWidget(self._assumption_section)
+        row.setObjectName(
+            "ModernAssumptionRow%s" % entry.get("id"))
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        status = str(entry.get("status") or "active")
+        text = str(entry.get("note") or "")
+        if status != "active":
+            text = "%s [%s]" % (text, status)
+        label = QtWidgets.QLabel(text, row)
+        label.setObjectName(
+            "ModernAssumptionNote%s" % entry.get("id"))
+        label.setWordWrap(True)
+        policy = label.sizePolicy()
+        policy.setHorizontalPolicy(QtWidgets.QSizePolicy.Ignored)
+        label.setSizePolicy(policy)
+        label.setMinimumWidth(0)
+        if status != "active":
+            label.setEnabled(False)
+        layout.addWidget(label, 1)
+        eid = entry.get("id")
+        undo_btn = QtWidgets.QPushButton("Undo", row)
+        undo_btn.setObjectName("ModernAssumptionUndo%s" % eid)
+        undo_btn.setToolTip(
+            "Undo this choice only \u2014 it can happen again.")
+        undo_btn.setEnabled(status == "active")
+        undo_btn.clicked.connect(
+            lambda _c=False, _e=eid: self.undo_assumption(_e))
+        layout.addWidget(undo_btn)
+        decline_btn = QtWidgets.QPushButton("No+", row)
+        decline_btn.setObjectName(
+            "ModernAssumptionDecline%s" % eid)
+        decline_btn.setToolTip(
+            "Undo this, and do not do it again in this panel.")
+        decline_btn.setEnabled(status == "active")
+        decline_btn.clicked.connect(
+            lambda _c=False, _e=eid: self.decline_assumption(_e))
+        layout.addWidget(decline_btn)
+        return row
+
+    def _assumption_suppressed_row(self, rule, rule_label):
+        row = QtWidgets.QWidget(self._assumption_section)
+        safe = re.sub(r"[^A-Za-z0-9]+", "_", str(rule))
+        row.setObjectName("ModernAssumptionSuppressed_%s" % safe)
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        label = QtWidgets.QLabel(
+            "Not again in this panel: %s" % rule_label, row)
+        label.setWordWrap(True)
+        policy = label.sizePolicy()
+        policy.setHorizontalPolicy(QtWidgets.QSizePolicy.Ignored)
+        label.setSizePolicy(policy)
+        label.setMinimumWidth(0)
+        label.setEnabled(False)
+        layout.addWidget(label, 1)
+        btn = QtWidgets.QPushButton("Allow again", row)
+        btn.setObjectName("ModernAssumptionAllow_%s" % safe)
+        btn.setToolTip(
+            "Allow this again in this panel.")
+        btn.clicked.connect(
+            lambda _c=False, _r=rule:
+                self.reenable_assumption(_r))
+        layout.addWidget(btn)
+        return row
 
     # -- snapshot field spec -----------------------------------------
     # A panel states its snapshot fields once, as tuples (or dicts
@@ -1373,6 +1678,10 @@ class GuidedTaskPanelBase:
         # closeDialog, form-destroyed, launch failure) leaves no
         # stranded transaction and no leaked object.
         self._safe_teardown_step("reap", self._reap_uncommitted)
+        # R-14: the operation closed -- No+ suppressions lift.
+        self._safe_teardown_step(
+            "close assumption log",
+            lambda: self._assumption_engine.close())
         # An in-canvas overlay is a child of the GL widget, not
         # the panel form -- it would outlive the panel.
         self._safe_teardown_step(

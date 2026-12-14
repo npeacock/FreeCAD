@@ -30,6 +30,17 @@ selection-behaviour contract (A5a), and the task strip (A4).
   S / D / Ctrl+K and where Settings lives. Dismiss it with **Got
   it** and it never shows again; the **First-run welcome** switch
   in Settings turns it off before it ever appears.
+- **Assumption log (R-14):** choices a guided panel makes for you
+  — the automatic operation (Join / Cut / New Body), tangent-chain
+  expansion, a whole-sketch profile, a linked-sketch offer, symmetric
+  pattern copies — are listed in the panel's **Assumptions** section
+  in plain words, each with **Undo** (revert that choice only) and
+  **No+** (revert it and do not do it again in this panel; the
+  suppression lifts when the panel closes, and **Allow again**
+  lifts it sooner). The **Assumption log in guided panels** switch
+  in Settings (automatic behaviour group, on by default) turns the
+  log off: the same choices are then made silently, exactly as
+  before. The sketch assumption log is separate and unchanged.
 
 ## What it is / is not
 

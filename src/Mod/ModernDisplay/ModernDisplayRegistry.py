@@ -644,6 +644,21 @@ TOGGLES = (
        ("ModernDisplayCmd", "confirm_key_enabled"),
        ("ModernDisplayCmd", "set_confirm_key"),
        group="Keys"),
+    # R-14: guided inference is listed in the panel (Assumptions
+    # section) with per-entry Undo / No+ decline.  Off = silent
+    # inference exactly as before; the sketch log is separate.
+    _t("assumption_log", "Assumption log in guided panels",
+       "ModernStrip_AssumptionLog",
+       "Assumption log: choices a guided panel makes for you "
+       "(automatic operation, tangent-chain expansion, "
+       "linked-sketch offers, whole-sketch profile) are listed "
+       "in the panel, each with Undo and No+ (not again in this "
+       "panel). Off makes those choices silently, exactly as "
+       "before; the sketch assumption log is separate.",
+       "AssumptionLog",
+       ("ModernDisplayPanelBase", "assumption_log_enabled"),
+       ("ModernDisplayPanelBase", "set_assumption_log"),
+       group="Automatic behaviour"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

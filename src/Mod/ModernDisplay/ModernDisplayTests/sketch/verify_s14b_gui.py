@@ -157,7 +157,8 @@ def run():
     # D-check / first-run toggles in Settings, + Settings key
     # map button.  (The welcome banner floats over the canvas,
     # so its buttons are not strip children.)
-    check("s14b_strip_button_count", len(strip_btns) == 61,
+    # R-14: + assumption-log toggle in Settings.
+    check("s14b_strip_button_count", len(strip_btns) == 62,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -178,6 +179,7 @@ def run():
         "ModernStrip_SelectionSwitching",
         "ModernStrip_SketchHealth",
         "ModernStrip_StatusReadout", "ModernStrip_ConfirmKey",
+        "ModernStrip_AssumptionLog",
         "ModernStrip_FirstRunTeaching", "ModernStrip_KeyMap",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
@@ -230,8 +232,10 @@ def run():
     # R-13: + D-key confirm check, First-run welcome,
     # Selection readout, Selection-driven ribbon switching,
     # Sketch health (Settings home completed).
+    # R-14: + Assumption log in guided panels.
     check("s14b_strip_task_labels",
           task_texts == ["Assembly", "Assembly status banner",
+                         "Assumption log in guided panels",
                          "Check interference on solve",
                          "D-key confirm check", "Delete guard",
                          "Double-click edit", "First-run welcome",

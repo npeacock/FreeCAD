@@ -82,6 +82,7 @@ import time
 
 import FreeCAD as App
 
+import ModernDisplayAssumptions as _Assumptions
 import ModernDisplayRegistry as _Registry
 
 try:
@@ -8937,16 +8938,16 @@ def apply_snap_inference(sketch, snap, new_geo, new_pos,
 # re-enable them. All of this section is headless-safe (the GUI log
 # widget lives in the manager, below).
 
-S8B_DOC_PROP = "ModernSuppressedRules"
-S8B_PARAM_GROUP = "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
-S8B_PARAM_KEY = "SuppressedRules"
-S8B_LEVELS = ("once", "feature", "document", "never")
-S8B_LEVEL_LABELS = {
-    "once": "this one only",
-    "feature": "this feature",
-    "document": "this part",
-    "never": "never again",
-}
+# R-14: the engine (levels, suppression stores, scope resolution,
+# the operation log) lives in the leaf ModernDisplayAssumptions
+# module, shared with the guided panels.  These names stay as the
+# sketch-side spelling; the constraint-signature revert below is
+# sketch-specific and stays here.
+S8B_DOC_PROP = _Assumptions.DOC_PROP
+S8B_PARAM_GROUP = _Assumptions.PARAM_GROUP
+S8B_PARAM_KEY = _Assumptions.PARAM_KEY
+S8B_LEVELS = _Assumptions.LEVELS
+S8B_LEVEL_LABELS = _Assumptions.LEVEL_LABELS
 
 
 def _constraint_signature(con):
@@ -9070,132 +9071,46 @@ def revert_inference(sketch, action, txn_name="Modern Assumption Undo"):
 
 
 def doc_suppressed_rules(doc):
-    """The document-level (No++) suppressed rules, [] when the
-    document has no such property yet. Never raises."""
-    try:
-        if doc is None:
-            return []
-        return [str(r) for r in (doc.ModernSuppressedRules or [])]
-    except Exception:
-        return []
+    """The document-level (No++) suppressed rules (leaf engine)."""
+    return _Assumptions.doc_suppressed_rules(doc)
 
 
 def doc_suppress_rule(doc, rule):
-    """Add ``rule`` to the document's No++ list (creating the
-    App::PropertyStringList lazily). Returns True when the rule is
-    now suppressed at document scope. The property saves with the
-    .FCStd, so the suppression survives a reload of the part."""
-    if doc is None:
-        return False
-    try:
-        rules = doc_suppressed_rules(doc)
-        if rule in rules:
-            return True
-        try:
-            doc.addProperty("App::PropertyStringList",
-                            S8B_DOC_PROP, "ModernDisplay",
-                            "Modern sketch: rules the user declined "
-                            "for this part (S8b No++).")
-        except Exception:
-            pass
-        doc.ModernSuppressedRules = rules + [rule]
-        return rule in doc_suppressed_rules(doc)
-    except Exception:
-        return False
+    """Add ``rule`` to the document's No++ list (leaf engine)."""
+    return _Assumptions.doc_suppress_rule(doc, rule)
 
 
 def doc_unsuppress_rule(doc, rule):
-    """Remove ``rule`` from the document's No++ list. Returns True
-    when the rule is no longer suppressed at document scope."""
-    if doc is None:
-        return True
-    try:
-        rules = doc_suppressed_rules(doc)
-        if rule not in rules:
-            return True
-        doc.ModernSuppressedRules = [r for r in rules if r != rule]
-        return rule not in doc_suppressed_rules(doc)
-    except Exception:
-        return False
+    """Remove ``rule`` from the document's No++ list (leaf)."""
+    return _Assumptions.doc_unsuppress_rule(doc, rule)
 
 
 def never_suppressed_rules():
-    """The never-again (No+++) rules from the user parameters —
-    one comma-separated string, so the list is enumerable without
-    probing the parameter tree. Never raises."""
-    try:
-        grp = App.ParamGet(S8B_PARAM_GROUP)
-        raw = grp.GetString(S8B_PARAM_KEY, "")
-        return [r for r in (s.strip() for s in raw.split(",")) if r]
-    except Exception:
-        return []
+    """The never-again (No+++) rules from user parameters (leaf)."""
+    return _Assumptions.never_suppressed_rules(App)
 
 
 def never_suppress_rule(rule):
-    """Add ``rule`` to the never-again list and flush the user
-    parameters to disk (App.saveParameter — a crash before the
-    normal exit flush must not lose a 'never again'). Returns True
-    when the rule is now suppressed at never scope."""
-    try:
-        rules = never_suppressed_rules()
-        if rule not in rules:
-            grp = App.ParamGet(S8B_PARAM_GROUP)
-            grp.SetString(S8B_PARAM_KEY, ",".join(rules + [rule]))
-            try:
-                App.saveParameter()
-            except Exception:
-                pass
-        return rule in never_suppressed_rules()
-    except Exception:
-        return False
+    """Add ``rule`` to the never-again list, flushed (leaf)."""
+    return _Assumptions.never_suppress_rule(App, rule)
 
 
 def never_unsuppress_rule(rule):
-    """Remove ``rule`` from the never-again list (flushed). Returns
-    True when the rule is no longer suppressed at never scope."""
-    try:
-        rules = never_suppressed_rules()
-        if rule not in rules:
-            return True
-        grp = App.ParamGet(S8B_PARAM_GROUP)
-        grp.SetString(S8B_PARAM_KEY, ",".join(
-            [r for r in rules if r != rule]))
-        try:
-            App.saveParameter()
-        except Exception:
-            pass
-        return rule not in never_suppressed_rules()
-    except Exception:
-        return False
+    """Remove ``rule`` from the never-again list, flushed (leaf)."""
+    return _Assumptions.never_unsuppress_rule(App, rule)
 
 
 def suppression_scopes(rule, doc=None, session_suppressed=None):
     """The scopes suppressing ``rule`` right now, widest first:
-    subset of ["never", "document", "feature"]."""
-    scopes = []
-    try:
-        if rule in never_suppressed_rules():
-            scopes.append("never")
-    except Exception:
-        pass
-    try:
-        if doc is not None and rule in doc_suppressed_rules(doc):
-            scopes.append("document")
-    except Exception:
-        pass
-    try:
-        if session_suppressed is not None \
-                and rule in session_suppressed:
-            scopes.append("feature")
-    except Exception:
-        pass
-    return scopes
+    subset of ["never", "document", "feature"] (leaf engine)."""
+    return _Assumptions.suppression_scopes(
+        App, rule, doc=doc, session_suppressed=session_suppressed)
 
 
 def suppression_scope(rule, doc=None, session_suppressed=None):
     """The widest scope suppressing ``rule``, or None."""
-    scopes = suppression_scopes(rule, doc, session_suppressed)
-    return scopes[0] if scopes else None
+    return _Assumptions.suppression_scope(
+        App, rule, doc=doc, session_suppressed=session_suppressed)
 
 
 def is_rule_suppressed(rule, doc=None, session_suppressed=None):
@@ -11856,7 +11771,7 @@ if QtWidgets is not None:
             # the log widget (built lazily) and the palette it was
             # mounted into (the dock can be re-created between
             # sessions, so the mount follows the palette).
-            self._suppressed_feature = set()
+            self._assumption_engine = _Assumptions.AssumptionLog()
             self._action_seq = 0
             self._assumption_log = None
             self._assumption_log_palette = None
@@ -11877,6 +11792,24 @@ if QtWidgets is not None:
             # press consumed upstream, S4 — toggles on its own).
             self._construction_mode = False
             self._s14_x_toggled = False
+
+        @property
+        def _suppressed_feature(self):
+            """Feature-scope (No+) suppressions of this session --
+            the leaf engine's operation set (R-14)."""
+            engine = self.__dict__.get("_assumption_engine")
+            if engine is None:
+                engine = _Assumptions.AssumptionLog()
+                self.__dict__["_assumption_engine"] = engine
+            return engine.suppressed
+
+        @_suppressed_feature.setter
+        def _suppressed_feature(self, value):
+            engine = self.__dict__.get("_assumption_engine")
+            if engine is None:
+                engine = _Assumptions.AssumptionLog()
+                self.__dict__["_assumption_engine"] = engine
+            engine.suppressed = set(value or ())
 
         def create_tool_active(self):
             return self._create is not None
@@ -11966,7 +11899,7 @@ if QtWidgets is not None:
             # suppressions of the last session lift, the log starts
             # empty, and the log widget (re)mounts into the live
             # palette (S1's mounting point).
-            self._suppressed_feature = set()
+            self._assumption_engine.reset()
             self._action_seq = 0
             try:
                 self._mount_assumption_log()
@@ -11995,7 +11928,7 @@ if QtWidgets is not None:
             self._remove_view_handlers()
             # S8b: the session (the operation) ended — the No+
             # suppressions lift.
-            self._suppressed_feature = set()
+            self._assumption_engine.close()
             self._session_sketch = None
             self._tool_last = None
             self._pending_exact = None
