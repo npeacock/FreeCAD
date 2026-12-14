@@ -33,6 +33,10 @@ they differ, this package wins and the mirror is re-synced
   (pin Pattern + Ellipse via the Add… picker in one process,
   verify both subsets on the bar in a second, shared HOME;
   `--suite r4`).
+- `verify_r12_gui.py` — R-12 honest placeholders + visible
+  refusals: placeholder reasons, single-option labels,
+  D-confirm teaching/refusal, new-sketch consistency, and the
+  static user-string lint (seeded defects caught).
 - `verify_hx1_gui.py` — HX-1 hands-on defect gates: Neal's
   2026-12-12 video sequence scripted (white canvas contrast,
   eye-toggle restore, happy-path report-view silence, status

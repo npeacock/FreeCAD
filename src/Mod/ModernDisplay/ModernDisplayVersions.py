@@ -925,6 +925,10 @@ class VersionsPanel(object):
         btn_row.addStretch(1)
         btn_row.addWidget(refresh_btn)
         layout.addLayout(btn_row)
+        self._reason = QtWidgets.QLabel("", widget)
+        self._reason.setObjectName("ModernVersionsReason")
+        self._reason.setWordWrap(True)
+        layout.addWidget(self._reason)
         self._restore_btn.clicked.connect(self._on_restore)
         self._compare_btn.clicked.connect(self._on_compare)
         refresh_btn.clicked.connect(self.refresh)
@@ -953,6 +957,12 @@ class VersionsPanel(object):
             self._restore_btn.setEnabled(enabled)
         if self._compare_btn is not None:
             self._compare_btn.setEnabled(enabled)
+        reason = getattr(self, "_reason", None)
+        if reason is not None:
+            reason.setText(
+                "" if enabled else
+                "Restore and Compare are not applicable until "
+                "a version is selected in the list.")
 
     def _selected_rev(self):
         if self._list is None:
@@ -965,7 +975,8 @@ class VersionsPanel(object):
 
     def _set_status(self, text):
         if self._status is not None:
-            self._status.setText(text)
+            import ModernDisplayPanelBase as _PanelBase
+            self._status.setText(_PanelBase.plain_user_text(text))
 
     def _set_note(self, text):
         """The poll's status line — set only when the computed note

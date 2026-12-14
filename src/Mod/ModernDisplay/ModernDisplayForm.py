@@ -348,7 +348,7 @@ class FormPanel(object):
         convert = QtWidgets.QPushButton("Convert / check solid", widget)
         convert.setObjectName("ModernForm_Convert")
         convert.setToolTip("Recompute and report the converted smooth "
-                           "BRep solid (volume, deviation, closed)")
+                           "solid (volume, deviation, closed)")
         convert.clicked.connect(lambda _c=False: self._on_convert())
         row.addWidget(convert)
         row.addStretch(1)
@@ -367,7 +367,8 @@ class FormPanel(object):
 
     def _set_status(self, text):
         if self._status is not None:
-            self._status.setText(text)
+            import ModernDisplayPanelBase as _PanelBase
+            self._status.setText(_PanelBase.plain_user_text(text))
 
     def current_form(self):
         """The form the panel acts on: the panel's last created form
@@ -441,8 +442,8 @@ class FormPanel(object):
             Gui.Selection.addSelection(obj)
             Gui.runCommand("Forms_Edit")
             self._set_status(
-                "Editing %s in the canvas (Forms workbench session); "
-                "finish there, then Convert / check here." % obj.Name)
+                "Editing %s in the canvas; finish there, then "
+                "Convert / check here." % obj.Label)
         except Exception as exc:
             self._set_status("Form: could not open cage edit (%s)" % exc)
 

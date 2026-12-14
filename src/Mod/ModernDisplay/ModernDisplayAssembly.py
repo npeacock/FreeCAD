@@ -1331,14 +1331,12 @@ def launch_assembly_panel(action="assembly", doc=None,
         return None
     doc = doc or App.ActiveDocument
     if doc is None:
-        App.Console.PrintWarning(
-            "Modern Assembly: no document -- open or create "
-            "one first.\n")
+        _PanelBase.visible_refusal(
+                "No document is open \u2014 open or create one first.")
         return None
     if Gui.Control.activeDialog():
-        App.Console.PrintWarning(
-            "Modern Assembly: another panel is open -- finish "
-            "or cancel it first.\n")
+        _PanelBase.visible_refusal(
+                "Another panel is open \u2014 finish or cancel it first.")
         return None
     if show_dialog is None:
         show_dialog = Gui.Control.showDialog
@@ -1353,9 +1351,8 @@ def launch_assembly_panel(action="assembly", doc=None,
                         "suppress": "assembly_suppress"}.get(
                             action, "assembly"))
     except Exception as exc:  # noqa: BLE001 - report, clean up
-        App.Console.PrintError(
-            "Modern Assembly: could not open the guided panel "
-            "(%s)\n" % exc)
+        _PanelBase.visible_refusal(
+            "That panel could not be opened (%s)." % exc)
         torn = False
         try:
             if getattr(panel, "doc", None) is not None:
@@ -1376,9 +1373,8 @@ def launch_assembly_panel(action="assembly", doc=None,
     try:
         show_dialog(panel)
     except Exception as exc:  # noqa: BLE001 - report, clean up
-        App.Console.PrintError(
-            "Modern Assembly: could not show the guided panel "
-            "(%s)\n" % exc)
+        _PanelBase.visible_refusal(
+            "That panel could not be opened (%s)." % exc)
         try:
             panel._teardown()
         except Exception:
@@ -2431,7 +2427,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self.guided_check.setChecked(True)
         self.guided_check.setToolTip(
             "Off hides the guided Joint entry and closes this "
-            "panel; the stock joint commands stay available.")
+            "panel; the standard joint tools stay available.")
         self.guided_check.toggled.connect(
             self._on_guided_check_toggled)
         layout.addWidget(self.guided_check)
@@ -11005,14 +11001,13 @@ def launch_joint_panel(doc=None, show_dialog=None,
         return None
     doc = doc or App.ActiveDocument
     if doc is None:
-        App.Console.PrintWarning(
-            "Modern Joint: no document -- open or create one "
-            "first.\n")
+        _PanelBase.visible_refusal(
+            "No document is open \u2014 open or create one first.")
         return None
     if Gui.Control.activeDialog():
-        App.Console.PrintWarning(
-            "Modern Joint: another panel is open -- finish or "
-            "cancel it first.\n")
+        _PanelBase.visible_refusal(
+            "Another panel is open \u2014 finish or cancel it "
+            "first.")
         return None
     if show_dialog is None:
         show_dialog = Gui.Control.showDialog
@@ -11024,9 +11019,8 @@ def launch_joint_panel(doc=None, show_dialog=None,
                        edit_joint=edit_joint,
                        drive_focus=drive_focus)
     except Exception as exc:
-        App.Console.PrintError(
-            "Modern Joint: could not open the guided panel "
-            "(%s)\n" % exc)
+        _PanelBase.visible_refusal(
+            "That panel could not be opened (%s)." % exc)
         torn = False
         try:
             if getattr(panel, "doc", None) is not None:
@@ -11047,9 +11041,8 @@ def launch_joint_panel(doc=None, show_dialog=None,
     try:
         show_dialog(panel)
     except Exception as exc:
-        App.Console.PrintError(
-            "Modern Joint: could not show the guided panel "
-            "(%s)\n" % exc)
+        _PanelBase.visible_refusal(
+            "That panel could not be opened (%s)." % exc)
         try:
             panel._teardown()
         except Exception:
@@ -11078,14 +11071,13 @@ def _launch_component_panel(panel_cls, label, doc=None,
         return None
     doc = doc or App.ActiveDocument
     if doc is None:
-        App.Console.PrintWarning(
-            "Modern %s: no document -- open or create one "
-            "first.\n" % label)
+        _PanelBase.visible_refusal(
+            "No document is open \u2014 open or create one first.")
         return None
     if Gui.Control.activeDialog():
-        App.Console.PrintWarning(
-            "Modern %s: another panel is open -- finish or "
-            "cancel it first.\n" % label)
+        _PanelBase.visible_refusal(
+            "Another panel is open \u2014 finish or cancel it "
+            "first.")
         return None
     if show_dialog is None:
         show_dialog = Gui.Control.showDialog
@@ -11094,9 +11086,8 @@ def _launch_component_panel(panel_cls, label, doc=None,
     try:
         panel.__init__(doc, **kwargs)
     except Exception as exc:  # noqa: BLE001 - report, clean up
-        App.Console.PrintError(
-            "Modern %s: could not open the guided panel (%s)\n"
-            % (label, exc))
+        _PanelBase.visible_refusal(
+            "That panel could not be opened (%s)." % exc)
         torn = False
         try:
             if getattr(panel, "doc", None) is not None:
@@ -11120,9 +11111,8 @@ def _launch_component_panel(panel_cls, label, doc=None,
     try:
         show_dialog(panel)
     except Exception as exc:  # noqa: BLE001 - report, clean up
-        App.Console.PrintError(
-            "Modern %s: could not show the guided panel (%s)\n"
-            % (label, exc))
+        _PanelBase.visible_refusal(
+            "That panel could not be opened (%s)." % exc)
         try:
             panel._teardown()
         except Exception as teardown_exc:  # noqa: BLE001 - warn
@@ -11178,9 +11168,8 @@ def _prepare_guided_edit():
         try:
             task.reject()
         except Exception as exc:  # noqa: BLE001 - warn
-            App.Console.PrintWarning(
-                "Modern Assembly: could not close the stock "
-                "task dialog (%s)\n" % exc)
+            _PanelBase.visible_refusal(
+                "The open dialog could not be closed (%s)." % exc)
             return False
     return True
 

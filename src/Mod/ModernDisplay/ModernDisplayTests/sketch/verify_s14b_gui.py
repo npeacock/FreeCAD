@@ -347,10 +347,8 @@ def run():
               btn is not None)
         if btn is None:
             continue
+        # R-12: button text is the plain modern name only.
         expected_text = entry["modern"]
-        if entry.get("emulation"):
-            expected_text = "%s — %s" % (
-                expected_text, entry["emulation"])
         check("s14b_palette_constraint_text_%s" % key,
               btn.text() == expected_text,
               "text=%r expected=%r" % (btn.text(), expected_text))

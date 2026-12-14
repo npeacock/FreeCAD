@@ -299,20 +299,20 @@ def main():
     check("s7_panel_keys",
           sorted(pal._constraint_buttons.keys()) == sorted(keys))
     check("s7_panel_concentric_label",
-          "Coincident on centers" in
-          pal._constraint_buttons["concentric"].text())
+          pal._constraint_buttons["concentric"].text()
+          == "Concentric")
     check("s7_panel_colinear_label",
-          "Parallel + PointOnObject" in
-          pal._constraint_buttons["colinear"].text())
+          pal._constraint_buttons["colinear"].text()
+          == "Colinear")
     check("s7_panel_midpoint_label",
-          "3-point Symmetric" in
-          pal._constraint_buttons["midpoint"].text())
+          pal._constraint_buttons["midpoint"].text()
+          == "Midpoint")
     check("s7_panel_fixed_label",
           pal._constraint_buttons["fixed"].text() == "Fixed")
     check("s7_panel_curvature_disabled",
           pal._constraint_buttons["curvature"].isEnabled() is False)
     check("s7_panel_curvature_reason",
-          "C-SK1" in pal._constraint_buttons["curvature"].toolTip())
+          "not available yet" in pal._constraint_buttons["curvature"].toolTip())
     check("s7_panel_prompt_initial",
           "Pick a constraint" in (prompt_text() or ""))
 
@@ -346,7 +346,7 @@ def main():
           (sk.getPoint(c1, 3).sub(sk.getPoint(c2, 3))).Length < 1e-6)
     check("s7_conc_solve", sk.solve() == 0)
     check("s7_conc_prompt",
-          "Concentric applied (Coincident on centers)" in
+          "Concentric applied" in
           (prompt_text() or ""), "prompt=%r" % (prompt_text(),))
     check("s7_conc_time_le_7s", time.time() - t0 <= 7.0,
           "%.2fs" % (time.time() - t0))
@@ -374,7 +374,7 @@ def main():
           "types=%r" % (types,))
     check("s7_col_solve", sk.solve() == 0)
     check("s7_col_prompt",
-          "Colinear applied (Parallel + PointOnObject)" in
+          "Colinear applied" in
           (prompt_text() or ""), "prompt=%r" % (prompt_text(),))
     check("s7_col_time_le_7s", time.time() - t0 <= 7.0,
           "%.2fs" % (time.time() - t0))
@@ -399,7 +399,7 @@ def main():
           sk.Constraints[-1].Type == "Symmetric")
     check("s7_mid_solve", sk.solve() == 0)
     check("s7_mid_prompt",
-          "Midpoint applied (3-point Symmetric)" in (prompt_text() or ""),
+          "Midpoint applied" in (prompt_text() or ""),
           "prompt=%r" % (prompt_text(),))
     check("s7_mid_time_le_7s", time.time() - t0 <= 7.0,
           "%.2fs" % (time.time() - t0))
@@ -467,7 +467,7 @@ def main():
           pt_near(sk.getPoint(fix_geo, 1), ends_before[0], tol=1e-6)
           and pt_near(sk.getPoint(fix_geo, 2), ends_before[1], tol=1e-6))
     check("s7_fix_prompt",
-          "Fixed applied (stock Block)" in (prompt_text() or ""),
+          "Fixed applied" in (prompt_text() or ""),
           "prompt=%r" % (prompt_text(),))
     check("s7_fix_time_le_7s", time.time() - t0 <= 7.0,
           "%.2fs" % (time.time() - t0))

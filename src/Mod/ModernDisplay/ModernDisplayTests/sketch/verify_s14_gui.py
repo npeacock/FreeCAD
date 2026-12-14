@@ -478,13 +478,12 @@ def main():
     check("s14_projected_disabled_reason",
           vis_box("Projected") is not None
           and not vis_box("Projected").isEnabled()
-          and "no hide path" in vis_box("Projected").toolTip()
+          and "cannot be hidden" in vis_box("Projected").toolTip()
           and "rebuilt from its link" in vis_box("Projected").toolTip(),
           "tip=%r" % (vis_box("Projected").toolTip(),))
     check("s14_3dsketch_disabled_reason",
           not pal.sketch3d_check.isEnabled()
-          and "deferred" in pal.sketch3d_check.toolTip()
-          and "S15" in pal.sketch3d_check.toolTip(),
+          and "not available yet" in pal.sketch3d_check.toolTip(),
           "tip=%r" % (pal.sketch3d_check.toolTip(),))
     check("s14_vis_initial_all_checked",
           all(vis_box(c).isChecked() for c in S._VIS_CATEGORIES))
@@ -568,7 +567,9 @@ def main():
     # (the dimension text + axes + grid stay), then restore. The
     # count must drop materially and come back — the layer switch
     # moves pixels, not just state. Same for the dimensions hide.
-    set_camera(400.0)
+    # R-12: palette notes/D-hint shrink the canvas, so zoom
+    # closer for the same material pixel drop.
+    set_camera(200.0)
     shot("/tmp/s14_vis_base.png")
     n_base = nonbg_pixels("/tmp/s14_vis_base.png")
     for cat in ("Profile", "Points", "Construction"):

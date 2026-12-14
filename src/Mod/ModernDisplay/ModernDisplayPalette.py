@@ -147,7 +147,7 @@ def format_row(entry):
     """One list row: title, shortcut (or the honest 'no shortcut'),
     internal name."""
     shortcut = entry["shortcut"] if entry["shortcut"] else "no shortcut"
-    return "%s  [%s]  — %s" % (entry["title"], shortcut, entry["name"])
+    return "%s  [%s]" % (entry["title"], shortcut)
 
 
 def ensure_palette_hotkey():
@@ -285,9 +285,8 @@ def open_palette(parent=None):
             self._list.itemActivated.connect(self._run_item)
             layout.addWidget(self._list)
             hint = QtWidgets.QLabel(
-                "Stock-independent palette (plan A2.1): searches the "
-                "live command registry, no SearchBar needed. "
-                "Enter runs the top result; Esc closes.",
+                "Type to search every tool. Enter runs the top "
+                "result; Esc closes.",
                 self,
             )
             hint.setWordWrap(True)
@@ -338,10 +337,9 @@ def open_palette(parent=None):
             try:
                 run_palette_command(entry["name"])
             except Exception as exc:
-                App.Console.PrintWarning(
-                    "ModernDisplay: palette could not run %s (%s)\n"
-                    % (entry["name"], exc)
-                )
+                import ModernDisplayPanelBase as _PanelBase
+                _PanelBase.visible_refusal(
+                    "That tool could not be opened (%s)." % exc)
             self.close()
 
     _PALETTE_DIALOG = CommandPaletteDialog(parent)

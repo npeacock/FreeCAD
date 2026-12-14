@@ -909,6 +909,10 @@ class MacrosPanel(object):
         btn_row.addStretch(1)
         btn_row.addWidget(refresh_btn)
         layout.addLayout(btn_row)
+        self._reason = QtWidgets.QLabel("", widget)
+        self._reason.setObjectName("ModernMacrosReason")
+        self._reason.setWordWrap(True)
+        layout.addWidget(self._reason)
         self._output = QtWidgets.QTextEdit(widget)
         self._output.setReadOnly(True)
         self._output.setFontFamily("monospace")
@@ -925,10 +929,17 @@ class MacrosPanel(object):
             self._list.selectedItems())
         if self._replay_btn is not None:
             self._replay_btn.setEnabled(enabled)
+        reason = getattr(self, "_reason", None)
+        if reason is not None:
+            reason.setText(
+                "" if enabled else
+                "Replay is not applicable until a macro is "
+                "selected in the list.")
 
     def _set_status(self, text):
         if self._status is not None:
-            self._status.setText(text)
+            import ModernDisplayPanelBase as _PanelBase
+            self._status.setText(_PanelBase.plain_user_text(text))
 
     def _set_note(self, text):
         """The list status — set only when it actually changed, so an

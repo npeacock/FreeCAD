@@ -11,6 +11,8 @@ Pure-stdlib static checks that catch the defect classes the
 * CMake source listing: every Python file listed exactly once,
   every listed file present, the sketch-test set included in
   the all-sources set and installed (A-S2);
+* user-visible strings carrying internal codes, command ids,
+  type ids, raw property names, or "stock" vocabulary (R-12);
 * ``except: pass`` around commit/abort/delete/expression calls
   (C-S5).  Delete/expression failures warn at the call site;
   the remaining transaction sites are mostly defensive
@@ -418,6 +420,82 @@ def dangerous_issues(sources, baseline=None):
     return issues
 
 
+
+# R-12: words that must never reach a panel, strip, menu, tooltip,
+# status bar, dialog, timeline, palette, or quick bar.  Internal
+# logs (console Print*), docstrings, comments, and bare internal
+# identifiers (command names, type ids used as values) are not
+# user text and are excluded; a sentence carrying one of these is.
+_USER_STRING_FORBIDDEN = (
+    (re.compile(r"\bstock\b", re.I), '"stock" vocabulary'),
+    (re.compile(r"\bC-(?:SH|ASM|SK)\d+\b"), "internal piece code"),
+    (re.compile(r"\bModern(?:Display)?_[A-Z]"), "command id"),
+    (re.compile(r"\b[A-Za-z][A-Za-z0-9]*::[A-Za-z]"), "type id"),
+    (re.compile(r"\b(?:ShapeBinder|UpToFace|TransformMode|"
+                r"SideType|BaseFeature|TypeId|InternalFace\d*)\b"),
+     "raw property/internal name"),
+    (re.compile(r"\bemulat\w*\b", re.I), "emulation label"),
+    (re.compile(r"\bApp (?:piece|work)\b"), "internal work label"),
+)
+
+_CONSOLE_CALLS = ("PrintWarning", "PrintMessage", "PrintError",
+                  "PrintLog")
+
+
+def user_string_issues(sources):
+    """Sentence-like strings (outside docstrings and console
+    logs) carrying forbidden internal vocabulary (R-12)."""
+    issues = []
+    for filename, source in sorted(sources.items()):
+        if "ModernDisplayTests" in filename.replace("\\", "/"):
+            continue
+        tree = ast.parse(source, filename)
+        parents = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+        docstrings = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef,
+                                 ast.FunctionDef,
+                                 ast.AsyncFunctionDef)) \
+                    and node.body \
+                    and isinstance(node.body[0], ast.Expr) \
+                    and isinstance(node.body[0].value,
+                                   ast.Constant):
+                docstrings.add(id(node.body[0].value))
+
+        def in_console(node):
+            while node in parents:
+                node = parents[node]
+                if isinstance(node, ast.Call):
+                    name = getattr(node.func, "attr", None) \
+                        or getattr(node.func, "id", None)
+                    if name in _CONSOLE_CALLS:
+                        return True
+                if isinstance(node, ast.Raise):
+                    return True  # internal exception text
+            return False
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Constant) \
+                    or not isinstance(node.value, str) \
+                    or id(node) in docstrings:
+                continue
+            text = node.value
+            if " " not in text.strip():
+                continue  # bare identifier/value, not user prose
+            if in_console(node):
+                continue
+            for pattern, label in _USER_STRING_FORBIDDEN:
+                if pattern.search(text):
+                    issues.append(
+                        "%s:%d user string carries %s: %r"
+                        % (filename, node.lineno, label,
+                           text[:90]))
+                    break
+    return issues
+
 def lint_sources(sources, cmake_text=None, existing_files=None,
                  baseline=None):
     """All lint issues for {relpath: source} (+ CMake)."""
@@ -425,6 +503,7 @@ def lint_sources(sources, cmake_text=None, existing_files=None,
     for filename, source in sorted(sources.items()):
         issues.extend(duplicate_definitions(source, filename))
     issues.extend(signature_issues(sources))
+    issues.extend(user_string_issues(sources))
     issues.extend(dangerous_issues(sources, baseline))
     if cmake_text is not None:
         if existing_files is None:

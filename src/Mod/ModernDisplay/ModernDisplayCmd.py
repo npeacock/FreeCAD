@@ -624,7 +624,7 @@ def apply_ribbon_layout():
     App.Console.PrintMessage(
         "ModernDisplay: applied Modern ribbon layout (%d panels, %d "
         "commands on Part Design / Sketcher / Part / Surface tabs; %d "
-        "stock toolbars hidden). Previous structure backed up to %s. "
+        "standard toolbars hidden). Previous structure backed up to %s. "
         "%s\n"
         % (panels_total, commands_total, added_ignored, backup_path,
            "Live ribbon rebuilt — no restart needed."
@@ -744,7 +744,7 @@ def apply_pack():
     App.Console.PrintMessage(
         "ModernDisplay: applied preference pack '%s' (%d parameters, "
         "navigation Blender, theme FreeCAD Dark, overlay on). "
-        "Previous values saved to %s; run ModernDisplay_RevertToStock "
+        "Previous values saved to %s; run Revert to original defaults "
         "to undo.\n" % (PACK_NAME, len(entries), _backup_path())
     )
     return len(entries)
@@ -813,7 +813,7 @@ def revert_to_stock():
 
     App.Console.PrintMessage(
         "ModernDisplay: reverted %d parameters to %s.\n"
-        % (restored, "pre-pack values" if backup is not None else "stock defaults")
+        % (restored, "pre-pack values" if backup is not None else "original defaults")
     )
     return True
 
@@ -1918,6 +1918,16 @@ def revert_searchbar_defaults():
 # calls the plain functions above.
 
 
+def _visible_refusal(message):
+    """R-12: a user-invoked command failure is seen in the status
+    bar, not only in the report view."""
+    try:
+        import ModernDisplayPanelBase as _PanelBase
+        _PanelBase.visible_refusal(str(message).strip())
+    except Exception:
+        App.Console.PrintWarning(str(message))
+
+
 class ApplyPackCommand:
     def GetResources(self):
         return {
@@ -1953,9 +1963,9 @@ class ApplyAlternativeNavCommand:
 class RevertToStockCommand:
     def GetResources(self):
         return {
-            "MenuText": "Revert to stock defaults",
+            "MenuText": "Revert to original defaults",
             "ToolTip": "Undo the ModernDisplay pack: restore the values "
-                       "saved when the pack was applied (or stock defaults "
+                       "saved when the pack was applied (or the original defaults "
                        "if no backup exists) and Normal selection.",
         }
 
@@ -2000,7 +2010,7 @@ class ApplyRibbonLayoutCommand:
         try:
             found, detail = ribbon_available()
             if not found:
-                App.Console.PrintWarning(
+                _visible_refusal(
                     "ModernDisplay: cannot apply ribbon layout: %s\n"
                     % detail
                 )
@@ -2014,7 +2024,7 @@ class ApplyRibbonLayoutCommand:
                 "Modern Ribbon Layout applied",
                 "Modern ribbon layout applied: %d task panels "
                 "(%d commands) on the Part Design, Sketcher, Part and "
-                "Surface tabs; %d stock toolbars hidden.\n\n"
+                "Surface tabs; %d standard toolbars hidden.\n\n"
                 "Previous ribbon structure backed up to:\n%s\n\n"
                 "Applied live — no restart needed; the panels are "
                 "already on the tabs."
@@ -2026,7 +2036,7 @@ class ApplyRibbonLayoutCommand:
                 ),
             )
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to apply ribbon layout (%s)\n" % exc
             )
             _show_dialog(
@@ -2060,7 +2070,7 @@ class RevertRibbonLayoutCommand:
                 % backup_path,
             )
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to revert ribbon layout (%s)\n" % exc
             )
             _show_dialog(
@@ -2088,7 +2098,7 @@ class ApplyPieMenuPresetsCommand:
         try:
             found, detail = piemenu_available()
             if not found:
-                App.Console.PrintWarning(
+                _visible_refusal(
                     "ModernDisplay: cannot apply PieMenu preset: %s\n"
                     % detail
                 )
@@ -2111,7 +2121,7 @@ class ApplyPieMenuPresetsCommand:
                 ),
             )
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to apply PieMenu preset (%s)\n"
                 % exc
             )
@@ -2137,7 +2147,7 @@ class RevertPieMenuPresetsCommand:
         try:
             revert_piemenu_presets()
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to revert PieMenu preset (%s)\n"
                 % exc
             )
@@ -2165,7 +2175,7 @@ class ApplySearchBarDefaultsCommand:
         try:
             found, detail = searchbar_available()
             if not found:
-                App.Console.PrintWarning(
+                _visible_refusal(
                     "ModernDisplay: cannot apply SearchBar defaults: "
                     "%s\n" % detail
                 )
@@ -2177,7 +2187,7 @@ class ApplySearchBarDefaultsCommand:
                 return
             apply_searchbar_defaults()
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to apply SearchBar defaults "
                 "(%s)\n" % exc
             )
@@ -2205,7 +2215,7 @@ class RevertSearchBarDefaultsCommand:
         try:
             revert_searchbar_defaults()
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to revert SearchBar defaults "
                 "(%s)\n" % exc
             )
@@ -2240,7 +2250,7 @@ class ToggleSelectionSwitchingCommand:
                 not selection_switching_enabled()
             )
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to toggle selection switching "
                 "(%s)\n" % exc
             )
@@ -2267,8 +2277,8 @@ class CommandPaletteCommand:
             # (Ctrl+K did nothing until Accel was added).
             "Accel": "Ctrl+K",
             "ToolTip": "Open the ModernDisplay command palette: type a "
-                       "few letters, run any command. Stock-independent "
-                       "(no SearchBar needed), hotkey Ctrl+K.",
+                       "few letters, run any command. "
+                       "Hotkey Ctrl+K.",
         }
 
     def Activated(self):
@@ -2277,7 +2287,7 @@ class CommandPaletteCommand:
 
             Palette.open_palette()
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to open command palette (%s)\n"
                 % exc
             )
@@ -2316,7 +2326,7 @@ class WarmSearchBarCacheCommand:
                 ),
             )
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to warm SearchBar cache (%s)\n"
                 % exc
             )
@@ -2358,7 +2368,7 @@ class ShowTaskStripCommand:
                     "The task strip needs the FreeCAD GUI.",
                 )
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to show task strip (%s)\n" % exc
             )
 
@@ -2381,7 +2391,7 @@ class HideTaskStripCommand:
 
             TaskStrip.hide_task_strip_dock()
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to hide task strip (%s)\n" % exc
             )
 
@@ -2421,7 +2431,7 @@ class ShowTimelineStripCommand:
                     "The timeline strip needs the FreeCAD GUI.",
                 )
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to show timeline strip (%s)\n"
                 % exc
             )
@@ -2445,7 +2455,7 @@ class HideTimelineStripCommand:
 
             Timeline.hide_timeline_dock()
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to hide timeline strip (%s)\n"
                 % exc
             )
@@ -2479,13 +2489,13 @@ class ToggleComboViewCommand:
 
             visible = Timeline.comboview_visible()
             if visible is None:
-                App.Console.PrintWarning(
+                _visible_refusal(
                     "ModernDisplay: Model panel not found.\n"
                 )
                 return
             Timeline.set_comboview_visible(not visible)
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: failed to toggle Model panel (%s)\n"
                 % exc
             )
@@ -2859,7 +2869,7 @@ def _joint_like_targets(obj):
                 if member is not None:
                     targets.append(member.Name)
     except Exception as exc:  # noqa: BLE001 - warn, keep going
-        App.Console.PrintWarning(
+        _visible_refusal(
             "ModernDisplay: delete guard could not read joint "
             "targets of %s (%s)\n"
             % (getattr(obj, "Name", obj), exc))
@@ -2907,7 +2917,7 @@ def delete_guard_should_show(dependents, mode_on, guard_on,
     if not guard_on:
         return (False, "guard off")
     if not mode_on:
-        return (False, "stock mode")
+        return (False, "standard mode")
     if panel_active:
         return (False, "guided panel active")
     if dialog_open:
@@ -3208,7 +3218,7 @@ class _DeleteGuardObserver(object):
         try:
             self._record_deleted(obj)
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: delete guard record failed (%s)\n" % exc
             )
 
@@ -3272,7 +3282,7 @@ class _DeleteGuardObserver(object):
                 QtCore.QTimer.singleShot(0, _delete_guard_handle_all)
             except Exception as exc:
                 _DELETE_GUARD_PENDING = False
-                App.Console.PrintWarning(
+                _visible_refusal(
                     "ModernDisplay: delete guard could not defer the "
                     "warning (%s)\n" % exc
                 )
@@ -3290,7 +3300,7 @@ def _delete_guard_handle_all():
         try:
             _delete_guard_handle_record(doc_name, record)
         except Exception as exc:
-            App.Console.PrintWarning(
+            _visible_refusal(
                 "ModernDisplay: delete guard handling failed (%s)\n"
                 % exc
             )
@@ -3386,7 +3396,7 @@ def _delete_guard_handle_record(doc_name, record):
         _DELETE_DIALOG.finished.connect(_on_delete_dialog_closed)
         _DELETE_DIALOG.show()
     except Exception as exc:
-        App.Console.PrintWarning(
+        _visible_refusal(
             "ModernDisplay: delete warning dialog failed (%s)\n" % exc
         )
         _DELETE_DIALOG = None

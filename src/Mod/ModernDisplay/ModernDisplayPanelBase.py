@@ -46,6 +46,8 @@ Gui-layer Python only; imports the leaf events module and
 nothing else from Modern Display.
 """
 
+import re
+
 import FreeCAD as App
 
 import ModernDisplayEvents as _Events
@@ -217,6 +219,158 @@ def scrub_rollback_or_warn(doc, obj):
         return False
 
 
+
+# ---------------------------------------------------------------------------
+# R-12: plain-words user text, visible refusals, unavailable reasons
+# ---------------------------------------------------------------------------
+
+LAST_VISIBLE_MESSAGE = {"text": None}
+
+_INTERNAL_CODE_RE = re.compile(
+    r"\s*\(?\bC-(?:SH|ASM|SK)\d+(?:\s*/\s*C-(?:SH|ASM|SK)\d+)?\)?")
+_COMMAND_ID_RE = re.compile(r"\bModern(?:Display)?_[A-Za-z][A-Za-z0-9_]*\b")
+_TYPE_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*::[A-Za-z][A-Za-z0-9]*\b")
+_STOCK_RE = re.compile(r"\bstock\b", re.I)
+
+
+def plain_user_text(text):
+    """User-visible text with internal codes/names removed (R-12).
+
+    Source strings are written in plain words; this is the safety
+    net for dynamic text (exceptions, fallback reasons) so an
+    internal piece code, command id, type id, or the word for the
+    built-in tools can never reach a panel, tooltip, or the status
+    bar.  Meaning is preserved: the built-in tools become "the
+    standard tools", a type id becomes its plain tail word.
+    """
+    if text is None:
+        return ""
+    out = str(text)
+    out = _INTERNAL_CODE_RE.sub("", out)
+    out = _COMMAND_ID_RE.sub("this tool", out)
+    out = _TYPE_ID_RE.sub(
+        lambda m: m.group(0).split("::", 1)[1], out)
+    out = _STOCK_RE.sub("standard", out)
+    out = out.replace("ShapeBinder", "linked sketch")
+    out = out.replace("UpToFace", "up to face")
+    out = out.replace("TransformMode", "what to transform")
+    out = re.sub(r"\s+([.,;:])", r"\1", out)
+    out = re.sub(r"\(\s*\)", "", out)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return out.strip()
+
+
+def show_visible_message(text, timeout_ms=8000):
+    """Show ``text`` in the main-window status bar (R-12).
+
+    Every refusal that used to go only to the report view goes
+    through here as well, so the user sees why nothing happened
+    where they acted.  Records LAST_VISIBLE_MESSAGE for gates.
+    Returns the plain text shown.
+    """
+    plain = plain_user_text(text)
+    LAST_VISIBLE_MESSAGE["text"] = plain
+    if Gui is not None and plain:
+        try:
+            mw = Gui.getMainWindow()
+            if mw is not None:
+                mw.statusBar().showMessage(plain, int(timeout_ms))
+        except Exception:
+            pass
+    return plain
+
+
+def visible_refusal(text, timeout_ms=8000):
+    """A refusal the user can see: status bar + console trail."""
+    plain = show_visible_message(text, timeout_ms)
+    try:
+        App.Console.PrintWarning("ModernDisplay: %s\n" % plain)
+    except Exception:
+        pass
+    return plain
+
+
+def mark_unavailable(widget, reason, keep_tooltip=False):
+    """Mark a disabled/placeholder control with its visible reason.
+
+    The reason rides on the widget as a Qt property; the panel's
+    always-visible notes line (see ``_refresh_unavailable_notes``)
+    lists every marked control that is currently disabled, so the
+    reason is readable without hovering.  The tooltip carries the
+    same plain words.  Returns the widget.
+    """
+    plain = plain_user_text(reason)
+    try:
+        widget.setProperty("modernUnavailableReason", plain)
+        if not keep_tooltip:
+            widget.setToolTip(plain)
+    except Exception:
+        pass
+    return widget
+
+
+def mark_unavailable_item(combo, item_text, reason):
+    """Mark one disabled combo entry (e.g. Two dimensions) so the
+    panel notes line names it and why it cannot be picked."""
+    plain = plain_user_text(reason)
+    try:
+        idx = combo.findText(item_text)
+        model = combo.model()
+        item = model.item(idx) if hasattr(model, "item") else None
+        if item is not None:
+            item.setEnabled(False)
+            item.setToolTip(plain)
+        existing = combo.property("modernUnavailableItems") or ""
+        entry = "%s: %s" % (item_text, plain)
+        combo.setProperty(
+            "modernUnavailableItems",
+            (existing + "\n" + entry) if existing else entry)
+    except Exception:
+        pass
+    return combo
+
+
+def unavailable_notes(form):
+    """Visible-reason lines for every marked disabled control and
+    disabled combo entry in ``form`` (R-12 sweep, gate-readable)."""
+    notes = []
+    if form is None or QtWidgets is None:
+        return notes
+    try:
+        widgets = form.findChildren(QtWidgets.QWidget)
+    except Exception:
+        return notes
+    for widget in widgets:
+        try:
+            if not widget.isVisibleTo(form):
+                continue
+            items = widget.property("modernUnavailableItems")
+            if items:
+                for line in str(items).split("\n"):
+                    if line and line not in notes:
+                        notes.append(line)
+            reason = widget.property("modernUnavailableReason")
+            if reason and not widget.isEnabled():
+                line = str(reason)
+                if line not in notes:
+                    notes.append(line)
+            elif not widget.isEnabled() and isinstance(
+                    widget, (QtWidgets.QPushButton,
+                             QtWidgets.QCheckBox)):
+                # Conditional controls (Clear with nothing picked,
+                # Edit sketch with no sketch, ...) still get a
+                # visible reason, not a silent grey button (R-12).
+                text = widget.text().strip().rstrip("\u2026")
+                if text:
+                    line = ("%s is not applicable with the "
+                            "current settings or selection." % text)
+                    if line not in notes:
+                        notes.append(line)
+        except Exception:
+            continue
+    return notes
+
+
 # ---------------------------------------------------------------------------
 # Form fitting (HX-1 (d))
 # ---------------------------------------------------------------------------
@@ -326,6 +480,8 @@ class GuidedTaskPanelBase:
         self._observer = None
         self.form = None
         self.status_label = None
+        self._unavailable_label = None
+        self._d_hint_label = None
 
     # -- subclass hooks (safe defaults) ------------------------------
     def _is_valid(self):
@@ -705,9 +861,10 @@ class GuidedTaskPanelBase:
     def _set_status(self, text):
         try:
             if self.status_label is not None:
-                self.status_label.setText(text)
+                self.status_label.setText(plain_user_text(text))
         except Exception:
             pass
+        self._refresh_unavailable_notes()
 
     def _update_ok_button(self):
         btn = find_ok_button()
@@ -718,6 +875,95 @@ class GuidedTaskPanelBase:
                     and self._ok_blocked_reason() is None)
             except Exception:
                 pass
+        self._refresh_d_hint()
+        self._refresh_unavailable_notes()
+
+    def _ensure_r12_labels(self):
+        """Insert the always-visible unavailable-reasons line and
+        the D-confirm hint directly under the status line (R-12),
+        once per form.  Both wrap and shrink with the form (HX-1
+        fitting), so reasons never truncate at the dock edge."""
+        if QtWidgets is None:
+            return False
+        form = getattr(self, "form", None)
+        status = getattr(self, "status_label", None)
+        if form is None or status is None:
+            return False
+        if self._unavailable_label is not None:
+            return True
+        try:
+            layout = status.parentWidget().layout() \
+                if status.parentWidget() is not None else None
+            if layout is None:
+                layout = form.layout()
+            if layout is None:
+                return False
+            index = layout.indexOf(status)
+            notes = QtWidgets.QLabel("", form)
+            notes.setObjectName("ModernUnavailableNotes")
+            notes.setWordWrap(True)
+            hint = QtWidgets.QLabel("", form)
+            hint.setObjectName("ModernDConfirmHint")
+            hint.setWordWrap(True)
+            if index >= 0:
+                layout.insertWidget(index + 1, hint)
+                layout.insertWidget(index + 1, notes)
+            else:
+                layout.addWidget(notes)
+                layout.addWidget(hint)
+            self._unavailable_label = notes
+            self._d_hint_label = hint
+            fit_panel_form(form)
+            return True
+        except Exception:
+            return False
+
+    def _refresh_unavailable_notes(self):
+        if not self._ensure_r12_labels():
+            return
+        try:
+            notes = unavailable_notes(getattr(self, "form", None))
+            text = " ".join(notes)
+            if self._unavailable_label.text() != text:
+                self._unavailable_label.setText(text)
+            self._unavailable_label.setVisible(bool(text))
+        except Exception:
+            pass
+
+    def _d_confirm_enabled(self):
+        try:
+            import ModernDisplayQuickBar as _QuickBar
+            return bool(_QuickBar.quick_bar_enabled())
+        except Exception:
+            return False
+
+    def _refresh_d_hint(self):
+        """Teach D-confirm in-panel (R-12): what D does, and --
+        when OK is greyed -- that D cannot confirm yet and the
+        status line above says what to fix first.  Hidden when
+        the S/D quick bar toggle is off (D then does nothing)."""
+        if not self._ensure_r12_labels():
+            return
+        try:
+            if not self._d_confirm_enabled():
+                self._d_hint_label.hide()
+                return
+            ready = bool(self._is_valid()) \
+                and self._ok_blocked_reason() is None
+            if ready:
+                text = ("Press D to raise the \u2713 check at the "
+                        "cursor, then click \u2713 to confirm \u2014 "
+                        "or click OK.")
+            else:
+                text = ("D raises the \u2713 confirmation check "
+                        "once this panel is ready; OK is greyed "
+                        "for the reason above, so D cannot "
+                        "confirm yet.")
+            if self._d_hint_label.text() != text:
+                self._d_hint_label.setText(text)
+            self._d_hint_label.show()
+        except Exception:
+            pass
 
     def _status_blocked(self):
         """True when a blocked state owns the status line (the
@@ -739,6 +985,8 @@ class GuidedTaskPanelBase:
             self._form_fitted = fit_panel_form(
                 getattr(self, "form", None))
         if self._status_blocked():
+            self._refresh_d_hint()
+            self._refresh_unavailable_notes()
             self._reapply_preview()
             return
         result = self._render_status()
@@ -756,7 +1004,7 @@ class GuidedTaskPanelBase:
             text = (messages if isinstance(messages, str)
                     else " ".join(messages))
             if self.status_label is not None:
-                self.status_label.setText(text)
+                self.status_label.setText(plain_user_text(text))
         if callable(readout):
             readout = readout()
         if readout is not None:
@@ -767,6 +1015,8 @@ class GuidedTaskPanelBase:
             if isinstance(callback, str):
                 callback = getattr(self, callback)
             callback()
+        self._refresh_d_hint()
+        self._refresh_unavailable_notes()
         self._reapply_preview()
 
     def _reapply_preview(self):
@@ -815,9 +1065,10 @@ class GuidedTaskPanelBase:
         """Refuse OK with the reason inline (R-6 commit honesty):
         dialog stays open, transaction state untouched."""
         self._set_status(reason)
+        show_visible_message(reason)
         try:
             App.Console.PrintWarning(
-                "Modern guided panel: %s\n" % reason)
+                "Modern guided panel: %s\n" % plain_user_text(reason))
         except Exception:
             pass
         return False

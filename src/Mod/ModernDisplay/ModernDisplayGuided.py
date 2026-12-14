@@ -82,7 +82,7 @@ view with yellow PLUS markers (the stock Validate dialog's
 ``showPoints`` mechanism, in Python via pivy, on the sketch
 view-provider root), and offers two one-click fixes in the panel:
 "Add coincidences" (stock Validate-sketch logic —
-``detectMissingPointOnPointConstraints`` at the stock default
+``detectMissingPointOnPointConstraints`` at the usual default
 tolerance 1e-4 mm, scoped to pairs touching an open end, so it
 only ever constrains the gap) and "Mark open lines construction"
 (every regular geometry with an open endpoint becomes
@@ -120,7 +120,7 @@ the Pad drives the Pocket), and shows the cut DIRECTION in the
 panel ("cuts 5.0 mm above/below the sketch plane") with the
 Reversed control visible. The Dec 5 finding is the headline: a
 Pocket cuts -normal by default, so on the corpus geometry (sketch
-at z=0, solid above) the stock default removes NOTHING — and stock
+at z=0, solid above) the usual default removes NOTHING — and stock
 PartDesign calls that valid (measured Dec 5: Length 5, Reversed
 False leaves 1000 mm³, feature valid). The panel therefore computes
 the removed volume geometrically (tool ∩ base, see
@@ -174,7 +174,7 @@ removed volume is computed geometrically (fused tool ∩ base, see
 inline and greys OK instead of silently succeeding; a centre that
 removes nothing while others cut is named in the warning (OK
 stays enabled — the feature still does something). Reversed
-defaults OFF (the stock default, which already cuts into the
+defaults OFF (the usual default, which already cuts into the
 solid on the canonical top-face geometry — unlike the Pocket,
 whose stock default cut away).
 
@@ -228,7 +228,7 @@ holds those tools) — the piece-(c) D3 gate is unaffected, it never
 selects a PartDesign object while Modern mode is active. Cross-Body
 profiles arrive via ShapeBinder (``region_edges`` /
 ``create_shape_binder``): picking a sketch from another Body stages
-an inline "Use via ShapeBinder" offer; accepting it creates a
+an inline "Use linked sketch" offer; accepting it creates a
 ``PartDesign::ShapeBinder`` in this Body (whole sketch, or the
 picked regions' edges — ``InternalFaceN`` is not a valid binder
 sub, measured Dec 5) and the feature profiles from the binder.
@@ -2655,9 +2655,10 @@ def pocket_params_for_interval(lo, hi):
 # the Gui-only block below) so the SH-5 corpus case can assert the
 # refusal headlessly.
 TWO_DIMENSIONS_UNAVAILABLE = (
-    "“Two dimensions” is unavailable: two-sided with different "
-    "lengths cannot be built in this version — the feature comes "
-    "out invalid. Use two one-sided features instead.")
+    "\u201cTwo dimensions\u201d is not available yet: two-sided "
+    "with different lengths cannot be built in this version. "
+    "Use Direction \u201cTwo sides\u201d, or two one-sided "
+    "features, instead.")
 
 
 def two_lengths_refusal(type_):
@@ -2706,22 +2707,19 @@ def two_lengths_refusal(type_):
 #   (param 0/0.5/1 -> x=0/25/50 on a 50 mm path); a plane at an
 #   angle is FlatFace + a rotated AttachmentOffset.
 LOFT_CONDITION_UNAVAILABLE = (
-    "End condition “%s” needs the loft App piece (C-SH4) — only "
-    "“Connected” is available in this version.")
+    "End condition \u201c%s\u201d is not available yet \u2014 only "
+    "\u201cConnected\u201d can be built in this version.")
 LOFT_GUIDE_UNAVAILABLE = (
-    "Guide rails and centrelines need the loft App piece (C-SH4) "
-    "— profiles are lofted in pick order in this version.")
+    "Guide rails and centrelines are not available yet "
+    "\u2014 profiles are lofted in pick order in this version.")
 SWEEP_TAPER_TWIST_UNAVAILABLE = (
-    "Taper and twist need the sweep App piece (C-SH17) — no "
-    "Taper Angle or Twist Angle property exists on the stock "
+    "Taper angle and twist angle are not available yet for a "
     "sweep in this version.")
 SWEEP_PATH_DISTANCE_UNAVAILABLE = (
-    "Path Distance needs the sweep App piece (C-SH18) — no Path "
-    "Distance property exists on the stock sweep in this "
+    "Path distance is not available yet for a sweep in this "
     "version.")
 SWEEP_FULL_EXTENTS_UNAVAILABLE = (
-    "Full Extents needs the sweep App piece (C-SH18) — no Full "
-    "Extents property exists on the stock sweep in this "
+    "Full extents is not available yet for a sweep in this "
     "version.")
 
 
@@ -3939,9 +3937,9 @@ def create_guided_hole(doc, body, sketch, diameter=5.0, depth=5.0,
     The headless mirror of what the guided Hole panel commits:
     stock ``PartDesign::Hole``, ``Profile = sketch``, DepthType
     Dimension, Diameter ``diameter``, Depth ``depth``, Reversed
-    ``reversed_`` (default False — the stock default, which cuts
+    ``reversed_`` (default False — the usual default, which cuts
     -normal into the solid on the canonical top-face geometry).
-    DrillPoint is set Flat (the stock default is Angled, which
+    DrillPoint is set Flat (the usual default is Angled, which
     adds a 118-degree cone past the depth — probe H1/H7: D5 d5
     removes 108.0 mm^3 Angled vs exactly 98.2 mm^3 Flat — so Flat
     is what makes the panel's geometric removed volume exact; the
@@ -4164,7 +4162,7 @@ def set_multi_thickness_shown(on):
 
 _HOLE_PRESET_BUILTINS = {
     # Size/type only — never placement.  The cut and thread values
-    # are the stock defaults for the thread designation (read from
+    # are the usual defaults for the thread designation (read from
     # the live enum at panel build time); the values here are the
     # fallback when a designation is missing.
     "M6 clearance / counterbore": {
@@ -5709,7 +5707,7 @@ def loft_profile_reason(body, sketch):
     if len(regions) != 1:
         return ("That sketch has %d closed regions — a loft profile "
                 "needs exactly one (a region pick does not restrict "
-                "a loft: stock lofts the whole sketch)."
+                "a loft: the loft uses the whole sketch)."
                 % len(regions))
     try:
         if open_endpoints(sketch):
@@ -5834,7 +5832,7 @@ def sweep_profile_reason(body, sketch):
     if len(regions) != 1:
         return ("That sketch has %d closed regions — a sweep profile "
                 "needs exactly one (a region pick does not restrict "
-                "a sweep: stock sweeps the whole sketch)."
+                "a sweep: the sweep uses the whole sketch)."
                 % len(regions))
     try:
         if open_endpoints(sketch):
@@ -5879,9 +5877,10 @@ def sweep_path_reason(body, sketch):
                 "needs a single open line or curve.")
     if len(edges) != 1:
         return ("That sketch has %d edges — a sweep path needs "
-                "exactly one open edge (stock sweeps only the first "
-                "edge of a multi-edge path sketch, so the panel "
-                "refuses it rather than building half a sweep)."
+                "exactly one open edge (only the first "
+                "edge of a multi-edge path sketch would be "
+                "swept, so the panel refuses it rather than "
+                "building half a sweep)."
                 % len(edges))
     try:
         if edges[0].isClosed():
@@ -9590,9 +9589,9 @@ if Gui is not None and QtWidgets is not None:
             layout.addWidget(self.binder_label)
             row = QtWidgets.QHBoxLayout()
             self.binder_use_btn = QtWidgets.QPushButton(
-                "Use via ShapeBinder")
+                "Use linked sketch")
             self.binder_use_btn.setToolTip(
-                "Create a ShapeBinder in this Body for that sketch "
+                "Link that sketch into this Body "
                 "and use it as the profile — the sketch stays "
                 "editable and the feature follows it.")
             self.binder_use_btn.clicked.connect(
@@ -9617,7 +9616,8 @@ if Gui is not None and QtWidgets is not None:
             if label is not None:
                 label.setText(
                     "That sketch belongs to %s — use it via a "
-                    "ShapeBinder in %s, so the sketch stays editable "
+                    "linked sketch in %s, so the sketch stays "
+                    "editable "
                     "and this feature follows it."
                     % (target.Label, self.body.Label))
             section = getattr(self, "binder_section", None)
@@ -9625,7 +9625,7 @@ if Gui is not None and QtWidgets is not None:
                 section.setVisible(True)
             self.status_label.setText(
                 "That sketch belongs to another Body — use it via "
-                "ShapeBinder below, or pick a sketch in %s."
+                "linked-sketch offer below, or pick a sketch in %s."
                 % self.body.Label)
 
         def _on_dismiss_shape_binder(self):
@@ -9654,7 +9654,7 @@ if Gui is not None and QtWidgets is not None:
                     [sub] if sub.startswith("InternalFace") else None)
             except Exception as exc:  # noqa: BLE001 - report inline
                 self.status_label.setText(
-                    "Could not create the ShapeBinder: %s" % exc)
+                    "Could not link the sketch: %s" % exc)
                 return
             self.sketch = target
             self._subs = [sub] if sub.startswith("InternalFace") else []
@@ -11240,9 +11240,9 @@ if Gui is not None and QtWidgets is not None:
             try:
                 Gui.ActiveDocument.setEdit(sk.Name)
             except Exception as exc:  # noqa: BLE001 - report, don't crash
-                App.Console.PrintWarning(
-                    "%s: could not open sketch edit (%s)\n"
-                    % (self._command_name, exc))
+                _PanelBase.visible_refusal(
+                    "The sketch could not be opened for editing "
+                    "(%s)." % exc)
                 _disarm_sketch_return()
                 return False
             return True
@@ -12599,7 +12599,7 @@ if Gui is not None and QtWidgets is not None:
                 "Create as a separate Body object")
             self.new_body_check.setToolTip(
                 "When the new solid touches nothing, create it as a "
-                "second Body object (via a ShapeBinder of the profile "
+                "second Body object (linked to the profile "
                 "sketch) instead of a second solid in this Body.")
             self.new_body_check.setChecked(False)
             self.new_body_check.setVisible(False)
@@ -12620,20 +12620,17 @@ if Gui is not None and QtWidgets is not None:
             # pickable. The model item's tooltip carries the reason;
             # a programmatic selection is still refused loudly by
             # _is_valid / _apply_params below.
-            _two_dim_model = self.type_combo.model()
-            if hasattr(_two_dim_model, "item"):
-                _two_dim_item = _two_dim_model.item(
-                    self.type_combo.findText("Two dimensions"))
-                if _two_dim_item is not None:
-                    _two_dim_item.setEnabled(False)
-                    _two_dim_item.setToolTip(
-                        TWO_DIMENSIONS_UNAVAILABLE)
+            _PanelBase.mark_unavailable_item(
+                self.type_combo, "Two dimensions",
+                TWO_DIMENSIONS_UNAVAILABLE)
             self.type_combo.currentIndexChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.type_combo, 0, 1)
 
             grid.addWidget(QtWidgets.QLabel("Length:"), 1, 0)
             self.length_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.length_spin, "Length is not applicable with the current Type \u2014 the extent is set by the Type instead.", keep_tooltip=True)
             self.length_spin.setRange(0.0, 100000.0)
             self.length_spin.setValue(10.0)
             self.length_spin.setSuffix(" mm")
@@ -12654,6 +12651,8 @@ if Gui is not None and QtWidgets is not None:
             self.length2_spin.setSuffix(" mm")
             self.length2_spin.setDecimals(3)
             self.length2_spin.setEnabled(False)
+            _PanelBase.mark_unavailable(
+                self.length2_spin, "Length 2 is not applicable unless Direction is Two sides.")
             self.length2_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.length2_spin, 2, 1)
@@ -12694,6 +12693,8 @@ if Gui is not None and QtWidgets is not None:
                 "the solid away from the profile, negative narrows "
                 "it.")
             self.taper2_spin.setEnabled(False)
+            _PanelBase.mark_unavailable(
+                self.taper2_spin, "Taper angle 2 is not applicable unless Direction is Two sides.")
             self.taper2_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.taper2_spin, 4, 1)
@@ -12703,7 +12704,7 @@ if Gui is not None and QtWidgets is not None:
                 4, 2)
 
             # F8: Start — where the extrude begins. Profile plane is
-            # the stock default; Offset starts StartOffset mm from
+            # the usual default; Offset starts StartOffset mm from
             # the plane; Reference starts at a picked face's plane.
             grid.addWidget(QtWidgets.QLabel("Start:"), 5, 0)
             self.start_combo = QtWidgets.QComboBox()
@@ -12723,6 +12724,9 @@ if Gui is not None and QtWidgets is not None:
             self.start_offset_spin.setSuffix(" mm")
             self.start_offset_spin.setDecimals(3)
             self.start_offset_spin.setEnabled(False)
+            _PanelBase.mark_unavailable(
+                self.start_offset_spin,
+                "Start offset is not applicable unless Start is Offset.")
             self.start_offset_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.start_offset_spin, 6, 1)
@@ -12812,7 +12816,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -13633,8 +13637,9 @@ if Gui is not None and QtWidgets is not None:
             if Gui.Control.activeTaskDialog() is not None:
                 # A guided panel is genuinely open — don't stack a
                 # second one on the same Body.
-                App.Console.PrintWarning(
-                    "%s: a guided panel is already open\n" % command_name)
+                _PanelBase.visible_refusal(
+                    "A panel is already open \u2014 finish or "
+                    "cancel it before opening another tool.")
                 return False
             # Stale: the dialog was closed without teardown. The
             # panel's widgets are gone; reap it so the command is
@@ -14290,8 +14295,7 @@ if Gui is not None and QtWidgets is not None:
                 "Pixmap": "PartDesign_Pad",
                 "ToolTip": "Guided extrude: creates the Body and sketch "
                            "if needed, then extrudes a region you click "
-                           "in the canvas, with a live preview. Drives "
-                           "PartDesign::Pad / ::Pocket.",
+                           "in the canvas, with a live preview..",
             }
 
         def Activated(self):
@@ -14525,7 +14529,7 @@ if Gui is not None and QtWidgets is not None:
                 "Create as a separate Body object")
             self.new_body_check.setToolTip(
                 "When the new solid touches nothing, create it as a "
-                "second Body object (via a ShapeBinder of the profile "
+                "second Body object (linked to the profile "
                 "sketch) instead of a second solid in this Body.")
             self.new_body_check.setChecked(False)
             self.new_body_check.setVisible(False)
@@ -14564,6 +14568,8 @@ if Gui is not None and QtWidgets is not None:
             self.angle2_spin.setSuffix(" deg")
             self.angle2_spin.setDecimals(1)
             self.angle2_spin.setEnabled(False)
+            _PanelBase.mark_unavailable(
+                self.angle2_spin, "Angle 2 is not applicable unless the revolve goes to two sides.")
             self.angle2_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.angle2_spin, 2, 1)
@@ -14610,7 +14616,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -15465,7 +15471,14 @@ if Gui is not None and QtWidgets is not None:
             self.operation_combo = QtWidgets.QComboBox()
             self.operation_combo.addItems(["Cut"])
             self.operation_combo.setEnabled(False)
-            op_row.addWidget(self.operation_combo, 1)
+            # R-12: no single-option combo in the UI; a plain
+            # label says the operation.  The combo stays hidden
+            # only so shared snapshot code keeps reading it.
+            self.operation_combo.hide()
+            _op_text = QtWidgets.QLabel("Cut \u2014 this tool always cuts.")
+            _op_text.setObjectName("ModernOperationText")
+            _op_text.setWordWrap(True)
+            op_row.addWidget(_op_text, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
@@ -15473,7 +15486,7 @@ if Gui is not None and QtWidgets is not None:
 
             # Direction row — which way the cut goes, and what it
             # removes.  This is the headline of the piece: the
-            # direction is SHOWN, not left to the stock default.
+            # direction is SHOWN, not left to the usual default.
             self.direction_label = QtWidgets.QLabel()
             self.direction_label.setWordWrap(True)
             layout.addWidget(self.direction_label)
@@ -15495,6 +15508,8 @@ if Gui is not None and QtWidgets is not None:
 
             grid.addWidget(QtWidgets.QLabel("Depth:"), 1, 0)
             self.depth_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.depth_spin, "Depth is not applicable with the current Type \u2014 the extent is set by the Type instead.", keep_tooltip=True)
             self.depth_spin.setRange(0.0, 100000.0)
             self.depth_spin.setValue(5.0)
             self.depth_spin.setSuffix(" mm")
@@ -15532,7 +15547,7 @@ if Gui is not None and QtWidgets is not None:
                 2, 2)
 
             # F8: Start — where the cut begins. Profile plane is
-            # the stock default; Offset starts StartOffset mm from
+            # the usual default; Offset starts StartOffset mm from
             # the plane; Reference starts at a picked face's plane.
             grid.addWidget(QtWidgets.QLabel("Start:"), 3, 0)
             self.start_combo = QtWidgets.QComboBox()
@@ -15552,6 +15567,9 @@ if Gui is not None and QtWidgets is not None:
             self.start_offset_spin.setSuffix(" mm")
             self.start_offset_spin.setDecimals(3)
             self.start_offset_spin.setEnabled(False)
+            _PanelBase.mark_unavailable(
+                self.start_offset_spin,
+                "Start offset is not applicable unless Start is Offset.")
             self.start_offset_spin.valueChanged.connect(
                 self._on_params_changed)
             grid.addWidget(self.start_offset_spin, 4, 1)
@@ -15608,8 +15626,8 @@ if Gui is not None and QtWidgets is not None:
             self.reversed_check.setToolTip(
                 "Which side of the sketch plane the cut goes. "
                 "Unchecked cuts below the sketch plane (−normal, "
-                "the stock default); checked cuts above it (+normal, "
-                "into the solid on the corpus geometry).")
+                "the usual default); checked cuts above it (+normal, "
+                "into the solid here).")
             self.reversed_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.reversed_check)
@@ -15625,7 +15643,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -16136,7 +16154,7 @@ if Gui is not None and QtWidgets is not None:
                         self.direction_label.setText(
                             "%s — removes nothing" % direction)
                         msgs.append("This direction removes nothing — "
-                                    "flip Reversed to cut the other way.")
+                                    "tick Reversed to cut the other way.")
                     else:
                         self.direction_label.setText(
                             "%s — removes %.1f mm³"
@@ -16174,7 +16192,7 @@ if Gui is not None and QtWidgets is not None:
                         self.direction_label.setText(
                             direction + " — removes nothing")
                         msgs.append("This direction removes nothing — "
-                                    "flip Reversed to cut the other way.")
+                                    "tick Reversed to cut the other way.")
                     else:
                         self.direction_label.setText(
                             "%s — removes %.1f mm³"
@@ -16244,8 +16262,7 @@ if Gui is not None and QtWidgets is not None:
                 "ToolTip": "Guided pocket: cuts a region you click "
                            "in the canvas out of the solid, with the "
                            "cut direction shown and a warning when "
-                           "the direction removes nothing. Drives "
-                           "PartDesign::Pocket.",
+                           "the direction removes nothing..",
             }
 
         def Activated(self):
@@ -16402,7 +16419,7 @@ if Gui is not None and QtWidgets is not None:
           hole_removed_volume) and shown; when it is zero the
           panel says so inline ("This hole removes nothing — the
           centre is off the solid, or the direction points away
-          from it (flip Reversed to cut the other way)") and OK
+          from it (tick Reversed to cut the other way)") and OK
           stays GREYED instead of silently succeeding (stock
           PartDesign calls a no-op Hole valid — measured Dec 5:
           a bottom-face sketch cuts into air, valid at 1000
@@ -16796,7 +16813,14 @@ if Gui is not None and QtWidgets is not None:
             self.operation_combo = QtWidgets.QComboBox()
             self.operation_combo.addItems(["Cut"])
             self.operation_combo.setEnabled(False)
-            op_row.addWidget(self.operation_combo, 1)
+            # R-12: no single-option combo in the UI; a plain
+            # label says the operation.  The combo stays hidden
+            # only so shared snapshot code keeps reading it.
+            self.operation_combo.hide()
+            _op_text = QtWidgets.QLabel("Cut \u2014 this tool always cuts.")
+            _op_text.setObjectName("ModernOperationText")
+            _op_text.setWordWrap(True)
+            op_row.addWidget(_op_text, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
@@ -16838,6 +16862,8 @@ if Gui is not None and QtWidgets is not None:
 
             grid.addWidget(QtWidgets.QLabel("Depth:"), 2, 0)
             self.depth_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.depth_spin, "Depth is not applicable with the current Type \u2014 the extent is set by the Type instead.", keep_tooltip=True)
             self.depth_spin.setRange(0.0, 100000.0)
             self.depth_spin.setValue(5.0)
             self.depth_spin.setSuffix(" mm")
@@ -16869,6 +16895,8 @@ if Gui is not None and QtWidgets is not None:
 
             grid.addWidget(QtWidgets.QLabel("Cut Ø:"), 4, 0)
             self.cutdiameter_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.cutdiameter_spin, "Cut diameter is not applicable unless a countersink or counterbore is chosen.", keep_tooltip=True)
             self.cutdiameter_spin.setRange(0.0, 100000.0)
             self.cutdiameter_spin.setValue(0.0)
             self.cutdiameter_spin.setSuffix(" mm")
@@ -16885,6 +16913,8 @@ if Gui is not None and QtWidgets is not None:
 
             grid.addWidget(QtWidgets.QLabel("Cut depth:"), 5, 0)
             self.cutdepth_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.cutdepth_spin, "Cut depth is not applicable unless a counterbore is chosen.", keep_tooltip=True)
             self.cutdepth_spin.setRange(0.0, 100000.0)
             self.cutdepth_spin.setValue(0.0)
             self.cutdepth_spin.setSuffix(" mm")
@@ -16902,6 +16932,8 @@ if Gui is not None and QtWidgets is not None:
 
             grid.addWidget(QtWidgets.QLabel("Cut angle:"), 6, 0)
             self.cutangle_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.cutangle_spin, "Cut angle is not applicable unless a countersink is chosen.", keep_tooltip=True)
             self.cutangle_spin.setRange(0.0, 180.0)
             self.cutangle_spin.setValue(90.0)
             self.cutangle_spin.setSuffix("°")
@@ -16927,7 +16959,7 @@ if Gui is not None and QtWidgets is not None:
             self.threaded_check = QtWidgets.QCheckBox("Threaded")
             self.threaded_check.setChecked(False)
             self.threaded_check.setToolTip(
-                "Cut a thread in the hole (stock Threaded). The "
+                "Cut a thread in the hole . The "
                 "size list follows the thread type.")
             self.threaded_check.stateChanged.connect(
                 self._on_threaded_changed)
@@ -16967,6 +16999,8 @@ if Gui is not None and QtWidgets is not None:
             tgrid.addWidget(self.threaddepthtype_combo, 4, 1)
             tgrid.addWidget(QtWidgets.QLabel("Thread depth:"), 5, 0)
             self.threaddepth_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.threaddepth_spin, "Thread depth is not applicable unless the hole is threaded with a set depth.", keep_tooltip=True)
             self.threaddepth_spin.setRange(0.0, 100000.0)
             self.threaddepth_spin.setValue(10.0)
             self.threaddepth_spin.setSuffix(" mm")
@@ -16993,12 +17027,13 @@ if Gui is not None and QtWidgets is not None:
             self.threadoffset_spin.setSuffix(" mm")
             self.threadoffset_spin.setDecimals(3)
             self.threadoffset_spin.setEnabled(False)
-            self.threadoffset_spin.setToolTip(
-                "No stock property offsets the thread start — App "
-                "work needed (C-SH11).")
+            _PanelBase.mark_unavailable(
+                self.threadoffset_spin,
+                "Thread offset is not available yet \u2014 the "
+                "thread always starts at the hole face.")
             tgrid.addWidget(self.threadoffset_spin, 7, 1)
             tgrid.addWidget(QtWidgets.QLabel(
-                "no stock property"), 7, 2)
+                "not available yet"), 7, 2)
             layout.addLayout(tgrid)
             self.modeled_check = QtWidgets.QCheckBox(
                 "Modeled thread (off = cosmetic)")
@@ -17028,6 +17063,8 @@ if Gui is not None and QtWidgets is not None:
             drow.addWidget(self.drillpoint_combo, 1)
             drow.addWidget(QtWidgets.QLabel("Angle:"))
             self.drillpointangle_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.drillpointangle_spin, "Drill point angle is not applicable unless Drill point is Angled.", keep_tooltip=True)
             self.drillpointangle_spin.setRange(0.0, 180.0)
             self.drillpointangle_spin.setValue(118.0)
             self.drillpointangle_spin.setSuffix("°")
@@ -17051,7 +17088,7 @@ if Gui is not None and QtWidgets is not None:
             self.reversed_check.setToolTip(
                 "Which side of the sketch plane the hole goes. "
                 "Unchecked cuts below the sketch plane (−normal, "
-                "the stock default — into the solid on a top face); "
+                "the usual default — into the solid on a top face); "
                 "checked cuts above it (+normal). A wrong flip cuts "
                 "nothing — the panel says so and OK stays greyed.")
             self.reversed_check.stateChanged.connect(
@@ -17063,7 +17100,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -18721,7 +18758,7 @@ if Gui is not None and QtWidgets is not None:
                 if self.cutdiameter_spin.value() <= \
                         self._effective_diameter():
                     msgs.append("Cut Ø must be larger than the hole "
-                                "Ø — stock refuses it.")
+                                "Ø — that cannot be built.")
                 elif cuttype in ("Counterbore", "Counterdrill"):
                     if self.cutdepth_spin.value() <= 0.0:
                         msgs.append("Cut depth must be above zero.")
@@ -18729,7 +18766,7 @@ if Gui is not None and QtWidgets is not None:
                             and self.cutdepth_spin.value()
                             >= self.depth_spin.value()):
                         msgs.append("Cut depth must stay below the "
-                                    "hole depth — stock refuses it.")
+                                    "hole depth — that cannot be built.")
                 if self.cutangle_spin.value() <= 0.0 or \
                         self.cutangle_spin.value() >= 180.0:
                     msgs.append("Cut angle must be between 0° and "
@@ -18910,7 +18947,7 @@ if Gui is not None and QtWidgets is not None:
                 "ToolTip": "Guided hole: pick a face in the canvas — "
                            "the hole goes at its centre (or pick a "
                            "sketch with points), with diameter and "
-                           "depth live. Drives PartDesign::Hole.",
+                           "depth live.",
             }
 
         def Activated(self):
@@ -18935,7 +18972,7 @@ if Gui is not None and QtWidgets is not None:
                 # a profile is picked (see _apply_params); the stock
                 # default 25.0 is never shown, because the panel
                 # returns without recomputing until then.
-                # Reversed OFF: the stock default, which cuts
+                # Reversed OFF: the usual default, which cuts
                 # -normal — into the solid on the canonical top-face
                 # geometry.
                 hole.Reversed = False
@@ -19201,19 +19238,28 @@ if Gui is not None and QtWidgets is not None:
             self.operation_combo = QtWidgets.QComboBox()
             self.operation_combo.addItems(["Fillet"])
             self.operation_combo.setEnabled(False)
-            op_row.addWidget(self.operation_combo, 1)
+            # R-12: no single-option combo in the UI; a plain
+            # label says the operation.  The combo stays hidden
+            # only so shared snapshot code keeps reading it.
+            self.operation_combo.hide()
+            _op_text = QtWidgets.QLabel("Fillet \u2014 this tool always rounds edges.")
+            _op_text.setObjectName("ModernOperationText")
+            _op_text.setWordWrap(True)
+            op_row.addWidget(_op_text, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
             layout.addWidget(self.operation_label)
 
             # Parameters — Radius 1.0 pre-filled (the corpus value;
-            # also the stock default).
+            # also the usual default).
             layout.addWidget(QtWidgets.QLabel("Fillet:"))
             grid = QtWidgets.QGridLayout()
 
             grid.addWidget(QtWidgets.QLabel("Radius:"), 0, 0)
             self.radius_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.radius_spin, "Radius is not applicable for Full Round \u2014 the picked face width sets it.", keep_tooltip=True)
             self.radius_spin.setRange(0.0, 100000.0)
             self.radius_spin.setValue(1.0)
             self.radius_spin.setSuffix(" mm")
@@ -19238,17 +19284,13 @@ if Gui is not None and QtWidgets is not None:
                 ["Constant", "Full Round", "Chord Length", "Variable"])
             self.radiustype_combo.setToolTip(
                 "Constant rounds at one radius; Full Round rounds "
-                "a picked face at width/2 − 0.1 mm (the nearest "
-                "buildable round); Chord Length and Variable need "
-                "App work (C-SH3 / C-SH2).")
-            try:
-                model = self.radiustype_combo.model()
-                for row in (2, 3):
-                    item = model.item(row)
-                    if item is not None:
-                        item.setEnabled(False)
-            except Exception:
-                pass
+                "a picked face at nearly half its width. Chord "
+                "Length and Variable are not available yet.")
+            for _item_text in ("Chord Length", "Variable"):
+                _PanelBase.mark_unavailable_item(
+                    self.radiustype_combo, _item_text,
+                    "Radius type %s is not available yet \u2014 "
+                    "use Constant or Full Round." % _item_text)
             self.radiustype_combo.currentIndexChanged.connect(
                 self._on_radiustype_changed)
             grid.addWidget(self.radiustype_combo, 1, 1)
@@ -19261,26 +19303,23 @@ if Gui is not None and QtWidgets is not None:
             self.tangency_spin.setValue(1.0)
             self.tangency_spin.setDecimals(2)
             self.tangency_spin.setEnabled(False)
-            self.tangency_spin.setToolTip(
-                "Tangency weight needs App work (C-SH2) — the stock "
-                "fillet has no such property.")
+            _PanelBase.mark_unavailable(
+                self.tangency_spin, "Tangency weight is not available yet for a fillet.")
             grid.addWidget(self.tangency_spin, 2, 1)
             grid.addWidget(QtWidgets.QLabel("Shape:"), 3, 0)
             self.filletshape_combo = QtWidgets.QComboBox()
             self.filletshape_combo.addItems(["Tangent", "Curvature"])
             self.filletshape_combo.setEnabled(False)
-            self.filletshape_combo.setToolTip(
-                "Fillet shape (tangent / curvature-continuous) "
-                "needs App work (C-SH2).")
+            _PanelBase.mark_unavailable(
+                self.filletshape_combo, "Fillet shape is not available yet \u2014 the round is always tangent.")
             grid.addWidget(self.filletshape_combo, 3, 1)
             grid.addWidget(QtWidgets.QLabel("Corner type:"), 4, 0)
             self.cornertype_combo = QtWidgets.QComboBox()
             self.cornertype_combo.addItems(
                 ["Rolling Ball", "Setback"])
             self.cornertype_combo.setEnabled(False)
-            self.cornertype_combo.setToolTip(
-                "Corner type needs App work (C-SH2) — the stock "
-                "fillet has no corner-type property.")
+            _PanelBase.mark_unavailable(
+                self.cornertype_combo, "Corner type is not available yet for a fillet.")
             grid.addWidget(self.cornertype_combo, 4, 1)
 
             layout.addLayout(grid)
@@ -19333,7 +19372,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -20555,8 +20594,7 @@ if Gui is not None and QtWidgets is not None:
                 "Pixmap": "PartDesign_Fillet",
                 "ToolTip": "Guided fillet: pick edges or faces in the "
                            "canvas — a face pick fillets all its "
-                           "edges — with the radius live. Drives "
-                           "PartDesign::Fillet.",
+                           "edges — with the radius live..",
             }
 
         def Activated(self):
@@ -20613,7 +20651,7 @@ if Gui is not None and QtWidgets is not None:
           ``chamfer_face_to_base``).  A pick on the chamfer face itself
           maps to nothing and is refused inline ("that edge/face
           is part of the chamfer itself — pick a sharp edge/face").
-        * Size 1.0 pre-filled (the stock default) with live preview from the first keystroke.
+        * Size 1.0 pre-filled (the usual default) with live preview from the first keystroke.
           The preview is the SOLID colour (a chamfer bevels edges
           — it is not a Cut, so no red).
         * The headline check: a size the chamfer cannot be built
@@ -20795,14 +20833,21 @@ if Gui is not None and QtWidgets is not None:
             self.operation_combo = QtWidgets.QComboBox()
             self.operation_combo.addItems(["Chamfer"])
             self.operation_combo.setEnabled(False)
-            op_row.addWidget(self.operation_combo, 1)
+            # R-12: no single-option combo in the UI; a plain
+            # label says the operation.  The combo stays hidden
+            # only so shared snapshot code keeps reading it.
+            self.operation_combo.hide()
+            _op_text = QtWidgets.QLabel("Chamfer \u2014 this tool always bevels edges.")
+            _op_text.setObjectName("ModernOperationText")
+            _op_text.setWordWrap(True)
+            op_row.addWidget(_op_text, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
             layout.addWidget(self.operation_label)
 
             # Parameters — Size 1.0 pre-filled (the corpus value;
-            # also the stock default).
+            # also the usual default).
             layout.addWidget(QtWidgets.QLabel("Chamfer:"))
             grid = QtWidgets.QGridLayout()
 
@@ -20839,6 +20884,8 @@ if Gui is not None and QtWidgets is not None:
 
             grid.addWidget(QtWidgets.QLabel("Size 2:"), 2, 0)
             self.size2_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.size2_spin, "Size 2 is not applicable unless Type is Two distances.", keep_tooltip=True)
             self.size2_spin.setRange(0.0, 100000.0)
             self.size2_spin.setValue(1.0)
             self.size2_spin.setSuffix(" mm")
@@ -20855,6 +20902,9 @@ if Gui is not None and QtWidgets is not None:
 
             grid.addWidget(QtWidgets.QLabel("Angle:"), 3, 0)
             self.angle_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.angle_spin,
+                "Angle is not applicable unless Type is Distance and Angle.", keep_tooltip=True)
             self.angle_spin.setRange(0.0, 90.0)
             self.angle_spin.setValue(45.0)
             self.angle_spin.setSuffix("°")
@@ -20877,9 +20927,8 @@ if Gui is not None and QtWidgets is not None:
             self.chamfer_cornertype_combo.addItems(
                 ["Default", "Miter", "Blend"])
             self.chamfer_cornertype_combo.setEnabled(False)
-            self.chamfer_cornertype_combo.setToolTip(
-                "Corner type needs App work (C-SH2) — the stock "
-                "chamfer has no corner-type property.")
+            _PanelBase.mark_unavailable(
+                self.chamfer_cornertype_combo, "Corner type is not available yet for a chamfer.")
             grid.addWidget(self.chamfer_cornertype_combo, 4, 1)
 
             layout.addLayout(grid)
@@ -20916,7 +20965,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -21560,8 +21609,7 @@ if Gui is not None and QtWidgets is not None:
                 "Pixmap": "PartDesign_Chamfer",
                 "ToolTip": "Guided chamfer: pick edges or faces in the "
                            "canvas — a face pick chamfers all its "
-                           "edges — with the size live. Drives "
-                           "PartDesign::Chamfer.",
+                           "edges — with the size live..",
             }
 
         def Activated(self):
@@ -21622,7 +21670,7 @@ if Gui is not None and QtWidgets is not None:
           shell (cavity) face itself maps to nothing and is
           refused inline ("that face is part of the shell itself
           — pick a face of the original solid").
-        * Thickness 1.0 pre-filled (the stock default — the
+        * Thickness 1.0 pre-filled (the usual default — the
           ``Value`` property) with live preview from the first
           keystroke; the preview is the SOLID colour (a shell
           hollows the solid — it is not a Cut, so no red).
@@ -21835,7 +21883,14 @@ if Gui is not None and QtWidgets is not None:
             self.operation_combo = QtWidgets.QComboBox()
             self.operation_combo.addItems(["Shell"])
             self.operation_combo.setEnabled(False)
-            op_row.addWidget(self.operation_combo, 1)
+            # R-12: no single-option combo in the UI; a plain
+            # label says the operation.  The combo stays hidden
+            # only so shared snapshot code keeps reading it.
+            self.operation_combo.hide()
+            _op_text = QtWidgets.QLabel("Shell \u2014 this tool always hollows the solid.")
+            _op_text.setObjectName("ModernOperationText")
+            _op_text.setWordWrap(True)
+            op_row.addWidget(_op_text, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
@@ -21956,7 +22011,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -22660,13 +22715,13 @@ if Gui is not None and QtWidgets is not None:
                 if wouldbe is None:
                     msgs = ["Pick a face in the canvas — the "
                             "dialog waits here until you do. With "
-                            "no face removed the stock shell does "
+                            "no face removed the shell does "
                             "nothing — it needs at least one face "
                             "to open."]
                 elif direction == "Outside":
                     msgs = ["Pick a face in the canvas — the "
                             "dialog waits here until you do. With "
-                            "no face removed the stock shell does "
+                            "no face removed the shell does "
                             "nothing — it needs at least one face "
                             "to open. Growing outward at this "
                             "thickness would add %.1f mm³."
@@ -22674,7 +22729,7 @@ if Gui is not None and QtWidgets is not None:
                 elif direction == "Both":
                     msgs = ["Pick a face in the canvas — the "
                             "dialog waits here until you do. With "
-                            "no face removed the stock shell does "
+                            "no face removed the shell does "
                             "nothing — it needs at least one face "
                             "to open. An enclosed hollow at %.3g "
                             "mm a side would leave a wall of "
@@ -22682,7 +22737,7 @@ if Gui is not None and QtWidgets is not None:
                 else:
                     msgs = ["Pick a face in the canvas — the "
                             "dialog waits here until you do. With "
-                            "no face removed the stock shell does "
+                            "no face removed the shell does "
                             "nothing — it needs at least one face "
                             "to open. An enclosed hollow at this "
                             "thickness would leave a wall of "
@@ -22909,8 +22964,7 @@ if Gui is not None and QtWidgets is not None:
                 "ToolTip": "Guided shell: pick faces in the canvas "
                            "to remove — the rest of the solid becomes "
                            "a wall of the given thickness — with the "
-                           "thickness live. Drives "
-                           "PartDesign::Thickness.",
+                           "thickness live..",
             }
 
         def Activated(self):
@@ -22929,7 +22983,7 @@ if Gui is not None and QtWidgets is not None:
                 th.Value = 1.0
                 # F9: direction is offered (Inside / Outside /
                 # Both) — Inside is the v1 default: Mode 'Skin',
-                # Join 'Arc', Reversed True are the stock defaults
+                # Join 'Arc', Reversed True are the usual defaults
                 # (probe p10a_probe4) and are pinned here so the
                 # panel never depends on a default — Reversed=False
                 # flips to a different 23-face geometry (probe
@@ -23315,9 +23369,9 @@ if Gui is not None and QtWidgets is not None:
             self.mode_combo.setCurrentIndex(
                 1 if self._mode == "circ" else 0)
             self.mode_combo.setToolTip(
-                "Rectangular drives PartDesign::LinearPattern, "
-                "Circular drives PartDesign::PolarPattern. Switching "
-                "replaces the feature; the count carries over.")
+                "Rectangular repeats along a direction; Circular "
+                "repeats around an axis. Switching replaces the "
+                "feature; the count carries over.")
             self.mode_combo.currentIndexChanged.connect(
                 self._on_mode_changed)
             mode_row.addWidget(self.mode_combo, 1)
@@ -23332,7 +23386,14 @@ if Gui is not None and QtWidgets is not None:
             self.operation_combo = QtWidgets.QComboBox()
             self.operation_combo.addItems(["Pattern"])
             self.operation_combo.setEnabled(False)
-            op_row.addWidget(self.operation_combo, 1)
+            # R-12: no single-option combo in the UI; a plain
+            # label says the operation.  The combo stays hidden
+            # only so shared snapshot code keeps reading it.
+            self.operation_combo.hide()
+            _op_text = QtWidgets.QLabel("Pattern \u2014 this tool always repeats a feature.")
+            _op_text.setObjectName("ModernOperationText")
+            _op_text.setWordWrap(True)
+            op_row.addWidget(_op_text, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
@@ -23367,7 +23428,7 @@ if Gui is not None and QtWidgets is not None:
                 self._pattern_size_path, self._pattern_size_unit,
                 display_unit=self._pattern_size_unit), 1, 2)
 
-            grid.addWidget(QtWidgets.QLabel("Occurrences:"), 2, 0)
+            grid.addWidget(QtWidgets.QLabel("Count:"), 2, 0)
             self.occurrences_spin = QtWidgets.QSpinBox()
             self.occurrences_spin.setRange(0, 100)
             self.occurrences_spin.setValue(3)
@@ -23376,7 +23437,7 @@ if Gui is not None and QtWidgets is not None:
             grid.addWidget(self.occurrences_spin, 2, 1)
             # F7: Occurrences binds to an integer parameter.
             grid.addWidget(self._register_binding_field(
-                self.occurrences_spin, "occurrences", "Occurrences",
+                self.occurrences_spin, "occurrences", "Count",
                 "Occurrences", "count"), 2, 2)
 
             layout.addLayout(grid)
@@ -23454,6 +23515,9 @@ if Gui is not None and QtWidgets is not None:
             self.size2_label = QtWidgets.QLabel("Spacing:")
             dir2_grid.addWidget(self.size2_label, 1, 0)
             self.size2_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.size2_spin,
+                "Second-direction size is not applicable until Second direction is on.", keep_tooltip=True)
             self.size2_spin.setRange(0.0, 100000.0)
             self.size2_spin.setDecimals(3)
             self.size2_spin.setValue(10.0)
@@ -23464,8 +23528,10 @@ if Gui is not None and QtWidgets is not None:
                 self.size2_spin, "size2", "Size 2",
                 self._pattern_size2_path, self._pattern_size2_unit,
                 display_unit=self._pattern_size2_unit), 1, 2)
-            dir2_grid.addWidget(QtWidgets.QLabel("Occurrences:"), 2, 0)
+            dir2_grid.addWidget(QtWidgets.QLabel("Count:"), 2, 0)
             self.occurrences2_spin = QtWidgets.QSpinBox()
+            _PanelBase.mark_unavailable(
+                self.occurrences2_spin, "Second-direction count is not applicable until Second direction is on.", keep_tooltip=True)
             self.occurrences2_spin.setRange(0, 100)
             self.occurrences2_spin.setValue(2)
             self.occurrences2_spin.valueChanged.connect(
@@ -23473,7 +23539,7 @@ if Gui is not None and QtWidgets is not None:
             dir2_grid.addWidget(self.occurrences2_spin, 2, 1)
             dir2_grid.addWidget(self._register_binding_field(
                 self.occurrences2_spin, "occurrences2",
-                "Occurrences 2", "Occurrences2", "count"), 2, 2)
+                "Count 2", "Occurrences2", "count"), 2, 2)
             dir2_layout.addLayout(dir2_grid)
             self.reversed2_check = QtWidgets.QCheckBox("Reversed")
             self.reversed2_check.setToolTip(
@@ -23509,10 +23575,13 @@ if Gui is not None and QtWidgets is not None:
             self.compute_combo = QtWidgets.QComboBox()
             self.compute_combo.addItems(["Identical"])
             self.compute_combo.setEnabled(False)
-            self.compute_combo.setToolTip(
-                "Identical only — an Optimized compute switch does "
-                "not exist in stock (App piece C-SH14).")
-            compute_row.addWidget(self.compute_combo, 1)
+            self.compute_combo.hide()
+            _compute_text = QtWidgets.QLabel(
+                "Identical \u2014 a faster approximate mode is "
+                "not available yet.")
+            _compute_text.setObjectName("ModernComputeText")
+            _compute_text.setWordWrap(True)
+            compute_row.addWidget(_compute_text, 1)
             layout.addLayout(compute_row)
 
             # F11: per-instance Suppression — checkboxes in the
@@ -23538,7 +23607,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -23980,7 +24049,7 @@ if Gui is not None and QtWidgets is not None:
         # -- size row ------------------------------------------------------
         def _size_value_for_current(self):
             """The feature's stored value for the current mode/size
-            mode (the stock default on a fresh feature) — so
+            mode (the usual default on a fresh feature) — so
             flipping Spacing/Extent or Rectangular/Circular shows
             the value that mode actually uses, instead of carrying
             the other mode's number across."""
@@ -24097,7 +24166,7 @@ if Gui is not None and QtWidgets is not None:
 
         def _size2_value_for_current(self):
             """The feature's stored value for the current second-
-            direction size mode (the stock default on a fresh
+            direction size mode (the usual default on a fresh
             feature)."""
             if self.feature is None:
                 return None
@@ -24530,7 +24599,7 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.Occurrences2 = self._pattern_occurrences()
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
-                    "Could not apply the Symmetric emulation: %s"
+                    "Could not apply Symmetric: %s"
                     % exc)
 
         def _pattern_occurrences(self):
@@ -24632,7 +24701,7 @@ if Gui is not None and QtWidgets is not None:
                     self.reversed_check.isChecked())
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
-                    "Could not set the pattern Reversed flag: %s"
+                    "Could not flip the pattern direction: %s"
                     % exc)
                 return
             # F11: TransformMode + Suppression (both modes).
@@ -24641,7 +24710,7 @@ if Gui is not None and QtWidgets is not None:
                     self.transform_combo.currentText())
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
-                    "Could not set the pattern TransformMode: %s"
+                    "Could not set what the pattern repeats: %s"
                     % exc)
                 return
             try:
@@ -24854,7 +24923,7 @@ if Gui is not None and QtWidgets is not None:
                         "or a standard axis from the list below."
                         % (article, dir_name.lower())]
             elif count < 2:
-                msgs = ["Occurrences must be at least 2 — one copy "
+                msgs = ["Count must be at least 2 — one copy "
                         "is no pattern."]
             elif (self._mode == "rect" and self._symmetric
                     and count % 2 == 0):
@@ -25553,9 +25622,7 @@ if Gui is not None and QtWidgets is not None:
                 "Pixmap": "PartDesign_LinearPattern",
                 "ToolTip": "Guided pattern: pick a feature in the "
                            "canvas, then a direction or axis, with "
-                           "the count and spacing live. Drives "
-                           "PartDesign::LinearPattern / "
-                           "::PolarPattern.",
+                           "the count and spacing live.",
             }
 
         def Activated(self):
@@ -25903,7 +25970,14 @@ if Gui is not None and QtWidgets is not None:
             self.operation_combo = QtWidgets.QComboBox()
             self.operation_combo.addItems(["Mirror"])
             self.operation_combo.setEnabled(False)
-            op_row.addWidget(self.operation_combo, 1)
+            # R-12: no single-option combo in the UI; a plain
+            # label says the operation.  The combo stays hidden
+            # only so shared snapshot code keeps reading it.
+            self.operation_combo.hide()
+            _op_text = QtWidgets.QLabel("Mirror \u2014 this tool always mirrors a feature.")
+            _op_text.setObjectName("ModernOperationText")
+            _op_text.setWordWrap(True)
+            op_row.addWidget(_op_text, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
@@ -25932,7 +26006,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -26554,7 +26628,7 @@ if Gui is not None and QtWidgets is not None:
                     self.transform_combo.currentText())
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
-                    "Could not set the mirror TransformMode: %s"
+                    "Could not set what the mirror repeats: %s"
                     % exc)
                 return
 
@@ -27061,9 +27135,10 @@ if Gui is not None and QtWidgets is not None:
             self.guide_combo = QtWidgets.QComboBox()
             self.guide_combo.addItems(["None", "Rails", "Centreline"])
             self.guide_combo.setToolTip(
-                "None lofts the profiles in pick order (the prior "
-                "behaviour). Rails and centrelines need the loft "
-                "App piece (C-SH4).")
+                "None lofts the profiles in pick order. Rails "
+                "and centrelines are not available yet.")
+            self.guide_combo.setProperty(
+                "modernUnavailableItems", LOFT_GUIDE_UNAVAILABLE)
             self.guide_combo.currentIndexChanged.connect(
                 self._on_guide_type_changed)
             guide_row.addWidget(self.guide_combo, 1)
@@ -27074,13 +27149,14 @@ if Gui is not None and QtWidgets is not None:
             self.guide_rails_btn = QtWidgets.QPushButton(
                 "Select rails")
             self.guide_rails_btn.setEnabled(False)
-            self.guide_rails_btn.setToolTip(LOFT_GUIDE_UNAVAILABLE)
+            _PanelBase.mark_unavailable(
+                self.guide_rails_btn, LOFT_GUIDE_UNAVAILABLE)
             guide_box_layout.addWidget(self.guide_rails_btn)
             self.guide_centreline_btn = QtWidgets.QPushButton(
                 "Select centreline")
             self.guide_centreline_btn.setEnabled(False)
-            self.guide_centreline_btn.setToolTip(
-                LOFT_GUIDE_UNAVAILABLE)
+            _PanelBase.mark_unavailable(
+                self.guide_centreline_btn, LOFT_GUIDE_UNAVAILABLE)
             guide_box_layout.addWidget(self.guide_centreline_btn)
             self.guide_reason_label = QtWidgets.QLabel(
                 LOFT_GUIDE_UNAVAILABLE)
@@ -27140,7 +27216,7 @@ if Gui is not None and QtWidgets is not None:
                 "Create as a separate Body object")
             self.new_body_check.setToolTip(
                 "When the new solid touches nothing, create it as a "
-                "second Body object (via ShapeBinders of the profile "
+                "second Body object (linked to the profile "
                 "sketches) instead of a second solid in this Body.")
             self.new_body_check.setChecked(False)
             self.new_body_check.setVisible(False)
@@ -27151,7 +27227,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -27304,8 +27380,12 @@ if Gui is not None and QtWidgets is not None:
                         pass
                     combo.setToolTip(
                         "End condition for this profile. Only "
-                        "Connected builds in this version — the "
-                        "others need the loft App piece (C-SH4).")
+                        "Connected can be built in this version; "
+                        "the others are not available yet.")
+                    combo.setProperty(
+                        "modernUnavailableItems",
+                        "Loft end conditions other than Connected "
+                        "are not available yet.")
                     combo.currentIndexChanged.connect(
                         lambda _v, _i=i: self._on_condition_changed(_i))
                     row.addWidget(combo, 1)
@@ -27318,10 +27398,11 @@ if Gui is not None and QtWidgets is not None:
                             float(cond.get("weight") or 1.0))
                     except Exception:
                         weight_spin.setValue(1.0)
-                    weight_spin.setToolTip(
-                        "Takeoff Weight — only for Direction, and "
-                        "unavailable in this version: no Takeoff "
-                        "property exists on the stock loft (C-SH4).")
+                    _PanelBase.mark_unavailable(
+                        weight_spin,
+                        "Takeoff weight is not available yet \u2014 it "
+                        "only applies to a Direction end "
+                        "condition, which cannot be built yet.")
                     weight_spin.setEnabled(False)
                     weight_spin.valueChanged.connect(
                         lambda _v, _i=i: self._on_takeoff_changed(_i))
@@ -27336,10 +27417,11 @@ if Gui is not None and QtWidgets is not None:
                             float(cond.get("angle") or 0.0))
                     except Exception:
                         angle_spin.setValue(0.0)
-                    angle_spin.setToolTip(
-                        "Takeoff Angle — only for Direction, and "
-                        "unavailable in this version: no Takeoff "
-                        "property exists on the stock loft (C-SH4).")
+                    _PanelBase.mark_unavailable(
+                        angle_spin,
+                        "Takeoff angle is not available yet \u2014 it "
+                        "only applies to a Direction end "
+                        "condition, which cannot be built yet.")
                     angle_spin.setEnabled(False)
                     angle_spin.valueChanged.connect(
                         lambda _v, _i=i: self._on_takeoff_changed(_i))
@@ -27704,7 +27786,7 @@ if Gui is not None and QtWidgets is not None:
             if sub.startswith("Face"):
                 self.status_label.setText(
                     "Face profiles are not in this panel yet — pick "
-                    "a sketch (a face loft is stock-proven, recorded "
+                    "a sketch (face profiles are planned, recorded "
                     "as a follow-up).")
                 return
             if sub.startswith("Edge"):
@@ -28507,8 +28589,8 @@ if Gui is not None and QtWidgets is not None:
             self.full_extents_check = QtWidgets.QCheckBox(
                 "Full Extents")
             self.full_extents_check.setEnabled(False)
-            self.full_extents_check.setToolTip(
-                SWEEP_FULL_EXTENTS_UNAVAILABLE)
+            _PanelBase.mark_unavailable(
+                self.full_extents_check, SWEEP_FULL_EXTENTS_UNAVAILABLE)
             self.full_extents_check.stateChanged.connect(
                 self._on_params_changed)
             guide_rail_layout.addWidget(self.full_extents_check)
@@ -28526,8 +28608,8 @@ if Gui is not None and QtWidgets is not None:
                 ["Perpendicular", "Parallel"])
             self.orientation_combo.setToolTip(
                 "Perpendicular keeps the profile perpendicular to "
-                "the path (stock Frenet); Parallel keeps the "
-                "profile's orientation (stock Fixed).")
+                "the path ; Parallel keeps the "
+                "profile's orientation .")
             self.orientation_combo.currentIndexChanged.connect(
                 self._on_orientation_changed)
             orient_row.addWidget(self.orientation_combo, 1)
@@ -28548,8 +28630,8 @@ if Gui is not None and QtWidgets is not None:
             self.taper_spin.setSingleStep(1.0)
             self.taper_spin.setSuffix("°")
             self.taper_spin.setEnabled(False)
-            self.taper_spin.setToolTip(
-                SWEEP_TAPER_TWIST_UNAVAILABLE)
+            _PanelBase.mark_unavailable(
+                self.taper_spin, SWEEP_TAPER_TWIST_UNAVAILABLE)
             self.taper_spin.valueChanged.connect(
                 self._on_taper_twist_changed)
             taper_row.addWidget(self.taper_spin, 1)
@@ -28562,8 +28644,8 @@ if Gui is not None and QtWidgets is not None:
             self.twist_spin.setSingleStep(5.0)
             self.twist_spin.setSuffix("°")
             self.twist_spin.setEnabled(False)
-            self.twist_spin.setToolTip(
-                SWEEP_TAPER_TWIST_UNAVAILABLE)
+            _PanelBase.mark_unavailable(
+                self.twist_spin, SWEEP_TAPER_TWIST_UNAVAILABLE)
             self.twist_spin.valueChanged.connect(
                 self._on_taper_twist_changed)
             twist_row.addWidget(self.twist_spin, 1)
@@ -28639,8 +28721,8 @@ if Gui is not None and QtWidgets is not None:
             self.path_distance_spin.setSingleStep(1.0)
             self.path_distance_spin.setSuffix(" mm")
             self.path_distance_spin.setEnabled(False)
-            self.path_distance_spin.setToolTip(
-                SWEEP_PATH_DISTANCE_UNAVAILABLE)
+            _PanelBase.mark_unavailable(
+                self.path_distance_spin, SWEEP_PATH_DISTANCE_UNAVAILABLE)
             self.path_distance_spin.valueChanged.connect(
                 self._on_path_distance_changed)
             path_dist_row.addWidget(self.path_distance_spin, 1)
@@ -28696,7 +28778,7 @@ if Gui is not None and QtWidgets is not None:
                 "Create as a separate Body object")
             self.new_body_check.setToolTip(
                 "When the new solid touches nothing, create it as a "
-                "second Body object (via ShapeBinders of the profile "
+                "second Body object (linked to the profile "
                 "and path sketches) instead of a second solid in "
                 "this Body.")
             self.new_body_check.setChecked(False)
@@ -28708,7 +28790,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -29314,7 +29396,7 @@ if Gui is not None and QtWidgets is not None:
             if sub.startswith("Face"):
                 self.status_label.setText(
                     "Face profiles are not in this panel yet — pick "
-                    "a sketch (a face sweep is stock-proven, "
+                    "a sketch (face profiles are planned, "
                     "recorded as a follow-up).")
                 return
             if sub.startswith("Edge"):
@@ -30272,8 +30354,7 @@ if Gui is not None and QtWidgets is not None:
                 "ToolTip": "Guided mirror: pick a feature in the "
                            "canvas, then a mirror plane (a flat "
                            "face, an origin plane, or a datum "
-                           "plane), with a live preview. Drives "
-                           "PartDesign::Mirrored.",
+                           "plane), with a live preview..",
             }
 
         def Activated(self):
@@ -30319,7 +30400,7 @@ if Gui is not None and QtWidgets is not None:
                 "Pixmap": "PartDesign_AdditiveLoft",
                 "ToolTip": "Guided loft: pick two or more sketch "
                            "profiles in the canvas, with a live "
-                           "preview. Drives PartDesign::AdditiveLoft.",
+                           "preview.",
             }
 
         def Activated(self):
@@ -30744,7 +30825,14 @@ if Gui is not None and QtWidgets is not None:
             self.operation_combo = QtWidgets.QComboBox()
             self.operation_combo.addItems(["Offset Plane"])
             self.operation_combo.setEnabled(False)
-            op_row.addWidget(self.operation_combo, 1)
+            # R-12: no single-option combo in the UI; a plain
+            # label says the operation.  The combo stays hidden
+            # only so shared snapshot code keeps reading it.
+            self.operation_combo.hide()
+            _op_text = QtWidgets.QLabel("Offset plane \u2014 this tool always makes a plane.")
+            _op_text.setObjectName("ModernOperationText")
+            _op_text.setWordWrap(True)
+            op_row.addWidget(_op_text, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
@@ -30755,7 +30843,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -31275,7 +31363,7 @@ if Gui is not None and QtWidgets is not None:
                             "on it."]
                 elif not self.recompute_check.isChecked():
                     msgs = ["Live preview is off — the plane still "
-                            "follows the parameter (stock "
+                            "follows the parameter (the plane "
                             "attachment), but dependent features do "
                             "not update until OK."]
                 else:
@@ -31300,7 +31388,7 @@ if Gui is not None and QtWidgets is not None:
                 # with live preview off; only dependent features
                 # wait until OK. Say so, or the status lies.
                 msgs = ["Live preview is off — the plane still "
-                        "follows the distance (stock attachment), "
+                        "follows the distance , "
                         "but dependent features do not update "
                         "until OK."]
             else:
@@ -31837,11 +31925,12 @@ if Gui is not None and QtWidgets is not None:
             self.extend_check = QtWidgets.QCheckBox(
                 "Extend Splitting Tool(s)")
             self.extend_check.setEnabled(False)
-            self.extend_check.setToolTip(
-                "For a face tool, the split already uses the face's "
-                "plane, so Extend changes nothing. For a datum "
-                "plane it is a no-op — the plane is already "
-                "infinite.")
+            _PanelBase.mark_unavailable(
+                self.extend_check,
+                "Extend splitting tool is not applicable with "
+                "the current tool \u2014 a datum plane already "
+                "extends everywhere, and a face tool already "
+                "splits on the face plane.")
             layout.addWidget(self.extend_check)
             self.extend_reason_label = QtWidgets.QLabel()
             self.extend_reason_label.setWordWrap(True)
@@ -31866,7 +31955,14 @@ if Gui is not None and QtWidgets is not None:
             self.operation_combo = QtWidgets.QComboBox()
             self.operation_combo.addItems(["Split Body"])
             self.operation_combo.setEnabled(False)
-            op_row.addWidget(self.operation_combo, 1)
+            # R-12: no single-option combo in the UI; a plain
+            # label says the operation.  The combo stays hidden
+            # only so shared snapshot code keeps reading it.
+            self.operation_combo.hide()
+            _op_text = QtWidgets.QLabel("Split body \u2014 this tool always splits the body.")
+            _op_text.setObjectName("ModernOperationText")
+            _op_text.setWordWrap(True)
+            op_row.addWidget(_op_text, 1)
             layout.addLayout(op_row)
             self.operation_label = QtWidgets.QLabel()
             self.operation_label.setWordWrap(True)
@@ -31877,7 +31973,7 @@ if Gui is not None and QtWidgets is not None:
             self.recompute_check.setChecked(True)
             self.recompute_check.setToolTip(
                 "When off, parameter edits do nothing visible until "
-                "OK — the stock panel goes dead the same way (S13).")
+                "OK.")
             self.recompute_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.recompute_check)
@@ -32418,7 +32514,7 @@ if Gui is not None and QtWidgets is not None:
                     self.feature.UpToFace = None
                 except Exception as exc:  # noqa: BLE001 - loud (F4)
                     self._report_apply_error(
-                        "Could not clear the split UpToFace link: %s"
+                        "Could not clear the split tool link: %s"
                         % exc)
                     return
                 try:
@@ -32460,7 +32556,7 @@ if Gui is not None and QtWidgets is not None:
                     self.feature.UpToFace = None
                 except Exception as exc:  # noqa: BLE001 - loud (F4)
                     self._report_apply_error(
-                        "Could not clear the split UpToFace link: %s"
+                        "Could not clear the split tool link: %s"
                         % exc)
                     return
                 try:
@@ -32531,7 +32627,7 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.Type = "UpToFace"
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
-                    "Could not set the split Type to UpToFace: %s"
+                    "Could not set the split to stop at the tool: %s"
                     % exc)
                 return
             try:
@@ -32585,9 +32681,9 @@ if Gui is not None and QtWidgets is not None:
 
         def _render_status(self):
             self.operation_label.setText(
-                "Operation: Split Body (Pocket UpToFace to the "
-                "splitting tool — split-via-cut; the cap is gone "
-                "after OK, no separate delete step)")
+                "Operation: Split body \u2014 cuts up to the "
+                "splitting tool; the cap is gone after OK, with "
+                "no separate delete step.")
             self.selection_label.setText(self._selection_text())
             if self._base_shape() is None:
                 msgs = ["The target Body has no solid yet — nothing "
@@ -32802,8 +32898,7 @@ if Gui is not None and QtWidgets is not None:
                 "ToolTip": "Guided sweep: pick a profile sketch in "
                            "the canvas, then a path sketch (one open "
                            "line or curve that touches the profile), "
-                           "with a live preview. Drives "
-                           "PartDesign::AdditivePipe.",
+                           "with a live preview..",
             }
 
         def Activated(self):
@@ -32852,8 +32947,7 @@ if Gui is not None and QtWidgets is not None:
                 "Pixmap": "PartDesign_Plane",
                 "ToolTip": "Guided offset plane: pick a flat face in "
                            "the canvas, type the distance into the "
-                           "solid, with a live preview. Drives "
-                           "PartDesign::Plane.",
+                           "solid, with a live preview..",
             }
 
         def Activated(self):
@@ -32921,8 +33015,7 @@ if Gui is not None and QtWidgets is not None:
             self._ticks += 1
             if self._ticks > 240:  # 60 s: give up with a warning
                 App.Console.PrintWarning(
-                    "Modern_SplitBody: offset-plane return timed out "
-                    "— re-run Modern_SplitBody to continue the split\n")
+                    "Split body: the offset plane did not return \u2014 run Split Body again to continue the split\n")
                 self.stop()
                 return
             try:
@@ -32972,9 +33065,8 @@ if Gui is not None and QtWidgets is not None:
                 500,
                 lambda: _launch_offset_plane_for_split(attempt + 1))
         else:
-            App.Console.PrintWarning(
-                "Modern_SplitBody: could not open the offset plane "
-                "panel\n")
+            _PanelBase.visible_refusal(
+                "The offset plane panel could not be opened.")
 
     def _launch_offset_plane_for_sweep(attempt=0):
         """Open the Offset Plane panel from the Sweep panel's
@@ -33000,9 +33092,8 @@ if Gui is not None and QtWidgets is not None:
                 500,
                 lambda: _launch_offset_plane_for_sweep(attempt + 1))
         elif not opened:
-            App.Console.PrintWarning(
-                "Modern_Sweep: could not open the offset plane "
-                "panel\n")
+            _PanelBase.visible_refusal(
+                "The offset plane panel could not be opened.")
 
     def _reopen_split_body_after_offset_plane():
         """The P11 panel closed: re-open Modern_SplitBody with the
@@ -33033,9 +33124,9 @@ if Gui is not None and QtWidgets is not None:
         try:
             Gui.runCommand("Modern_SplitBody")
         except Exception as exc:  # noqa: BLE001 - warn, keep going
-            App.Console.PrintWarning(
-                "Modern_SplitBody: could not reopen after offset "
-                "plane (%s)\n" % exc)
+            _PanelBase.visible_refusal(
+                "Split Body could not be reopened after the "
+                "offset plane (%s)." % exc)
 
     class ModernSplitBodyCommand:
         """Guided Split Body — Modern-style split driving
@@ -33048,8 +33139,7 @@ if Gui is not None and QtWidgets is not None:
                 "ToolTip": "Guided split body: pick the body to "
                            "split in the canvas, then a datum plane "
                            "or a planar face, with a blue-keep / "
-                           "red-off preview. Drives "
-                           "PartDesign::Pocket (UpToFace).",
+                           "red-off preview.",
             }
 
         def Activated(self):
@@ -33135,9 +33225,7 @@ if Gui is not None and QtWidgets is not None:
                 "Pixmap": "PartDesign_Revolution",
                 "ToolTip": "Guided revolve: creates the Body and sketch "
                            "if needed, then revolves a region you click "
-                           "in the canvas about an axis you pick, with "
-                           "a live preview. Drives PartDesign::"
-                           "Revolution / ::Groove.",
+                           "in the canvas about an axis you pick, with ""a live preview.",
             }
 
         def Activated(self):

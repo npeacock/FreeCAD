@@ -373,7 +373,7 @@ COMMANDS = (
        "Switch to alternative navigation (middle-mouse pan)",
        menu=(2, 1)),
     _c("ModernDisplay_RevertToStock", _C, "RevertToStockCommand",
-       "Revert to stock defaults", menu=(2, 2)),
+       "Revert to original defaults", menu=(2, 2)),
     _c("ModernDisplay_ApplyRibbonLayout", _C, "ApplyRibbonLayoutCommand",
        "Apply Modern Ribbon Layout", menu=(3, 0)),
     _c("ModernDisplay_RevertRibbonLayout", _C,
@@ -526,7 +526,7 @@ TOGGLES = (
        "Assembly tools: guided assembly entry, insert, "
        "new-component and joint panels in the strip. Off hides the "
        "Assembly section and task and restores the earlier "
-       "modern mode; the stock Assembly workbench is "
+       "modern mode; the standard Assembly tools are "
        "untouched.",
        "AssemblyTools",
        ("ModernDisplayCmd", "assembly_tools_enabled"),
@@ -554,7 +554,7 @@ TOGGLES = (
        "ModernStrip_GuidedJointPanel",
        "Guided joint panel: the guided Joint entry in the "
        "Assembly section. Off hides only that entry and "
-       "closes its panel; the stock Assembly workbench and "
+       "closes its panel; the standard Assembly tools and "
        "its joint commands are untouched.",
        "GuidedJointPanel",
        ("ModernDisplayCmd", "guided_joint_panel_enabled"),

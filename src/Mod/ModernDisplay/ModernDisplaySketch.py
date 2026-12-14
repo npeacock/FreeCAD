@@ -6319,9 +6319,8 @@ _S7_RC_TEXT = {
 }
 
 CURVATURE_UNAVAILABLE = (
-    "Curvature (G2) needs a new solver constraint type — App piece "
-    "C-SK1 (Modern-Sketch-Clone-Plan.md §5). No emulation exists; "
-    "the clone must not claim G2.")
+    "Curvature is not available yet \u2014 sketches cannot hold "
+    "a curvature (G2) constraint in this version.")
 
 # What each pick kind means in a prompt ("pick a ...").
 _S7_PICK_WHAT = {
@@ -6376,8 +6375,7 @@ def modern_constraint_catalog():
         {"key": "fixed", "modern": "Fixed",
          "stock": "Block", "emulation": None,
          "picks": ("geo",),
-         "hint": "Pick geometry to lock in place "
-                 "(stock constraint type Block)."},
+         "hint": "Pick geometry to lock in place."},
         {"key": "midpoint", "modern": "Midpoint",
          "stock": None, "emulation": "3-point Symmetric",
          "picks": ("point_or_line", "point_or_line"),
@@ -6401,7 +6399,7 @@ def modern_constraint_catalog():
          "stock": None, "emulation": None,
          "unavailable": CURVATURE_UNAVAILABLE,
          "picks": (),
-         "hint": "Not available — needs App piece C-SK1."},
+         "hint": "Not available yet."},
     ]
 
 
@@ -6670,13 +6668,13 @@ def _s7_note(key, cons):
     entry = _s7_catalog_entry(key)
     name = entry["modern"]
     if entry.get("emulation"):
-        return "%s applied (%s)" % (name, entry["emulation"])
+        return "%s applied" % name
     if key == "horver":
         return "%s applied (45° rule)" % cons[0].Type
     if key == "fixed":
-        return "Fixed applied (stock Block)"
+        return "Fixed applied"
     if key == "coincident" and cons[0].Type == "PointOnObject":
-        return "Point on line applied (Coincident)"
+        return "Point on line applied"
     return "%s applied" % name
 
 
@@ -8029,7 +8027,7 @@ def _s12_rotate_geometry(geo, center, angle_deg):
         raise
     except Exception as exc:  # noqa: BLE001 - report
         raise ValueError("rotation failed (%s)" % exc)
-    raise ValueError("geometry %s cannot be rotated in v1" % t)
+    raise ValueError("geometry %s cannot be rotated yet" % t)
 
 
 def circular_pattern(sketch, geo_ids, center, angle_deg, count):
@@ -8066,7 +8064,7 @@ def circular_pattern(sketch, geo_ids, center, angle_deg, count):
     for gid in ids:
         if geos[gid].TypeId not in S12_CIRCPAT_TYPES:
             return None, ("geometry %d is a %s — circular pattern "
-                          "supports lines, arcs and circles in v1"
+                          "supports lines, arcs and circles only"
                           % (gid, geos[gid].TypeId))
     if abs(angle) == 360.0:
         step = angle / count
@@ -8200,7 +8198,7 @@ def _s12_scaled_geometry(geo, center, factor):
             App.Vector(geo.Axis), float(geo.Radius) * factor)
         return Part.ArcOfCircle(circ, float(geo.FirstParameter),
                                 float(geo.LastParameter))
-    raise ValueError("geometry %s cannot be scaled in v1" % t)
+    raise ValueError("geometry %s cannot be scaled yet" % t)
 
 
 def _s12_joint_constraints(sketch, ids):
@@ -9626,6 +9624,26 @@ if QtWidgets is not None:
             self.detail_label.setObjectName("ModernSketchDetailLabel")
             self.detail_label.setWordWrap(True)
             outer_layout.addWidget(self.detail_label)
+            # R-12: visible reasons for disabled rows + D-confirm
+            # teaching, pinned with the status (not hover-only).
+            self.unavailable_label = QtWidgets.QLabel("", self)
+            self.unavailable_label.setObjectName(
+                "ModernSketchUnavailableNotes")
+            self.unavailable_label.setWordWrap(True)
+            # Fixed geometry: notes changing length must not
+            # resize the dock (and with it the canvas) mid-tool.
+            self.unavailable_label.setMaximumWidth(260)
+            self.unavailable_label.setFixedHeight(96)
+            outer_layout.addWidget(self.unavailable_label)
+            self.d_hint_label = QtWidgets.QLabel(
+                "Press D to raise the \u2713 check at the "
+                "cursor, then click \u2713 to finish the sketch "
+                "\u2014 or click Finish Sketch.", self)
+            self.d_hint_label.setObjectName("ModernSketchDHint")
+            self.d_hint_label.setWordWrap(True)
+            self.d_hint_label.setMaximumWidth(260)
+            self.d_hint_label.setFixedHeight(48)
+            outer_layout.addWidget(self.d_hint_label)
             self.scroll_area = QtWidgets.QScrollArea(self)
             self.scroll_area.setObjectName("ModernSketchPaletteScroll")
             self.scroll_area.setWidgetResizable(True)
@@ -9667,15 +9685,14 @@ if QtWidgets is not None:
             self.grid_check = QtWidgets.QCheckBox("Grid", self)
             self.grid_check.setObjectName("ModernSketchGridCheck")
             self.grid_check.setToolTip(
-                "Layout grid display for this sketch "
-                "(stock ViewObject ShowGrid).")
+                "Show the layout grid for this sketch.")
             self.grid_check.toggled.connect(self._on_grid_toggled)
             grid_snap_row.addWidget(self.grid_check)
             self.snap_check = QtWidgets.QCheckBox("Snap", self)
             self.snap_check.setObjectName("ModernSketchSnapCheck")
             self.snap_check.setToolTip(
-                "Snapping (stock Snap + Snap to grid together — "
-                "Modern's Snap means points snap to grid points).")
+                "Snap points to grid points and geometry while "
+                "drawing.")
             self.snap_check.toggled.connect(self._on_snap_toggled)
             grid_snap_row.addWidget(self.snap_check)
             grid_snap_row.addStretch(1)
@@ -9792,8 +9809,6 @@ if QtWidgets is not None:
             for _entry in modern_constraint_catalog():
                 _key = _entry["key"]
                 _text = _entry["modern"]
-                if _entry.get("emulation"):
-                    _text = "%s — %s" % (_text, _entry["emulation"])
                 _btn = QtWidgets.QPushButton(_text,
                                              self.constraints_group)
                 _btn.setObjectName(
@@ -9805,11 +9820,11 @@ if QtWidgets is not None:
                 if _cicon is not None:
                     _btn.setIcon(_cicon)
                 _tip = _entry["hint"]
-                if _entry.get("stock"):
-                    _tip += " (stock: %s)" % _entry["stock"]
                 if _entry.get("unavailable"):
                     _tip = _entry["unavailable"]
                     _btn.setEnabled(False)
+                    _btn.setProperty(
+                        "modernUnavailableReason", _tip)
                 _btn.setToolTip(_tip)
                 _btn.clicked.connect(
                     lambda _checked, k=_key:
@@ -9932,24 +9947,23 @@ if QtWidgets is not None:
                 if _cat == "Projected":
                     _box.setEnabled(False)
                     _box.setChecked(True)
-                    _box.setToolTip(
-                        "Projected geometry cannot be hidden: stock "
-                        "has no hide path for it — external geometry "
-                        "is rebuilt from its link on every recompute "
-                        "and carries no visual-layer assignment "
-                        "Python can reach (the stock Elements panel "
-                        "refuses layer moves for it too).")
+                    _reason = (
+                        "Projected geometry cannot be hidden "
+                        "\u2014 it is rebuilt from its link "
+                        "whenever the sketch updates, so it "
+                        "always shows.")
+                    _box.setToolTip(_reason)
+                    _box.setProperty(
+                        "modernUnavailableReason", _reason)
                 else:
                     _box.setChecked(True)
                     if _cat in ("Profile", "Points", "Construction"):
-                        _tip = ("Show / hide %s geometry (stock "
-                                "Hidden visual layer)." % _cat.lower())
+                        _tip = ("Show / hide %s geometry."
+                                % _cat.lower())
                     elif _cat == "Dimensions":
-                        _tip = ("Show / hide dimensions (stock "
-                                "virtual space).")
+                        _tip = "Show / hide dimensions."
                     else:
-                        _tip = ("Show / hide constraint icons (stock "
-                                "virtual space).")
+                        _tip = "Show / hide constraint icons."
                     _box.setToolTip(_tip)
                     _box.toggled.connect(
                         lambda _checked, c=_cat:
@@ -9965,8 +9979,8 @@ if QtWidgets is not None:
             self.slice_check.setObjectName("ModernSketchSliceCheck")
             self.slice_check.setToolTip(
                 "Slice: cut away the solid above the sketch plane "
-                "for visibility (stock view clipping plane on the "
-                "sketch plane). The sketch itself stays visible.")
+                "so the sketch is easier to see. The sketch "
+                "itself stays visible.")
             self.slice_check.toggled.connect(self._on_slice_toggled)
             self._view_layout.addWidget(self.slice_check)
             self.look_at_btn = QtWidgets.QPushButton("Look At",
@@ -9977,18 +9991,19 @@ if QtWidgets is not None:
             if _look_icon is not None:
                 self.look_at_btn.setIcon(_look_icon)
             self.look_at_btn.setToolTip(
-                "Look At: orient the camera normal to the sketch "
-                "plane (stock Sketcher_ViewSketch).")
+                "Look At: face the sketch plane straight on.")
             self.look_at_btn.clicked.connect(self._on_look_at)
             self._view_layout.addWidget(self.look_at_btn)
             self.sketch3d_check = QtWidgets.QCheckBox(
                 "3D Sketch", self.view_group)
             self.sketch3d_check.setObjectName("ModernSketch3DSketchCheck")
             self.sketch3d_check.setEnabled(False)
-            self.sketch3d_check.setToolTip(
-                "3D sketch is deferred (S15 / C-SK7): sketches are "
-                "planar by design — a 3D sketch mode is a new sketch "
-                "kind needing App + Gui C++ work, not a UI layer.")
+            _reason_3d = (
+                "3D sketch is not available yet \u2014 sketches "
+                "are flat, on one plane.")
+            self.sketch3d_check.setToolTip(_reason_3d)
+            self.sketch3d_check.setProperty(
+                "modernUnavailableReason", _reason_3d)
             self._view_layout.addWidget(self.sketch3d_check)
             layout.addWidget(self.view_group)
             layout.addStretch(1)
@@ -10116,7 +10131,7 @@ if QtWidgets is not None:
                 self._clear_options_content()
                 self._options_note.setText(
                     note if note is not None else
-                    "Stock tool — its options are in the sketch task "
+                    "This tool's options are in the sketch task "
                     "panel.")
                 self._options_note.show()
             self.options_group.show()
@@ -10621,6 +10636,25 @@ if QtWidgets is not None:
                 except Exception:
                     pass
 
+        def _refresh_r12_notes(self):
+            """R-12: pinned visible reasons for disabled rows and
+            the D-confirm hint (hidden when the S/D bar is off)."""
+            try:
+                import ModernDisplayPanelBase as _PanelBase
+                notes = _PanelBase.unavailable_notes(self)
+                text = " ".join(notes)
+                if self.unavailable_label.text() != text:
+                    self.unavailable_label.setText(text)
+                self.unavailable_label.setVisible(bool(text))
+            except Exception:
+                pass
+            try:
+                import ModernDisplayQuickBar as _QuickBar
+                self.d_hint_label.setVisible(
+                    bool(_QuickBar.quick_bar_enabled()))
+            except Exception:
+                pass
+
         def _refresh(self, sk):
             # Solve ONLY when the cheap signature moved (geometry /
             # constraint counts) or the heartbeat elapsed — a solve()
@@ -10660,17 +10694,19 @@ if QtWidgets is not None:
                 self.status_label.setText("Constrained")
             else:
                 self.status_label.setText(
-                    "Under-Constrained — %d DoF" % dof)
+                    "Under-constrained \u2014 %d degree%s of freedom left"
+                    % (dof, "" if dof == 1 else "s"))
             detail = []
             if summary.get("geometry") is not None:
                 detail.append("%d geometry" % summary["geometry"])
             if summary.get("constraints") is not None:
                 detail.append("%d constraints" % summary["constraints"])
             if summary.get("solve_rc"):
-                detail.append("solver rc %s" % summary["solve_rc"])
+                detail.append("the solver could not fully solve this sketch")
             if summary.get("error"):
                 detail.append("error: %s" % summary["error"])
-            self.detail_label.setText(" · ".join(detail))
+            self.detail_label.setText(" \u00b7 ".join(detail))
+            self._refresh_r12_notes()
             # SK-H1: Sketch health section follows the live solver
             # state (same gating as the summary above). The sticky
             # notice (post-cleanup / per-row Undo) overlays the
@@ -20218,8 +20254,8 @@ class ModernSketchCircPatternCommand(_ModernCreateToolCommand):
     _tooltip = ("Circular pattern: click the centre, click "
                 "geometry to pattern, drag to sweep the total "
                 "angle, Enter patterns the selection. Copies are "
-                "computed, not parametric — the count is not a live "
-                "parameter (C-SK2). The tool stays active — Esc "
+                "fixed once placed \u2014 the count cannot be "
+                "edited later. The tool stays active \u2014 Esc "
                 "exits.")
 
 
@@ -20229,8 +20265,8 @@ class ModernSketchMoveCommand(_ModernCreateToolCommand):
     _pixmap = "Sketcher_Move"
     _tooltip = ("Move: drag geometry to move it, or click one and "
                 "type dX/dY and press Enter. Constrained ends "
-                "resist the move (stock behaviour). The tool stays "
-                "active — Esc exits.")
+                "resist the move. The tool stays active \u2014 Esc "
+                "exits.")
 
 
 class ModernSketchScaleCommand(_ModernCreateToolCommand):
@@ -20260,13 +20296,12 @@ class ModernSketchProjectCommand(_ModernCreateToolCommand):
     _tool = "Project"
     _menu_text = "Modern Sketch Project…"
     _pixmap = "Sketcher_Projection"
-    _tooltip = ("Project: click an edge, face or vertex of the solid "
-                "or another sketch to project it in as reference "
-                "(magenta) geometry that stays linked to its source. "
-                "External Projection (default) or External "
-                "Intersection in Feature Options. The stock "
-                "external-geometry handler owns the picks; Esc or "
-                "right-click exits.")
+    _tooltip = ("Project: click an edge, face or vertex of the "
+                "solid or another sketch to project it in as "
+                "reference (magenta) geometry that stays linked "
+                "to its source. Choose External Projection "
+                "(default) or External Intersection in Feature "
+                "Options. Esc or right-click exits.")
 
 
 # ---------------------------------------------------------------------------
@@ -20678,19 +20713,22 @@ class ModernCreateSketchCommand:
                 "Modern Create Sketch: could not load the guided "
                 "helpers (%s)\\n" % exc)
             return
+        import ModernDisplayPanelBase as _PanelBase
         if _Guided.guided_panel_open():
-            App.Console.PrintWarning(
-                "Modern Create Sketch: a guided panel is already "
-                "open\\n")
+            _PanelBase.visible_refusal(
+                "A panel is already open \u2014 finish or cancel "
+                "it before starting a new sketch.")
             return
         if sketch_in_edit() is not None:
-            App.Console.PrintWarning(
-                "Modern Create Sketch: a sketch is already in edit\\n")
+            _PanelBase.visible_refusal(
+                "A sketch is already being edited \u2014 finish "
+                "it before starting a new sketch.")
             return
         try:
             if Gui.Control.activeTaskDialog() is not None:
-                App.Console.PrintWarning(
-                    "Modern Create Sketch: another dialog is open\\n")
+                _PanelBase.visible_refusal(
+                    "Another dialog is open \u2014 finish or "
+                    "cancel it before starting a new sketch.")
                 return
         except Exception:
             pass

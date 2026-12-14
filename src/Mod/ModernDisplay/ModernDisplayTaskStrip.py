@@ -238,10 +238,9 @@ def _run_strip_command(command):
 
         Gui.runCommand(command)
     except Exception as exc:
-        App.Console.PrintWarning(
-            "ModernDisplay: task strip could not run %r (%s)\n"
-            % (command, exc)
-        )
+        import ModernDisplayPanelBase as _PanelBase
+        _PanelBase.visible_refusal(
+            "That tool could not be opened (%s)." % exc)
 
 _TASK_STRIP = None
 _DOCK = None
@@ -329,9 +328,9 @@ def _on_clarify_clicked():
             QtGui.QCursor.setPos(pos)
         Gui.runCommand("Std_ClarifySelection")
     except Exception as exc:
-        App.Console.PrintWarning(
-            "ModernDisplay: Clarify failed (%s)\n" % (exc,)
-        )
+        import ModernDisplayPanelBase as _PanelBase
+        _PanelBase.visible_refusal(
+            "The pick list could not be shown (%s)." % exc)
 
 
 def task_for_workbench(workbench_name):
@@ -486,10 +485,7 @@ class TaskStrip:
             if _wicon is not None:
                 button.setIcon(_wicon)
             button.setToolTip(
-                "Switch to the %s task.  This strip switches "
-                "workbenches — it is not a true tab bar."
-                % task_label
-            )
+                "Switch to the %s tools." % task_label)
             # Default-arg binding: the loop variable must not leak.
             button.clicked.connect(
                 lambda _checked=False, label=task_label:
@@ -520,10 +516,6 @@ class TaskStrip:
         clarify.clicked.connect(lambda _checked=False: _on_clarify_clicked())
         layout.addWidget(clarify)
         self._clarify_button = clarify
-        note = QtWidgets.QLabel(
-            "Task strip, not true tabs.", self.widget,
-        )
-        layout.addWidget(note)
         self._build_command_row(outer)
         self._timer = QtCore.QTimer(self.widget)
         self._timer.setInterval(500)
@@ -687,10 +679,10 @@ class TaskStrip:
             self._toggle_fn(toggle, "setter")(
                 self._toggle_buttons[toggle_id].isChecked())
         except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: %s toggle failed (%s)\n"
-                % (toggle["label"], exc)
-            )
+            import ModernDisplayPanelBase as _PanelBase
+            _PanelBase.visible_refusal(
+                "The %s setting could not be changed (%s)."
+                % (toggle["label"], exc))
         self._refresh_checked()
 
     def _command_available(self, command):
@@ -844,10 +836,10 @@ class TaskStrip:
         try:
             activate_task(label)
         except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: task strip could not switch to %r "
-                "(%s)\n" % (label, exc)
-            )
+            import ModernDisplayPanelBase as _PanelBase
+            _PanelBase.visible_refusal(
+                "Could not switch to the %s tools (%s)."
+                % (label, exc))
         self._refresh_checked()
 
     def _refresh_checked(self):

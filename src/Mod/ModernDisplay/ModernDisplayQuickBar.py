@@ -428,9 +428,9 @@ def _run_command(command):
 
         TaskStrip._run_strip_command(command)
     except Exception as exc:
-        App.Console.PrintWarning(
-            "ModernDisplay: quick bar could not run %r (%s)\n"
-            % (command, exc))
+        import ModernDisplayPanelBase as _PanelBase
+        _PanelBase.visible_refusal(
+            "That tool could not be opened (%s)." % exc)
 
 
 def _clamp_to_screen(widget, pos):
@@ -1009,16 +1009,23 @@ def _confirm_ok():
                 btn = box.button(QtWidgets.QDialogButtonBox.Ok)
                 if btn is not None and btn.isVisible():
                     if not btn.isEnabled():
-                        App.Console.PrintMessage(
-                            "ModernDisplay: the panel is not ready "
-                            "to confirm yet (OK is greyed).\n")
+                        import ModernDisplayPanelBase as _PanelBase
+                        reason = ""
+                        panel = _PanelBase.get_active_panel()
+                        label = getattr(panel, "status_label", None)
+                        if label is not None:
+                            reason = label.text().strip()
+                        _PanelBase.visible_refusal(
+                            "Not ready to confirm yet \u2014 OK is "
+                            "greyed. %s" % reason)
                         return False
                     hide_confirmation()
                     btn.click()
                     return True
         except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: confirmation failed (%s)\n" % exc)
+            import ModernDisplayPanelBase as _PanelBase
+            _PanelBase.visible_refusal(
+                "Confirmation failed (%s)." % exc)
         return False
     if context == "sketch":
         hide_confirmation()
@@ -1027,8 +1034,9 @@ def _confirm_ok():
 
             return bool(Sketch.finish_sketch())
         except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: finish sketch failed (%s)\n" % exc)
+            import ModernDisplayPanelBase as _PanelBase
+            _PanelBase.visible_refusal(
+                "The sketch could not be finished (%s)." % exc)
             return False
     hide_confirmation()
     return False
@@ -1060,7 +1068,10 @@ def show_confirmation(pos=None):
         row = QtWidgets.QHBoxLayout(widget)
         row.setContentsMargins(4, 4, 4, 4)
         row.setSpacing(4)
-        ok = QtWidgets.QPushButton("✓", widget)
+        teach = QtWidgets.QLabel("Click \u2713 to confirm", widget)
+        teach.setObjectName("ModernQuickConfirmTeach")
+        row.addWidget(teach)
+        ok = QtWidgets.QPushButton("\u2713", widget)
         ok.setObjectName("ModernQuickConfirmOk")
         ok.setToolTip("Confirm (the panel's OK / Finish Sketch).")
         ok.setStyleSheet(

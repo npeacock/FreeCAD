@@ -251,13 +251,14 @@ def rollback_indicator(body):
     features = body_features(body)
     idx = tip_index(body)
     if idx < 0:
-        return (False, "Tip → (none)", 0)
+        return (False, "Current feature: none", 0)
     pending = len(features) - idx - 1
     if pending == 0:
-        return (False, "Tip → %s" % features[idx].Name, 0)
+        return (False, "Current feature: %s" % features[idx].Label, 0)
     return (True,
-            "ROLLED BACK · Tip → %s · %d pending"
-            % (features[idx].Name, pending),
+            "Rolled back \u00b7 current feature: %s \u00b7 "
+            "%d later feature(s) not applied"
+            % (features[idx].Label, pending),
             pending)
 
 
@@ -344,10 +345,9 @@ def suppress_blocked_reason(feature, doc=None):
     doc = doc or feature.Document
     if feature.Name in patterned_original_names(doc):
         return (
-            "suppress does not work on this feature: it is the original "
-            "of a pattern/mirror/multi-transform, and the core silently "
-            "ignores suppressing a patterned original (pattern keeps "
-            "all copies, Body unchanged)"
+            "Suppress is not applicable to this feature: it is "
+            "the original of a pattern or mirror, so suppressing "
+            "it would leave every copy unchanged."
         )
     return None
 
@@ -1770,9 +1770,10 @@ def edit_feature(feature):
         return False
     try:
         if Gui.Control.activeTaskDialog() is not None:
-            App.Console.PrintWarning(
-                "ModernDisplay: close the open dialog before editing "
-                "from the timeline\n")
+            import ModernDisplayPanelBase as _PanelBase
+            _PanelBase.visible_refusal(
+                "Close the open dialog before editing from the "
+                "timeline.")
             return False
     except Exception:
         pass
@@ -1854,11 +1855,11 @@ class TimelineStrip(object):
         self.slider.sliderReleased.connect(self._on_slider_released)
         bottom.addWidget(self.slider, 1)
 
-        self.tip_label = QtWidgets.QLabel("No Body")
+        self.tip_label = QtWidgets.QLabel("No body")
         bottom.addWidget(self.tip_label)
 
-        self.btn_tip = QtWidgets.QPushButton("Set Tip")
-        self.btn_tip.setToolTip("Move the Tip to the selected feature")
+        self.btn_tip = QtWidgets.QPushButton("Make current")
+        self.btn_tip.setToolTip("Make the selected feature the current one; later features are not applied.")
         self.btn_tip.clicked.connect(self._on_set_tip)
         bottom.addWidget(self.btn_tip)
 
@@ -1877,12 +1878,16 @@ class TimelineStrip(object):
         self.btn_show = QtWidgets.QPushButton("Show model")
         self.btn_show.setObjectName("ModernTimelineShowModel")
         self.btn_show.setToolTip(
-            "Show the Body and its Tip feature again")
+            "Show the body and its current feature again")
         self.btn_show.clicked.connect(self._on_show_model)
         self.btn_show.setEnabled(False)
         bottom.addWidget(self.btn_show)
 
         layout.addLayout(bottom)
+        self.reason_label = QtWidgets.QLabel("", self.widget)
+        self.reason_label.setObjectName("ModernTimelineReason")
+        self.reason_label.setWordWrap(True)
+        layout.addWidget(self.reason_label)
 
         # Poll the active Body: document signals for Group/Tip changes
         # have no stable Python observer in 1.1.4, and a 500 ms poll is
@@ -2005,7 +2010,15 @@ class TimelineStrip(object):
         # which the signature does not cover — update it on every
         # tick, before the signature early-return below.
         try:
-            self.btn_show.setEnabled(model_hidden(body))
+            hidden = model_hidden(body)
+            self.btn_show.setEnabled(hidden)
+            if not hidden and not self.reason_label.text():
+                self.reason_label.setText(
+                    "Show model is not applicable \u2014 the "
+                    "model is already visible.")
+            elif hidden and "Show model is not applicable" \
+                    in self.reason_label.text():
+                self.reason_label.setText("")
         except Exception:
             pass
         # HX-1 (a)/(b): a visible sketch must contrast the canvas
@@ -2032,13 +2045,16 @@ class TimelineStrip(object):
         self.list.clear()
         if body is None or not features:
             self.tip_label.setText(
-                "No Body" if body is None else "Body has no features"
+                "No body" if body is None else "Body has no features"
             )
             self.slider.setMaximum(0)
             self.slider.setEnabled(False)
             self.btn_tip.setEnabled(False)
             self.btn_suppress.setEnabled(False)
             self.btn_edit.setEnabled(False)
+            self.reason_label.setText(
+                "No feature to edit yet \u2014 create a feature "
+                "first.")
             return
         self.slider.setEnabled(True)
         self.slider.setMaximum(len(features) - 1)
@@ -2057,15 +2073,15 @@ class TimelineStrip(object):
             )
         )
         for i, feat in enumerate(features):
-            text = "%d · %s" % (i + 1, feat.Name)
+            text = "%d \u00b7 %s" % (i + 1, feat.Label)
             if feat.Name == tip_name:
-                text += "  ● TIP"
+                text += "  \u25cf current"
             if getattr(feat, "Suppressed", False):
                 text += "  ⊘ suppressed"
             if feature_error(feat):
                 text += "  ⚠ error"
             if feat.Name in pending:
-                text += "  ○ pending"
+                text += "  \u25cb later"
             item = QtWidgets.QListWidgetItem(text)
             if feat.Name in pending:
                 item.setForeground(dim_brush)
@@ -2097,7 +2113,7 @@ class TimelineStrip(object):
             else:
                 self.tip_label.setStyleSheet("")
         else:
-            self.tip_label.setText("Tip → (none)")
+            self.tip_label.setText("Current feature: none")
             self.tip_label.setStyleSheet("")
         self._update_action_states()
 
@@ -2128,16 +2144,21 @@ class TimelineStrip(object):
             self.btn_suppress.setEnabled(False)
             self.btn_suppress.setToolTip("")
             self.btn_suppress.setText("Suppress")
+            self.reason_label.setText(
+                "Select a feature in the timeline to edit it, "
+                "make it current, or suppress it.")
             return
         reason = suppress_blocked_reason(feat)
         if reason is not None:
             self.btn_suppress.setEnabled(False)
             self.btn_suppress.setToolTip(reason)
+            self.reason_label.setText(reason)
         else:
+            self.reason_label.setText("")
             self.btn_suppress.setEnabled(True)
             self.btn_suppress.setToolTip(
-                "Suppress this feature (downstream features recompute "
-                "on the pre-feature shape)"
+                "Suppress this feature; later features rebuild "
+                "without it."
             )
         self.btn_suppress.setText(
             "Unsuppress" if getattr(feat, "Suppressed", False) else "Suppress"
@@ -2181,9 +2202,10 @@ class TimelineStrip(object):
         try:
             set_tip(body, feat)
         except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: could not set Tip (%s)\n" % exc
-            )
+            import ModernDisplayPanelBase as _PanelBase
+            _PanelBase.visible_refusal(
+                "That feature could not be made current (%s)."
+                % exc)
         self.refresh()
 
     def _on_slider_moved(self, value):
@@ -2192,7 +2214,7 @@ class TimelineStrip(object):
         body, features = self._current()
         if 0 <= value < len(features):
             self.tip_label.setText(
-                "Tip → %s (release to apply)" % features[value].Name
+                "Current feature: %s (release to apply)" % features[value].Label
             )
 
     def _on_slider_released(self):
@@ -2207,9 +2229,10 @@ class TimelineStrip(object):
         try:
             set_tip(body, feat)
         except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: could not set Tip (%s)\n" % exc
-            )
+            import ModernDisplayPanelBase as _PanelBase
+            _PanelBase.visible_refusal(
+                "That feature could not be made current (%s)."
+                % exc)
         self.refresh()
 
     def _on_suppress(self):
@@ -2219,9 +2242,9 @@ class TimelineStrip(object):
         try:
             toggle_suppress(feat)
         except Exception as exc:
-            App.Console.PrintWarning(
-                "ModernDisplay: suppress refused: %s\n" % exc
-            )
+            import ModernDisplayPanelBase as _PanelBase
+            _PanelBase.visible_refusal(
+                "Suppress was refused: %s" % exc)
         self.refresh()
 
     def _on_edit(self):
@@ -2241,7 +2264,7 @@ class TimelineStrip(object):
         if feat is None:
             return
         menu = QtWidgets.QMenu(self.list)
-        act_tip = menu.addAction("Set Tip")
+        act_tip = menu.addAction("Make current")
         act_tip.triggered.connect(self._on_set_tip)
         reason = suppress_blocked_reason(feat)
         label = "Unsuppress" if getattr(feat, "Suppressed", False) else "Suppress"

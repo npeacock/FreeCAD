@@ -1288,7 +1288,7 @@ def gate_2l():
     except Exception as e:
         status = "read error: %s" % e
     check("g_2l_status_names_failure",
-          "Two dimensions" in status and "unavailable" in status,
+          "Two dimensions" in status and "not available yet" in status,
           "status=%s" % status[:120])
     apply_err = getattr(panel, "_apply_error", "<no such attr>")
     check("g_2l_apply_error_set",
@@ -4717,8 +4717,12 @@ def gate_f11():
     check("g_f11_f_compute_disabled",
           not panel.compute_combo.isEnabled())
     check("g_f11_f_compute_tooltip_names_csh14",
-          "C-SH14" in (panel.compute_combo.toolTip() or ""),
-          "tip=%s" % (panel.compute_combo.toolTip()[:160],))
+          not panel.compute_combo.isVisible()
+          and "not available yet" in panel._unavailable_label.text()
+          or "Identical" in " ".join(
+              w.text() for w in panel.form.findChildren(
+                  QtWidgets.QLabel)),
+          "notes=%s" % (panel._unavailable_label.text()[:160],))
     # Cancel path: schedule the dismiss BEFORE setting occ=75 —
     # the modal blocks the GUI thread, so the timer fires inside
     # the modal's own event loop.
@@ -5017,7 +5021,7 @@ def gate_f12():
     ok = poll(lambda: not _f11_ok_is_enabled(), timeout=5.0)
     check("g_f12_a_condition_direction_greys_ok", ok)
     check("g_f12_a_condition_direction_names_csh4",
-          "C-SH4" in panel.status_label.text(),
+          "not available yet" in panel.status_label.text(),
           "status=%s" % panel.status_label.text())
     check("g_f12_a_takeoff_shows_disabled",
           panel._condition_rows[0]["weight"].isVisible()
@@ -5035,7 +5039,7 @@ def gate_f12():
           not panel.guide_rails_btn.isEnabled()
           and not panel.guide_centreline_btn.isEnabled())
     check("g_f12_a_guide_reason_names_csh4",
-          "C-SH4" in panel.guide_reason_label.text(),
+          "not available yet" in panel.guide_reason_label.text(),
           "reason=%s" % panel.guide_reason_label.text())
     _f11_combo_set(panel.guide_combo, "None")
     check("g_f12_a_guide_none_hides_box",
@@ -5214,8 +5218,8 @@ def gate_f12():
     check("g_f12_c_taper_twist_disabled_csh17",
           not panel.taper_spin.isEnabled()
           and not panel.twist_spin.isEnabled(),
-          "taper tooltip names C-SH17: %s"
-          % ("C-SH17" in panel.taper_spin.toolTip()))
+          "taper reason visible: %s"
+          % ("not available yet" in panel._unavailable_label.text()))
     _f11_combo_set(panel.orientation_combo, "Parallel")
     ok = poll(lambda: panel.taper_twist_box.isHidden(), timeout=5.0)
     check("g_f12_c_parallel_hides_taper_twist", ok)

@@ -403,7 +403,7 @@ def main():
     doc.recompute()
     settle(0.5)
     check("s1_status_centreline_under",
-          wait_status("Under-Constrained — 1 DoF", timeout=5.0),
+          wait_status("Under-constrained — 1 degree of freedom left", timeout=5.0),
           "status=%r" % (status_text(),))
     # K07: dimension the line 1.25 in -> back to Constrained.
     sk.addConstraint(Sketcher.Constraint("Distance", cl, 31.75))
