@@ -29,8 +29,10 @@
 #include <Inventor/nodes/SoPickStyle.h>
 #include <BRep_Builder.hxx>
 
+#include <chrono>
 #include <string>
 
+#include <Base/Console.h>
 #include <Base/Exception.h>
 #include <Base/Interpreter.h>
 #include <Base/Parameter.h>
@@ -132,26 +134,84 @@ namespace
 // (module missing, feature not guided-editable, Modern Display mode off)
 // falls back to the stock dialog. The D8 off-switch is the
 // Mod/ModernDisplay/TreeDoubleClickGuidedEdit parameter (default ON).
+//
+// R-17 diagnostics: every fallback records WHY, so a broken guided
+// edit is distinguishable from a feature that simply is not
+// guided-editable. Ordinary reasons (another workbench, the D8
+// switch off, a dialog already open, not guided-editable -- the
+// Python side announces that one in the status bar) go to the log
+// only, never the report view, so the happy path stays silent.
+// A broken seam (the Python call itself failed, no document, a
+// parameter/workbench query threw) is a warning in plain words.
+void logGuidedEditFallback(const char* featureName, const std::string& reason, bool broken)
+{
+    // One double-click tries twice (doubleClicked, then setEdit
+    // on the way to the standard dialog); say a broken seam once.
+    static std::string lastKey;
+    static auto lastAt = std::chrono::steady_clock::now();
+    std::string key = std::string(featureName) + "|" + reason;
+    auto now = std::chrono::steady_clock::now();
+    if (key == lastKey
+        && std::chrono::duration_cast<std::chrono::seconds>(now - lastAt).count() < 2) {
+        return;
+    }
+    lastKey = key;
+    lastAt = now;
+    if (broken) {
+        Base::Console().warning(
+            "Guided edit could not be opened for {} ({}) -- "
+            "the standard dialog opens instead.\n",
+            featureName,
+            reason.c_str()
+        );
+    }
+    else {
+        Base::Console().log(
+            "Guided edit not used for {}: {} -- standard dialog.\n",
+            featureName,
+            reason.c_str()
+        );
+    }
+}
+
 bool tryOpenGuidedEdit(App::DocumentObject* feature)
 {
     if (!feature) {
+        logGuidedEditFallback("(no feature)", "no feature was given", true);
         return false;
     }
+    const char* featureName = feature->getNameInDocument();
     // A task dialog already open: never stack a guided panel on top of
     // it — the stock path below asks whether to close it.
     if (Gui::Control().activeDialog()) {
+        logGuidedEditFallback(featureName, "a dialog is already open", false);
         return false;
     }
     // Modern Display mode only: the active workbench must be ModernDisplay.
     // activeName() avoids dereferencing Gui::Workbench (only forward-
     // declared by WorkbenchManager.h).
     try {
-        if (Gui::WorkbenchManager::instance()->activeName()
-            != "ModernDisplayWorkbench") {
+        std::string active = Gui::WorkbenchManager::instance()->activeName();
+        if (active != "ModernDisplayWorkbench") {
+            logGuidedEditFallback(
+                featureName,
+                "the " + (active.empty() ? std::string("(none)") : active)
+                    + " workbench is active, not Modern Display",
+                false
+            );
             return false;
         }
     }
+    catch (const std::exception& e) {
+        logGuidedEditFallback(
+            featureName,
+            std::string("could not read the active workbench: ") + e.what(),
+            true
+        );
+        return false;
+    }
     catch (...) {
+        logGuidedEditFallback(featureName, "could not read the active workbench", true);
         return false;
     }
     // D8 off-switch.
@@ -161,19 +221,35 @@ bool tryOpenGuidedEdit(App::DocumentObject* feature)
                 "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
             );
         if (!hGrp->GetBool("TreeDoubleClickGuidedEdit", true)) {
+            logGuidedEditFallback(
+                featureName,
+                "double-click guided edit is switched off in Settings",
+                false
+            );
             return false;
         }
     }
+    catch (const std::exception& e) {
+        logGuidedEditFallback(
+            featureName,
+            std::string("could not read the double-click setting: ") + e.what(),
+            true
+        );
+        return false;
+    }
     catch (...) {
+        logGuidedEditFallback(featureName, "could not read the double-click setting", true);
         return false;
     }
     // Call the Python guided edit. runStringObject evaluates a single
     // expression and returns its value; open_guided_edit returns True
     // when the panel opened, False when the feature is not
-    // guided-editable (snapshot None).
+    // guided-editable (snapshot None, announced by the Python side)
+    // or the panel itself refused (also announced, with its kind).
     try {
         App::Document* doc = feature->getDocument();
         if (!doc) {
+            logGuidedEditFallback(featureName, "the feature has no document", true);
             return false;
         }
         std::string cmd =
@@ -184,12 +260,34 @@ bool tryOpenGuidedEdit(App::DocumentObject* feature)
         cmd += feature->getNameInDocument();
         cmd += "'))";
         Py::Object result = Base::Interpreter().runStringObject(cmd.c_str());
-        return PyObject_IsTrue(result.ptr()) == 1;
+        if (PyObject_IsTrue(result.ptr()) == 1) {
+            return true;
+        }
+        logGuidedEditFallback(
+            featureName,
+            "the guided panel did not open it (reason announced in the status bar)",
+            false
+        );
+        return false;
     }
-    catch (const Base::Exception&) {
+    catch (const Base::Exception& e) {
+        logGuidedEditFallback(
+            featureName,
+            std::string("the guided panel hit a problem: ") + e.what(),
+            true
+        );
+        return false;
+    }
+    catch (const std::exception& e) {
+        logGuidedEditFallback(
+            featureName,
+            std::string("the guided panel hit a problem: ") + e.what(),
+            true
+        );
         return false;
     }
     catch (...) {
+        logGuidedEditFallback(featureName, "the guided panel hit an unknown problem", true);
         return false;
     }
 }

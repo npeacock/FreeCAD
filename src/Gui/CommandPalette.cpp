@@ -240,26 +240,31 @@ void CommandPalette::runEntry(const Entry& entry)
 {
     CommandManager& manager = Application::Instance->commandManager();
     if (!manager.getCommandByName(entry.name.toUtf8().constData())) {
-        Base::Console().warning("Command palette: unknown command '%s'\n",
+        Base::Console().warning("Command palette: unknown command '{}'\n",
                                 entry.name.toUtf8().constData());
         return;
     }
-    manager.runCommandByName(entry.name.toUtf8().constData());
+    // R-17: close BEFORE running. The command may open a panel or
+    // dialog of its own; running it while the palette is still up
+    // leaves the palette on top of (and holding focus from) what
+    // the user just asked for. Copy the name first -- close() can
+    // refresh the results the entry references.
+    const QString name = entry.name;
     close();
+    manager.runCommandByName(name.toUtf8().constData());
 }
 
-// NOTE (A2.3, 2026-12-04): there is intentionally NO main-window
-// QShortcut for Ctrl+K here, even though the Python palette (A2.1)
-// needs one. The Python palette's QAction lives in the ModernDisplay
-// menu, which is gone the moment another workbench is active, so it
-// needs the QShortcut as a second handler. The native palette's
+// NOTE (A2.3, 2026-12-04; R-17): there is intentionally NO
+// main-window QShortcut for Ctrl+K here. The native palette's
 // QAction lives in the Tools menu, which exists in every workbench,
 // so the QAction alone covers all states. Registering BOTH a QAction
 // shortcut and a QShortcut for the same key makes Qt drop the first
 // Ctrl+K dispatched after a workbench switch rebuilds the menus
 // (verified live: first press swallowed in 4 of 5 runs with both
 // registered, first press works in 3 of 3 runs with the QAction
-// alone). A single handler keeps the first press reliable.
+// alone). The Python palette (A2.1) used to be that second handler;
+// R-17 retired it, so this command is now the single Ctrl+K
+// handler and the first press stays reliable.
 
 void showCommandPalette()
 {

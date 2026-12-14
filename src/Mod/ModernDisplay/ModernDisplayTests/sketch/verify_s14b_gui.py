@@ -158,7 +158,8 @@ def run():
     # map button.  (The welcome banner floats over the canvas,
     # so its buttons are not strip children.)
     # R-14: + assumption-log toggle in Settings.
-    check("s14b_strip_button_count", len(strip_btns) == 62,
+    # R-17: + shell thickness table check toggle in Settings.
+    check("s14b_strip_button_count", len(strip_btns) == 63,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -180,6 +181,7 @@ def run():
         "ModernStrip_SketchHealth",
         "ModernStrip_StatusReadout", "ModernStrip_ConfirmKey",
         "ModernStrip_AssumptionLog",
+        "ModernStrip_ShellTableValidation",
         "ModernStrip_FirstRunTeaching", "ModernStrip_KeyMap",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
@@ -233,6 +235,7 @@ def run():
     # Selection readout, Selection-driven ribbon switching,
     # Sketch health (Settings home completed).
     # R-14: + Assumption log in guided panels.
+    # R-17: + Shell thickness table check.
     check("s14b_strip_task_labels",
           task_texts == ["Assembly", "Assembly status banner",
                          "Assumption log in guided panels",
@@ -243,6 +246,7 @@ def run():
                          "Instant3D", "Part", "S-key quick bar",
                          "Selection readout",
                          "Selection-driven ribbon switching",
+                         "Shell thickness table check",
                          "Show Assembly tools",
                          "Show Macros",
                          "Show Versions", "Sketch", "Sketch health",

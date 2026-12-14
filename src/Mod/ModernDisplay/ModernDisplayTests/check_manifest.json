@@ -3245,5 +3245,44 @@
    ]
   },
   "total": 31
+ },
+ "r17_gui": {
+  "gates": {
+   "gate_r17": [
+    "r17_shell_check_default_on",
+    "r17_table_normal_builds",
+    "r17_table_duplicate_refused",
+    "r17_table_wrong_link_refused",
+    "r17_table_values_without_faces_refused",
+    "r17_table_multi_solid_refused",
+    "r17_shell_check_off",
+    "r17_table_duplicate_off_prior_behaviour",
+    "r17_table_wrong_link_off_prior_behaviour",
+    "r17_table_multi_off_no_plain_refusal",
+    "r17_shell_check_back_on",
+    "r17_fallback_not_guidable_kind",
+    "r17_fallback_error_kind",
+    "r17_fallback_panel_failed_kind",
+    "r17_fallback_already_open_kind",
+    "r17_cpp_seam_broken_warns_and_falls_back",
+    "r17_cpp_seam_ordinary_fallback_quiet",
+    "r17_python_hotkey_retired_cleanup",
+    "r17_no_python_qshortcut",
+    "r17_python_command_claims_no_key",
+    "r17_ctrlk_feature_context_native_once",
+    "r17_ctrlk_first_press_after_wb_switch",
+    "r17_ctrlk_first_press_back_in_modern",
+    "r17_ctrlk_sketch_context_native_once",
+    "r17_native_palette_open_for_probe",
+    "r17_native_palette_closes_before_run",
+    "r17_python_palette_open_for_probe",
+    "r17_python_palette_closes_before_run",
+    "r17_dead_declaration_gone",
+    "r17_quickmeasure_single_shot_source",
+    "r17_quickmeasure_readout_shows",
+    "r17_quickmeasure_readout_clears"
+   ]
+  },
+  "total": 32
  }
 }

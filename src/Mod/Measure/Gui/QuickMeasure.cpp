@@ -62,6 +62,11 @@ QuickMeasure::QuickMeasure(QObject* parent)
     , measurement {new Measure::Measurement()}
 {
     selectionTimer = new QTimer(this);
+    // R-17: single-shot. The timer is a 100 ms debounce for one
+    // selection change; as a repeating timer it fired every
+    // 100 ms for the whole session (pendingProcessing made each
+    // extra firing a no-op, but the wakeups never stopped).
+    selectionTimer->setSingleShot(true);
     pendingProcessing = false;
     connect(selectionTimer, &QTimer::timeout, this, &QuickMeasure::processSelection);
 }
@@ -92,18 +97,26 @@ void QuickMeasure::processSelection()
         catch (const Base::IndexError&) {
             // ignore this exception because it can be caused by trying to access a non-existing
             // sub-element e.g. when selecting a construction geometry in sketcher
+            print(QStringLiteral(""));  // R-17: clear the stale readout
         }
         catch (const Base::ValueError&) {
             // ignore this exception because it can be caused by trying to access a non-existing
             // sub-element e.g. when selecting a constraint in sketcher
+            print(QStringLiteral(""));  // R-17: clear the stale readout
         }
         catch (const Base::Exception& e) {
+            // R-17: the previous measurement no longer describes
+            // the selection -- clear it instead of leaving a stale
+            // readout that looks current.
+            print(QStringLiteral(""));
             e.reportException();
         }
         catch (const Standard_Failure& e) {
+            print(QStringLiteral(""));
             FC_ERR(e);
         }
         catch (...) {
+            print(QStringLiteral(""));
             FC_ERR("Unhandled unknown exception");
         }
     }

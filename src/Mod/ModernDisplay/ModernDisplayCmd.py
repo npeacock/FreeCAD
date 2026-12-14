@@ -2309,24 +2309,19 @@ class ToggleSelectionSwitchingCommand:
 
 # --- A2.1: stock-independent command palette -------------------------------
 # Gui Python only (ModernDisplayPalette.py): the live command registry +
-# original matching, as a workbench command with hotkey Ctrl+K (plan Q6
-# — zero collisions in the live 1,115-command shortcut table).
+# original matching, as a workbench menu command.  R-17: it carries
+# NO accelerator -- Ctrl+K belongs to the native palette command
+# (Std_CommandPalette) alone; two handlers for the key swallowed
+# the first press after a workbench switch.
 
 
 class CommandPaletteCommand:
     def GetResources(self):
         return {
-            "MenuText": "Command palette (Ctrl+K)",
-            # "Accel" is the binding: PythonCommand::getAccel() reads
-            # this resource (Command.cpp:1564) and ShortcutManager
-            # applies the user's Shortcut-parameter override on top.
-            # The Shortcut parameter alone does NOT bind a Python
-            # command that has no Accel — verified live 2026-12-02
-            # (Ctrl+K did nothing until Accel was added).
-            "Accel": "Ctrl+K",
-            "ToolTip": "Open the ModernDisplay command palette: type a "
-                       "few letters, run any command. "
-                       "Hotkey Ctrl+K.",
+            "MenuText": "Command palette",
+            "ToolTip": "Open the command palette: type a few "
+                       "letters, run any command. Ctrl+K opens "
+                       "the palette from anywhere.",
         }
 
     def Activated(self):
@@ -2912,6 +2907,33 @@ def set_quick_bar(enabled):
     import ModernDisplayQuickBar as QuickBar
 
     return QuickBar.set_quick_bar(enabled)
+
+
+def shell_table_validation_enabled():
+    """R-17: is the shell thickness table check on? (D8,
+    default ON).  The check itself lives in the Thickness
+    feature, which reads this parameter live on every
+    recompute; off restores the earlier table handling
+    exactly (duplicate rows keep the first, the table link
+    is not checked, a multi-solid table fails in the offset
+    code)."""
+    try:
+        return _moderndisplay_param_group().GetBool(
+            _Registry.toggle("shell_table_validation")["param"], True)
+    except Exception:
+        return True
+
+
+def set_shell_table_validation(enabled):
+    """Set the shell thickness table check and persist it (D8)."""
+    _moderndisplay_param_group().SetBool(
+        _Registry.toggle("shell_table_validation")["param"],
+        bool(enabled))
+    App.saveParameter()
+    App.Console.PrintMessage(
+        "ModernDisplay: shell thickness table check %s.\n"
+        % ("ON" if enabled else "OFF"))
+    return bool(enabled)
 
 
 def confirm_key_enabled():

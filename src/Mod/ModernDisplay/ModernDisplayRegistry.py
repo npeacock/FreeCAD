@@ -395,7 +395,7 @@ COMMANDS = (
        "Warm SearchBar cache (activate all workbenches once)",
        menu=(4, 4)),
     _c("ModernDisplay_CommandPalette", _C, "CommandPaletteCommand",
-       "Command palette (Ctrl+K)", menu=(5, 0)),
+       "Command palette", menu=(5, 0)),
     # R-13: the one Settings home and the key map are menu
     # commands too, so they are findable even with the strip
     # hidden; both open the same surfaces the strip opens.
@@ -659,6 +659,21 @@ TOGGLES = (
        ("ModernDisplayPanelBase", "assumption_log_enabled"),
        ("ModernDisplayPanelBase", "set_assumption_log"),
        group="Automatic behaviour"),
+    # R-17: the per-face shell thickness table is checked
+    # before it builds (duplicate face, table pointing at
+    # another feature, more than one solid) and refuses in
+    # plain words.  Off restores the earlier handling exactly.
+    _t("shell_table_validation", "Shell thickness table check",
+       "ModernStrip_ShellTableValidation",
+       "Shell thickness table check: a Shell whose per-face "
+       "thickness table lists a face twice, points at a "
+       "different feature, or sits on more than one solid "
+       "refuses in plain words instead of building something "
+       "else. Off restores the earlier table handling exactly.",
+       "ShellTableValidation",
+       ("ModernDisplayCmd", "shell_table_validation_enabled"),
+       ("ModernDisplayCmd", "set_shell_table_validation"),
+       group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

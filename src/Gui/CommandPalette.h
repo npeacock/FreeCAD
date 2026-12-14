@@ -90,12 +90,12 @@ private:
     std::vector<Entry> results;
 };
 
-/// Show the singleton palette (creating it on first use) and install the
-/// global Ctrl+K hotkey once per session.
+/// Show the singleton palette (creating it on first use). Ctrl+K is
+/// the Std_CommandPalette command's own accelerator (its QAction
+/// lives in the Tools menu, present in every workbench) -- there
+/// is deliberately no second main-window shortcut; see the note
+/// in CommandPalette.cpp.
 void showCommandPalette();
-
-/// Install the main-window Ctrl+K QShortcut once per session.
-void ensureCommandPaletteHotkey();
 
 }  // namespace Gui
 

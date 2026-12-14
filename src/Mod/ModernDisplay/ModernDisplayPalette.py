@@ -9,20 +9,15 @@ matching here is original (exact / prefix / substring / subsequence
 scoring), not SearchBar's — SearchBar's license conflict is unresolved
 and its code is never imported for the palette.
 
-Hotkey (plan Q6, decided 2026-12-02 from the LIVE shortcut table, all
-1,115 registered commands): ``Ctrl+K``.  Zero collisions in stock.
-``S`` is taken (Sketcher symmetric constraint, Assembly slider joint),
-``Ctrl+Space`` by Arch_ToggleSubs, ``Ctrl+Shift+P`` by
-Std_SendToPythonConsole, ``Ctrl+P`` by Std_Print.  The binding is a
-``QShortcut`` parented to the main window (installed once per session
-by ``ensure_palette_hotkey``): the menu QAction's shortcut alone is
-NOT enough, because that QAction lives in the ModernDisplay menu and
-goes dead the moment another workbench is active (verified live
-2026-12-02).  The command's ``Accel`` resource and the Shortcut
-parameter still carry the same value, so the binding shows in
-Customize and in the palette's own search rows; a user's own
-parameter binding is respected there, but the global QShortcut keeps
-Ctrl+K.
+Hotkey: ``Ctrl+K`` belongs to the native palette command
+(``Std_CommandPalette``, Tools menu, every workbench).  This
+module used to claim the same key with a main-window
+``QShortcut``; two handlers for one key made Qt swallow the
+first press after a workbench switch, so R-17 retired the
+Python handler (``retire_python_palette_hotkey`` cleans up
+profiles that still carry it).  This palette is the menu
+entry: starter rows before typing, and search that honours
+the Form / Assembly / joint switches.
 
 Honest limit: most modelling commands have NO stock shortcut in 1.1.4
 (Pad and Fillet both report ``shortcut == ''``).  The palette shows the
@@ -169,53 +164,41 @@ def format_row(entry):
     return "%s  [%s]" % (entry["title"], shortcut)
 
 
-def ensure_palette_hotkey():
-    """Bind the palette hotkey (``Ctrl+K``) for the session.
+def retire_python_palette_hotkey():
+    """R-17: the native palette owns Ctrl+K; retire the Python
+    handler so exactly one handler claims the key.
 
-    Two layers, because neither alone survives a workbench switch:
+    Two handlers claiming Ctrl+K (this module's main-window
+    QShortcut plus the native command's menu accelerator) made
+    Qt swallow the first press after a workbench switch --
+    documented in the native palette, and the reason this
+    handler goes.  The native command's accelerator lives in
+    the Tools menu, which exists in every workbench, so it
+    covers the states the QShortcut was added for.  This
+    Python palette stays reachable from the Modern Display
+    menu (its starter rows and switch-aware search are its
+    own); it just no longer claims the key.
 
-    * The Shortcut parameter (and the command's ``Accel`` resource) set
-      the menu QAction's shortcut — visible in Customize and in the
-      palette's own search rows.  But that QAction lives in the
-      ModernDisplay menu, which is only live while ModernDisplay is
-      the active workbench: with PartDesign active the QAction exists
-      (``findChildren`` sees it, shortcut reads ``Ctrl+K``) yet the
-      key does nothing — verified live 2026-12-02 (first attempt and
-      an explicit-activation retry both failed with PartDesign
-      active; the same key worked the moment ModernDisplay was
-      active again).
-    * A ``QShortcut`` parented to the MAIN WINDOW (objectName
-      ``ModernDisplay_PaletteHotkey``, created once per session).
-      It is workbench-independent, so Ctrl+K opens the palette from
-      any workbench.  Known limitation: if the user rebinds the
-      command in Customize, this global shortcut keeps Ctrl+K while
-      the menu action follows the new binding.
-
-    Only writes the Shortcut parameter when absent, so a user's own
-    binding is respected there.  Returns the effective shortcut.
+    Cleanup, so an upgraded profile cannot keep the second
+    claim alive: remove a QShortcut left by an earlier
+    session's install in this process, and remove the
+    Shortcut parameter this module used to write when it
+    still holds exactly Ctrl+K (a user's own different
+    binding for the menu command is theirs and stays).
+    Returns True when nothing of the old handler remains.
     """
+    ok = True
     try:
         group = App.ParamGet(
-            "User parameter:BaseApp/Preferences/Shortcut"
-        )
-        present = False
-        try:
-            for listing in (group.GetStrings(),):
-                for item in listing:
-                    if (item[0] if isinstance(item, (list, tuple))
-                            else item) == PALETTE_COMMAND_NAME:
-                        present = True
-        except Exception:
-            present = False
-        if not present:
-            group.SetString(PALETTE_COMMAND_NAME, PALETTE_HOTKEY)
+            "User parameter:BaseApp/Preferences/Shortcut")
+        if group.GetString(PALETTE_COMMAND_NAME, "") == PALETTE_HOTKEY:
+            group.RemString(PALETTE_COMMAND_NAME)
             App.saveParameter()
-            App.Console.PrintMessage(
-                "ModernDisplay: command palette hotkey set to %s.\n"
-                % PALETTE_HOTKEY
-            )
-    except Exception:
-        pass
+    except Exception as exc:
+        ok = False
+        App.Console.PrintWarning(
+            "ModernDisplay: could not clear the old palette "
+            "shortcut (%s)\n" % exc)
     try:
         import FreeCADGui as Gui
         from PySide import QtGui
@@ -224,25 +207,14 @@ def ensure_palette_hotkey():
         if mw is not None:
             for child in mw.findChildren(QtGui.QShortcut):
                 if child.objectName() == "ModernDisplay_PaletteHotkey":
-                    return group.GetString(PALETTE_COMMAND_NAME,
-                                           PALETTE_HOTKEY)
-            key = QtGui.QShortcut(QtGui.QKeySequence(PALETTE_HOTKEY), mw)
-            key.setObjectName("ModernDisplay_PaletteHotkey")
-            key.activated.connect(open_palette)
-    except Exception as exc:  # pragma: no cover - GUI-only path
-        App.Console.PrintWarning(
-            "ModernDisplay: could not install the palette hotkey: %s\n"
-            % exc
-        )
-    try:
-        return group.GetString(PALETTE_COMMAND_NAME, PALETTE_HOTKEY)
-    except Exception:
-        return PALETTE_HOTKEY
+                    child.setEnabled(False)
+                    child.deleteLater()
     except Exception as exc:
+        ok = False
         App.Console.PrintWarning(
-            "ModernDisplay: could not set palette hotkey (%s)\n" % exc
-        )
-        return PALETTE_HOTKEY
+            "ModernDisplay: could not remove the old palette "
+            "hotkey (%s)\n" % exc)
+    return ok
 
 
 def run_palette_command(name):
@@ -287,8 +259,9 @@ def open_palette(parent=None):
         def __init__(self, parent):
             super().__init__(parent)
             self.setWindowTitle(
-                "Command palette  —  %s to open, type to search, "
-                "Enter to run" % PALETTE_HOTKEY
+                "Command palette  —  type to search, "
+                "Enter to run (%s opens the palette anywhere)"
+                % PALETTE_HOTKEY
             )
             self.setMinimumSize(560, 360)
             self.setModal(False)
@@ -366,13 +339,17 @@ def open_palette(parent=None):
                 self._run_entry(self._results[row])
 
         def _run_entry(self, entry):
+            # R-17: close BEFORE running, like the native
+            # palette -- the command may open a panel of its
+            # own, and this dialog must not sit on top of it.
+            name = entry["name"]
+            self.close()
             try:
-                run_palette_command(entry["name"])
+                run_palette_command(name)
             except Exception as exc:
                 import ModernDisplayPanelBase as _PanelBase
                 _PanelBase.visible_refusal(
                     "That tool could not be opened (%s)." % exc)
-            self.close()
 
     _PALETTE_DIALOG = CommandPaletteDialog(parent)
     _PALETTE_DIALOG.show()

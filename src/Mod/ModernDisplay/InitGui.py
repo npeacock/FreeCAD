@@ -113,16 +113,19 @@ class ModernDisplayWorkbench(Gui.Workbench):
         # (global, survives workbench switches; re-installed here on
         # every activation, so it survives a restart too).
         ModernDisplayCmd.install_statusbar_observer()
-        # A2.1 — palette hotkey: bind Ctrl+K only when the user has no
-        # binding for the palette command yet.
+        # R-17 — Ctrl+K belongs to the native palette command
+        # alone; retire the Python handler (and clean up a
+        # profile that still carries its shortcut) so the
+        # first press after a workbench switch is not
+        # swallowed by two handlers claiming the key.
         try:
             import ModernDisplayPalette as Palette
 
-            Palette.ensure_palette_hotkey()
+            Palette.retire_python_palette_hotkey()
         except Exception as exc:
             App.Console.PrintWarning(
-                "ModernDisplay: palette hotkey could not be set "
-                "(%s)\n" % exc
+                "ModernDisplay: old palette hotkey could not be "
+                "retired (%s)\n" % exc
             )
         # A4 — task strip (top dock): re-created and placed on EVERY
         # activation (E2 pattern — a runtime dock is not restored by Qt).

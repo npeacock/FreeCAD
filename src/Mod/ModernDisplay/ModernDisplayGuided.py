@@ -1132,6 +1132,13 @@ def _friendly_type_name(type_id):
 # like the timeline's LAST_POLL_CORRECTION).  No silent fallback:
 # when a feature cannot guided-edit, the reason is said in the
 # status bar in plain words before the standard dialog opens.
+# R-17: the record also carries WHY in machine-readable form --
+# "kind" is "not_guidable" (the panel cannot edit this feature;
+# ordinary), "panel_failed" (it should have opened and did not),
+# "already_open" (another panel is up), or "error" (opening hit
+# an exception, kept in "detail") -- so a broken guided edit is
+# distinguishable from a feature that is simply not guidable,
+# in the record and in the console wording.
 LAST_GUIDED_EDIT_FALLBACK = {}
 
 
@@ -1222,11 +1229,16 @@ def guided_edit_fallback_reason(feature):
             % label)
 
 
-def _announce_guided_edit_fallback(feature):
+def _announce_guided_edit_fallback(feature, kind="not_guidable",
+                                   detail=None, reason=None):
     """Say, in the status bar and the console, why the standard
     dialog is opening instead of a guided panel (R-11: no
-    silent fallback).  Records LAST_GUIDED_EDIT_FALLBACK."""
-    reason = guided_edit_fallback_reason(feature)
+    silent fallback).  Records LAST_GUIDED_EDIT_FALLBACK with
+    its R-17 kind/detail.  Ordinary not-guidable fallbacks are
+    a console message; a panel that failed or hit an error is
+    a warning, so the report view tells the two apart."""
+    if reason is None:
+        reason = guided_edit_fallback_reason(feature)
     try:
         LAST_GUIDED_EDIT_FALLBACK.clear()
         LAST_GUIDED_EDIT_FALLBACK.update({
@@ -1234,12 +1246,18 @@ def _announce_guided_edit_fallback(feature):
             "label": (str(feature.Label)
                       if feature is not None else None),
             "reason": reason,
+            "kind": kind,
+            "detail": detail,
         })
     except Exception:
         pass
     try:
-        App.Console.PrintMessage(
-            "ModernDisplay: %s\n" % reason)
+        if kind in ("panel_failed", "error"):
+            App.Console.PrintWarning(
+                "ModernDisplay: %s\n" % reason)
+        else:
+            App.Console.PrintMessage(
+                "ModernDisplay: %s\n" % reason)
     except Exception:
         pass
     if Gui is not None:
@@ -14355,19 +14373,58 @@ if Gui is not None and QtWidgets is not None:
         (``edit_snapshot_for_feature``) inside one edit transaction
         — Cancel restores the original values."""
         if feature is None:
+            _announce_guided_edit_fallback(
+                None, kind="error", detail="no feature was given",
+                reason="The guided panel was asked to edit "
+                       "nothing -- the standard dialog opens "
+                       "instead.")
             return False
         if not _open_guided_panel("Modern_Edit"):
+            # _open_guided_panel already refused visibly; record
+            # the kind so this fallback is not read as
+            # "not guidable" (R-17).
+            _announce_guided_edit_fallback(
+                feature, kind="already_open",
+                reason="A panel is already open, so %s was not "
+                       "opened in a guided panel -- finish or "
+                       "cancel the open panel first."
+                       % (feature.Label or feature.Name))
             return False
-        snapshot = edit_snapshot_for_feature(feature)
+        try:
+            snapshot = edit_snapshot_for_feature(feature)
+        except Exception as exc:  # noqa: BLE001 - diagnose, fall back
+            _announce_guided_edit_fallback(
+                feature, kind="error", detail=repr(exc),
+                reason="The guided panel hit a problem reading "
+                       "%s (%s), so it opens in the standard "
+                       "dialog instead."
+                       % (feature.Label or feature.Name, exc))
+            return False
         if snapshot is None:
             # R-11: no silent fallback -- say why, in plain
             # words, before the caller opens the standard
             # dialog.
             _announce_guided_edit_fallback(feature)
             return False
-        opened = _reopen_guided_panel(snapshot)
+        try:
+            opened = _reopen_guided_panel(snapshot)
+        except Exception as exc:  # noqa: BLE001 - diagnose, fall back
+            _announce_guided_edit_fallback(
+                feature, kind="error", detail=repr(exc),
+                reason="The guided panel hit a problem opening "
+                       "%s (%s), so it opens in the standard "
+                       "dialog instead."
+                       % (feature.Label or feature.Name, exc))
+            return False
         if not opened:
-            _announce_guided_edit_fallback(feature)
+            # R-17: this feature IS guidable (a snapshot was
+            # built) but the panel did not open -- say that,
+            # not the not-guidable sentence.
+            _announce_guided_edit_fallback(
+                feature, kind="panel_failed",
+                reason="The guided panel could not open %s, so "
+                       "it opens in the standard dialog instead."
+                       % (feature.Label or feature.Name))
         return opened
 
     class ModernExtrudeCommand:

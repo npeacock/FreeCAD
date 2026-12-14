@@ -34,7 +34,9 @@
 #include <TopoDS.hxx>
 
 
+#include <App/Application.h>
 #include <Base/Exception.h>
+#include <Base/Parameter.h>
 #include "FeatureThickness.h"
 
 FC_LOG_LEVEL_INIT("PartDesign", true, true)
@@ -260,6 +262,75 @@ App::DocumentObjectExecReturn* Thickness::execute()
         Placement.setValue(base->Placement.getValue());
     }
 
+    // Per-face thickness table (validated before the
+    // no-closing-faces early return below, so a table set
+    // without closing faces cannot slip past the check): ThicknessFaces + ThicknessValues are
+    // parallel lists. An empty table is the stock single-thickness
+    // path below, behaviour unchanged. Every refusal here is loud
+    // (an exec error, never a silently single-thickness shell).
+    const std::vector<std::string> thickSubs = ThicknessFaces.getSubValues(true);
+    const std::vector<double>& thickVals = ThicknessValues.getValues();
+    const bool usePerFace = !thickSubs.empty();
+    // R-17 table validation (D8 switch, default ON; the Settings
+    // home owns it as "Shell thickness table check", parameter
+    // Mod/ModernDisplay/ShellTableValidation, read live here the
+    // same way the guided-edit routing reads its switch). On: a
+    // malformed table refuses in plain words instead of silently
+    // doing something else -- a duplicated face used to keep the
+    // first row and drop the rest, the link half of ThicknessFaces
+    // was ignored (faces resolved against the base whatever object
+    // the link named), values with no faces were dropped, and a
+    // table on a multi-solid base failed deep in the offset code
+    // with a kernel message. Off restores that prior behaviour
+    // exactly, including the older refusals below staying as they
+    // were (they predate this switch and are not gated by it).
+    bool validateTable = true;
+    try {
+        Base::Reference<ParameterGrp> hGrp =
+            App::GetApplication().GetParameterGroupByPath(
+                "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+            );
+        validateTable = hGrp->GetBool("ShellTableValidation", true);
+    }
+    catch (...) {
+        validateTable = true;
+    }
+    if (validateTable && (usePerFace || !thickVals.empty())) {
+        if (thickSubs.size() != thickVals.size()) {
+            return new App::DocumentObjectExecReturn(
+                "The shell thickness table lists a different number of "
+                "faces and thickness values -- give every listed face "
+                "exactly one thickness, or clear the table");
+        }
+        if (ThicknessFaces.getValue() != Base.getValue()) {
+            return new App::DocumentObjectExecReturn(
+                "The shell thickness table points at a different "
+                "feature than the shell itself -- its faces must "
+                "belong to the solid being shelled");
+        }
+        for (std::size_t i = 0; i < thickSubs.size(); ++i) {
+            for (std::size_t j = i + 1; j < thickSubs.size(); ++j) {
+                if (thickSubs[i] == thickSubs[j]) {
+                    return new App::DocumentObjectExecReturn(
+                        "The shell thickness table lists face "
+                        + thickSubs[i]
+                        + " more than once -- keep one row per face");
+                }
+            }
+        }
+        if (TopShape.countSubShapes(TopAbs_SOLID) > 1) {
+            return new App::DocumentObjectExecReturn(
+                "Per-face shell thickness works on one solid at a "
+                "time, and this base has more than one -- shell "
+                "each solid separately, or clear the table and use "
+                "one thickness for every face");
+        }
+    }
+    if (usePerFace && thickSubs.size() != thickVals.size()) {
+        return new App::DocumentObjectExecReturn(
+            "Per-face thickness table has a different number of faces and values");
+    }
+
     const std::vector<std::string>& subStrings = Base.getSubValues(true);
 
     // If the base has no sub elements listed just return a copy of the base.
@@ -290,17 +361,6 @@ App::DocumentObjectExecReturn* Thickness::execute()
         closeFaces[index].emplace_back(face);
     }
 
-    // Per-face thickness table: ThicknessFaces + ThicknessValues are
-    // parallel lists. An empty table is the stock single-thickness
-    // path below, behaviour unchanged. Every refusal here is loud
-    // (an exec error, never a silently single-thickness shell).
-    const std::vector<std::string> thickSubs = ThicknessFaces.getSubValues(true);
-    const std::vector<double>& thickVals = ThicknessValues.getValues();
-    const bool usePerFace = !thickSubs.empty();
-    if (usePerFace && thickSubs.size() != thickVals.size()) {
-        return new App::DocumentObjectExecReturn(
-            "Per-face thickness table has a different number of faces and values");
-    }
     if (usePerFace) {
         for (std::size_t i = 0; i < thickVals.size(); ++i) {
             if (!(thickVals[i] > 0.0)) {
@@ -342,6 +402,19 @@ App::DocumentObjectExecReturn* Thickness::execute()
             int index = TopShape.findAncestor(face, TopAbs_SOLID);
             if (!index) {
                 return new App::DocumentObjectExecReturn("Invalid face reference");
+            }
+            if (validateTable) {
+                // Two different names can still name the same face;
+                // the offset loop below would keep the first row
+                // and silently drop the other.
+                for (const auto& seen : thickFaces[index]) {
+                    if (seen.first.IsSame(face)) {
+                        return new App::DocumentObjectExecReturn(
+                            "The shell thickness table lists face "
+                            + thickSubs[i]
+                            + " more than once -- keep one row per face");
+                    }
+                }
             }
             thickFaces[index].emplace_back(face, thickVals[i]);
         }

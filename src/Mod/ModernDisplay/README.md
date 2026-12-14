@@ -63,6 +63,19 @@ selection-behaviour contract (A5a), and the task strip (A4).
   Panel settings that cannot be restored are named in the panel
   status instead of silently replaced. Pure internal
   unification plus those refusal fixes, no switch.
+- **Seam tidy (R-17):** a guided edit that falls back to the
+  standard dialog now records why (not guidable, panel failed,
+  already open, or an error with its detail) and a broken seam
+  warns in plain words instead of looking like "not guidable";
+  ordinary fallbacks stay out of the report view. A Shell
+  per-face thickness table that lists a face twice, points at
+  a different feature, or sits on more than one solid refuses
+  in plain words (Settings: **Shell thickness table check**,
+  on by default; off restores the earlier handling). Ctrl+K
+  has exactly one handler, the native palette command, so the
+  first press after a workbench switch opens it; the menu
+  **Command palette** keeps its starter rows and switch-aware
+  search. Both palettes close before running the chosen tool.
 
 ## What it is / is not
 
@@ -127,7 +140,9 @@ selection-behaviour contract (A5a), and the task strip (A4).
   selection it replaces the QuickMeasure result there. The Measure task
   panel still gives measurements.
 - **Command palette (A2.1) — stock-independent:** **Ctrl+K** opens the
-  ModernDisplay palette (menu: **Command palette (Ctrl+K)**). Type a
+  native command palette from any workbench (R-17: the single
+  Ctrl+K handler); the menu **Command palette** opens the
+  ModernDisplay palette with starter rows. Type a
   few letters, Enter runs the top result. It searches the live command
   registry — no SearchBar, Ribbon, or PieMenu needed — and shows each
   command's shortcut next to it. Hotkey chosen from the live shortcut
@@ -288,7 +303,7 @@ Switch to the **Modern Display** workbench, then use its menu:
 | **Apply SearchBar Modern defaults** | Writes the Modern SearchBar defaults (MouseBar popup on, toolbar box on, all result filters on, hotkey S) into SearchBar's own settings. Needs SearchBar installed. Also warms the SearchBar cache (A2.2), so the first S search works on a fresh profile. |
 | **Revert SearchBar Modern defaults** | Undoes the defaults above: restores the SearchBar settings saved before they were applied. |
 | **Warm SearchBar cache (activate all workbenches once)** | (A2.2) Activates every workbench once via SearchBar's own cache build, so the first S search finds commands on a fresh profile. Also runs automatically when the SearchBar defaults are applied. |
-| **Command palette (Ctrl+K)** | (A2.1) Opens the stock-independent command palette: type to search the live command registry, Enter runs the top result. No SearchBar needed. |
+| **Command palette** | (A2.1) Opens the stock-independent command palette with starter rows: type to search the live command registry, Enter runs the top result. Ctrl+K opens the native palette. No SearchBar needed. |
 | **Modern Display settings** | Opens Settings, the one home for every switch (including selection-driven ribbon switching). |
 | **Key map and setup summary** | What S, D and Ctrl+K do, and what turning on Modern Display set up. |
 | **Selection-driven ribbon switching** (in Settings) | Toggles whether the ribbon tab follows the current selection (sketch → Sketcher tab, solid → Part Design tab). ON by default once this workbench has been activated. A stale OFF in a reused profile is repaired to ON on activation unless you explicitly set it (A0b). |
@@ -339,7 +354,7 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
 
 - `package.xml` — Addon Manager metadata (workbench + preference pack).
 - `InitGui.py` — workbench registration + menu commands, observer
-  install, palette hotkey, and dock creation on activation.
+  install, old palette-hotkey retirement, and dock creation on activation.
 - `ModernDisplayCmd.py` — the apply / alternative-nav / revert logic, plus
   the ribbon-layout apply / revert, the PieMenu-preset and
   SearchBar-defaults apply / revert, the selection-driven switching
