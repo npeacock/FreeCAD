@@ -68,6 +68,10 @@ they differ, this package wins and the mirror is re-synced
   preference-pack cluster in `ModernDisplayPacks.py` behind the
   `ModernDisplayCmd` re-export shim (identity, no cycle either
   import order, pack apply/revert round-trip; `--suite r18`).
+- `verify_r19_gui.py` — R-19 panel option parity: pick filter
+  on every guided pick panel (All = off), Pocket Direction row,
+  Along-path pattern, several originals, Mirror suppression
+  (`--suite r19`).
 - `run_gui_gates.py` — external runner: one fresh-HOME xvfb
   process per script, marker + manifest verification, `--repeat`
   for flake proof.

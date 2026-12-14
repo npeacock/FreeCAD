@@ -9926,13 +9926,20 @@ def gate_r11():
     doc.recompute()
     body.Tip = pat
     doc.recompute()
+    # R-19: several originals reopen in the guided panel (the
+    # R-11 announced fallback for this case is gone).
     G.LAST_GUIDED_EDIT_FALLBACK = {}
     opened_multi = G.open_guided_edit(pat)
-    check("g_r11_fallback_multi_announced",
-          not opened_multi
-          and "one feature at a time" in
-          G.LAST_GUIDED_EDIT_FALLBACK.get("reason", ""),
-          "fallback=%r" % (G.LAST_GUIDED_EDIT_FALLBACK,))
+    _panel = G._active_panel
+    check("g_r19_multi_originals_edit_opens",
+          opened_multi and _panel is not None
+          and [o.Name for o in _panel._originals_list()]
+          == [pk1.Name, pk2.Name],
+          "opened=%r fallback=%r" % (
+              opened_multi, G.LAST_GUIDED_EDIT_FALLBACK))
+    if _panel is not None:
+        Gui.Control.closeDialog()
+        QTest.qWait(800)
 
 
 # The 600 s watchdog fired mid-F12 on the 2026-12-09 run (the

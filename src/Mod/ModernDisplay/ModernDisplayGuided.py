@@ -1179,14 +1179,7 @@ def guided_edit_fallback_reason(feature):
                 "panel cannot edit it -- the standard dialog "
                 "opens instead." % label)
     try:
-        if kind in ("pattern", "mirror"):
-            originals = list(feature.Originals or [])
-            if len(originals) > 1:
-                return ("The guided %s panel works on one feature "
-                        "at a time, and %s lists %d -- the "
-                        "standard dialog opens instead."
-                        % (kind, label, len(originals)))
-        elif kind == "loft":
+        if kind == "loft":
             links = [feature.Profile] + list(feature.Sections or [])
             if any(_whole_sketch_link(link) is None
                    for link in links):
@@ -1268,6 +1261,34 @@ def _announce_guided_edit_fallback(feature, kind="not_guidable",
         except Exception:
             pass
     return reason
+
+
+def _edit_snapshot_dict(kind, doc, body, feature, sketch, subs,
+                        binder, params, operation):
+    try:
+        wb = Gui.activeWorkbench()
+        wb_name = (wb.name() if callable(getattr(wb, "name", None))
+                   else str(wb))
+    except Exception:
+        wb_name = None
+    return {
+        "panel": kind,
+        "command": _GUIDED_EDIT_COMMAND[kind],
+        "wb": wb_name,
+        "doc": doc.Name,
+        "_doc_obj": doc,
+        "_body_obj": body,
+        "_feature_obj": feature,
+        "body": body.Name,
+        "feature": feature.Name,
+        "sketch": sketch.Name if sketch is not None else None,
+        "subs": list(subs),
+        "binder": binder.Name if binder is not None else None,
+        "operation": operation,
+        "recompute": True,
+        "params": params,
+        "edit": True,
+    }
 
 
 def edit_snapshot_for_feature(feature):
@@ -1409,10 +1430,14 @@ def edit_snapshot_for_feature(feature):
             params = {
                 "type": type_,
                 "depth": float(feature.Length),
+                "depth2": float(feature.Length2),
                 "reversed": bool(feature.Reversed),
                 "midplane": feature_midplane(feature),
+                # R-19: Direction row.
+                "direction": str(feature.SideType),
                 # F8: taper / start / extent targets.
                 "taper": float(feature.TaperAngle),
+                "taper2": float(feature.TaperAngle2),
                 "start": start,
                 "startoffset": float(feature.StartOffset),
                 "uptoface": uptoface,
@@ -1561,14 +1586,48 @@ def edit_snapshot_for_feature(feature):
                       "per_face": per_face}
             operation = "Shell"
         elif kind == "pattern":
-            # R-11: Pattern first.  One original (the panel's
-            # rule); no original / no direction still opens --
-            # the panel waits for the pick, OK greyed, exactly
-            # as on the create path.
+            # R-11: Pattern first.  R-19: several originals
+            # reopen too; no original / no direction still
+            # opens -- the panel waits for the pick, OK greyed,
+            # exactly as on the create path.
             originals = list(feature.Originals or [])
-            if len(originals) > 1:
-                return None
             circ = feature.TypeId == "PartDesign::PolarPattern"
+            if feature.TypeId == "PartDesign::PathPattern":
+                if _link_sub_count(feature.Path) > 1:
+                    return None
+                path_suppressed = [int(i) for i in
+                                   (feature.SuppressedIndices
+                                    or [])]
+                params = {
+                    "occurrences": int(feature.Count),
+                    "reversed": bool(feature.ReversePath),
+                    "relative_to_first": bool(
+                        feature.RelativeToFirst),
+                    "align": bool(feature.Align),
+                    "mode": "path",
+                    "size_mode": str(feature.SpacingMode),
+                    "size": float(feature.Spacing),
+                    "original": (originals[0].Name
+                                 if originals else None),
+                    "originals": [o.Name for o in originals],
+                    "multi_originals": len(originals) > 1,
+                    "direction": _link_pair(feature.Path),
+                    "dir2_enabled": False,
+                    "symmetric": False,
+                    "size_mode2": "Spacing",
+                    "size2": 10.0,
+                    "occurrences2": 2,
+                    "reversed2": False,
+                    "direction2": None,
+                    "transform_mode": str(feature.TransformMode),
+                    "suppression_on": bool(path_suppressed),
+                    "suppressed": path_suppressed,
+                }
+                operation = "Pattern"
+                # Skip the rect/circ reading below.
+                return _edit_snapshot_dict(
+                    kind, doc, body, feature, sketch, subs,
+                    binder, params, operation)
             direction_link = (feature.Axis if circ
                               else feature.Direction)
             if _link_sub_count(direction_link) > 1:
@@ -1641,6 +1700,8 @@ def edit_snapshot_for_feature(feature):
                 "size": size,
                 "original": (originals[0].Name
                              if originals else None),
+                "originals": [o.Name for o in originals],
+                "multi_originals": len(originals) > 1,
                 "direction": direction,
                 "dir2_enabled": dir2_enabled,
                 "symmetric": symmetric,
@@ -1656,8 +1717,6 @@ def edit_snapshot_for_feature(feature):
             operation = "Pattern"
         elif kind == "mirror":
             originals = list(feature.Originals or [])
-            if len(originals) > 1:
-                return None
             if _link_sub_count(feature.MirrorPlane) > 1:
                 return None
             plane = _link_pair(feature.MirrorPlane)
@@ -1669,11 +1728,17 @@ def edit_snapshot_for_feature(feature):
                         target.isDerivedFrom("App::Plane")
                         or target.TypeId == "PartDesign::Plane"):
                     plane = [plane[0], ""]
+            mirror_suppressed = [int(i) for i in
+                                 (feature.SuppressedIndices or [])]
             params = {
                 "original": (originals[0].Name
                              if originals else None),
+                "originals": [o.Name for o in originals],
+                "multi_originals": len(originals) > 1,
                 "plane": plane,
                 "transform_mode": str(feature.TransformMode),
+                "suppression_on": bool(mirror_suppressed),
+                "suppressed": mirror_suppressed,
             }
             operation = "Mirror"
         elif kind == "loft":
@@ -1841,31 +1906,9 @@ def edit_snapshot_for_feature(feature):
             operation = "Split Body"
     except Exception:
         return None
-    try:
-        wb = Gui.activeWorkbench()
-        wb_name = (wb.name() if callable(getattr(wb, "name", None))
-                   else str(wb))
-    except Exception:
-        wb_name = None
-    return {
-        "panel": kind,
-        "command": _GUIDED_EDIT_COMMAND[kind],
-        "wb": wb_name,
-        "doc": doc.Name,
-        # R-15 live identity beside the names (see snapshot_live_doc).
-        "_doc_obj": doc,
-        "_body_obj": body,
-        "_feature_obj": feature,
-        "body": body.Name,
-        "feature": feature.Name,
-        "sketch": sketch.Name if sketch is not None else None,
-        "subs": list(subs),
-        "binder": binder.Name if binder is not None else None,
-        "operation": operation,
-        "recompute": True,
-        "params": params,
-        "edit": True,
-    }
+    return _edit_snapshot_dict(
+        kind, doc, body, feature, sketch, subs, binder, params,
+        operation)
 
 
 def find_sketches(doc, body=None):
@@ -3206,7 +3249,8 @@ def unbind_feature(feature, path):
 # Piece 6a core: guided Pocket — cut interval / removed volume (GUI-optional)
 # ---------------------------------------------------------------------------
 
-def pocket_cut_interval(length, length2, type_, reversed_, midplane):
+def pocket_cut_interval(length, length2, type_, reversed_, midplane,
+                        side=None):
     """(lo, hi) along the sketch normal that a Pocket with these
     params actually removes, or None for an unbounded / unbuildable
     type.
@@ -3228,7 +3272,13 @@ def pocket_cut_interval(length, length2, type_, reversed_, midplane):
         return None
     if type_ != "Length":
         return None
-    if midplane:
+    if side == "Two sides":
+        # R-19 (probed): Length goes the Reversed way, Length2
+        # the other way.
+        if reversed_:
+            return (-float(length2), length)
+        return (-length, float(length2))
+    if side == "Symmetric" or midplane:
         return (-length / 2.0, length / 2.0)
     if reversed_:
         return (0.0, length)
@@ -3237,7 +3287,7 @@ def pocket_cut_interval(length, length2, type_, reversed_, midplane):
 
 def pocket_tool_shape_faces(faces, normal, origin, length, length2=0.0,
                             type_="Length", reversed_=False, midplane=False,
-                            base_shape=None):
+                            base_shape=None, side=None):
     """The tool solid a Pocket with these params would remove, for
     given faces + normal + origin (F2: a solid-face profile has no
     sketch placement to take the normal and origin from — the face
@@ -3262,7 +3312,16 @@ def pocket_tool_shape_faces(faces, normal, origin, length, length2=0.0,
             hi = max(dots) + 1.0
         except Exception:
             return None
-        if reversed_:
+        if side == "Symmetric" or midplane:
+            span_lo, span_hi = lo, hi
+        elif side == "Two sides":
+            # R-19 (probed): through-all on the Reversed side,
+            # Length2 on the other.
+            if reversed_:
+                span_lo, span_hi = -float(length2), hi
+            else:
+                span_lo, span_hi = lo, float(length2)
+        elif reversed_:
             span_lo, span_hi = 0.0, hi
         else:
             span_lo, span_hi = lo, 0.0
@@ -3290,7 +3349,7 @@ def pocket_tool_shape_faces(faces, normal, origin, length, length2=0.0,
                 pass
         return tool
     interval = pocket_cut_interval(length, length2, type_, reversed_,
-                                   midplane)
+                                   midplane, side=side)
     if interval is None:
         return None
     lo, hi = interval
@@ -3309,7 +3368,8 @@ def pocket_tool_shape_faces(faces, normal, origin, length, length2=0.0,
 
 
 def pocket_tool_shape(sketch, subs, length, length2=0.0, type_="Length",
-                      reversed_=False, midplane=False, base_shape=None):
+                      reversed_=False, midplane=False, base_shape=None,
+                      side=None):
     """The tool solid a Pocket with these params would remove.
 
     Bounded types use the cut interval (see pocket_cut_interval)
@@ -3334,12 +3394,12 @@ def pocket_tool_shape(sketch, subs, length, length2=0.0, type_="Length",
         origin = App.Vector(0, 0, 0)
     return pocket_tool_shape_faces(faces, normal, origin, length,
                                    length2, type_, reversed_, midplane,
-                                   base_shape)
+                                   base_shape, side=side)
 
 
 def pocket_removed_volume(body, sketch, subs, length, length2=0.0,
                           type_="Length", reversed_=False, midplane=False,
-                          feature=None):
+                          feature=None, side=None):
     """Volume in mm^3 the Pocket params would remove from the Body's
     existing solid, 0.0 when the tool misses it entirely, None when
     there is no solid to cut or no tool to cut with.
@@ -3356,7 +3416,7 @@ def pocket_removed_volume(body, sketch, subs, length, length2=0.0,
     if base_shape is None:
         return None
     tool = pocket_tool_shape(sketch, subs, length, length2, type_,
-                             reversed_, midplane, base_shape)
+                             reversed_, midplane, base_shape, side=side)
     if tool is None:
         return None
     try:
@@ -3371,7 +3431,7 @@ def pocket_removed_volume(body, sketch, subs, length, length2=0.0,
 def pocket_removed_volume_faces(body, faces, normal, origin, length,
                                 length2=0.0, type_="Length",
                                 reversed_=False, midplane=False,
-                                feature=None):
+                                feature=None, side=None):
     """Volume in mm^3 the Pocket params would remove, for a solid-face
     profile (F2): the same geometric (tool ∩ base) rule as
     ``pocket_removed_volume``, with the tool built from the picked
@@ -3383,7 +3443,7 @@ def pocket_removed_volume_faces(body, faces, normal, origin, length,
         return None
     tool = pocket_tool_shape_faces(faces, normal, origin, length,
                                    length2, type_, reversed_, midplane,
-                                   base_shape)
+                                   base_shape, side=side)
     if tool is None:
         return None
     try:
@@ -9468,11 +9528,48 @@ if Gui is not None and QtWidgets is not None:
         # gate is also global: a missed removal would silently break
         # picking everywhere. Panel-side enforcement keeps the
         # refusal local and messaged.
-        def _create_filter_row(self):
+        # R-19: the filter row is on every guided pick panel.
+        # Each panel offers All plus the kinds it can actually
+        # accept (a kind the panel always refuses would be a dead
+        # option); All stays the default and the off state.
+        _FILTER_KINDS = {
+            "all": ("All",
+                    "No filter — every pick this panel accepts "
+                    "is pickable, as before."),
+            "sketch": ("Sketch regions",
+                       "Only sketch regions (and whole sketches) "
+                       "are pickable — solid faces are refused."),
+            "face": ("Faces",
+                     "Only solid faces are pickable — sketch "
+                     "regions are refused. The solid stays "
+                     "visible while picking."),
+            "edge": ("Edges",
+                     "Only edges are pickable — regions and "
+                     "faces are refused."),
+            "vertex": ("Vertices",
+                       "Only vertices are pickable — regions, "
+                       "faces and edges are refused."),
+            "feature": ("Features",
+                        "Only whole features are pickable — "
+                        "faces and edges of the solid are "
+                        "refused."),
+            "plane": ("Planes",
+                      "Only origin and datum planes are "
+                      "pickable — solid faces are refused."),
+            "axis": ("Axes",
+                     "Only origin axes are pickable — edges "
+                     "and faces are refused."),
+        }
+
+        def _create_filter_row(self, kinds=None):
             """Build the pick-filter row; subclasses insert the
-            returned container in ``_build_form()`` after the
-            Profiles row. Creates ``self._filter_buttons`` (key ->
-            button) and ``self._filter_row``."""
+            returned container in ``_build_form()`` after their
+            pick row. ``kinds`` names the filter options after
+            All (default: the F2 profile-panel set). Creates
+            ``self._filter_buttons`` (key -> button) and
+            ``self._filter_row``."""
+            if kinds is None:
+                kinds = ("sketch", "face", "edge", "vertex")
             container = QtWidgets.QWidget()
             layout = QtWidgets.QHBoxLayout(container)
             layout.setContentsMargins(0, 0, 0, 0)
@@ -9480,23 +9577,8 @@ if Gui is not None and QtWidgets is not None:
             self._filter_group = QtWidgets.QButtonGroup(container)
             self._filter_group.setExclusive(True)
             self._filter_buttons = {}
-            for key, label, tip in (
-                    ("all", "All",
-                     "No filter — sketch regions, faces, edges and "
-                     "vertices are all pickable, as before."),
-                    ("sketch", "Sketch regions",
-                     "Only sketch regions (and whole sketches) are "
-                     "pickable — solid faces are refused."),
-                    ("face", "Faces",
-                     "Only solid faces are pickable — sketch regions "
-                     "are refused. The solid stays visible while "
-                     "picking."),
-                    ("edge", "Edges",
-                     "Only edges are pickable — regions and faces "
-                     "are refused."),
-                    ("vertex", "Vertices",
-                     "Only vertices are pickable — regions, faces "
-                     "and edges are refused.")):
+            for key in ("all",) + tuple(kinds):
+                label, tip = self._FILTER_KINDS[key]
                 btn = QtWidgets.QPushButton(label)
                 btn.setCheckable(True)
                 btn.setToolTip(tip)
@@ -9521,8 +9603,14 @@ if Gui is not None and QtWidgets is not None:
         def _filter_allows(self, target, sub):
             """(allowed, kind) for a canvas pick under the current
             filter. kind is one of "sketch" / "face" / "edge" /
-            "vertex" / "other". With no filter everything is
-            allowed; with one, only its kind passes."""
+            "vertex" / "feature" / "plane" / "axis" / "other".
+            With no filter everything is allowed; with one, only
+            its kind passes. Echo picks of the panel's own
+            feature / already-picked original or profile always
+            pass, so a queued re-selection notification can never
+            overwrite the status with a filter refusal for a
+            click the user did not make."""
+            sub = sub if isinstance(sub, str) else ""
             if sub.startswith("InternalFace") or (
                     sub == ""
                     and target.isDerivedFrom("Sketcher::SketchObject")):
@@ -9533,10 +9621,33 @@ if Gui is not None and QtWidgets is not None:
                 kind = "edge"
             elif sub.startswith("Vertex"):
                 kind = "vertex"
+            elif (target.isDerivedFrom("App::Plane")
+                    or getattr(target, "TypeId", "")
+                    == "PartDesign::Plane"):
+                kind = "plane"
+            elif target.isDerivedFrom("App::Line"):
+                kind = "axis"
+            elif sub == "" and (
+                    target.isDerivedFrom("Part::Feature")
+                    or str(getattr(target, "TypeId", ""))
+                    .endswith("::Body")):
+                kind = "feature"
             else:
                 kind = "other"
-            if self._pick_filter is None:
+            if getattr(self, "_pick_filter", None) is None:
                 return True, kind
+            if self._same_obj(target, getattr(self, "feature", None)):
+                return True, kind
+            if sub == "":
+                echoes = [getattr(self, "_original", None),
+                          getattr(self, "sketch", None)]
+                echoes += list(getattr(self, "_originals", None)
+                               or [])
+                profile = getattr(self, "_profile", None)
+                if isinstance(profile, (list, tuple)) and profile:
+                    echoes.append(profile[0])
+                if any(self._same_obj(target, e) for e in echoes):
+                    return True, kind
             return self._pick_filter == kind, kind
 
         def _filter_refusal(self, kind):
@@ -9545,21 +9656,128 @@ if Gui is not None and QtWidgets is not None:
             so the click is never silently re-routed or swallowed."""
             names = {"sketch": "sketch regions", "face": "solid faces",
                      "edge": "edges", "vertex": "vertices",
-                     "other": "that pick"}
+                     "feature": "whole features", "plane": "planes",
+                     "axis": "axes", "other": "that pick"}
             want = {"sketch": "Sketch regions", "face": "Faces",
-                    "edge": "Edges", "vertex": "Vertices"}.get(
+                    "edge": "Edges", "vertex": "Vertices",
+                    "feature": "Features", "plane": "Planes",
+                    "axis": "Axes"}.get(
                         self._pick_filter, "All")
             return ("Pick filter is set to %s — %s are filtered out. "
                     "Switch the filter to All to pick them."
                     % (want, names.get(kind, "that pick")))
-            # P3: Clear also clears the canvas highlight — without
-            # this the region stays selected in the 3D view while the
-            # panel profile is empty (stale highlight, P1/P2 wart).
-            self._sync_region_selection()
-            self._hide_solid_for_pick()
-            self._update_profile_button()
-            self._update_ok_button()
-            self._refresh_status()
+
+        def _filter_refuses_pick(self, target, sub):
+            """True (with the plain-words refusal in the status)
+            when the pick filter refuses this pick. Panels call
+            this first in _on_canvas_pick; with the filter on All
+            it always returns False — the prior behaviour."""
+            if getattr(self, "_pick_filter", None) is None:
+                return False
+            allowed, kind = self._filter_allows(target, sub)
+            if allowed:
+                return False
+            self.status_label.setText(self._filter_refusal(kind))
+            return True
+
+        # -- R-19: several originals (Pattern / Mirror) ----------
+        # ``_original`` stays the first original (every existing
+        # reader keeps working); ``_originals`` is the full list.
+        # The several-features checkbox is the D8 switch: off is
+        # the prior one-feature behaviour exactly (a pick
+        # replaces, and auto-arms the next row); on, picks toggle
+        # features in and out of the list and the feature row
+        # stays armed.
+        def _originals_list(self):
+            originals = list(getattr(self, "_originals", None)
+                             or [])
+            if not originals and getattr(self, "_original",
+                                         None) is not None:
+                originals = [self._original]
+            return originals
+
+        def _set_originals(self, objs):
+            seen = set()
+            originals = []
+            for obj in objs or []:
+                if obj is None:
+                    continue
+                try:
+                    name = obj.Name
+                except Exception:
+                    continue
+                if name in seen:
+                    continue
+                seen.add(name)
+                originals.append(obj)
+            self._originals = originals
+            self._original = originals[0] if originals else None
+            return originals
+
+        def _pick_original(self, target):
+            """Apply a feature pick to the originals list; True
+            when it changed."""
+            if getattr(self, "_multi_originals", False):
+                originals = self._originals_list()
+                for obj in originals:
+                    if self._same_obj(obj, target):
+                        self._set_originals(
+                            [o for o in originals
+                             if not self._same_obj(o, target)])
+                        return True
+                self._set_originals(originals + [target])
+                return True
+            if self._same_obj(getattr(self, "_original", None),
+                              target):
+                return False
+            self._set_originals([target])
+            return True
+
+        def _apply_multi_originals_toggle(self, checked):
+            """The several-features checkbox changed. Turning it
+            off with several picked keeps the first only — the
+            caller says so in the status. Returns True when the
+            list was trimmed."""
+            self._multi_originals = bool(checked)
+            if not checked and len(self._originals_list()) > 1:
+                self._set_originals(self._originals_list()[:1])
+                return True
+            return False
+
+        def _snapshot_originals(self):
+            return [obj.Name for obj in self._originals_list()]
+
+        def _restore_originals(self, value, params):
+            names = value
+            if not names and params:
+                single = params.get("original")
+                names = [single] if single else []
+            objs = []
+            for name in names or []:
+                try:
+                    obj = self.doc.getObject(name)
+                except Exception:
+                    obj = None
+                if obj is not None:
+                    objs.append(obj)
+            self._set_originals(objs)
+            if len(objs) > 1:
+                self._multi_originals = True
+                try:
+                    self.multi_check.setChecked(True)
+                except Exception:
+                    pass
+
+        def _snapshot_multi_originals(self):
+            return bool(getattr(self, "_multi_originals", False))
+
+        def _restore_multi_originals(self, value, _params):
+            self._multi_originals = bool(value) or len(
+                self._originals_list()) > 1
+            try:
+                self.multi_check.setChecked(self._multi_originals)
+            except Exception:
+                pass
 
         # -- Piece 7: cross-Body profiles via ShapeBinder --------------
         # Picking a sketch from another Body stages an inline offer
@@ -15491,7 +15709,9 @@ if Gui is not None and QtWidgets is not None:
           "Two dimensions": Pocket "?TwoLengths" is invalid on 26.3
           in every SideType combination ("Resulting fused extrusion
           is null", measured Dec 5), so no two-sided Pocket is
-          offered in v1.
+          offered. R-19: the Direction row (One side / Symmetric /
+          Two sides, the stock SideType) is offered like Extrude's;
+          Two sides cuts Depth one way and Depth 2 the other.
         * Live preview: the Pocket preview is RED (Cut), same as the
           P1 Cut path; Depth/Type/Reversed/Midplane update it from
           the first keystroke.  No feature replacement ever happens
@@ -15664,13 +15884,29 @@ if Gui is not None and QtWidgets is not None:
                 self.depth_spin, "depth", "Depth", "Length", "mm"),
                 1, 2)
 
+            # R-19: Depth 2 — the second side's depth, live only
+            # for Direction "Two sides".
+            grid.addWidget(QtWidgets.QLabel("Depth 2:"), 2, 0)
+            self.depth2_spin = QtWidgets.QDoubleSpinBox()
+            _PanelBase.mark_unavailable(
+                self.depth2_spin, "Depth 2 is not applicable unless Direction is Two sides.")
+            self.depth2_spin.setRange(0.0, 100000.0)
+            self.depth2_spin.setValue(5.0)
+            self.depth2_spin.setSuffix(" mm")
+            self.depth2_spin.setDecimals(3)
+            self.depth2_spin.setEnabled(False)
+            self.depth2_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.depth2_spin, 2, 1)
+            grid.addWidget(self._register_binding_field(
+                self.depth2_spin, "depth2", "Depth 2", "Length2",
+                "mm"), 2, 2)
+
             # F8: Taper angle — the stock draft angle. Positive
             # widens the cut away from the profile (the same
             # convention as the Extrude panel: +5 deg on the corpus
-            # pocket removes 545.02 mm^3). No Taper angle 2: the
-            # Pocket has no Direction row, so a cut never has a
-            # second side in v1.
-            grid.addWidget(QtWidgets.QLabel("Taper angle:"), 2, 0)
+            # pocket removes 545.02 mm^3).
+            grid.addWidget(QtWidgets.QLabel("Taper angle:"), 3, 0)
             self.taper_spin = QtWidgets.QDoubleSpinBox()
             self.taper_spin.setRange(-90.0, 90.0)
             self.taper_spin.setValue(0.0)
@@ -15681,17 +15917,39 @@ if Gui is not None and QtWidgets is not None:
                 "the profile, negative narrows it.")
             self.taper_spin.valueChanged.connect(
                 self._on_params_changed)
-            grid.addWidget(self.taper_spin, 2, 1)
+            grid.addWidget(self.taper_spin, 3, 1)
             # F8: Taper binds (deg), like Depth binds (mm).
             grid.addWidget(self._register_binding_field(
                 self.taper_spin, "taper", "Taper angle",
                 "TaperAngle", "deg"),
-                2, 2)
+                3, 2)
+
+            # R-19: second-side taper, live only for Two sides.
+            grid.addWidget(QtWidgets.QLabel("Taper angle 2:"), 4, 0)
+            self.taper2_spin = QtWidgets.QDoubleSpinBox()
+            self.taper2_spin.setRange(-90.0, 90.0)
+            self.taper2_spin.setValue(0.0)
+            self.taper2_spin.setSuffix(" deg")
+            self.taper2_spin.setDecimals(2)
+            self.taper2_spin.setToolTip(
+                "Draft angle for the second side: positive widens "
+                "the cut away from the profile, negative narrows "
+                "it.")
+            self.taper2_spin.setEnabled(False)
+            _PanelBase.mark_unavailable(
+                self.taper2_spin, "Taper angle 2 is not applicable unless Direction is Two sides.")
+            self.taper2_spin.valueChanged.connect(
+                self._on_params_changed)
+            grid.addWidget(self.taper2_spin, 4, 1)
+            grid.addWidget(self._register_binding_field(
+                self.taper2_spin, "taper2", "Taper angle 2",
+                "TaperAngle2", "deg"),
+                4, 2)
 
             # F8: Start — where the cut begins. Profile plane is
             # the usual default; Offset starts StartOffset mm from
             # the plane; Reference starts at a picked face's plane.
-            grid.addWidget(QtWidgets.QLabel("Start:"), 3, 0)
+            grid.addWidget(QtWidgets.QLabel("Start:"), 5, 0)
             self.start_combo = QtWidgets.QComboBox()
             self.start_combo.addItems(
                 ["Profile plane", "Offset", "Reference"])
@@ -15700,9 +15958,9 @@ if Gui is not None and QtWidgets is not None:
                 "offset from it, or a picked face's plane.")
             self.start_combo.currentIndexChanged.connect(
                 self._on_params_changed)
-            grid.addWidget(self.start_combo, 3, 1)
+            grid.addWidget(self.start_combo, 5, 1)
 
-            grid.addWidget(QtWidgets.QLabel("Start offset:"), 4, 0)
+            grid.addWidget(QtWidgets.QLabel("Start offset:"), 6, 0)
             self.start_offset_spin = QtWidgets.QDoubleSpinBox()
             self.start_offset_spin.setRange(-100000.0, 100000.0)
             self.start_offset_spin.setValue(0.0)
@@ -15714,14 +15972,33 @@ if Gui is not None and QtWidgets is not None:
                 "Start offset is not applicable unless Start is Offset.")
             self.start_offset_spin.valueChanged.connect(
                 self._on_params_changed)
-            grid.addWidget(self.start_offset_spin, 4, 1)
+            grid.addWidget(self.start_offset_spin, 6, 1)
             # F8: Start offset binds (mm).
             grid.addWidget(self._register_binding_field(
                 self.start_offset_spin, "startoffset", "Start offset",
                 "StartOffset", "mm"),
-                4, 2)
+                6, 2)
 
             layout.addLayout(grid)
+
+            # R-19: Direction row — the stock SideType, parity
+            # with Extrude. One side is the default and the prior
+            # behaviour; Symmetric splits the depth either side
+            # (the Midplane checkbox follows it); Two sides cuts
+            # Depth one way and Depth 2 the other.
+            dir_row = QtWidgets.QHBoxLayout()
+            dir_row.addWidget(QtWidgets.QLabel("Direction:"))
+            self.direction_combo = QtWidgets.QComboBox()
+            self.direction_combo.addItems(
+                ["One side", "Symmetric", "Two sides"])
+            self.direction_combo.setToolTip(
+                "Which sides of the profile plane the pocket "
+                "cuts: one side, symmetric about the plane, or "
+                "two sides with a different depth each way.")
+            self.direction_combo.currentIndexChanged.connect(
+                self._on_direction_changed)
+            dir_row.addWidget(self.direction_combo, 1)
+            layout.addLayout(dir_row)
 
             # F8: Start reference pick — armed only for Start
             # "Reference". The picked face's plane is where the cut
@@ -15777,7 +16054,7 @@ if Gui is not None and QtWidgets is not None:
             self.midplane_check.setToolTip(
                 "Split the depth either side of the sketch plane.")
             self.midplane_check.stateChanged.connect(
-                self._on_params_changed)
+                self._on_midplane_changed)
             layout.addWidget(self.midplane_check)
 
             self.recompute_check = QtWidgets.QCheckBox(
@@ -16028,10 +16305,16 @@ if Gui is not None and QtWidgets is not None:
             # removal (the headline check treats None as "not valid
             # yet").
             eff = self._upto_tool_params()
+            side = self._direction_side()
+            depth2 = self.depth2_spin.value()
             if eff is not None:
                 depth, pocket_rev = eff
                 type_ = "Length"
                 midplane = False
+                if side == "Symmetric":
+                    # An up-to extent mirrored: the effective
+                    # distance each way (F8 probe).
+                    depth = depth * 2.0
             else:
                 if self._pocket_type() in ("UpToFace", "UpToFirst"):
                     return None
@@ -16049,15 +16332,15 @@ if Gui is not None and QtWidgets is not None:
                 return pocket_removed_volume_faces(
                     self.body, faces, self._profile_normal(),
                     faces[0].CenterOfMass,
-                    depth, 0.0, type_,
+                    depth, depth2, type_,
                     pocket_rev, midplane,
-                    feature=self.feature)
+                    feature=self.feature, side=side)
             if self.sketch is None:
                 return None
             return pocket_removed_volume(
                 self.body, self.sketch, self._subs,
-                depth, 0.0, type_, pocket_rev, midplane,
-                feature=self.feature)
+                depth, depth2, type_, pocket_rev, midplane,
+                feature=self.feature, side=side)
 
         def _direction_text(self):
             """(direction line, removed volume or None) for the
@@ -16093,15 +16376,34 @@ if Gui is not None and QtWidgets is not None:
                             "(−normal)" % plane)
                 return text, self._removed_volume()
             if type_ == "ThroughAll":
-                if reversed_:
+                if self._direction_side() == "Symmetric":
+                    text = ("Direction: through all, both sides "
+                            "of the %s" % plane)
+                elif self._direction_side() == "Two sides":
+                    text = ("Direction: through all %s the %s, "
+                            "and %.1f mm the other way"
+                            % ("above" if reversed_ else "below",
+                               plane, self.depth2_spin.value()))
+                elif reversed_:
                     text = ("Direction: through all, above the %s "
                             "(+normal)" % plane)
                 else:
                     text = ("Direction: through all, below the %s "
                             "(−normal)" % plane)
+            elif self._direction_side() == "Two sides":
+                if reversed_:
+                    text = ("Direction: cuts %.1f mm above and "
+                            "%.1f mm below the %s"
+                            % (depth, self.depth2_spin.value(),
+                               plane))
+                else:
+                    text = ("Direction: cuts %.1f mm below and "
+                            "%.1f mm above the %s"
+                            % (depth, self.depth2_spin.value(),
+                               plane))
             elif midplane:
                 text = ("Direction: cuts %.1f mm each side of the "
-                        "%s" % (depth, plane))
+                        "%s" % (depth / 2.0, plane))
             elif reversed_:
                 text = ("Direction: cuts %.1f mm above the %s "
                         "(+normal)" % (depth, plane))
@@ -16154,8 +16456,8 @@ if Gui is not None and QtWidgets is not None:
                 self.feature.Type = type_
                 if type_ == "UpToFace":
                     self.feature.UpToFace = self._uptoface_target
-                # F8: Start / Taper writes. (TaperAngle2 is never
-                # written: the Pocket has no second side in v1.)
+                # F8: Start / Taper writes. R-19: TaperAngle2 is
+                # the second side's taper (Two sides only).
                 if self.start_combo.currentText() == "Offset":
                     self.feature.StartType = "Offset"
                     self.feature.StartOffset = float(
@@ -16171,20 +16473,21 @@ if Gui is not None and QtWidgets is not None:
                     self.feature.StartOffset = 0.0
                 self.feature.TaperAngle = float(
                     self.taper_spin.value())
+                side = self._direction_side()
+                self.feature.TaperAngle2 = float(
+                    self.taper2_spin.value()
+                    if side == "Two sides" else 0.0)
                 self.feature.Length = float(self.depth_spin.value())
-                self.feature.Length2 = 0.0
+                self.feature.Length2 = float(
+                    self.depth2_spin.value()
+                    if side == "Two sides" else 0.0)
                 self.feature.Reversed = bool(
                     self.reversed_check.isChecked())
-                # F8: symmetry is off for an up-to extent (it is
-                # one-sided); the checkbox is disabled for those
-                # types, so a stale True must not leak through.
-                # HX-1 (c): SideType only (see write_side_type).
-                write_side_type(
-                    self.feature,
-                    "Symmetric" if (
-                        self.midplane_check.isChecked()
-                        and type_ not in ("UpToFace", "UpToFirst"))
-                    else "One side")
+                # R-19: Direction (SideType) applies to every
+                # Type (probed: Two sides / Symmetric extend an
+                # up-to and a through-all extent to the second
+                # side). HX-1 (c): SideType only.
+                write_side_type(self.feature, side)
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not apply Pocket settings (Type=%r, "
@@ -16203,6 +16506,9 @@ if Gui is not None and QtWidgets is not None:
                 return False
             if (self._pocket_type() == "Length"
                     and self.depth_spin.value() <= 0.0):
+                return False
+            if (self._direction_side() == "Two sides"
+                    and self.depth2_spin.value() <= 0.0):
                 return False
             # F8: an up-to extent needs its target; a Reference
             # start needs its reference.
@@ -16238,12 +16544,15 @@ if Gui is not None and QtWidgets is not None:
             # Depth / Midplane are live only for the Dimension type.
             bounded = self._pocket_type() == "Length"
             self.depth_spin.setEnabled(bounded)
-            self.midplane_check.setEnabled(bounded)
-            # F8: Taper angle 2 is never offered (no second side
-            # without a Direction row); Start offset only for an
+            self.midplane_check.setEnabled(True)
+            # R-19: Depth 2 / Taper angle 2 live only for
+            # Direction "Two sides"; Start offset only for an
             # Offset start; the pick rows only for their mode (a
             # target picked for another mode stays stored — switching
             # back re-arms it).
+            _two = self._direction_side() == "Two sides"
+            self.depth2_spin.setEnabled(_two)
+            self.taper2_spin.setEnabled(_two)
             self.start_offset_spin.setEnabled(
                 self.start_combo.currentText() == "Offset")
             _f8_ref = self.start_combo.currentText() == "Reference"
@@ -16372,7 +16681,11 @@ if Gui is not None and QtWidgets is not None:
             return [
                 ("combo", "type", "type_combo", "Dimension"),
                 ("spin", "depth", "depth_spin", 5.0),
+                ("spin", "depth2", "depth2_spin", 5.0),
                 ("spin", "taper", "taper_spin", 0.0),
+                ("spin", "taper2", "taper2_spin", 0.0),
+                ("combo", "direction", "direction_combo",
+                 "One side"),
                 ("combo", "start", "start_combo", "Profile plane"),
                 ("spin", "startoffset", "start_offset_spin", 0.0),
                 ("group", [
@@ -16829,6 +17142,7 @@ if Gui is not None and QtWidgets is not None:
             self.face_clear_btn.clicked.connect(self._on_clear_face)
             face_row.addWidget(self.face_clear_btn)
             layout.addLayout(face_row)
+            layout.addWidget(self._create_filter_row())
 
             # Centre readout — where the hole goes, in sketch-plane
             # coordinates, with the hole count.
@@ -18394,6 +18708,8 @@ if Gui is not None and QtWidgets is not None:
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
                 return
+            if self._filter_refuses_pick(target, sub):
+                return
             # F3: while the plane face-pick is armed, canvas picks
             # are plane picks, not profile picks.
             if self._try_plane_pick(target, sub):
@@ -19380,6 +19696,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_selection)
             pick_row.addWidget(self.clear_btn)
             layout.addLayout(pick_row)
+            layout.addWidget(self._create_filter_row(("face", "edge")))
 
             # Selection readout — what is picked, and how many edges
             # that is (a face counts as all its edges).
@@ -20112,6 +20429,8 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
+            if self._filter_refuses_pick(target, sub):
+                return
             base = self._base()
             if base is None:
                 self.status_label.setText(
@@ -20991,6 +21310,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_selection)
             pick_row.addWidget(self.clear_btn)
             layout.addLayout(pick_row)
+            layout.addWidget(self._create_filter_row(("face", "edge")))
 
             # Selection readout — what is picked, and how many edges
             # that is (a face counts as all its edges).
@@ -21312,6 +21632,8 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
+            if self._filter_refuses_pick(target, sub):
+                return
             base = self._base()
             if base is None:
                 self.status_label.setText(
@@ -22048,6 +22370,7 @@ if Gui is not None and QtWidgets is not None:
             self.clear_btn.clicked.connect(self._on_clear_selection)
             pick_row.addWidget(self.clear_btn)
             layout.addLayout(pick_row)
+            layout.addWidget(self._create_filter_row(("face",)))
 
             # Selection readout — what is picked.
             self.selection_label = QtWidgets.QLabel()
@@ -22519,6 +22842,8 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
+            if self._filter_refuses_pick(target, sub):
+                return
             base = self._base()
             if base is None:
                 self.status_label.setText(
@@ -23273,8 +23598,10 @@ if Gui is not None and QtWidgets is not None:
           checkboxes, whole-shape TransformMode, a closed-loop
           warning on circular patterns, and a high-quantity
           warning dialog at 75 instances. Compute Type has no
-          stock property (C-SH14); there is no stock path
-          pattern for a Start Point (C-SH15). Stock quirk the
+          stock property (C-SH14). R-19: Along path mode drives
+          PartDesign::PathPattern (path edge pick, count /
+          spacing modes, relative-to-first and align switches).
+          Stock quirk the
           panel works around: ``Direction2`` set before the
           feature's first compute is ignored forever (probes
           f11_probe_beh5) — the panel writes direction 1,
@@ -23296,6 +23623,8 @@ if Gui is not None and QtWidgets is not None:
             # The feature to pattern (a Body PartDesign feature) and
             # the direction/axis ref (object, subname-string).
             self._original = None
+            self._originals = []
+            self._multi_originals = False
             self._direction = None
             # Burst guard for the direction row (see _on_canvas_pick):
             # (target Name, subname, monotonic time) of the feature
@@ -23318,10 +23647,15 @@ if Gui is not None and QtWidgets is not None:
             self._f11_note = None  # one-shot refusal note
             # Rectangular (LinearPattern) or Circular (PolarPattern).
             self._mode = ("circ" if feature.TypeId
-                          == "PartDesign::PolarPattern" else "rect")
-            # Size mode: "Spacing" or "Extent" (both stock modes).
+                          == "PartDesign::PolarPattern"
+                          else "path" if feature.TypeId
+                          == "PartDesign::PathPattern" else "rect")
+            # Size mode: "Spacing" or "Extent" (both stock modes);
+            # along a path it is the stock SpacingMode.
             if self._mode == "circ":
                 self._size_mode = "Extent"
+            elif self._mode == "path":
+                self._size_mode = "Fixed count"
             else:
                 self._size_mode = "Spacing"
             # The base solid, cached at open: the Body Tip before
@@ -23372,6 +23706,9 @@ if Gui is not None and QtWidgets is not None:
                 {"name": "direction", "hide_solid": False,
                  "button": "direction_btn",
                  "prompt": lambda panel: (
+                     "Click an edge in the canvas for the "
+                     "path — a sketch line or a solid edge."
+                     if panel._mode == "path" else
                      "Click a straight edge or a face in the "
                      "canvas for the %s — a face gives its "
                      "normal%s — or pick a standard axis from "
@@ -23501,6 +23838,20 @@ if Gui is not None and QtWidgets is not None:
                 self._on_clear_feature)
             pick_row.addWidget(self.feature_clear_btn)
             layout.addLayout(pick_row)
+            layout.addWidget(self._create_filter_row(
+                ("feature", "face", "edge", "axis")))
+            # R-19: several originals. Off is the prior
+            # one-feature behaviour exactly.
+            self.multi_check = QtWidgets.QCheckBox(
+                "Pattern several features")
+            self.multi_check.setToolTip(
+                "Pattern more than one feature together: each "
+                "feature you pick is added, picking it again "
+                "removes it. Off patterns one feature, as "
+                "before.")
+            self.multi_check.stateChanged.connect(
+                self._on_multi_changed)
+            layout.addWidget(self.multi_check)
             # The shared snapshot code reads operation_combo, and
             # the shared profile helpers read clear_btn — keep the
             # aliases so no base helper ever sees a missing attribute.
@@ -23509,7 +23860,8 @@ if Gui is not None and QtWidgets is not None:
             # Direction / axis row — "Select" until picked (no
             # default direction, recording C-1).
             self.direction_label_widget = QtWidgets.QLabel(
-                "Direction:" if self._mode == "rect" else "Axis:")
+                "Direction:" if self._mode == "rect"
+                else "Path:" if self._mode == "path" else "Axis:")
             layout.addWidget(self.direction_label_widget)
             dir_row = QtWidgets.QHBoxLayout()
             self.direction_btn = QtWidgets.QPushButton("Select")
@@ -23529,7 +23881,9 @@ if Gui is not None and QtWidgets is not None:
 
             # Standard direction / axis list (P2 axis-combo pattern):
             # sketch axes are not clickable in the canvas.
-            std_row = QtWidgets.QHBoxLayout()
+            self.direction_std_row = QtWidgets.QWidget()
+            std_row = QtWidgets.QHBoxLayout(self.direction_std_row)
+            std_row.setContentsMargins(0, 0, 0, 0)
             std_row.addWidget(QtWidgets.QLabel("Standard axis:"))
             self.direction_combo = QtWidgets.QComboBox()
             self.direction_combo.setToolTip(
@@ -23539,7 +23893,7 @@ if Gui is not None and QtWidgets is not None:
             self.direction_combo.currentIndexChanged.connect(
                 self._on_direction_combo)
             std_row.addWidget(self.direction_combo, 1)
-            layout.addLayout(std_row)
+            layout.addWidget(self.direction_std_row)
 
             # Selection readout — what is picked.
             self.selection_label = QtWidgets.QLabel()
@@ -23550,12 +23904,15 @@ if Gui is not None and QtWidgets is not None:
             mode_row = QtWidgets.QHBoxLayout()
             mode_row.addWidget(QtWidgets.QLabel("Mode:"))
             self.mode_combo = QtWidgets.QComboBox()
-            self.mode_combo.addItems(["Rectangular", "Circular"])
+            self.mode_combo.addItems(
+                ["Rectangular", "Circular", "Along path"])
             self.mode_combo.setCurrentIndex(
-                1 if self._mode == "circ" else 0)
+                1 if self._mode == "circ"
+                else 2 if self._mode == "path" else 0)
             self.mode_combo.setToolTip(
                 "Rectangular repeats along a direction; Circular "
-                "repeats around an axis. Switching replaces the "
+                "repeats around an axis; Along path repeats "
+                "along a picked edge. Switching replaces the "
                 "feature; the count carries over.")
             self.mode_combo.currentIndexChanged.connect(
                 self._on_mode_changed)
@@ -23623,7 +23980,7 @@ if Gui is not None and QtWidgets is not None:
             # F7: Occurrences binds to an integer parameter.
             grid.addWidget(self._register_binding_field(
                 self.occurrences_spin, "occurrences", "Count",
-                "Occurrences", "count"), 2, 2)
+                self._pattern_count_path, "count"), 2, 2)
 
             layout.addLayout(grid)
 
@@ -23634,6 +23991,32 @@ if Gui is not None and QtWidgets is not None:
             self.reversed_check.stateChanged.connect(
                 self._on_params_changed)
             layout.addWidget(self.reversed_check)
+
+            # R-19: Along-path switches (path mode only). Both
+            # are plain stock properties; relative-to-first is
+            # on by default, as the standard command creates it
+            # (copies are placed from the original along the
+            # path, not at absolute path positions).
+            self.relative_check = QtWidgets.QCheckBox(
+                "Copies follow the path from the original")
+            self.relative_check.setChecked(True)
+            self.relative_check.setToolTip(
+                "On: the first copy stays on the original and "
+                "the rest follow the path from there. Off: "
+                "copies are placed at the path positions "
+                "themselves.")
+            self.relative_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.relative_check)
+            self.align_check = QtWidgets.QCheckBox(
+                "Align copies to the path")
+            self.align_check.setToolTip(
+                "Turn each copy to follow the path direction. "
+                "Off keeps every copy facing the same way as "
+                "the original.")
+            self.align_check.stateChanged.connect(
+                self._on_params_changed)
+            layout.addWidget(self.align_check)
 
             # F11: Symmetric — mirror direction 1 about the original
             # (rectangular only; the section hides in circular mode).
@@ -23819,28 +24202,49 @@ if Gui is not None and QtWidgets is not None:
             parts = []
             if self._original is not None:
                 try:
-                    parts.append("Feature: %s"
-                                 % self._original.Label)
+                    parts.append("Feature%s: %s" % (
+                        "s" if len(self._originals_list()) > 1
+                        else "",
+                        ", ".join(o.Label for o in
+                                  self._originals_list())))
                 except Exception:
                     parts.append("Feature: ?")
             else:
                 parts.append("Feature: —")
+            dir_word = ("Axis" if self._mode == "circ"
+                        else "Path" if self._mode == "path"
+                        else "Direction")
             if self._direction is not None:
                 parts.append("%s: %s"
-                             % ("Axis" if self._mode == "circ"
-                                else "Direction",
+                             % (dir_word,
                                 self._direction_label(
                                     self._direction)))
             else:
-                parts.append("%s: —"
-                             % ("Axis" if self._mode == "circ"
-                                else "Direction"))
+                parts.append("%s: —" % dir_word)
             return " · ".join(parts)
 
         def _update_profile_button(self):
             self._label_pick_button(self.feature_btn,
                                     self.feature_clear_btn,
                                     self._original)
+            if len(self._originals_list()) > 1:
+                self.feature_btn.setText(
+                    "%d features" % len(self._originals_list()))
+
+        def _on_multi_changed(self, _state=None):
+            if self._applying:
+                return
+            trimmed = self._apply_multi_originals_toggle(
+                self.multi_check.isChecked())
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+            if trimmed:
+                self.status_label.setText(
+                    "Several-features is off — only the first "
+                    "feature stays in the pattern.")
 
 
         def _update_direction_button(self):
@@ -23873,8 +24277,7 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
         def _selection_mirror_items(self):
-            return ([(self._original, None)]
-                    if self._original is not None else [])
+            return [(o, None) for o in self._originals_list()]
 
         # -- original feature's sketch (standard-axis candidates) -------
         def _original_sketch(self):
@@ -23932,6 +24335,10 @@ if Gui is not None and QtWidgets is not None:
             if obj is None or not isinstance(sub, str):
                 return False
             try:
+                if self._mode == "path":
+                    # A path is an edge (sketch or solid, straight
+                    # or curved) — never a face or an axis.
+                    return sub.startswith("Edge")
                 if obj.isDerivedFrom("App::Line"):
                     return True
                 if obj.isDerivedFrom("Sketcher::SketchObject"):
@@ -23959,6 +24366,12 @@ if Gui is not None and QtWidgets is not None:
             axis only in circular mode)."""
             self._applying = True
             try:
+                if self._mode == "path":
+                    self._direction_entries = [("Path edge…", None)]
+                    self.direction_combo.clear()
+                    self.direction_combo.addItem("Path edge…")
+                    self._update_direction_button()
+                    return
                 sketch = self._original_sketch()
                 entries = [("Standard axis…", None)]
                 # F5: the direction list stays exactly as it was —
@@ -24100,7 +24513,7 @@ if Gui is not None and QtWidgets is not None:
         def _on_clear_feature(self):
             if self._original is None:
                 return
-            self._original = None
+            self._set_originals([])
             self._refresh_direction_combo()
             self._refresh_direction2_combo()
             self._sync_feature()
@@ -24123,7 +24536,7 @@ if Gui is not None and QtWidgets is not None:
             the old Body's solid — drop them with the profile (the
             feature re-syncs empty in _retarget_body)."""
             super()._clear_input_for_body_change()
-            self._original = None
+            self._set_originals([])
             self._direction = None
             try:
                 self._refresh_direction_combo()
@@ -24176,6 +24589,10 @@ if Gui is not None and QtWidgets is not None:
                 feat = self.doc.addObject(
                     "PartDesign::PolarPattern", "PolarPattern")
                 self._mode = "circ"
+            elif kind == "path":
+                feat = self.doc.addObject(
+                    "PartDesign::PathPattern", "PathPattern")
+                self._mode = "path"
             else:
                 feat = self.doc.addObject(
                     "PartDesign::LinearPattern", "LinearPattern")
@@ -24191,13 +24608,23 @@ if Gui is not None and QtWidgets is not None:
             # feature's stock default for the CURRENT _size_mode,
             # so the mode must move first.
             self._size_mode = ("Extent" if kind == "circ"
+                               else "Fixed count" if kind == "path"
                                else "Spacing")
             if (kind == "circ" and self._direction is not None
                     and self._direction[1].startswith("Face")):
                 self._direction = None
+            if (kind == "path" and self._direction is not None
+                    and not self._direction[1].startswith("Edge")):
+                # A face/axis direction is not a path.
+                self._direction = None
+            if (kind != "path" and self._direction is not None
+                    and not self._direction_ref_ok(self._direction)):
+                self._direction = None
             try:
                 self.direction_label_widget.setText(
-                    "Axis:" if self._mode == "circ" else "Direction:")
+                    "Axis:" if self._mode == "circ"
+                    else "Path:" if self._mode == "path"
+                    else "Direction:")
             except Exception:
                 pass
             self._update_size_row()
@@ -24220,7 +24647,8 @@ if Gui is not None and QtWidgets is not None:
                 return
             if not hasattr(self, "mode_combo"):
                 return
-            kind = "circ" if index == 1 else "rect"
+            kind = ("circ" if index == 1
+                    else "path" if index == 2 else "rect")
             if kind == self._mode:
                 return
             self._replace_feature(kind)
@@ -24241,6 +24669,8 @@ if Gui is not None and QtWidgets is not None:
             if self.feature is None:
                 return None
             try:
+                if self._mode == "path":
+                    return float(self.feature.Spacing)
                 if self._mode == "rect":
                     if self._size_mode == "Spacing":
                         return float(self.feature.Offset)
@@ -24251,22 +24681,33 @@ if Gui is not None and QtWidgets is not None:
             except Exception:
                 return None
 
+        def _pattern_count_path(self):
+            """The count property: Count along a path,
+            Occurrences otherwise (F7 binding path)."""
+            return "Count" if self._mode == "path" else "Occurrences"
+
         def _pattern_size_path(self):
             """The feature property the Size field edits right now
             (F7: the binding path follows the mode)."""
+            if self._mode == "path":
+                return "Spacing"
             if self._size_mode == "Spacing":
                 return "Offset"
             return "Length" if self._mode == "rect" else "Angle"
 
         def _pattern_size_unit(self):
-            """The Size field's unit right now (F7: mm rect, deg polar)."""
-            return "mm" if self._mode == "rect" else "deg"
+            """The Size field's unit right now (F7: mm rect/path,
+            deg polar)."""
+            return "deg" if self._mode == "circ" else "mm"
 
         def _update_size_row(self):
             """Size label / unit / range for the current mode and
             size mode, with the spin showing the stored value for
             that combination."""
-            if self._mode == "rect":
+            if self._mode == "path":
+                label, suffix = "Spacing:", " mm"
+                self.size_spin.setRange(0.0, 100000.0)
+            elif self._mode == "rect":
                 if self._size_mode == "Spacing":
                     label, suffix = "Spacing:", " mm"
                 else:
@@ -24292,7 +24733,9 @@ if Gui is not None and QtWidgets is not None:
                 pass
             value = self._size_value_for_current()
             if value is None:
-                if self._mode == "rect":
+                if self._mode == "path":
+                    value = 20.0
+                elif self._mode == "rect":
                     value = 10.0 if self._size_mode == "Spacing" else 100.0
                 else:
                     value = 120.0 if self._size_mode == "Spacing" else 360.0
@@ -24300,17 +24743,40 @@ if Gui is not None and QtWidgets is not None:
             try:
                 # Keep the type combo on the size mode (the mode
                 # switch resets _size_mode — the combo must follow,
-                # or it shows the other mode's name).
+                # or it shows the other mode's name). Along a path
+                # the Type list is the stock spacing modes.
+                items = (["Fixed count", "Fixed spacing",
+                          "Fixed count and spacing"]
+                         if self._mode == "path"
+                         else ["Spacing", "Extent"])
+                if [self.type_combo.itemText(i)
+                        for i in range(self.type_combo.count())] \
+                        != items:
+                    self.type_combo.clear()
+                    self.type_combo.addItems(items)
+                idx = self.type_combo.findText(self._size_mode)
                 self.type_combo.setCurrentIndex(
-                    0 if self._size_mode == "Spacing" else 1)
+                    idx if idx >= 0 else 0)
                 self.size_spin.setValue(float(value))
             finally:
                 self._applying = False
+            # Spacing is unused under Fixed count (the copies
+            # spread over the whole path).
+            self.size_spin.setEnabled(
+                not (self._mode == "path"
+                     and self._size_mode == "Fixed count"))
 
         def _on_size_mode_changed(self, index):
             if self._applying:
                 return
-            self._size_mode = "Extent" if index == 1 else "Spacing"
+            if self._mode == "path":
+                self._size_mode = (
+                    "Fixed spacing" if index == 1
+                    else "Fixed count and spacing" if index == 2
+                    else "Fixed count")
+            else:
+                self._size_mode = ("Extent" if index == 1
+                                   else "Spacing")
             self._update_size_row()
             self._sync_feature()
             # F7: the Size binding path follows the mode — refresh the
@@ -24335,6 +24801,9 @@ if Gui is not None and QtWidgets is not None:
                 return False
             if self._mode == "circ" and self._size_mode == "Spacing":
                 return size != 0.0
+            if (self._mode == "path"
+                    and self._size_mode == "Fixed count"):
+                return True
             return size > 0.0
 
         # -- F11: second-direction size row ---------------------------
@@ -24444,10 +24913,7 @@ if Gui is not None and QtWidgets is not None:
                     "That feature belongs to another Body — pick a "
                     "feature in %s." % self.body.Label)
                 return False
-            if self._same_obj(self._original, target):
-                return False  # already the original
-            self._original = target
-            return True
+            return self._pick_original(target)
 
         def _try_direction_pick(self, target, sub):
             """Apply a direction/axis pick; True when it changed."""
@@ -24464,7 +24930,11 @@ if Gui is not None and QtWidgets is not None:
                     and self._direction[1] == ref[1]):
                 return False  # already the direction
             if not self._direction_ref_ok(ref):
-                if (isinstance(sub, str) and sub.startswith("Face")
+                if self._mode == "path":
+                    self.status_label.setText(
+                        "That cannot be a path — pick an edge, "
+                        "a sketch line or a solid edge.")
+                elif (isinstance(sub, str) and sub.startswith("Face")
                         and self._mode == "circ"):
                     self.status_label.setText(
                         "A face cannot be a circular-pattern axis — "
@@ -24486,6 +24956,8 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
+            if self._filter_refuses_pick(target, sub):
+                return
             if self._current_pick_row == "direction2":
                 # Second direction row (F11): same validation as the
                 # first direction; no auto-arm after (the user arms
@@ -24525,7 +24997,9 @@ if Gui is not None and QtWidgets is not None:
                 # pick set survives.
                 if self._same_obj(target, self.feature):
                     return
-                if sub == "" and self._same_obj(target, self._original):
+                if sub == "" and any(
+                        self._same_obj(target, o)
+                        for o in self._originals_list()):
                     return
                 # Burst guard (set when a feature pick auto-arms
                 # this row): the same click's late notification
@@ -24547,12 +25021,17 @@ if Gui is not None and QtWidgets is not None:
                         if self._try_direction_pick(target, sub):
                             self._after_pick_change()
                         return
-                    self.status_label.setText(
-                        "Pick an edge of the solid for the %s — a "
-                        "sketch region is not a direction. Sketch "
-                        "axes are in the list below."
-                        % ("axis" if self._mode == "circ"
-                           else "direction"))
+                    if self._mode == "path":
+                        self.status_label.setText(
+                            "Pick an edge for the path — a "
+                            "sketch region is not a path.")
+                    else:
+                        self.status_label.setText(
+                            "Pick an edge of the solid for the %s — a "
+                            "sketch region is not a direction. Sketch "
+                            "axes are in the list below."
+                            % ("axis" if self._mode == "circ"
+                               else "direction"))
                     return
                 if (sub.startswith("Edge") or sub.startswith("Face")
                         or target.isDerivedFrom("App::Line")):
@@ -24561,16 +25040,25 @@ if Gui is not None and QtWidgets is not None:
                     return
                 if sub == "" and target.isDerivedFrom(
                         "Part::Feature"):
+                    if self._mode == "path":
+                        self.status_label.setText(
+                            "Click an edge for the path — not "
+                            "the whole solid.")
+                    else:
+                        self.status_label.setText(
+                            "Click an edge or a face of the solid for "
+                            "the %s — not the whole solid."
+                            % ("axis" if self._mode == "circ"
+                               else "direction"))
+                    return
+                if self._mode == "path":
                     self.status_label.setText(
-                        "Click an edge or a face of the solid for "
-                        "the %s — not the whole solid."
+                        "Pick an edge for the path.")
+                else:
+                    self.status_label.setText(
+                        "Pick a straight edge or a face for the %s."
                         % ("axis" if self._mode == "circ"
                            else "direction"))
-                    return
-                self.status_label.setText(
-                    "Pick a straight edge or a face for the %s."
-                    % ("axis" if self._mode == "circ"
-                       else "direction"))
                 return
             # Feature row (also the default when no row is armed).
             if target.isDerivedFrom("Sketcher::SketchObject"):
@@ -24590,6 +25078,11 @@ if Gui is not None and QtWidgets is not None:
                     # entries (no sketch axes) after the pick.
                     self._refresh_direction2_combo()
                     self._after_pick_change()
+                    if self._multi_originals:
+                        # Stay on the feature row so more
+                        # features can be picked; the Direction
+                        # row is armed from its button.
+                        return
                     # Auto-arm the Direction row: the next canvas
                     # click is the direction (Modern's flow: pick
                     # the feature, then it asks for the direction).
@@ -24639,9 +25132,11 @@ if Gui is not None and QtWidgets is not None:
                     self._update_ok_button()
                     self._refresh_status()
                 return
-            if (self._original is not None
-                    and self._same_obj(target, self._original)):
-                self._original = None
+            if any(self._same_obj(target, o)
+                   for o in self._originals_list()):
+                self._set_originals(
+                    [o for o in self._originals_list()
+                     if not self._same_obj(o, target)])
                 self._refresh_direction_combo()
                 self._sync_feature()
                 self._sync_region_selection()
@@ -24733,7 +25228,9 @@ if Gui is not None and QtWidgets is not None:
             property name differs per mode)."""
             if self.feature is None:
                 return
-            prop = "Axis" if self._mode == "circ" else "Direction"
+            prop = ("Axis" if self._mode == "circ"
+                    else "Path" if self._mode == "path"
+                    else "Direction")
             try:
                 if self._direction is None:
                     setattr(self.feature, prop, None)
@@ -24844,15 +25341,34 @@ if Gui is not None and QtWidgets is not None:
                 return
             self._clear_apply_error()
             try:
-                self.feature.Originals = (
-                    [self._original]
-                    if self._original is not None else [])
+                self.feature.Originals = self._originals_list()
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not set the pattern originals: %s" % exc)
                 return
             self._write_direction()
             if self._apply_error is not None:
+                return
+            if self._mode == "path":
+                try:
+                    self.feature.SpacingMode = self._size_mode
+                    self.feature.Spacing = float(
+                        self.size_spin.value())
+                    self.feature.Count = int(
+                        self.occurrences_spin.value())
+                    self.feature.ReversePath = bool(
+                        self.reversed_check.isChecked())
+                    self.feature.RelativeToFirst = bool(
+                        self.relative_check.isChecked())
+                    self.feature.Align = bool(
+                        self.align_check.isChecked())
+                    self.feature.TransformMode = (
+                        self.transform_combo.currentText())
+                    self._write_suppression()
+                except Exception as exc:  # noqa: BLE001 - loud
+                    self._report_apply_error(
+                        "Could not apply Along-path settings: %s"
+                        % exc)
                 return
             try:
                 size = float(self.size_spin.value())
@@ -25079,8 +25595,10 @@ if Gui is not None and QtWidgets is not None:
 
         def _render_status(self):
             mode_name = ("Circular" if self._mode == "circ"
+                         else "Along path" if self._mode == "path"
                          else "Rectangular")
             dir_name = ("Axis" if self._mode == "circ"
+                        else "Path" if self._mode == "path"
                         else "Direction")
             if getattr(self, "_f11_note", None):
                 note = self._f11_note
@@ -25103,10 +25621,15 @@ if Gui is not None and QtWidgets is not None:
                 msgs = ["Pick a feature in the canvas — the dialog "
                         "waits here until you do."]
             elif self._direction is None:
-                article = ("an" if dir_name == "Axis" else "a")
-                msgs = ["Pick %s %s — an edge or a face in the canvas, "
-                        "or a standard axis from the list below."
-                        % (article, dir_name.lower())]
+                if self._mode == "path":
+                    msgs = ["Pick a path — click an edge in the "
+                            "canvas, a sketch line or a solid "
+                            "edge."]
+                else:
+                    article = ("an" if dir_name == "Axis" else "a")
+                    msgs = ["Pick %s %s — an edge or a face in the canvas, "
+                            "or a standard axis from the list below."
+                            % (article, dir_name.lower())]
             elif count < 2:
                 msgs = ["Count must be at least 2 — one copy "
                         "is no pattern."]
@@ -25139,6 +25662,10 @@ if Gui is not None and QtWidgets is not None:
                 elif self._mode == "circ":
                     msgs = ["The angle must be more than 0 — the "
                             "pattern cannot be built with angle 0."]
+                elif self._mode == "path":
+                    msgs = ["The spacing must be more than 0 mm — "
+                            "the pattern cannot be built with "
+                            "spacing 0."]
                 elif self._size_mode == "Spacing":
                     msgs = ["The spacing must be more than 0 mm — "
                             "the pattern cannot be built with "
@@ -25169,12 +25696,18 @@ if Gui is not None and QtWidgets is not None:
                         change = "removes %.1f mm³" % (-delta)
                     else:
                         change = "adds %.1f mm³" % delta
-                    size_name = {
-                        ("rect", "Spacing"): "spacing %.3g mm",
-                        ("rect", "Extent"): "extent %.3g mm",
-                        ("circ", "Spacing"): "step %.3g deg",
-                        ("circ", "Extent"): "angle %.3g deg",
-                    }[(self._mode, self._size_mode)] % size
+                    if self._mode == "path":
+                        size_name = (
+                            "spread over the path"
+                            if self._size_mode == "Fixed count"
+                            else "spacing %.3g mm" % size)
+                    else:
+                        size_name = {
+                            ("rect", "Spacing"): "spacing %.3g mm",
+                            ("rect", "Extent"): "extent %.3g mm",
+                            ("circ", "Spacing"): "step %.3g deg",
+                            ("circ", "Extent"): "angle %.3g deg",
+                        }[(self._mode, self._size_mode)] % size
                     msgs = ["Pattern · %s · %d copies · %s — %s — "
                             "adjust the values, the preview updates "
                             "as you type."
@@ -25294,8 +25827,8 @@ if Gui is not None and QtWidgets is not None:
                     "the step to show more."
                     % (n, distinct if distinct is not None else n))
             if (self.transform_combo.currentText() == "Whole shape"
-                    and self._original is not None
-                    and _is_subtractive_feature(self._original)):
+                    and any(_is_subtractive_feature(o)
+                            for o in self._originals_list())):
                 notes.append(
                     "Whole shape transforms the entire body — "
                     "copies that overlap the original's cut fill it "
@@ -25450,6 +25983,17 @@ if Gui is not None and QtWidgets is not None:
             disabled under Symmetric (the spin counts the total
             while the property holds the per-side count)."""
             rect = (self._mode == "rect")
+            try:
+                self.direction_std_row.setVisible(
+                    self._mode != "path")
+                self.relative_check.setVisible(
+                    self._mode == "path")
+                self.align_check.setVisible(self._mode == "path")
+                self.reversed_check.setText(
+                    "Reverse path" if self._mode == "path"
+                    else "Reversed")
+            except Exception:
+                pass
             try:
                 self.symmetric_check.setVisible(rect)
             except Exception:
@@ -25714,6 +26258,9 @@ if Gui is not None and QtWidgets is not None:
                 ("spin", "occurrences", "occurrences_spin", 3,
                  "int"),
                 ("check", "reversed", "reversed_check", False),
+                ("check", "relative_to_first", "relative_check",
+                 True),
+                ("check", "align", "align_check", False),
                 ("custom", "mode", "_snapshot_mode",
                  "_restore_mode"),
                 {"kind": "combo", "key": "size_mode",
@@ -25722,8 +26269,14 @@ if Gui is not None and QtWidgets is not None:
                 ("call", "_update_size_row"),
                 ("spin", "size", "size_spin", 10.0),
                 ("call", "_restore_mode_combo"),
-                {"kind": "object", "key": "original",
-                 "attr": "_original", "restore_fallback": None},
+                {"kind": "custom", "key": "originals",
+                 "getter": "_snapshot_originals",
+                 "setter": "_restore_originals",
+                 "snapshot_default": []},
+                {"kind": "custom", "key": "multi_originals",
+                 "getter": "_snapshot_multi_originals",
+                 "setter": "_restore_multi_originals",
+                 "snapshot_default": False},
                 {"kind": "pair", "key": "direction",
                  "attr": "_direction", "snapshot_default": None,
                  "restore_fallback": None},
@@ -25763,12 +26316,13 @@ if Gui is not None and QtWidgets is not None:
 
         def _restore_mode(self, value, _params):
             mode = value if value is not None else "rect"
-            if (mode == "circ") != (self._mode == "circ"):
+            if mode != self._mode:
                 self._replace_feature(mode)
 
         def _restore_mode_combo(self):
             idx = self.mode_combo.findText(
                 "Circular" if self._mode == "circ"
+                else "Along path" if self._mode == "path"
                 else "Rectangular")
             if idx >= 0:
                 self._applying = True
@@ -25846,8 +26400,9 @@ if Gui is not None and QtWidgets is not None:
                 "MenuText": "Modern Pattern…",
                 "Pixmap": "PartDesign_LinearPattern",
                 "ToolTip": "Guided pattern: pick a feature in the "
-                           "canvas, then a direction or axis, with "
-                           "the count and spacing live.",
+                           "canvas, then a direction, axis or "
+                           "path, with the count and spacing "
+                           "live.",
             }
 
         def Activated(self):
@@ -25982,7 +26537,13 @@ if Gui is not None and QtWidgets is not None:
             # The feature to mirror (a Body PartDesign feature) and
             # the mirror plane ref (object, subname-string).
             self._original = None
+            self._originals = []
+            self._multi_originals = False
             self._plane = None
+            # R-19: suppression (0 = original, 1 = mirrored copy).
+            self._suppression_on = False
+            self._suppressed = set()
+            self._suppression_boxes = {}
             # F11: TransformMode ("Features" / "Whole shape").
             self._transform_mode = "Features"
             # Burst guard for the plane row (see _on_canvas_pick):
@@ -26142,6 +26703,20 @@ if Gui is not None and QtWidgets is not None:
                 self._on_clear_feature)
             pick_row.addWidget(self.feature_clear_btn)
             layout.addLayout(pick_row)
+            layout.addWidget(self._create_filter_row(
+                ("feature", "face", "plane")))
+            # R-19: several originals. Off is the prior
+            # one-feature behaviour exactly.
+            self.multi_check = QtWidgets.QCheckBox(
+                "Mirror several features")
+            self.multi_check.setToolTip(
+                "Mirror more than one feature together: each "
+                "feature you pick is added, picking it again "
+                "removes it. Off mirrors one feature, as "
+                "before.")
+            self.multi_check.stateChanged.connect(
+                self._on_multi_changed)
+            layout.addWidget(self.multi_check)
             # The shared snapshot code reads operation_combo, and
             # the shared profile helpers read clear_btn — keep the
             # aliases so no base helper ever sees a missing attribute.
@@ -26226,6 +26801,38 @@ if Gui is not None and QtWidgets is not None:
             tf_row.addWidget(self.transform_combo, 1)
             layout.addLayout(tf_row)
 
+            # R-19: suppression parity with Pattern — uncheck a
+            # box to suppress the original or the mirrored copy.
+            # Off (the default) writes no suppression, as before.
+            self.suppression_check = QtWidgets.QCheckBox(
+                "Suppress instances")
+            self.suppression_check.setToolTip(
+                "Uncheck a box below to suppress the original "
+                "or the mirrored copy — suppressing one removes "
+                "only it.")
+            self.suppression_check.stateChanged.connect(
+                self._on_suppression_toggled)
+            layout.addWidget(self.suppression_check)
+            self.suppression_box = QtWidgets.QWidget()
+            suppression_layout = QtWidgets.QHBoxLayout(
+                self.suppression_box)
+            suppression_layout.setContentsMargins(0, 0, 0, 0)
+            for key, label in ((0, "1 (original)"),
+                               (1, "2 (mirrored copy)")):
+                cb = QtWidgets.QCheckBox(label)
+                cb.setChecked(True)
+                cb.setToolTip(
+                    "Uncheck to suppress this instance — "
+                    "suppressing one removes only it.")
+                cb.stateChanged.connect(
+                    lambda _s, _k=key:
+                    self._on_suppression_box_changed(_k))
+                suppression_layout.addWidget(cb)
+                self._suppression_boxes[key] = cb
+            suppression_layout.addStretch(1)
+            self.suppression_box.setVisible(False)
+            layout.addWidget(self.suppression_box)
+
             self.recompute_check = QtWidgets.QCheckBox(
                 "Recompute on change (live preview)")
             self.recompute_check.setChecked(True)
@@ -26250,8 +26857,11 @@ if Gui is not None and QtWidgets is not None:
             parts = []
             if self._original is not None:
                 try:
-                    parts.append("Feature: %s"
-                                 % self._original.Label)
+                    parts.append("Feature%s: %s" % (
+                        "s" if len(self._originals_list()) > 1
+                        else "",
+                        ", ".join(o.Label for o in
+                                  self._originals_list())))
                 except Exception:
                     parts.append("Feature: ?")
             else:
@@ -26267,6 +26877,104 @@ if Gui is not None and QtWidgets is not None:
             self._label_pick_button(self.feature_btn,
                                     self.feature_clear_btn,
                                     self._original)
+            if len(self._originals_list()) > 1:
+                self.feature_btn.setText(
+                    "%d features" % len(self._originals_list()))
+
+        def _on_multi_changed(self, _state=None):
+            if self._applying:
+                return
+            trimmed = self._apply_multi_originals_toggle(
+                self.multi_check.isChecked())
+            self._sync_feature()
+            self._sync_region_selection()
+            self._update_profile_button()
+            self._update_ok_button()
+            self._refresh_status()
+            if trimmed:
+                self.status_label.setText(
+                    "Several-features is off — only the first "
+                    "feature stays in the mirror.")
+
+        # -- R-19: suppression ------------------------------------
+        def _all_suppressed(self):
+            return bool(self._suppression_on
+                        and {0, 1} <= self._suppressed)
+
+        def _write_suppression(self):
+            if self.feature is None:
+                return
+            idx = (sorted(k for k in self._suppressed
+                          if k in (0, 1))
+                   if self._suppression_on else [])
+            try:
+                self.feature.SuppressedIndices = idx
+            except Exception as exc:  # noqa: BLE001 - loud (F4)
+                self._report_apply_error(
+                    "Could not set the mirror suppression: %s"
+                    % exc)
+
+        def _rebuild_suppression_boxes(self):
+            try:
+                self.suppression_box.setVisible(
+                    bool(self._suppression_on))
+            except Exception:
+                pass
+            self._applying = True
+            try:
+                for key, cb in self._suppression_boxes.items():
+                    cb.setChecked(key not in self._suppressed)
+            finally:
+                self._applying = False
+
+        def _on_suppression_box_changed(self, key):
+            if self._applying:
+                return
+            try:
+                if self._suppression_boxes[key].isChecked():
+                    self._suppressed.discard(key)
+                else:
+                    self._suppressed.add(key)
+            except Exception:
+                return
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _on_suppression_toggled(self, _state=None):
+            if self._applying:
+                return
+            self._suppression_on = bool(
+                self.suppression_check.isChecked())
+            if not self._suppression_on:
+                self._suppressed = set()
+            self._rebuild_suppression_boxes()
+            self._sync_feature()
+            self._update_ok_button()
+            self._refresh_status()
+
+        def _snapshot_suppression_on(self):
+            return bool(self._suppression_on)
+
+        def _restore_suppression(self, value, _params):
+            self._suppression_on = bool(value)
+            try:
+                self.suppression_check.setChecked(
+                    self._suppression_on)
+            except Exception:
+                pass
+
+        def _snapshot_suppressed(self):
+            return sorted(self._suppressed)
+
+        def _restore_suppressed(self, value, _params):
+            try:
+                self._suppressed = set(
+                    int(k) for k in (value or [])
+                    if int(k) in (0, 1))
+            except Exception:
+                self._suppressed = set()
+            self._rebuild_suppression_boxes()
 
 
         def _update_plane_button(self):
@@ -26299,8 +27007,7 @@ if Gui is not None and QtWidgets is not None:
                 pass
 
         def _selection_mirror_items(self):
-            return ([(self._original, None)]
-                    if self._original is not None else [])
+            return [(o, None) for o in self._originals_list()]
 
         # -- plane refs ---------------------------------------------------
         def _datum_planes(self):
@@ -26472,7 +27179,7 @@ if Gui is not None and QtWidgets is not None:
         def _on_clear_feature(self):
             if self._original is None:
                 return
-            self._original = None
+            self._set_originals([])
             self._sync_feature()
             self._sync_region_selection()
             self._update_profile_button()
@@ -26493,7 +27200,7 @@ if Gui is not None and QtWidgets is not None:
             the old Body's solid — drop them with the profile (the
             feature re-syncs empty in _retarget_body)."""
             super()._clear_input_for_body_change()
-            self._original = None
+            self._set_originals([])
             self._plane = None
             try:
                 self._refresh_plane_combo()
@@ -26531,10 +27238,7 @@ if Gui is not None and QtWidgets is not None:
                     "That feature belongs to another Body — pick a "
                     "feature in %s." % self.body.Label)
                 return False
-            if self._same_obj(self._original, target):
-                return False  # already the original
-            self._original = target
-            return True
+            return self._pick_original(target)
 
         def _try_plane_pick(self, target, sub):
             """Apply a mirror-plane pick; True when it changed."""
@@ -26576,6 +27280,8 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
+            if self._filter_refuses_pick(target, sub):
+                return
             if self._current_pick_row == "plane":
                 # Mirror plane row.
                 # Queued selection notifications arrive after a pick
@@ -26589,7 +27295,9 @@ if Gui is not None and QtWidgets is not None:
                 # survives.
                 if self._same_obj(target, self.feature):
                     return
-                if sub == "" and self._same_obj(target, self._original):
+                if sub == "" and any(
+                        self._same_obj(target, o)
+                        for o in self._originals_list()):
                     return
                 # Burst guard (set when a feature pick auto-arms
                 # this row): the same click's late notification
@@ -26667,6 +27375,8 @@ if Gui is not None and QtWidgets is not None:
             if target.isDerivedFrom("Part::Feature"):
                 if self._try_feature_pick(target, sub):
                     self._after_pick_change()
+                    if self._multi_originals:
+                        return
                     # Auto-arm the Mirror plane row: the next canvas
                     # click is the plane (Modern's flow: pick the
                     # feature, then it asks for the plane).
@@ -26707,9 +27417,11 @@ if Gui is not None and QtWidgets is not None:
                     self._update_ok_button()
                     self._refresh_status()
                 return
-            if (self._original is not None
-                    and self._same_obj(target, self._original)):
-                self._original = None
+            if any(self._same_obj(target, o)
+                   for o in self._originals_list()):
+                self._set_originals(
+                    [o for o in self._originals_list()
+                     if not self._same_obj(o, target)])
                 self._sync_feature()
                 self._sync_region_selection()
                 self._update_profile_button()
@@ -26738,6 +27450,40 @@ if Gui is not None and QtWidgets is not None:
             if self._original is None or self._plane is None:
                 return None
             return mirror_delta_volume(self.feature, base)
+
+        def _mirror_changes_solid(self):
+            """True when the mirror result differs from the
+            pre-mirror solid — geometrically, not just by
+            volume. Suppressing the original relocates a boss
+            without changing the volume (R-19 probe), so equal
+            volume falls back to a set comparison (the Pattern
+            precedent)."""
+            try:
+                delta = self._mirror_delta()
+            except Exception:
+                return False
+            if delta is None:
+                return False
+            try:
+                base_vol = self._base_volume()
+                tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
+            except Exception:
+                tol = 1e-6
+            if abs(delta) > tol:
+                return True
+            try:
+                fshape = self.feature.Shape
+                bshape = self._base().Shape
+                if (fshape is None or fshape.isNull()
+                        or bshape is None or bshape.isNull()):
+                    return False
+                common = fshape.common(bshape)
+                if common is None or common.isNull():
+                    return True
+                return (abs(float(common.Volume)
+                            - float(fshape.Volume)) > tol)
+            except Exception:
+                return False
 
         def _on_transform_changed(self, _index=None):
             if self._applying:
@@ -26784,14 +27530,13 @@ if Gui is not None and QtWidgets is not None:
             if self._original is None or self._plane is None:
                 self._clear_apply_error()
                 try:
-                    self.feature.Originals = (
-                        [self._original]
-                        if self._original is not None else [])
+                    self.feature.Originals = self._originals_list()
                 except Exception as exc:  # noqa: BLE001 - loud (F4)
                     self._report_apply_error(
                         "Could not set the mirror originals: %s" % exc)
                 try:
                     self._write_plane()
+                    self._write_suppression()
                 except Exception:
                     pass
                 self._apply_preview_color()
@@ -26837,14 +27582,13 @@ if Gui is not None and QtWidgets is not None:
                 return
             self._clear_apply_error()
             try:
-                self.feature.Originals = (
-                    [self._original]
-                    if self._original is not None else [])
+                self.feature.Originals = self._originals_list()
             except Exception as exc:  # noqa: BLE001 - loud (F4)
                 self._report_apply_error(
                     "Could not set the mirror originals: %s" % exc)
                 return
             self._write_plane()
+            self._write_suppression()
             if self._apply_error is not None:
                 return
             # F11: TransformMode (Features / Whole shape).
@@ -26882,13 +27626,10 @@ if Gui is not None and QtWidgets is not None:
                         return False
                 except Exception:
                     return False
+                if self._all_suppressed():
+                    return False
                 try:
-                    delta = self._mirror_delta()
-                    if delta is None:
-                        return False
-                    base_vol = self._base_volume()
-                    tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
-                    if abs(delta) <= tol:
+                    if not self._mirror_changes_solid():
                         return False
                 except Exception:
                     return False
@@ -26911,6 +27652,11 @@ if Gui is not None and QtWidgets is not None:
                         "The mirror cannot be built with these "
                         "settings — try a different feature or "
                         "plane.")
+            if self._all_suppressed():
+                return (False,
+                        "Both instances are suppressed — "
+                        "re-check at least one box, or the "
+                        "mirror does nothing.")
             try:
                 delta = self._mirror_delta()
             except Exception:
@@ -26920,12 +27666,7 @@ if Gui is not None and QtWidgets is not None:
                         "The mirror cannot be built with these "
                         "settings — try a different feature or "
                         "plane.")
-            try:
-                base_vol = self._base_volume()
-                tol = 1e-6 * max(1.0, abs(base_vol or 0.0))
-            except Exception:
-                tol = 1e-6
-            if abs(delta) <= tol:
+            if not self._mirror_changes_solid():
                 return (False,
                         "The mirrored copy adds nothing — it falls "
                         "outside the solid (or coincides with the "
@@ -26952,14 +27693,17 @@ if Gui is not None and QtWidgets is not None:
                 msgs = ["Live preview is off — the mirror is not "
                         "checked until OK; the preview shows the "
                         "last recompute."]
+            elif self._all_suppressed():
+                msgs = ["Both instances are suppressed — "
+                        "re-check at least one box, or the "
+                        "mirror does nothing."]
             else:
                 delta = self._mirror_delta()
                 if delta is None:
                     msgs = ["The mirror cannot be built with these "
                             "settings — try a different feature or "
                             "plane."]
-                elif abs(delta) <= 1e-6 * max(
-                        1.0, abs(self._base_volume() or 0.0)):
+                elif not self._mirror_changes_solid():
                     msgs = ["The mirrored copy adds nothing — it "
                             "falls outside the solid (or coincides "
                             "with the original). Change the feature "
@@ -26967,6 +27711,10 @@ if Gui is not None and QtWidgets is not None:
                 else:
                     if delta < 0:
                         change = "removes %.1f mm³" % (-delta)
+                    elif abs(delta) <= 1e-6 * max(
+                            1.0, abs(self._base_volume() or 0.0)):
+                        change = ("moves the feature — volume "
+                                  "unchanged")
                     else:
                         change = "adds %.1f mm³" % delta
                     msgs = ["Mirror · %s — %s — pick a different "
@@ -26984,10 +27732,19 @@ if Gui is not None and QtWidgets is not None:
                             "Whole shape mirrors the entire body — "
                             "the mirrored copy is the whole body, "
                             "not just the picked feature.")
+                    elif len(self._originals_list()) > 1:
+                        msgs.append(
+                            "Only the listed features are "
+                            "mirrored — a feature not listed is "
+                            "not mirrored.")
                     else:
                         msgs.append(
                             "Only the listed feature is mirrored — "
                             "a feature not listed is not mirrored.")
+                    if self._suppression_on and self._suppressed:
+                        msgs.append(
+                            "%d of 2 instances suppressed."
+                            % len(self._suppressed))
             def _readout():
                 vol = pad_volume(self.feature) if self.feature is not None else None
                 if base is None:
@@ -27009,13 +27766,16 @@ if Gui is not None and QtWidgets is not None:
                         return (
                             "Volume: — (mirror cannot be built with "
                             "these settings)")
-                    elif abs(delta) <= 1e-6 * max(
-                            1.0, abs(self._base_volume() or 0.0)):
+                    elif not self._mirror_changes_solid():
                         return (
                             "Volume: — (the mirrored copy adds nothing)")
                     elif vol is not None:
                         if delta < 0:
                             change = "removes %.1f mm³" % (-delta)
+                        elif abs(delta) <= 1e-6 * max(
+                                1.0,
+                                abs(self._base_volume() or 0.0)):
+                            change = "volume unchanged"
                         else:
                             change = "adds %.1f mm³" % delta
                         return (
@@ -27084,14 +27844,28 @@ if Gui is not None and QtWidgets is not None:
 
         def _snapshot_fields(self):
             return [
-                {"kind": "object", "key": "original",
-                 "attr": "_original", "restore_fallback": None},
+                {"kind": "custom", "key": "originals",
+                 "getter": "_snapshot_originals",
+                 "setter": "_restore_originals",
+                 "snapshot_default": []},
+                {"kind": "custom", "key": "multi_originals",
+                 "getter": "_snapshot_multi_originals",
+                 "setter": "_restore_multi_originals",
+                 "snapshot_default": False},
                 {"kind": "pair", "key": "plane", "attr": "_plane",
                  "snapshot_default": None,
                  "restore_fallback": None},
                 ("call", "_refresh_plane_combo"),
                 {"kind": "combo", "key": "transform_mode",
                  "attr": "transform_combo", "default": "Features"},
+                {"kind": "custom", "key": "suppression_on",
+                 "getter": "_snapshot_suppression_on",
+                 "setter": "_restore_suppression",
+                 "snapshot_default": False},
+                {"kind": "custom", "key": "suppressed",
+                 "getter": "_snapshot_suppressed",
+                 "setter": "_restore_suppressed",
+                 "snapshot_default": []},
             ]
 
 
@@ -27295,6 +28069,7 @@ if Gui is not None and QtWidgets is not None:
                 self._on_clear_profiles)
             pick_row.addWidget(self.profiles_clear_btn)
             layout.addLayout(pick_row)
+            layout.addWidget(self._create_filter_row(("sketch",)))
             # The shared snapshot code reads operation_combo, and the
             # shared profile helpers read clear_btn — keep the alias
             # so no base helper ever sees a missing attribute.
@@ -28006,6 +28781,8 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
+            if self._filter_refuses_pick(target, sub):
+                return
             # Silently ignore picks on the panel's own loft: once it
             # recomputes, its preview face is coincident with the
             # base/profile geometry and a late notification of the
@@ -28758,6 +29535,8 @@ if Gui is not None and QtWidgets is not None:
                 self._on_clear_profile)
             pick_row.addWidget(self.profile_clear_btn)
             layout.addLayout(pick_row)
+            layout.addWidget(self._create_filter_row(
+                ("sketch", "edge")))
             # The shared snapshot code reads operation_combo, and the
             # shared profile helpers read clear_btn — keep the alias
             # so no base helper ever sees a missing attribute.
@@ -29518,6 +30297,8 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
+            if self._filter_refuses_pick(target, sub):
+                return
             # Silently ignore picks on the panel's own sweep: once it
             # recomputes, its preview face is coincident with the
             # base/profile geometry and a late notification of the
@@ -30985,6 +31766,8 @@ if Gui is not None and QtWidgets is not None:
                 self._on_clear_plane)
             pick_row.addWidget(self.plane_clear_btn)
             layout.addLayout(pick_row)
+            layout.addWidget(self._create_filter_row(
+                ("face", "edge", "sketch")))
             # The shared snapshot code reads operation_combo, and the
             # shared profile helpers read clear_btn / profile_btn —
             # keep the aliases so no base helper ever sees a missing
@@ -31390,6 +32173,8 @@ if Gui is not None and QtWidgets is not None:
             if self._applying or self._closed:
                 return
             sub = sub if isinstance(sub, str) else ""
+            if self._filter_refuses_pick(target, sub):
+                return
             # Silently ignore picks on the panel's own plane: once
             # it recomputes, its preview face is coincident with the
             # picked face and a late notification of the click can
@@ -32171,6 +32956,8 @@ if Gui is not None and QtWidgets is not None:
             self._connect_pick_row_button("body")
             body_row.addWidget(self.body_btn, 1)
             layout.addLayout(body_row)
+            layout.addWidget(self._create_filter_row(
+                ("feature", "face", "plane", "sketch")))
 
             # Splitting Tool(s) — Modern: "Select" until a datum
             # plane or a planar face is picked in-canvas.
@@ -32582,6 +33369,8 @@ if Gui is not None and QtWidgets is not None:
 
         def _on_canvas_pick(self, target, sub):
             if self._applying or self._closed:
+                return
+            if self._filter_refuses_pick(target, sub):
                 return
             # No deferral here: the base observer already defers the
             # pick out of the pick traversal (singleShot(0) — see

@@ -1085,7 +1085,7 @@
     "g_r11_timeline_set_tip_button",
     "g_r11_toggle_off_timeline_sets_tip",
     "g_r11_fallback_box_announced",
-    "g_r11_fallback_multi_announced"
+    "g_r19_multi_originals_edit_opens"
    ],
    "gate_r2": [
     "g_r2_a_strip_present",
@@ -3310,5 +3310,58 @@
    ]
   },
   "total": 19
+ },
+ "r19_gui": {
+  "gates": {
+   "gate_r19": [
+    "r19_filter_row_chamfer",
+    "r19_filter_row_extrude",
+    "r19_filter_row_fillet",
+    "r19_filter_row_hole",
+    "r19_filter_row_loft",
+    "r19_filter_row_mirror",
+    "r19_filter_row_offsetplane",
+    "r19_filter_row_pattern",
+    "r19_filter_row_pocket",
+    "r19_filter_row_revolve",
+    "r19_filter_row_shell",
+    "r19_filter_row_splitbody",
+    "r19_filter_row_sweep",
+    "r19_filter_fillet_faces_refuses_edge",
+    "r19_filter_all_restores_prior",
+    "r19_filter_shell_faces_refuses_edge",
+    "r19_pocket_one_side_volume",
+    "r19_pocket_two_sides_volume",
+    "r19_pocket_two_sides_status",
+    "r19_pocket_symmetric_volume",
+    "r19_pocket_through_all_two_sides_volume",
+    "r19_pocket_accept",
+    "r19_pocket_edit_reopens",
+    "r19_pocket_edit_values",
+    "r19_pocket_cancel_exact",
+    "r19_pattern_setup_volume",
+    "r19_pattern_multi_picked",
+    "r19_pattern_multi_volume",
+    "r19_pattern_multi_accept",
+    "r19_pattern_multi_edit_reopens",
+    "r19_pattern_multi_edit_values",
+    "r19_path_opens_empty_waits",
+    "r19_path_mode_feature",
+    "r19_path_fixed_count_volume",
+    "r19_path_fixed_spacing_volume",
+    "r19_path_accept",
+    "r19_path_edit_reopens",
+    "r19_path_edit_values",
+    "r19_mirror_multi_volume",
+    "r19_mirror_suppress_copy_volume",
+    "r19_mirror_suppress_original_volume",
+    "r19_mirror_suppress_both_greyed",
+    "r19_mirror_accept",
+    "r19_mirror_edit_reopens",
+    "r19_mirror_edit_values",
+    "r19_report_view_silent"
+   ]
+  },
+  "total": 46
  }
 }
