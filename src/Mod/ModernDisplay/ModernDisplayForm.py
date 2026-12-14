@@ -34,6 +34,16 @@ F19; the Forms workbench stays reachable from the stock menu.
 Headless-safe core: only ``FreeCAD as App`` at module level; Qt and
 FreeCADGui are imported lazily inside the UI functions, so the corpus
 case can import this module under FreeCADCmd.
+
+R-15 transaction safety: every mutating action (create, subdivide,
+push/pull) runs in ONE document transaction — a failure aborts and
+verify-removes anything the action created, so no half-applied cage
+and no leaked object survives; a success is exactly one undo step,
+the same standard as the guided panels. Convert/check is a recompute
+plus a report and opens no transaction (a recompute-only transaction
+adds a spurious undo step, probed). The panel remembers its form by
+live document identity, not by name alone: closing the document and
+opening another with a same-named form must not retarget the panel.
 """
 
 import FreeCAD as App
@@ -122,6 +132,61 @@ def _require_form(obj):
     return obj
 
 
+def _atomic(doc, label, action):
+    """Run ``action()`` in one transaction on ``doc`` (R-15): commit
+    on success (one undo step), abort + verify-remove created
+    objects on failure (scrubbing the rollback set first,
+    fail-closed per object), then re-raise. Validation that can
+    refuse cheaply happens in the callers BEFORE this opens, so a
+    refused action leaves no transaction behind."""
+    before = set()
+    for obj in list(doc.Objects):
+        try:
+            before.add(obj.Name)
+        except Exception:
+            pass
+    doc.openTransaction(label)
+    try:
+        result = action()
+    except BaseException:
+        try:
+            doc.abortTransaction()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: form rollback abort failed (%s) "
+                "— verify-removing created objects anyway.\n"
+                % exc)
+        try:
+            survivors = [obj for obj in list(doc.Objects)
+                         if obj.Name not in before]
+        except Exception:
+            survivors = []
+        for obj in reversed(survivors):
+            name = obj.Name
+            try:
+                import ModernDisplayTimeline as _Timeline
+                _Timeline.remove_from_rollback_excluded(doc, obj)
+            except Exception as exc:
+                App.Console.PrintWarning(
+                    "ModernDisplay: form rollback kept %s — its "
+                    "rollback-set scrub failed (%s). Delete it by "
+                    "hand.\n" % (name, exc))
+                continue
+            try:
+                doc.removeObject(name)
+            except Exception as exc:
+                App.Console.PrintWarning(
+                    "ModernDisplay: form rollback could not remove "
+                    "%s (%s).\n" % (name, exc))
+        try:
+            doc.recompute()
+        except Exception:
+            pass
+        raise
+    doc.commitTransaction()
+    return result
+
+
 def create_primitive(doc, kind):
     """Create a primitive cage of ``kind`` (a PRIMITIVES label) in
     ``doc`` and return it, recomputed.  Unknown kinds fail loud."""
@@ -135,9 +200,12 @@ def create_primitive(doc, kind):
         )
     import Forms
 
-    obj = getattr(Forms, factory_name)(doc)
-    doc.recompute()
-    return obj
+    def _create():
+        obj = getattr(Forms, factory_name)(doc)
+        doc.recompute()
+        return obj
+
+    return _atomic(doc, "Modern Form create", _create)
 
 
 def subdivide_form(obj):
@@ -148,14 +216,20 @@ def subdivide_form(obj):
     _require_form(obj)
     import Forms
 
-    if getattr(obj, "CageMode", "") == "Parametric":
-        Forms.make_editable(obj)
-    face_ids = list(range(len(obj.ControlFaces)))
-    if not face_ids:
+    if not list(obj.ControlFaces):
         raise FormToolsError("the cage has no faces to subdivide")
-    Forms.subdivide_faces(obj, face_ids)
-    obj.Document.recompute()
-    return form_report(obj)
+
+    def _subdivide():
+        if getattr(obj, "CageMode", "") == "Parametric":
+            Forms.make_editable(obj)
+        face_ids = list(range(len(obj.ControlFaces)))
+        if not face_ids:
+            raise FormToolsError("the cage has no faces to subdivide")
+        Forms.subdivide_faces(obj, face_ids)
+        obj.Document.recompute()
+        return form_report(obj)
+
+    return _atomic(obj.Document, "Modern Form subdivide", _subdivide)
 
 
 def push_pull_form(obj, distance, side_label="Top (+Z)"):
@@ -189,9 +263,13 @@ def push_pull_form(obj, distance, side_label="Top (+Z)"):
         new_points.append(App.Vector(*coords))
     if not moved:
         raise FormToolsError("no control points on the %s side" % side_label)
-    obj.ControlPoints = new_points
-    obj.Document.recompute()
-    return form_report(obj)
+
+    def _push_pull():
+        obj.ControlPoints = new_points
+        obj.Document.recompute()
+        return form_report(obj)
+
+    return _atomic(obj.Document, "Modern Form push/pull", _push_pull)
 
 
 def form_report(obj):
@@ -226,7 +304,9 @@ def form_report(obj):
 def convert_form(obj):
     """Convert/check: recompute the cage and return its report.  The
     cage Shape is the converted smooth BRep; this surfaces whether
-    it is a real closed solid or something less, in plain words."""
+    it is a real closed solid or something less, in plain words.
+    R-15: no transaction — this mutates nothing the user chose, and
+    a recompute-only transaction would add a spurious undo step."""
     _require_form(obj)
     obj.Document.recompute()
     return form_report(obj)
@@ -274,6 +354,10 @@ class FormPanel(object):
         self._distance = None
         self._side = None
         self._current_name = None
+        # R-15: the live document the remembered form belongs to.
+        # Name alone would retarget the panel at a same-named form
+        # in a different document after a close/reopen.
+        self._current_doc = None
 
     def build(self):
         QtWidgets, QtCore = _qt()
@@ -374,10 +458,18 @@ class FormPanel(object):
         """The form the panel acts on: the panel's last created form
         when it still exists, else a single selected form."""
         doc = App.ActiveDocument
-        if doc is not None and self._current_name:
+        if doc is not None and self._current_name \
+                and self._current_doc is doc:
             obj = doc.getObject(self._current_name)
             if is_form(obj):
                 return obj
+        if self._current_doc is not None and \
+                not any(d is self._current_doc
+                        for d in App.listDocuments().values()):
+            # The remembered document closed: forget the form
+            # rather than resolving its name in a new document.
+            self._current_doc = None
+            self._current_name = None
         if Gui is not None:
             try:
                 selected = [o for o in Gui.Selection.getSelection()
@@ -389,6 +481,19 @@ class FormPanel(object):
         return None
 
     def _act(self, action):
+        # R-15: a form action opens a transaction; transactions do
+        # not nest, so acting over an open guided panel would
+        # commit the panel's uncommitted feature. Refuse plainly.
+        try:
+            import ModernDisplayPanelBase as _PanelBase
+            panel_open = _PanelBase.guided_task_panel_open()
+        except Exception:
+            panel_open = False
+        if panel_open:
+            self._set_status(
+                "Form: close the open feature panel first — form "
+                "actions cannot run over its uncommitted work.")
+            return None
         try:
             report = action()
         except Exception as exc:
@@ -405,6 +510,7 @@ class FormPanel(object):
             obj = create_primitive(App.ActiveDocument,
                                    self._primitive.currentText())
             self._current_name = obj.Name
+            self._current_doc = obj.Document
             if Gui is not None:
                 try:
                     Gui.Selection.clearSelection()

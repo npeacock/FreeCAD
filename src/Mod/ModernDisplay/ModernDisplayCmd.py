@@ -2660,8 +2660,24 @@ class ToggleComboViewCommand:
 
 _DELETE_GUARD_OBSERVER = None
 _DELETE_DIALOG = None
+# R-15: pending delete records keyed by LIVE document identity
+# (id(doc) -> record holding the doc wrapper), never by document
+# name: a document closed and reopened under the same name is a
+# different document, and a stale record must not scrub, hide, or
+# offer undo in it.
 _DELETE_GUARD_RECORDS = {}
 _DELETE_GUARD_PENDING = False
+
+
+def _doc_is_live(doc):
+    """True when ``doc`` is still an open document (identity, not
+    name — R-15 stale-document guard)."""
+    if doc is None:
+        return False
+    try:
+        return any(d is doc for d in App.listDocuments().values())
+    except Exception:
+        return False
 
 
 def delete_guard_enabled():
@@ -3297,6 +3313,14 @@ def _make_delete_warning_dialog(doc, deleted, dependents, hidden):
             else could have run). Visibility is NOT a transaction
             participant, so it is restored explicitly."""
             doc = self._doc
+            # R-15: the document this delete happened in may have
+            # closed (and a same-named one opened) while the dialog
+            # sat open — undoing then would hit the wrong document.
+            if not _doc_is_live(doc):
+                self._status.setText(
+                    "That document has closed — there is nothing "
+                    "to undo here. Use Delete Anyway to dismiss.")
+                return
             try:
                 doc.undo()
                 doc.recompute()
@@ -3349,11 +3373,11 @@ class _DeleteGuardObserver(object):
             )
 
     def slotDeletedDocument(self, doc):
-        try:
-            name = doc.Name if isinstance(doc, str) else doc.Name
-        except Exception:
-            return
-        _DELETE_GUARD_RECORDS.pop(name, None)
+        # R-15: drop only THIS live document's record — a
+        # same-named reopened document's record is not ours to pop.
+        record = _DELETE_GUARD_RECORDS.get(id(doc))
+        if record is not None and record.get("doc") is doc:
+            _DELETE_GUARD_RECORDS.pop(id(doc), None)
 
     def _record_deleted(self, obj):
         global _DELETE_GUARD_PENDING
@@ -3366,10 +3390,10 @@ class _DeleteGuardObserver(object):
             body_name = _body_name_of(doc, obj)
         except Exception:
             body_name = None
-        record = _DELETE_GUARD_RECORDS.get(doc_name)
-        if record is None:
+        record = _DELETE_GUARD_RECORDS.get(id(doc))
+        if record is None or record.get("doc") is not doc:
             record = {"doc": doc, "deleted": {}, "dependents": {}}
-            _DELETE_GUARD_RECORDS[doc_name] = record
+            _DELETE_GUARD_RECORDS[id(doc)] = record
         record["deleted"][obj.Name] = {
             "label": obj.Label, "type": obj.TypeId, "body": body_name,
             # ASM-4: joint-like classification + outbound targets
@@ -3422,9 +3446,9 @@ def _delete_guard_handle_all():
     _DELETE_GUARD_PENDING = False
     records = dict(_DELETE_GUARD_RECORDS)
     _DELETE_GUARD_RECORDS.clear()
-    for doc_name, record in records.items():
+    for _key, record in records.items():
         try:
-            _delete_guard_handle_record(doc_name, record)
+            _delete_guard_handle_record(record)
         except Exception as exc:
             _visible_refusal(
                 "ModernDisplay: delete guard handling failed (%s)\n"
@@ -3432,18 +3456,20 @@ def _delete_guard_handle_all():
             )
 
 
-def _delete_guard_handle_record(doc_name, record):
+def _delete_guard_handle_record(record):
     """One pending delete (one document): scrub the rollback set,
     resolve the external dependents, hide stale shapes, show the
-    dialog when the decision says so."""
+    dialog when the decision says so.
+
+    R-15 stale-document guard: the record acts only on the exact
+    live document the delete happened in. If that document closed
+    before this deferred handler ran — even if a same-named
+    document has since opened — the record is dropped untouched:
+    no scrub, no hiding, no dialog offering undo in the wrong
+    document."""
     doc = record.get("doc")
-    try:
-        live = App.getDocument(doc_name) if doc is None else doc
-    except Exception:
-        live = None
-    if live is None:
+    if not _doc_is_live(doc):
         return
-    doc = live
     deleted_names = set(record["deleted"])
     try:
         mode_on = (_active_workbench_name() == "ModernDisplayWorkbench")

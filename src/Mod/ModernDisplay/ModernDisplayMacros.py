@@ -35,6 +35,19 @@ prints one line with the rebuilt volume; a missing object, a name
 that already exists, or an invalid feature stops the run with an error
 naming it.
 
+R-15 transaction safety: replay is atomic. The generated script wraps
+every action in ONE document transaction (FreeCAD transactions do not
+nest — an inner open commits the outer, probed), sets the Body Tip
+explicitly after each solid feature (``body.addObject`` does not
+advance the Tip for a Transformed feature), and aborts on any failure,
+so a macro that fails on action 3 leaves actions 1-2 unapplied and a
+retry does not collide with half-applied names. ``replay_macro`` adds
+the same guarantee for macro files recorded before R-15 (no
+transaction of their own): it opens a transaction around the exec and,
+on failure, aborts, verify-removes any object the run created
+(scrubbing the rollback set first), and restores every Body Tip.
+Success is exactly one undo step either way.
+
 Headless-safe core: only ``FreeCAD as App`` at module level (plus
 stdlib); Qt is imported lazily inside the UI functions, so the corpus
 case can import this module under FreeCADCmd.
@@ -537,6 +550,9 @@ def render_macro(name, actions, source_label=None):
     lines.append("# Each action prints one line with the rebuilt volume. "
                  "A missing object, a name that already exists, or an "
                  "invalid feature stops the run with an error naming it.")
+    lines.append("# The whole replay is one transaction: a failure "
+                 "rolls every action back, and one Undo removes a "
+                 "successful replay.")
     lines.append("# NOTE: sketch creation is not recorded (v1) — the "
                  "profile sketches must already exist in the target "
                  "document. Parameter expressions (if any) need their "
@@ -553,6 +569,8 @@ def render_macro(name, actions, source_label=None):
     lines.append("    raise RuntimeError(\"Macros: no active document — "
                  "open the target document first.\")")
     lines.append("")
+    lines.append("_SOLID_TYPE = %r" % "PartDesign::Feature")
+    lines.append("")
     lines.append("def _get(_name):")
     lines.append("    _obj = doc.getObject(_name)")
     lines.append("    if _obj is None:")
@@ -560,43 +578,60 @@ def render_macro(name, actions, source_label=None):
                  "no object named %r (needed by this macro).\" % _name)")
     lines.append("    return _obj")
     lines.append("")
+    lines.append("doc.openTransaction(%r)"
+                 % ("Macro %s" % name))
+    lines.append("try:")
     taken = set()
     for index, action in enumerate(actions):
         var = _var_name(action, taken)
         title = action.get("title", action["name"])
-        lines.append("# --- Action %d: %s (%s %r) ---"
-                     % (index + 1, title, action["type"], action["name"]))
+        # R-15: actions run indented inside the one transaction.
+        def _emit(text):
+            lines.append("    " + text if text else "")
+        _emit("# --- Action %d: %s (%s %r) ---"
+              % (index + 1, title, action["type"], action["name"]))
         if action.get("volume") is not None:
-            lines.append("# recorded volume: %.2f mm^3"
-                         % action["volume"])
-        lines.append("if doc.getObject(%r) is not None:" % action["name"])
-        lines.append("    raise RuntimeError(%s)"
-                     % repr("Macros: object %r already exists — replay "
-                            "onto a fresh document, or delete the "
-                            "existing features first." % action["name"]))
-        lines.append("%s = doc.addObject(%r, %r)"
-                     % (var, action["type"], action["name"]))
+            _emit("# recorded volume: %.2f mm^3" % action["volume"])
+        _emit("if doc.getObject(%r) is not None:" % action["name"])
+        _emit("    raise RuntimeError(%s)"
+              % repr("Macros: object %r already exists — replay "
+                     "onto a fresh document, or delete the "
+                     "existing features first." % action["name"]))
+        _emit("%s = doc.addObject(%r, %r)"
+              % (var, action["type"], action["name"]))
         if action.get("body"):
-            lines.append("_body = _get(%r)" % action["body"])
-            lines.append("_body.addObject(%s)" % var)
+            _emit("_body = _get(%r)" % action["body"])
+            _emit("_body.addObject(%s)" % var)
         if action.get("label") and action["label"] != action["name"]:
-            lines.append("%s.Label = %r" % (var, action["label"]))
+            _emit("%s.Label = %r" % (var, action["label"]))
         for prop_name, ser in _ordered_props(action):
             code = _code_for_value(ser)
             comment = ""
             if ser[0] == "quantity":
                 comment = "  # %s" % ser[2]
-            lines.append("%s.%s = %s%s" % (var, prop_name, code, comment))
+            _emit("%s.%s = %s%s" % (var, prop_name, code, comment))
         for path, expr in action.get("expressions", []):
-            lines.append("%s.setExpression(%r, %r)" % (var, path, expr))
-        lines.append("doc.recompute()")
-        lines.append("if not %s.isValid():" % var)
-        lines.append("    raise RuntimeError(%s)"
-                     % repr("Macros: %r is invalid after replay (%s)."
-                            % (action["name"], title)))
-        lines.append("print(%r + \" -> %%.2f mm^3\" %% %s.Shape.Volume)"
-                     % ("%s: %s" % (action["name"], title), var))
-        lines.append("")
+            _emit("%s.setExpression(%r, %r)" % (var, path, expr))
+        if action.get("body"):
+            # R-15 explicit Tip: body.addObject advances the Tip
+            # for a solid feature but NOT for a Transformed one
+            # (pattern/mirror — probed), and a datum must never
+            # become the Tip. PartDesign::Feature is exactly the
+            # solid set (a datum plane is not derived from it).
+            _emit("if %s.isDerivedFrom(_SOLID_TYPE):" % var)
+            _emit("    _body.Tip = %s" % var)
+        _emit("doc.recompute()")
+        _emit("if not %s.isValid():" % var)
+        _emit("    raise RuntimeError(%s)"
+              % repr("Macros: %r is invalid after replay (%s)."
+                     % (action["name"], title)))
+        _emit("print(%r + \" -> %%.2f mm^3\" %% %s.Shape.Volume)"
+              % ("%s: %s" % (action["name"], title), var))
+        _emit("")
+    lines.append("except BaseException:")
+    lines.append("    doc.abortTransaction()")
+    lines.append("    raise")
+    lines.append("doc.commitTransaction()")
     return "\n".join(lines) + "\n"
 
 
@@ -682,23 +717,120 @@ def save_macro(name, actions, directory=None, source_label=None):
     return path
 
 
+def _replay_snapshot(doc):
+    """(object names, {body name: tip name}) before a replay — the
+    state a failed replay must restore exactly (R-15)."""
+    names = set()
+    tips = {}
+    for obj in list(doc.Objects):
+        try:
+            names.add(obj.Name)
+        except Exception:
+            continue
+        try:
+            if obj.isDerivedFrom("PartDesign::Body"):
+                tip = obj.Tip
+                tips[obj.Name] = tip.Name if tip is not None else None
+        except Exception:
+            pass
+    return names, tips
+
+
+def _rollback_replay(doc, before_names, before_tips):
+    """Undo a failed replay's partial work (R-15): abort the open
+    transaction, verify-remove every object the run created
+    (scrubbing the rollback set first, fail-closed per object — the
+    reap standard), restore every Body Tip, recompute. A macro
+    recorded since R-15 aborts its own transaction, so the abort
+    here is a no-op and nothing survives to remove; a pre-R-15 or
+    hand-written macro that committed as it went is cleaned up by
+    the verify-remove. Never raises; returns the names removed."""
+    try:
+        doc.abortTransaction()
+    except Exception as exc:
+        App.Console.PrintWarning(
+            "Modern macros: rollback abort failed (%s) — "
+            "verify-removing created objects anyway.\n" % exc)
+    removed = []
+    try:
+        survivors = [obj for obj in list(doc.Objects)
+                     if obj.Name not in before_names]
+    except Exception:
+        survivors = []
+    for obj in reversed(survivors):
+        name = obj.Name
+        try:
+            import ModernDisplayTimeline as _Timeline
+            _Timeline.remove_from_rollback_excluded(doc, obj)
+        except Exception as exc:
+            # Fail-closed: an unprovable scrub keeps the object and
+            # says so, rather than deleting it unscrubbed.
+            App.Console.PrintWarning(
+                "Modern macros: rollback kept %s — its rollback-set "
+                "scrub failed (%s). Delete it by hand.\n"
+                % (name, exc))
+            continue
+        try:
+            doc.removeObject(name)
+            removed.append(name)
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "Modern macros: rollback could not remove %s (%s).\n"
+                % (name, exc))
+    for body_name, tip_name in before_tips.items():
+        try:
+            body = doc.getObject(body_name)
+            if body is None:
+                continue
+            tip = doc.getObject(tip_name) if tip_name else None
+            current = body.Tip
+            if (current.Name if current is not None else None) \
+                    != tip_name:
+                body.Tip = tip
+        except Exception:
+            pass
+    try:
+        doc.recompute()
+    except Exception:
+        pass
+    return removed
+
+
 def replay_macro(path, doc):
-    """Replay a macro file on ``doc``. Returns (ok, output_text) — the
-    output is the macro's own printed lines plus any error, so the
-    caller can show it inline. The file runs with ``doc`` pre-bound."""
+    """Replay a macro file on ``doc`` atomically (R-15). Returns
+    (ok, output_text) — the output is the macro's own printed lines
+    plus any error, so the caller can show it inline. The file runs
+    with ``doc`` pre-bound, inside one transaction: a failure on any
+    action rolls the whole replay back (no half-applied model, no
+    name collisions on retry), and a success is one undo step. The
+    caller must not replay while a guided panel transaction is open
+    (transactions do not nest — opening one commits the panel's);
+    the panel checks that before calling."""
+    if doc is None:
+        return (False, "ERROR: no document — open the target "
+                       "document first.\n")
     try:
         with open(path, "r") as handle:
             source = handle.read()
     except Exception as exc:
         return (False, "ERROR: cannot read %r (%s)\n" % (path, exc))
+    before_names, before_tips = _replay_snapshot(doc)
     buffer = io.StringIO()
     glob = {"__name__": "macros_replay", "doc": doc}
     old_out, old_err = sys.stdout, sys.stderr
     try:
         sys.stdout, sys.stderr = buffer, buffer
-        exec(compile(source, path, "exec"), glob)
+        doc.openTransaction("Macro replay")
+        try:
+            exec(compile(source, path, "exec"), glob)
+        except BaseException:
+            _rollback_replay(doc, before_names, before_tips)
+            raise
+        doc.commitTransaction()
     except Exception as exc:
-        return (False, buffer.getvalue() + "ERROR: %s\n" % exc)
+        return (False, buffer.getvalue() + "ERROR: %s\n"
+                "The replay was rolled back — the document is "
+                "unchanged.\n" % exc)
     finally:
         sys.stdout, sys.stderr = old_out, old_err
     return (True, buffer.getvalue())
@@ -1032,6 +1164,19 @@ class MacrosPanel(object):
         if doc is None:
             self._set_status(
                 "No active document — open the target document first.")
+            return
+        # R-15: replay opens a transaction; transactions do not
+        # nest, so replaying over an open guided panel would
+        # commit the panel's uncommitted feature. Refuse plainly.
+        try:
+            import ModernDisplayPanelBase as _PanelBase
+            panel_open = _PanelBase.guided_task_panel_open()
+        except Exception:
+            panel_open = False
+        if panel_open:
+            self._set_status(
+                "Close the open feature panel first — a replay "
+                "cannot run over its uncommitted work.")
             return
         try:
             ok, output = replay_macro(path, doc)

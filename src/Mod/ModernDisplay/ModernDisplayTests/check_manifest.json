@@ -3156,5 +3156,56 @@
    ]
   },
   "total": 45
+ },
+ "r15_gui": {
+  "gates": {
+   "gate_r15": [
+    "r15_macro_script_one_transaction",
+    "r15_macro_replay_ok_tip",
+    "r15_macro_replay_one_undo_step",
+    "r15_macro_one_undo_removes_all",
+    "r15_macro_redo_restores_tip",
+    "r15_macro_failure_rolls_back",
+    "r15_macro_failure_says_rolled_back",
+    "r15_macro_retry_no_name_collision",
+    "r15_macro_old_style_verify_remove",
+    "r15_macro_pattern_tip_explicit",
+    "r15_form_create_one_undo",
+    "r15_form_subdivide_one_undo_each",
+    "r15_form_push_pull_one_undo",
+    "r15_form_one_undo_restores",
+    "r15_form_convert_no_undo_step",
+    "r15_form_refusal_no_transaction",
+    "r15_report_view_clean_happy_path",
+    "r15_form_subdivide_failure_rolls_back",
+    "r15_form_create_failure_no_leak",
+    "r15_form_panel_remembers_live_form",
+    "r15_form_panel_not_retargeted_by_name",
+    "r15_snapshot_live_doc_identity",
+    "r15_snapshot_stale_after_reopen",
+    "r15_flow_return_stale_noop",
+    "r15_reopen_panel_stale_refused",
+    "r15_split_return_stale_refused",
+    "r15_poll_snapshot_seeded",
+    "r15_poll_snapshot_dropped_on_close",
+    "r15_poll_reopen_fresh_seed",
+    "r15_sketch_session_identity",
+    "r15_dimension_session_live",
+    "r15_dimension_session_not_retargeted",
+    "r15_delete_guard_stale_record_noop",
+    "r15_delete_guard_close_pops_own_only",
+    "r15_delete_guard_close_pops_record",
+    "r15_delete_dialog_remove_stale_refused",
+    "r15_extrude_panel_open",
+    "r15_new_sketch_commit_failure_refused",
+    "r15_edit_session_commit_failure_honest",
+    "r15_panel_close_after_failure_clean",
+    "r15_hole_panel_open",
+    "r15_hole_face_sketch_commit_failure_refused",
+    "r15_hole_from_sketch_commit_failure_refused",
+    "r15_empty_doc_panel_open",
+    "r15_cancel_leaves_empty_body_no_feature"
+   ]
+  }
  }
 }

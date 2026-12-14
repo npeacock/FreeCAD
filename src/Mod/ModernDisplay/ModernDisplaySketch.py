@@ -9230,6 +9230,37 @@ def sketch_in_edit():
         return None
 
 
+def session_identity(sk):
+    """Live identity of a sketch-edit session (R-15): the document
+    and sketch wrappers themselves. Sessions were keyed by sketch
+    NAME, so closing a document and opening another whose sketch
+    has the same name — before a poll tick saw no sketch in edit —
+    carried the old session's defaults, suppressions and tool
+    state into the wrong document. Identity comparison restarts
+    the session instead. The name is kept beside it for the gates
+    and diagnostics that read it."""
+    if sk is None:
+        return None
+    try:
+        return (sk.Document, sk)
+    except Exception:
+        return (None, sk)
+
+
+def same_session(identity, sk):
+    """True when ``identity`` (from session_identity) is exactly
+    the session for the live sketch ``sk``."""
+    if identity is None or sk is None:
+        return False
+    doc, stored = identity
+    if stored is not sk:
+        return False
+    try:
+        return doc is sk.Document
+    except Exception:
+        return False
+
+
 def active_sketch_tool():
     """Name of the active stock sketch tool, or None (GUI only).
 
@@ -9494,6 +9525,7 @@ if QtWidgets is not None:
         def __init__(self, parent=None):
             super().__init__(parent)
             self._session_sketch = None  # Name of the sketch in edit
+            self._session_identity = None  # R-15 live (doc, sketch)
             self._prev_defaults = None
             self._snap_touched = False
             self._last_signature = None
@@ -9504,7 +9536,10 @@ if QtWidgets is not None:
             self._last_selection_sig = None
             self._options_owner = None  # None | "stock" | "clone"
             self._options_widget = None
-            self._vis_restore = {}  # S14: sketch name -> {stable geo id: layer}
+            # S14: id(sketch) -> (sketch, {stable geo id: layer});
+            # R-15 identity-keyed, not name-keyed (a same-named
+            # sketch in another document must not inherit it).
+            self._vis_restore = {}
             self._slice_on = False  # S14: this palette turned Slice on
             self._build()
             self._timer = QtCore.QTimer(self)
@@ -10341,7 +10376,7 @@ if QtWidgets is not None:
                 pass
             try:
                 if category in ("Profile", "Points", "Construction"):
-                    restore = self._vis_restore.setdefault(sk.Name, {})
+                    restore = self._vis_restore_for(sk)
                     set_sketch_category_visible(
                         sk, category, bool(checked), restore)
                 elif category in ("Dimensions", "Constraints"):
@@ -10417,7 +10452,7 @@ if QtWidgets is not None:
                 return
             try:
                 to_hide_geo = []
-                restore = self._vis_restore.setdefault(sk.Name, {})
+                restore = self._vis_restore_for(sk)
                 for cat in ("Profile", "Points", "Construction"):
                     if state.get(cat, True):
                         continue
@@ -10473,6 +10508,25 @@ if QtWidgets is not None:
             except Exception:
                 pass
 
+        def _vis_restore_for(self, sk):
+            """The visibility-restore map for exactly this live
+            sketch (R-15), pruning entries whose document closed."""
+            for key, (stored, _restore) in \
+                    list(self._vis_restore.items()):
+                try:
+                    live = any(
+                        d is stored.Document
+                        for d in App.listDocuments().values())
+                except Exception:
+                    live = False
+                if not live:
+                    self._vis_restore.pop(key, None)
+            entry = self._vis_restore.get(id(sk))
+            if entry is None or entry[0] is not sk:
+                entry = (sk, {})
+                self._vis_restore[id(sk)] = entry
+            return entry[1]
+
         def _on_finish(self):
             if not finish_sketch():
                 App.Console.PrintWarning(
@@ -10493,7 +10547,8 @@ if QtWidgets is not None:
                 if self._session_sketch is not None:
                     self._end_session()
                 return
-            if self._session_sketch != sk.Name:
+            if not same_session(
+                    getattr(self, "_session_identity", None), sk):
                 self._begin_session(sk)
             self._refresh(sk)
 
@@ -10501,6 +10556,7 @@ if QtWidgets is not None:
             """A sketch entered edit: apply Modern defaults, arm the
             P9 flow return (unless P5 owns it), show the palette."""
             self._session_sketch = sk.Name
+            self._session_identity = session_identity(sk)
             self._snap_touched = False
             self._slice_on = False
             self._last_signature = None
@@ -10535,6 +10591,7 @@ if QtWidgets is not None:
             restore_sketch_defaults(self._prev_defaults, self._snap_touched)
             self._prev_defaults = None
             self._session_sketch = None
+            self._session_identity = None
             self._last_signature = None
             self._last_summary = None
             if self._slice_on:
@@ -11623,9 +11680,10 @@ if QtWidgets is not None:
                           else obj)
                 if target is None:
                     return
-                if manager.session_sketch() is None:
+                session = manager.session_sketch()
+                if session is None:
                     return
-                if target.Name != manager.session_sketch().Name:
+                if target is not session:
                     return
                 manager.queue_dim_pick(
                     sub if isinstance(sub, str) else "",
@@ -11667,6 +11725,7 @@ if QtWidgets is not None:
             self._timer = QtCore.QTimer(self)
             self._timer.timeout.connect(self._tick_safe)
             self._session_sketch = None
+            self._session_identity = None  # R-15 live (doc, sketch)
             self._gl = None
             self._view = None
             self._view_cb = None
@@ -11826,12 +11885,22 @@ if QtWidgets is not None:
                 self._timer.start(self._POLL_MS)
 
         def session_sketch(self):
+            # R-15: the stored live sketch, never a same-named
+            # sketch resolved in whatever document is active now.
+            # A closed document ends the session's claim.
+            identity = getattr(self, "_session_identity", None)
+            if identity is None:
+                return None
+            doc, sk = identity
             try:
-                if self._session_sketch is None:
+                if not any(d is doc
+                           for d in App.listDocuments().values()):
                     return None
-                return App.ActiveDocument.getObject(self._session_sketch)
+                if doc.getObject(sk.Name) is not sk:
+                    return None
             except Exception:
                 return None
+            return sk
 
         def dim_tool_active(self):
             return self._dim is not None
@@ -11849,7 +11918,8 @@ if QtWidgets is not None:
                 if self._session_sketch is not None:
                     self._end_session()
                 return
-            if self._session_sketch != sk.Name:
+            if not same_session(
+                    getattr(self, "_session_identity", None), sk):
                 self._begin_session(sk)
             if self._dim is not None:
                 return  # pick-driven; the poll stays out of the way
@@ -11872,10 +11942,11 @@ if QtWidgets is not None:
                     self._pending_exact = None
 
         def _begin_session(self, sk):
-            if self._session_sketch is not None \
-                    and self._session_sketch != sk.Name:
+            if self._session_sketch is not None and not same_session(
+                    getattr(self, "_session_identity", None), sk):
                 self._end_session()
             self._session_sketch = sk.Name
+            self._session_identity = session_identity(sk)
             self._drag = None
             self._tool_last = None
             self._pending_exact = None
@@ -11930,6 +12001,7 @@ if QtWidgets is not None:
             # suppressions lift.
             self._assumption_engine.close()
             self._session_sketch = None
+            self._session_identity = None
             self._tool_last = None
             self._pending_exact = None
             try:

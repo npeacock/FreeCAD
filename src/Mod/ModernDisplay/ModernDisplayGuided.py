@@ -622,11 +622,51 @@ def write_side_type(feature, side):
 # ---------------------------------------------------------------------------
 
 def ensure_document():
-    """Return the active document, creating one if none is open."""
+    """Return the active document, creating one if none is open.
+
+    R-15 decision (was undocumented, C-S2): the document and the
+    Body (ensure_body) are created OUTSIDE the panel transaction,
+    deliberately. They are the user's container, not panel work:
+    Cancel removes the panel's feature exactly and leaves the empty
+    Body/document standing, ready for the next feature. Rolling
+    them back on Cancel would also delete a Body the user may have
+    started using (a sketch created mid-panel survives Cancel by
+    the same rule)."""
     doc = App.ActiveDocument
     if doc is None:
         doc = App.newDocument("Modern")
     return doc
+
+
+def doc_is_live(doc):
+    """True when ``doc`` is still an open document — identity, not
+    name (R-15: a closed-and-reopened document reuses the name but
+    is a different document; watchers and snapshots must never act
+    on it by name)."""
+    if doc is None:
+        return False
+    try:
+        return any(d is doc for d in App.listDocuments().values())
+    except Exception:
+        return False
+
+
+def snapshot_live_doc(snapshot):
+    """The live document a panel/watcher snapshot belongs to, or
+    None when it is gone (R-15). Snapshots carry the live document
+    wrapper (``_doc_obj``) beside its name; when present it is
+    authoritative — if that document closed, the snapshot is stale
+    even if a same-named document is now open, and the caller must
+    disarm/refuse rather than act on the new document. A snapshot
+    without the wrapper (built by hand, consumed immediately)
+    falls back to the name lookup."""
+    doc = snapshot.get("_doc_obj") if snapshot else None
+    if doc is not None:
+        return doc if doc_is_live(doc) else None
+    try:
+        return App.getDocument(snapshot["doc"])
+    except Exception:
+        return None
 
 
 def get_bodies(doc):
@@ -1793,6 +1833,10 @@ def edit_snapshot_for_feature(feature):
         "command": _GUIDED_EDIT_COMMAND[kind],
         "wb": wb_name,
         "doc": doc.Name,
+        # R-15 live identity beside the names (see snapshot_live_doc).
+        "_doc_obj": doc,
+        "_body_obj": body,
+        "_feature_obj": feature,
         "body": body.Name,
         "feature": feature.Name,
         "sketch": sketch.Name if sketch is not None else None,
@@ -8599,6 +8643,28 @@ if Gui is not None and QtWidgets is not None:
                 self._feature_committed = True
             return True
 
+        def _commit_edit_session(self):
+            """Commit an edit session so far (the sketch round-trip
+            commit point), honouring failure (R-15: the edit-path
+            callers used to swallow commitTransaction exceptions and
+            mark the feature committed anyway, then open a new
+            transaction over a still-open one). Returns True when
+            the session is committed (or nothing was open); False
+            leaves _txn_open set so Cancel still aborts exactly."""
+            if not self._txn_open:
+                return True
+            try:
+                self._commit_transaction()
+            except Exception as exc:  # noqa: BLE001 - loud (R-15)
+                App.Console.PrintWarning(
+                    "Modern guided panel: edit-session commit "
+                    "failed (%s) — the transaction is still open\n"
+                    % exc)
+                return False
+            self._txn_open = False
+            self._feature_committed = True
+            return True
+
         # -- R-9 thin-base hooks (PartDesign specifics) --------------
         def _is_registered_active(self):
             return _active_panel is self
@@ -10912,15 +10978,21 @@ if Gui is not None and QtWidgets is not None:
                         % (self._edit_original_feature_name,
                            self.feature.Name))
                     return
-                if self._txn_open:
-                    try:
-                        self.doc.commitTransaction()
-                    except Exception:
-                        pass
-                    self._txn_open = False
-                    self._feature_committed = True
-            else:
-                self._commit_feature_transaction()
+                if not self._commit_edit_session():
+                    self.status_label.setText(
+                        "Cannot create a sketch — committing this "
+                        "edit failed, so the edit is still open. "
+                        "OK or Cancel first.")
+                    return
+            elif not self._commit_feature_transaction():
+                # R-15: opening the sketch transaction over a
+                # still-open feature transaction would implicitly
+                # commit it (transactions do not nest).
+                self.status_label.setText(
+                    "Cannot create a sketch — the feature could "
+                    "not be committed first. Close the panel and "
+                    "try again.")
+                return
             if support is None:
                 # F3: "Pick a face in the canvas…" — arm the canvas
                 # pick instead of creating a sketch now. The feature
@@ -11203,10 +11275,13 @@ if Gui is not None and QtWidgets is not None:
         # drives the SAME object (architect SF-4 identity contract:
         # no delete-recreate churn).
         def _snapshot_state(self):
-            """Serialisable snapshot of the panel's state, taken when
-            leaving for sketch edit so the panel can be re-created
-            with its state restored on return.  Subclasses add their
-            params via ``_snapshot_params``."""
+            """Snapshot of the panel's state, taken when leaving
+            for sketch edit so the panel can be re-created with its
+            state restored on return.  Subclasses add their params
+            via ``_snapshot_params``.  R-15: beside the names it
+            carries the live document/Body/feature wrappers, so a
+            close/reopen under the same names reads as stale, not
+            as this panel's document."""
             try:
                 wb = Gui.activeWorkbench()
                 wb_name = (wb.name() if callable(getattr(wb, "name", None))
@@ -11218,6 +11293,12 @@ if Gui is not None and QtWidgets is not None:
                 "command": self._command_name,
                 "wb": wb_name,
                 "doc": self.doc.Name,
+                # R-15 live identity beside the names: the return
+                # watcher must not reopen this panel on a
+                # same-named document after a close/reopen.
+                "_doc_obj": self.doc,
+                "_body_obj": self.body,
+                "_feature_obj": self.feature,
                 "body": self.body.Name,
                 "feature": (self.feature.Name
                             if self.feature is not None else None),
@@ -11392,13 +11473,12 @@ if Gui is not None and QtWidgets is not None:
                 # helper refuses on the edit path by design — this
                 # commit is the guarded one).  The snapshot carries
                 # "edit" so the return opens a fresh edit session.
-                if self._txn_open:
-                    try:
-                        self.doc.commitTransaction()
-                    except Exception:
-                        pass
-                    self._txn_open = False
-                    self._feature_committed = True
+                if not self._commit_edit_session():
+                    self.status_label.setText(
+                        "Cannot open the sketch — committing this "
+                        "edit failed, so the edit is still open. "
+                        "OK or Cancel first.")
+                    return False
                 snapshot = self._snapshot_state()
                 snapshot["edit"] = True
                 snapshot["edit_round_trip"] = True
@@ -14080,7 +14160,10 @@ if Gui is not None and QtWidgets is not None:
                         "— re-run the command to continue the feature\n")
                     self.stop()
                     return
-                doc = App.getDocument(self.snapshot["doc"])
+                # R-15: live identity — a same-named reopened
+                # document is not ours; disarm instead of
+                # reopening the panel on it.
+                doc = snapshot_live_doc(self.snapshot)
             except Exception:
                 self.stop()
                 return
@@ -14091,7 +14174,7 @@ if Gui is not None and QtWidgets is not None:
                 # Another document may be active (the user switched
                 # away mid-edit) — wait for ours to come back.
                 active = App.ActiveDocument
-                if active is None or active.Name != doc.Name:
+                if active is not doc:
                     return
                 gui_doc = Gui.ActiveDocument
                 in_edit = (gui_doc.getInEdit()
@@ -14183,7 +14266,7 @@ if Gui is not None and QtWidgets is not None:
                         "the feature is unchanged, re-select it\\n")
                     self.stop()
                     return
-                doc = App.getDocument(self.snapshot["doc"])
+                doc = snapshot_live_doc(self.snapshot)
             except Exception:
                 self.stop()
                 return
@@ -14192,7 +14275,7 @@ if Gui is not None and QtWidgets is not None:
                 return
             try:
                 active = App.ActiveDocument
-                if active is None or active.Name != doc.Name:
+                if active is not doc:
                     return
                 gui_doc = Gui.ActiveDocument
                 in_edit = (gui_doc.getInEdit()
@@ -14241,10 +14324,11 @@ if Gui is not None and QtWidgets is not None:
             if not obj.isDerivedFrom("Sketcher::SketchObject"):
                 return False
             doc = App.ActiveDocument
-            if doc is None or doc.Name != obj.Document.Name:
+            if doc is None or obj.Document is not doc:
                 return False
             _flow_watcher = _SketchFlowReturnWatcher(
-                {"doc": doc.Name, "sketch": obj.Name})
+                {"doc": doc.Name, "sketch": obj.Name,
+                 "_doc_obj": doc, "_sketch_obj": obj})
             return True
         except Exception:
             return False
@@ -14258,14 +14342,16 @@ if Gui is not None and QtWidgets is not None:
         invalid consumer as the return target (so the user lands on
         the broken feature), and the record in LAST_FLOW_RETURN.
         Returns True when a return happened."""
-        try:
-            doc = App.getDocument(snapshot["doc"])
-        except Exception:
-            doc = None
+        doc = snapshot_live_doc(snapshot)
         if doc is None:
             return False
         sketch = doc.getObject(snapshot["sketch"])
         if sketch is None:
+            return False
+        # R-15: the sketch must be the very object that was in
+        # edit, not a same-named replacement.
+        sketch_obj = snapshot.get("_sketch_obj")
+        if sketch_obj is not None and sketch is not sketch_obj:
             return False
         try:
             doc.recompute()
@@ -14366,14 +14452,20 @@ if Gui is not None and QtWidgets is not None:
             return False
         if not _open_guided_panel(snapshot.get("command") or "Modern"):
             return False
-        try:
-            doc = App.getDocument(snapshot["doc"])
-        except Exception:
-            doc = None
+        # R-15: live identity — never reopen on a same-named
+        # document/Body/feature after a close/reopen or a
+        # delete/recreate under the same name.
+        doc = snapshot_live_doc(snapshot)
         if doc is None:
             return False
         body = doc.getObject(snapshot["body"])
         feature = doc.getObject(snapshot["feature"])
+        if snapshot.get("_body_obj") is not None \
+                and body is not snapshot["_body_obj"]:
+            body = None
+        if snapshot.get("_feature_obj") is not None \
+                and feature is not snapshot["_feature_obj"]:
+            feature = None
         if body is None or feature is None:
             App.Console.PrintWarning(
                 "Modern guided panel: the Body or feature is gone — "
@@ -17347,7 +17439,15 @@ if Gui is not None and QtWidgets is not None:
             transaction first, so the sketch survives a later
             Cancel (the P1 mid-panel-commit rule).  Returns the
             sketch, or None with an inline message."""
-            self._commit_feature_transaction()
+            if not self._commit_feature_transaction():
+                # R-15: opening the sketch transaction over a
+                # still-open feature transaction would implicitly
+                # commit it (transactions do not nest).
+                self.status_label.setText(
+                    "Cannot place the hole — the feature could "
+                    "not be committed first. Close the panel and "
+                    "try again.")
+                return None
             try:
                 self.doc.openTransaction("Modern Hole Sketch")
                 sk = create_sketch(self.doc, self.body, (target, sub))
@@ -18105,7 +18205,14 @@ if Gui is not None and QtWidgets is not None:
                 return self.sketch
             if self._from_sketch is None:
                 return None
-            self._commit_feature_transaction()
+            if not self._commit_feature_transaction():
+                # R-15: see _create_face_sketch — never open the
+                # sketch transaction over a still-open feature one.
+                self.status_label.setText(
+                    "Cannot take points from that sketch — the "
+                    "feature could not be committed first. Close "
+                    "the panel and try again.")
+                return None
             try:
                 self.doc.openTransaction("Modern Hole Sketch")
                 sk = self.doc.addObject("Sketcher::SketchObject",
@@ -32070,6 +32177,10 @@ if Gui is not None and QtWidgets is not None:
             global _SPLIT_BODY_PRESET
             preset = _SPLIT_BODY_PRESET
             _SPLIT_BODY_PRESET = None
+            # R-15: stale-document preset — ignore (see command).
+            if preset and preset.get("_doc_obj") is not None \
+                    and preset["_doc_obj"] is not self.doc:
+                preset = None
             if preset:
                 try:
                     tool_name = preset.get("tool")
@@ -32477,7 +32588,9 @@ if Gui is not None and QtWidgets is not None:
                 planes_before = []
             _SPLIT_BODY_RETURN = {"body": self.body.Name,
                                   "planes_before": planes_before,
-                                  "doc": self.doc.Name}
+                                  "doc": self.doc.Name,
+                                  "_doc_obj": self.doc,
+                                  "_body_obj": self.body}
             _SPLIT_BODY_PRESET = None
             self.reject()
             # The dialog does NOT close itself on a programmatic
@@ -33418,13 +33531,20 @@ if Gui is not None and QtWidgets is not None:
         started, offering "create offset plane" again."""
         global _SPLIT_BODY_PRESET
         ret = _SPLIT_BODY_RETURN or {}
-        doc_name = ret.get("doc")
         body_name = ret.get("body")
         before = set(ret.get("planes_before") or [])
         new_plane = None
+        # R-15: the return belongs to the live document it was
+        # recorded in; if that document closed, do not reopen
+        # Split Body on a same-named replacement.
+        doc = snapshot_live_doc(ret) if ret else None
+        if ret and doc is None:
+            _SPLIT_BODY_PRESET = None
+            _PanelBase.visible_refusal(
+                "Split Body could not be reopened — its document "
+                "has closed. Run Split Body again to continue.")
+            return
         try:
-            doc = (App.getDocument(doc_name) if doc_name
-                   else App.ActiveDocument)
             if doc is not None:
                 for o in doc.Objects:
                     if (o.TypeId == "PartDesign::Plane"
@@ -33433,7 +33553,9 @@ if Gui is not None and QtWidgets is not None:
                         break
         except Exception:
             new_plane = None
-        _SPLIT_BODY_PRESET = {"body": body_name, "tool": new_plane}
+        _SPLIT_BODY_PRESET = {"body": body_name, "tool": new_plane,
+                              "_doc_obj": doc,
+                              "_body_obj": ret.get("_body_obj")}
         try:
             Gui.runCommand("Modern_SplitBody")
         except Exception as exc:  # noqa: BLE001 - warn, keep going
@@ -33465,11 +33587,19 @@ if Gui is not None and QtWidgets is not None:
             # normal ensure_body.
             preset = _SPLIT_BODY_PRESET or {}
             preset_body = None
+            # R-15: a preset recorded in another (or a closed)
+            # document is stale — ignore it, never resolve its
+            # Body name in this document.
+            if preset.get("_doc_obj") is not None \
+                    and preset["_doc_obj"] is not doc:
+                preset = {}
             if preset.get("body"):
                 try:
                     cand = doc.getObject(preset["body"])
                     if (cand is not None
-                            and cand.TypeId == "PartDesign::Body"):
+                            and cand.TypeId == "PartDesign::Body"
+                            and (preset.get("_body_obj") is None
+                                 or cand is preset["_body_obj"])):
                         preset_body = cand
                 except Exception:
                     preset_body = None

@@ -635,8 +635,10 @@ LAST_POLL_CORRECTION = {}
 # the same file reuses the Name, and a stale snapshot would then
 # "correct" a change that never happened in the new document (caught
 # by the piece-2 probe).  The record keeps the Body wrapper alive so
-# its id cannot be reused while the entry exists; entries for closed
-# documents are pruned on every poll (see _prune_poll_snapshots).
+# its id cannot be reused while the entry exists, lookup verifies the
+# stored Body IS the caller's Body (R-15), and entries are dropped
+# when their document closes (the rollback-cache observer below,
+# R-15) as well as pruned on every poll (_prune_poll_snapshots).
 _POLL_SNAPSHOTS = {}
 
 
@@ -702,13 +704,30 @@ def _body_prop_snapshot(body):
     return snap
 
 
+def _store_poll_snapshot(body, snap):
+    # R-15: the record carries the live document too, so the close
+    # observer can drop exactly this document's entries; installing
+    # the observer here means invalidation does not wait for the
+    # first rollback-cache use.
+    try:
+        doc = body.Document
+    except Exception:
+        doc = None
+    _POLL_SNAPSHOTS[_poll_key(body)] = {
+        "body": body, "doc": doc, "snap": snap}
+    try:
+        _ensure_rollback_observer()
+    except Exception:
+        pass
+
+
 def seed_poll_snapshot(body):
     """Store the current per-solid property snapshot for ``body`` and
     return it.  The next poll compares against this — call it (or let
     ``poll_correct`` call it) before any out-of-strip edit is expected."""
     snap = _body_prop_snapshot(body)
     _prune_poll_snapshots()
-    _POLL_SNAPSHOTS[_poll_key(body)] = {"body": body, "snap": snap}
+    _store_poll_snapshot(body, snap)
     return snap
 
 
@@ -937,9 +956,14 @@ def poll_correct(body):
     key = _poll_key(body)
     new_snap = _body_prop_snapshot(body)
     rec = _POLL_SNAPSHOTS.get(key)
+    # R-15 identity: a record whose stored Body is not this Body
+    # (recycled id, stale entry) is not this Body's snapshot —
+    # reseed instead of diffing against another document's state.
+    if rec is not None and rec.get("body") is not body:
+        rec = None
     old_snap = rec["snap"] if rec is not None else None
     if old_snap is None:
-        _POLL_SNAPSHOTS[key] = {"body": body, "snap": new_snap}
+        _store_poll_snapshot(body, new_snap)
         return None
     # Changed solids, earliest in Group order first.
     feats = body_features(body)
@@ -964,7 +988,7 @@ def poll_correct(body):
             changed.append((feat, diff))
     if not changed:
         # Re-seed so newly created solids enter the snapshot.
-        _POLL_SNAPSHOTS[key] = {"body": body, "snap": new_snap}
+        _store_poll_snapshot(body, new_snap)
         return None
     idx = tip_index(body)
     # HX-1 (c): with nothing post-Tip there is no rollback to
@@ -974,7 +998,7 @@ def poll_correct(body):
     # back (Neal's "tons of errors, every operation leaves
     # some").  Seed silently and leave the model alone.
     if idx >= len(feats) - 1:
-        _POLL_SNAPSHOTS[key] = {"body": body, "snap": new_snap}
+        _store_poll_snapshot(body, new_snap)
         return None
     # The earliest changed solid decides: a post-Tip change anywhere
     # rolls the Tip forward to the EARLIEST changed post-Tip solid
@@ -1364,6 +1388,12 @@ class _RollbackCacheObserver(object):
     def slotDeletedDocument(self, doc):
         _ROLLBACK_WRITTEN.pop(id(doc), None)
         _ROLLBACK_WRITING.discard(id(doc))
+        # R-15: poll snapshots for the closed document die with it,
+        # so a reopened same-named document starts from a fresh
+        # seed, never a stale diff.
+        for key, rec in list(_POLL_SNAPSHOTS.items()):
+            if rec.get("doc") is doc:
+                _POLL_SNAPSHOTS.pop(key, None)
 
     def slotChangedDocument(self, doc, prop):
         if prop == "RollbackExcluded" \

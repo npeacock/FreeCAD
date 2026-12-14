@@ -41,6 +41,17 @@ selection-behaviour contract (A5a), and the task strip (A4).
   in Settings (automatic behaviour group, on by default) turns the
   log off: the same choices are then made silently, exactly as
   before. The sketch assumption log is separate and unchanged.
+- **Transaction safety (R-15):** a macro replay is atomic — every
+  action runs in one transaction, the Body Tip is set explicitly
+  after each solid feature (patterns included), a failure rolls the
+  whole replay back so a retry cannot collide with half-applied
+  names, and one Undo removes a successful replay. Form actions
+  (create, subdivide, push/pull) are likewise one undo step each,
+  with a failed action leaving nothing behind. Return watchers,
+  sketch sessions, the timeline poll and the delete guard all key
+  on the live document, so closing a document and opening another
+  under the same name never retargets them. Bug fixes, no switch:
+  the old behaviour was the defect.
 
 ## What it is / is not
 
