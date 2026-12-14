@@ -553,6 +553,7 @@ import Part
 
 import ModernDisplayRegistry as _Registry
 import ModernDisplayEvents as _Events
+import ModernDisplayParameters as _Parameters
 import ModernDisplayPanelBase as _PanelBase
 from ModernDisplayPanelBase import GuidedTaskPanelBase
 
@@ -3115,288 +3116,72 @@ def uptofirst_effective_length(base_shape, profile_faces, origin,
 
 
 # ---------------------------------------------------------------------------
-# F7: feature-panel parameter binding — headless engine
+# F7: feature-panel parameter binding — headless wrappers (R-16)
 # ---------------------------------------------------------------------------
-# The S9b parameter engine (ModernDisplaySketch) already binds sketch
-# dimensions to the document's Parameters VarSet; the feature panels
-# reuse it for feature values (Pad Length, Revolution Angle, ...).
-# These helpers are headless (FreeCADCmd): they bind any feature
-# property path to an expression, validate before writing, and never
-# leave a bad binding behind (D6). The guided panels call them
-# through the binding fields below; the corpus and probes call them
-# directly. No product names anywhere in this code (naming rule D9).
+# The parameter engine is the leaf module ModernDisplayParameters:
+# the single implementation the sketch dimensions, these feature
+# panels and the assembly joint panel share. What stays here is
+# only the feature-specific value access (a property path, dotted
+# for the Offset Plane z) passed to the engine as read/write
+# callables. Headless (FreeCADCmd); the guided panels call these
+# through the binding fields below, the corpus and probes call
+# them directly. No product names anywhere (naming rule D9).
 
-_SKETCH_PARAMETER_FUNCTIONS = None
-
-
-def _sketch_parameter_functions():
-    """(normalize, display, find_refs, get_object, list_params,
-    set_value, delete, rename, add) from the sketch parameter engine,
-    lazily imported and cached — this module must stay importable
-    without the sketch module loaded. None when unavailable."""
-    global _SKETCH_PARAMETER_FUNCTIONS
-    if _SKETCH_PARAMETER_FUNCTIONS is not None:
-        return _SKETCH_PARAMETER_FUNCTIONS
-    try:
-        import ModernDisplaySketch as _Sk
-        _SKETCH_PARAMETER_FUNCTIONS = (
-            _Sk.normalize_expression, _Sk.display_expression,
-            _Sk.find_parameter_references, _Sk.get_parameters_object,
-            _Sk.list_parameters, _Sk.set_parameter_value,
-            _Sk.delete_parameter, _Sk.rename_parameter,
-            _Sk.add_parameter)
-    except Exception:
-        _SKETCH_PARAMETER_FUNCTIONS = None
-    return _SKETCH_PARAMETER_FUNCTIONS
-
-
-def _invalid_object_names(doc):
-    """Names of objects whose State contains "Invalid"."""
-    out = []
-    try:
-        objects = list(doc.Objects)
-    except Exception:
-        return out
-    for obj in objects:
-        try:
-            if "Invalid" in (obj.State or []):
-                out.append(obj.Name)
-        except Exception:
-            continue
-    return out
-
-
-def _feature_expression_value(result, unit, expression):
-    """float value of an evalExpression result, with a unit check.
-
-    ``unit`` is the feature property's unit: "mm" (length), "deg"
-    (angle), "count" (an integer occurrence count). A length result
-    is accepted for a length property, an angle result for an angle
-    property, a plain number for any of them (taken as the property's
-    unit); a count must also be integral. Anything else fails loud,
-    naming the expression and the expected unit — the stock engine
-    does NOT refuse a unit mismatch on a feature property (a deg
-    expression bound to Length stores 90.0 as the length, probe
-    2026-12-09), so this check is what keeps a bad binding from
-    silently becoming a wrong value (D6).
-    """
-    try:
-        import FreeCAD as _App
-    except Exception:
-        _App = App
-    if isinstance(result, (int, float)):
-        value = float(result)
-    else:
-        try:
-            qty = result.Value
-        except Exception:
-            raise ValueError(
-                "expression %r did not evaluate to a number"
-                % (expression,))
-        try:
-            result_unit = result.Unit
-        except Exception:
-            result_unit = None
-        if result_unit is not None:
-            try:
-                if unit == "mm":
-                    ok = result_unit == _App.Units.Unit("mm") \
-                        or result_unit == _App.Units.Unit("")
-                elif unit == "deg":
-                    ok = result_unit == _App.Units.Unit("deg") \
-                        or result_unit == _App.Units.Unit("")
-                elif unit == "count":
-                    ok = result_unit == _App.Units.Unit("")
-                else:
-                    ok = True
-            except Exception:
-                ok = True
-            if not ok:
-                raise ValueError(
-                    "expression %r evaluates to %s, but this value "
-                    "needs %s" % (expression, result_unit, unit))
-        value = float(qty)
-    if unit == "count":
-        if abs(value - round(value)) > 1e-9:
-            raise ValueError(
-                "expression %r evaluates to %s, but an occurrence "
-                "count must be a whole number" % (expression, value))
-        return int(round(value))
-    return value
+_invalid_object_names = _Parameters.invalid_object_names
 
 
 def feature_expression(feature, path):
     """The expression bound to a feature property path, or None.
 
     ``path`` is a property name ("Length") or a dotted sub-path
-    ("AttachmentOffset.Base.z"). Stock stores a sub-path binding
-    with a leading dot (".AttachmentOffset.Base.z", probe
-    2026-12-09) while a plain property is stored bare — both
-    spellings are checked.
+    ("AttachmentOffset.Base.z"); both stored spellings are
+    checked by the shared engine.
     """
-    if feature is None:
-        return None
-    try:
-        engine = feature.ExpressionEngine or []
-    except Exception:
-        return None
-    for entry_path, expr in engine:
-        try:
-            if entry_path == path or entry_path == "." + path:
-                return expr
-        except Exception:
-            continue
-    return None
+    return _Parameters.bound_expression(feature, path)
 
 
-def _feature_path_value(feature, path):
-    """The current (evaluated) value of a property path, as a float.
-
-    Dotted paths walk attributes ("AttachmentOffset.Base.z" reads the
-    Placement's z in mm). Raises ValueError when the path does not
-    resolve to a number.
-    """
-    try:
-        obj = feature
-        for part in str(path).split("."):
-            obj = getattr(obj, part)
-    except Exception as exc:
-        raise ValueError(
-            "could not read %r on %s: %s"
-            % (path, getattr(feature, "Name", "?"), exc))
-    try:
-        return float(obj.Value) if hasattr(obj, "Value") else float(obj)
-    except Exception:
-        raise ValueError(
-            "%r on %s did not read as a number"
-            % (path, getattr(feature, "Name", "?")))
-
-
-def _feature_set_path_value(feature, path, value):
-    """Set a property path to a static value, preserving siblings.
-
-    A plain property is a setattr. A dotted path sets only the leaf:
-    "AttachmentOffset.Base.z" rebuilds the Placement with just Base.z
-    replaced, so x, y and the rotation survive the write.
-    """
-    parts = str(path).split(".")
-    if len(parts) == 1:
-        try:
-            setattr(feature, parts[0], float(value))
-        except Exception as exc:
-            raise ValueError("could not set %r: %s" % (path, exc))
-        return
-    if parts == ["AttachmentOffset", "Base", "z"]:
-        try:
-            pl = feature.AttachmentOffset
-            base = pl.Base
-            feature.AttachmentOffset = App.Placement(
-                App.Vector(base.x, base.y, float(value)), pl.Rotation)
-        except Exception as exc:
-            raise ValueError("could not set %r: %s" % (path, exc))
-        return
-    raise ValueError("unsupported dotted path %r" % (path,))
+_feature_path_value = _Parameters.property_path_value
+_feature_set_path_value = _Parameters.set_property_path_value
 
 
 def bind_feature_to_expression(feature, path, expression, unit):
     """Bind a feature property to an expression.
 
-    ``expression`` is user text ("=width * 2") or the engine form;
-    it is normalized (S9b rules) and validated (evalExpression +
-    unit check) before anything is written. A bad name or a unit
-    mismatch raises ValueError naming the parameter — nothing is
-    written. On a post-recompute Invalid (the feature, or any object
-    newly invalid) the binding is removed again, the old value /
-    expression restored, and ValueError raised with the expression
-    named. Returns the evaluated value. The caller owns the
-    transaction.
+    ``expression`` is user text ("=width * 2") or the engine form.
+    The shared parameter engine validates before anything is
+    written (a bad name or a unit mismatch raises ValueError
+    naming the parameter, nothing written) and, on a recompute
+    that leaves something newly invalid, restores the old
+    binding/value and raises with the expression named. Returns
+    the evaluated value. The caller owns the transaction.
     """
-    fns = _sketch_parameter_functions()
-    if fns is None:
-        raise ValueError("the parameter engine is unavailable")
-    normalize = fns[0]
     if feature is None:
         raise ValueError("no feature to bind")
-    normalized = normalize(expression, feature.Document)
-    try:
-        result = feature.evalExpression(normalized)
-    except Exception as exc:
-        raise ValueError("expression %r failed: %s" % (expression, exc))
-    value = _feature_expression_value(result, unit, expression)
-    old_expr = feature_expression(feature, path)
-    try:
-        old_value = _feature_path_value(feature, path)
-    except Exception:
-        old_value = None
-    try:
-        invalid_before = set(_invalid_object_names(feature.Document))
-    except Exception:
-        invalid_before = set()
-    feature.setExpression(path, normalized)
-    try:
-        feature.Document.recompute()
-    except Exception:
-        pass
-    try:
-        invalid_after = set(_invalid_object_names(feature.Document))
-    except Exception:
-        invalid_after = set()
-    newly_invalid = invalid_after - invalid_before
-    if "Invalid" in (feature.State or []) or newly_invalid:
-        try:
-            feature.setExpression(path, old_expr)
-        except Exception as _exc:  # noqa: BLE001 - warn (R-10)
-            _warn_dangerous_swallow('setExpression', _exc)
-        if old_expr is None and old_value is not None:
-            try:
-                _feature_set_path_value(feature, path, old_value)
-            except Exception:
-                pass
-        try:
-            feature.Document.recompute()
-        except Exception:
-            pass
-        raise ValueError(
-            "expression %r did not recompute for %s%s — the binding "
-            "was removed"
-            % (expression, path,
-               (" (left %s invalid)" % ", ".join(sorted(newly_invalid)))
-               if newly_invalid else ""))
-    return value
+    return _Parameters.bind_to_expression(
+        feature, path, expression, unit,
+        read_value=lambda: _feature_path_value(feature, path),
+        write_value=lambda value: _feature_set_path_value(
+            feature, path, value),
+        subject=path)
 
 
 def unbind_feature(feature, path):
     """Clear a feature property's expression binding, keeping its value.
 
-    The property keeps its current evaluated value as a plain static
-    value. Returns the value, or None when there was no binding.
-    The caller owns the transaction.
+    The property keeps its current evaluated value as a plain
+    static value. Returns the value, or the current value when
+    there was no binding. A clear that fails raises ValueError
+    instead of leaving the caller believing the value is
+    unbound. The caller owns the transaction.
     """
     if feature is None:
         return None
-    if feature_expression(feature, path) is None:
-        try:
-            return _feature_path_value(feature, path)
-        except Exception:
-            return None
-    try:
-        value = _feature_path_value(feature, path)
-    except Exception:
-        value = None
-    try:
-        feature.setExpression(path, None)
-    except Exception as _exc:  # noqa: BLE001 - warn (R-10)
-        _warn_dangerous_swallow('setExpression', _exc)
-    if value is not None:
-        try:
-            _feature_set_path_value(feature, path, value)
-        except Exception:
-            pass
-    try:
-        feature.Document.recompute()
-    except Exception:
-        pass
-    return value
+    return _Parameters.unbind(
+        feature, path,
+        read_value=lambda: _feature_path_value(feature, path),
+        write_value=lambda value: _feature_set_path_value(
+            feature, path, value),
+        subject=path)
 
 
 # ---------------------------------------------------------------------------
@@ -7210,21 +6995,6 @@ if Gui is not None and QtWidgets is not None:
         except Exception:
             _INC_CANVAS_TOOLS = None
         return _INC_CANVAS_TOOLS
-
-    _PARAMETER_ENGINE = None
-
-    def _parameter_engine():
-        """The sketch parameter engine functions for the panels, lazily
-        imported and cached (same pattern as _incanvas_tools): the
-        tuple from _sketch_parameter_functions, or None."""
-        global _PARAMETER_ENGINE
-        if _PARAMETER_ENGINE is not None:
-            return _PARAMETER_ENGINE
-        try:
-            _PARAMETER_ENGINE = _sketch_parameter_functions()
-        except Exception:
-            _PARAMETER_ENGINE = None
-        return _PARAMETER_ENGINE
 
     def _incanvas_pick_qt(pnt):
         """GL-local Qt point for a recorded pick point (the observer's
@@ -11321,12 +11091,17 @@ if Gui is not None and QtWidgets is not None:
             status).  All widget writes run under ``_applying`` so no
             half-restored change handler fires mid-restore."""
             self._applying = True
+            restore_failures = []
             try:
                 if state.get("sketch"):
                     try:
                         self.sketch = self.doc.getObject(state["sketch"])
-                    except Exception:
+                    except Exception as exc:
                         self.sketch = None
+                        restore_failures.append(
+                            "profile sketch (%s)" % exc)
+                    if self.sketch is None:
+                        restore_failures.append("profile sketch")
                 else:
                     self.sketch = None
                 self._subs = list(state.get("subs") or [])
@@ -11340,8 +11115,12 @@ if Gui is not None and QtWidgets is not None:
                     try:
                         self._binder = self.doc.getObject(
                             state["binder"])
-                    except Exception:
+                    except Exception as exc:
                         self._binder = None
+                        restore_failures.append(
+                            "linked sketch (%s)" % exc)
+                    if self._binder is None:
+                        restore_failures.append("linked sketch")
                 else:
                     self._binder = None
                 if state.get("wb"):
@@ -11351,16 +11130,28 @@ if Gui is not None and QtWidgets is not None:
                         state.get("operation") or "Automatic")
                     if idx >= 0:
                         self.operation_combo.setCurrentIndex(idx)
-                except Exception:
-                    pass
+                    elif state.get("operation"):
+                        restore_failures.append("operation")
+                except Exception as exc:
+                    restore_failures.append(
+                        "operation (%s)" % exc)
                 try:
                     self.recompute_check.setChecked(
                         bool(state.get("recompute", True)))
-                except Exception:
-                    pass
-                self._restore_params(state.get("params") or {})
+                except Exception as exc:
+                    restore_failures.append(
+                        "recompute setting (%s)" % exc)
+                failures = self._restore_params(
+                    state.get("params") or {})
+                if failures:
+                    restore_failures.extend(failures)
             finally:
                 self._applying = False
+            # R-16: restore failures are recorded for the status
+            # line (see _finish_restore) instead of swallowed --
+            # an edit panel must not open with wrong values and
+            # let OK commit what the user never saw.
+            self._restore_failures = restore_failures
             # Piece 9: the return notes that the pre-sketch edits are
             # committed (edit path only — see _leave_for_sketch_edit).
             self._edit_round_trip_note = bool(
@@ -11383,6 +11174,9 @@ if Gui is not None and QtWidgets is not None:
             self._restore_hidden_for_pick()
             self._sync_region_selection()
             self._sync_feature()
+            # The shared status template appends the
+            # restore-failure warning while _restore_failures
+            # is non-empty (R-16).
             self._refresh_status()
             if (getattr(self, "_edit_round_trip_note", False)
                     and self._profile_broken_reason() is None):
@@ -11992,9 +11786,7 @@ if Gui is not None and QtWidgets is not None:
             if not expr:
                 return ""
             try:
-                fns = _parameter_engine()
-                disp = fns[1](expr, self.doc) if fns is not None \
-                    else str(expr)
+                disp = _Parameters.display_expression(expr, self.doc)
             except Exception:
                 disp = str(expr)
             try:
@@ -12078,13 +11870,10 @@ if Gui is not None and QtWidgets is not None:
                 return (False, "this field cannot bind here")
             expr_text = str(text).strip()
             try:
-                fns = _parameter_engine()
-                normalized = fns[0](expr_text, self.doc) \
-                    if fns is not None else expr_text
+                normalized = _Parameters.normalize_expression(
+                    expr_text, self.doc)
             except ValueError as exc:
                 return (False, str(exc))
-            except Exception:
-                normalized = expr_text
             # The Offset Plane distance is a signed mm value; the
             # panel shows an unsigned distance in inches with Flip
             # for the direction. The sign is baked into the stored
@@ -14505,6 +14294,7 @@ if Gui is not None and QtWidgets is not None:
             try:
                 panel._restore_state(snapshot)
             except Exception as exc:  # noqa: BLE001 - open empty
+                holder["restore_error"] = exc
                 App.Console.PrintWarning(
                     "Modern guided panel: state restore failed "
                     "(%s) — the panel opens empty\n" % exc)
@@ -14514,11 +14304,26 @@ if Gui is not None and QtWidgets is not None:
                 except Exception:
                     pass
 
+        def _post_show():
+            holder["panel"]._post_show_refresh()
+            if holder.get("restore_error") is not None:
+                # R-16: the restore failure is in the panel
+                # status, not only the console -- the panel
+                # opened without its saved settings. The
+                # shared status template carries the warning.
+                try:
+                    holder["panel"]._restore_failures = [
+                        "saved settings (%s)"
+                        % holder["restore_error"]]
+                    holder["panel"]._refresh_status()
+                except Exception:
+                    pass
+
         panel = _launch_panel(
             snapshot.get("command") or "Modern", panel_cls,
             doc, body, feature, prepare=_prepare,
             is_edit=is_edit, owns_feature=False,
-            post_show=lambda: holder["panel"]._post_show_refresh())
+            post_show=_post_show)
         return panel is not None
 
     def guided_panel_open():
@@ -20824,6 +20629,8 @@ if Gui is not None and QtWidgets is not None:
         def _restore_params(self, params):
             # F9: sets first (new snapshots); old snapshots carry
             # radius/edges/faces only and restore as a single set.
+            # R-16: substitutions are reported, not silent.
+            failures = []
             restored = None
             try:
                 raw = params.get("sets")
@@ -20841,15 +20648,17 @@ if Gui is not None and QtWidgets is not None:
                             "fullround_face": entry.get(
                                 "fullround_face"),
                         })
-            except Exception:
+            except Exception as exc:
                 restored = None
+                failures.append("fillet sets (%s)" % exc)
             if restored:
                 self._sets = restored
                 try:
                     self._current_set = int(
                         params.get("current_set", 0))
-                except Exception:
+                except Exception as exc:
                     self._current_set = 0
+                    failures.append("current set (%s)" % exc)
                 if self._current_set < 0 or self._current_set \
                         >= len(self._sets):
                     self._current_set = 0
@@ -20862,16 +20671,19 @@ if Gui is not None and QtWidgets is not None:
             else:
                 try:
                     radius = float(params.get("radius", 1.0))
-                except Exception:
+                except Exception as exc:
                     radius = 1.0
+                    failures.append("radius (%s)" % exc)
                 try:
                     edges = list(params.get("edges") or [])
-                except Exception:
+                except Exception as exc:
                     edges = []
+                    failures.append("edges (%s)" % exc)
                 try:
                     faces = list(params.get("faces") or [])
-                except Exception:
+                except Exception as exc:
                     faces = []
+                    failures.append("faces (%s)" % exc)
                 self._sets = [{
                     "edges": edges, "faces": faces, "radius": radius,
                     "radiustype": "Constant", "fullround_face": None,
@@ -20879,8 +20691,10 @@ if Gui is not None and QtWidgets is not None:
                 self._current_set = 0
             try:
                 self._sync_set_mirror()
-            except Exception:
-                pass
+            except Exception as exc:
+                failures.append("radius field (%s)" % exc)
+            self._restore_failures = failures
+            return failures
 
         def _incanvas_spec(self):
             """F6: the overlay edits Radius (mm)."""

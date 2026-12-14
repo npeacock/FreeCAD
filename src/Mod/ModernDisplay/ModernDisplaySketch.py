@@ -83,6 +83,7 @@ import time
 import FreeCAD as App
 
 import ModernDisplayAssumptions as _Assumptions
+import ModernDisplayParameters as _Parameters
 import ModernDisplayRegistry as _Registry
 
 try:
@@ -2600,302 +2601,34 @@ def dimension_anchor(sketch, index):
     return None
 
 
-# --- parameters (S9b, headless-safe) -----------------------------------------
+# --- parameters (S9b, headless-safe; one engine since R-16) -----------------
 #
-# Modern's Change Parameters: named user parameters (a stock
-# App::VarSet named "Parameters") + expressions. The clone wires
-# values through the stock expression engine underneath — no new App
-# code. A sketch dimension is bound with
-# sketch.setExpression("Constraints[i]", expr); a parameter change
-# recomputes the document and the geometry follows.
-#
-# A bad expression fails LOUD with the parameter named:
-# setExpression itself never raises (probe 2026-12-07), so every
-# bind validates first with evalExpression — which raises
-# RuntimeError naming the missing property — and checks the
-# recompute state after ("Invalid" in the object's State). A bind
-# that fails the post-check is removed again, never left half-bound.
-# setDatum on an expression-bound datum is a silent no-op in effect
-# (it shows until the next recompute restores the expression value,
-# probe 2026-12-07) — so any plain-value edit of a bound dimension
-# unbinds it first; see _on_box_live_change.
-#
-# Expression text the user types: a leading "=" marks an expression
-# ("=width * 2", "=length / 2"); a bare parameter name alone
-# ("width") is the same as "=width". Bare names inside an expression
-# are normalized to the "Parameters.<name>" form the engine needs —
-# names already qualified ("Parameters.width") are left alone.
+# The parameter engine itself lives in the leaf module
+# ModernDisplayParameters -- the single implementation the sketch
+# dimension tools, the guided feature panels and the assembly
+# joint panel share (R-16, closing the three diverged copies).
+# The names are re-exported here so existing callers and gates
+# keep working; only the sketch-specific dimension wrappers
+# (constraint type / driving check, datum read/write, typed-text
+# parsing) live in this module.
 
-PARAMETERS_OBJECT_NAME = "Parameters"
-PARAMETERS_GROUP = "Parameters"
-PARAMETER_UNITS = ("mm", "deg", "")
-_PARAMETER_NAME_RE = _re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_PARAMETER_TOKEN_RE = _re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_PARAMETER_REF_RE_TEMPLATE = r"(?<![\w.])Parameters\.%s(?![\w])"
+PARAMETERS_OBJECT_NAME = _Parameters.PARAMETERS_OBJECT_NAME
+PARAMETERS_GROUP = _Parameters.PARAMETERS_GROUP
+PARAMETER_UNITS = _Parameters.PARAMETER_UNITS
 
-_PARAMETER_PROPERTY_TYPES = {
-    "mm": "App::PropertyLength",
-    "deg": "App::PropertyAngle",
-    "": "App::PropertyFloat",
-}
-
-
-def expression_is_shaped(text):
-    """True when typed text is expression-shaped, not a plain value.
-
-    A leading "=" marks an expression; a bare identifier alone is a
-    parameter name. Used by the dimension box so expression text is
-    not red-marked as an unparsable number — the commit path resolves
-    it (and fails loud there when the name does not exist).
-    """
-    try:
-        txt = str(text).strip()
-    except Exception:
-        return False
-    if not txt:
-        return False
-    if txt.startswith("="):
-        return True
-    return _PARAMETER_NAME_RE.match(txt) is not None
-
-
-def get_parameters_object(doc, create=False):
-    """The document's VarSet ("Parameters"), or None.
-
-    Prefers the VarSet actually named "Parameters"; falls back to any
-    VarSet in the document (a stock-created one); creates one only
-    when ``create`` is set. The caller owns the transaction.
-    """
-    if doc is None:
-        return None
-    try:
-        objects = list(doc.Objects)
-    except Exception:
-        return None
-    for obj in objects:
-        try:
-            if obj.Name == PARAMETERS_OBJECT_NAME \
-                    and obj.TypeId == "App::VarSet":
-                return obj
-        except Exception:
-            continue
-    for obj in objects:
-        try:
-            if obj.TypeId == "App::VarSet":
-                return obj
-        except Exception:
-            continue
-    if not create:
-        return None
-    try:
-        vs = doc.addObject("App::VarSet", PARAMETERS_OBJECT_NAME)
-    except Exception:
-        return None
-    try:
-        vs.Label = PARAMETERS_OBJECT_NAME
-    except Exception:
-        pass
-    return vs
-
-
-def _parameter_unit_of(vs, name):
-    """("mm" | "deg" | "", type) for a VarSet property, or None."""
-    try:
-        tid = vs.getTypeIdOfProperty(name)
-    except Exception:
-        return None
-    if tid == "App::PropertyLength":
-        return ("mm", "length")
-    if tid == "App::PropertyAngle":
-        return ("deg", "angle")
-    if tid == "App::PropertyFloat":
-        return ("", "number")
-    return None
-
-
-def list_parameters(doc):
-    """[{name, value, unit, type, expression, comment}] for the doc.
-
-    Only properties in the "Parameters" group count — the VarSet's
-    built-ins (Label, Visibility, ExpressionEngine) are not user
-    parameters. Sorted by name.
-    """
-    vs = get_parameters_object(doc)
-    if vs is None:
-        return []
-    try:
-        engine = dict(vs.ExpressionEngine or [])
-    except Exception:
-        engine = {}
-    out = []
-    try:
-        names = list(vs.PropertiesList)
-    except Exception:
-        return []
-    for name in sorted(names):
-        try:
-            if vs.getGroupOfProperty(name) != PARAMETERS_GROUP:
-                continue
-        except Exception:
-            continue
-        unit_of = _parameter_unit_of(vs, name)
-        if unit_of is None:
-            continue
-        unit, ptype = unit_of
-        try:
-            raw = getattr(vs, name)
-        except Exception:
-            continue
-        try:
-            value = float(raw.Value) if hasattr(raw, "Value") \
-                else float(raw)
-        except Exception:
-            continue
-        try:
-            comment = vs.getDocumentationOfProperty(name) or ""
-        except Exception:
-            comment = ""
-        out.append({"name": name, "value": value, "unit": unit,
-                    "type": ptype, "expression": engine.get(name, ""),
-                    "comment": comment})
-    return out
-
-
-def is_valid_parameter_name(name):
-    """A parameter name is a plain identifier (no spaces, no digits first)."""
-    try:
-        return _PARAMETER_NAME_RE.match(str(name)) is not None
-    except Exception:
-        return False
-
-
-def _set_parameter_property_value(vs, name, unit, value):
-    """Assign a plain float to a VarSet property (length/angle/float)."""
-    try:
-        setattr(vs, name, float(value))
-    except Exception as exc:
-        raise ValueError("could not set parameter '%s': %s"
-                         % (name, exc))
-
-
-def _invalid_object_names(doc):
-    """Names of objects whose State contains "Invalid" after a recompute."""
-    out = []
-    try:
-        objects = list(doc.Objects)
-    except Exception:
-        return out
-    for obj in objects:
-        try:
-            if "Invalid" in (obj.State or []):
-                out.append(obj.Name)
-        except Exception:
-            continue
-    return out
-
-
-def normalize_expression(text, doc):
-    """User-typed expression text -> the engine form.
-
-    Strips a leading "="; bare parameter names become
-    "Parameters.<name>". Names already qualified (preceded by ".")
-    are left alone, so "=Parameters.width * 2" is unchanged and
-    "=width * 2" becomes "Parameters.width * 2". Raises ValueError
-    on empty text.
-    """
-    try:
-        txt = str(text).strip()
-    except Exception:
-        raise ValueError("empty expression")
-    if txt.startswith("="):
-        txt = txt[1:].strip()
-    if not txt:
-        raise ValueError("empty expression")
-    try:
-        known = {p["name"] for p in list_parameters(doc)} \
-            if doc is not None else set()
-    except Exception:
-        known = set()
-
-    def _sub(match):
-        word = match.group(0)
-        start = match.start()
-        if start > 0 and txt[start - 1] == ".":
-            return word
-        if word in known:
-            return "Parameters." + word
-        return word
-
-    return _PARAMETER_TOKEN_RE.sub(_sub, txt)
-
-
-def display_expression(expression, doc):
-    """Engine-form expression -> the user form ("Parameters.width" -> "width").
-
-    Only names that are parameters of this document are shortened.
-    """
-    try:
-        txt = str(expression)
-    except Exception:
-        return ""
-    if not txt:
-        return ""
-    try:
-        known = {p["name"] for p in list_parameters(doc)} \
-            if doc is not None else set()
-    except Exception:
-        known = set()
-    if not known:
-        return txt
-
-    def _sub(match):
-        name = match.group(1)
-        if name in known:
-            return name
-        return match.group(0)
-
-    return _re.sub(r"Parameters\.([A-Za-z_][A-Za-z0-9_]*)", _sub, txt)
-
-
-def _expression_float_value(result, unit, expression):
-    """float value of an evalExpression result, with a unit check.
-
-    ``unit`` is the datum's unit ("mm" or "deg"). A length result is
-    accepted for a length datum, an angle result for an angle datum;
-    a dimensionless result (plain number, or a Quantity with an empty
-    unit) is accepted as the datum's unit. Anything else fails loud,
-    naming the expression and the expected unit.
-    """
-    try:
-        import FreeCAD as _App
-    except Exception:
-        _App = App
-    if isinstance(result, (int, float)):
-        return float(result)
-    try:
-        qty = result.Value
-    except Exception:
-        raise ValueError(
-            "expression %r did not evaluate to a number" % (expression,))
-    try:
-        result_unit = result.Unit
-    except Exception:
-        result_unit = None
-    if result_unit is not None:
-        try:
-            if unit == "mm":
-                ok = result_unit == _App.Units.Unit("mm") \
-                    or result_unit == _App.Units.Unit("")
-            else:
-                ok = result_unit == _App.Units.Unit("deg") \
-                    or result_unit == _App.Units.Unit("")
-        except Exception:
-            ok = True
-        if not ok:
-            raise ValueError(
-                "expression %r evaluates to %s, but this dimension "
-                "needs %s" % (expression, result_unit, unit))
-    return float(qty)
+expression_is_shaped = _Parameters.expression_is_shaped
+get_parameters_object = _Parameters.get_parameters_object
+list_parameters = _Parameters.list_parameters
+is_valid_parameter_name = _Parameters.is_valid_parameter_name
+normalize_expression = _Parameters.normalize_expression
+display_expression = _Parameters.display_expression
+add_parameter = _Parameters.add_parameter
+set_parameter_value = _Parameters.set_parameter_value
+set_parameter_expression = _Parameters.set_parameter_expression
+rename_parameter = _Parameters.rename_parameter
+find_parameter_references = _Parameters.find_parameter_references
+delete_parameter = _Parameters.delete_parameter
+_invalid_object_names = _Parameters.invalid_object_names
 
 
 def resolve_dimension_text(text, sketch, unit):
@@ -2904,7 +2637,7 @@ def resolve_dimension_text(text, sketch, unit):
 
     A plain number parses as a value (mm, or degrees for an angle
     datum). Expression-shaped text ("=width * 2", "width") is
-    normalized and validated with evalExpression — a missing
+    normalized and validated by the parameter engine — a missing
     parameter raises ValueError naming it — and its unit is checked
     against the datum. Raises ValueError on anything unusable.
     """
@@ -2924,29 +2657,15 @@ def resolve_dimension_text(text, sketch, unit):
                              % (text, "degrees" if unit == "deg"
                                 else "millimetres"))
         return ("value", float(value))
-    normalized = normalize_expression(txt, sketch.Document)
-    try:
-        result = sketch.evalExpression(normalized)
-    except Exception as exc:
-        raise ValueError("expression %r failed: %s" % (txt, exc))
-    return ("expression", normalized,
-            _expression_float_value(result, unit, txt))
+    normalized, value = _Parameters.validate_expression(
+        sketch, txt, unit)
+    return ("expression", normalized, value)
 
 
 def dimension_expression(sketch, index):
     """The expression bound to a dimensional constraint, or None."""
-    try:
-        engine = sketch.ExpressionEngine or []
-    except Exception:
-        return None
-    path = "Constraints[%d]" % int(index)
-    for entry_path, expr in engine:
-        try:
-            if entry_path == path:
-                return expr
-        except Exception:
-            continue
-    return None
+    return _Parameters.bound_expression(
+        sketch, "Constraints[%d]" % int(index))
 
 
 def _dimensional_constraint_type(sketch, index):
@@ -2964,414 +2683,46 @@ def _dimensional_constraint_type(sketch, index):
 def bind_dimension_to_expression(sketch, index, expression):
     """Bind a driving dimensional constraint to an expression.
 
-    ``expression`` is user text ("=width * 2") or the engine form;
-    it is normalized and validated (evalExpression + unit check)
-    before anything is written. A driven (reference) dimension
-    refuses — stock setExpression raises "Reference constraints
-    cannot be set!" there (probe 2026-12-07). On a post-recompute
-    Invalid the binding is removed again and ValueError is raised
-    with the expression named. Returns the evaluated value.
-    The caller owns the transaction.
+    ``expression`` is user text ("=width * 2") or the engine form.
+    The shared parameter engine validates before anything is
+    written and, on a recompute that leaves something newly
+    invalid, restores the old binding/value and raises ValueError
+    naming the expression. A driven (reference) dimension refuses
+    — expressions bind to driving dimensions only. Returns the
+    evaluated value. The caller owns the transaction.
     """
     ctype = _dimensional_constraint_type(sketch, index)
     if ctype is None:
         raise ValueError(
             "constraint %d is not a dimensional constraint" % index)
-    try:
-        if not dimension_is_driving(sketch, index):
-            raise ValueError(
-                "constraint %d is a driven (reference) dimension — "
-                "expressions bind to driving dimensions only" % index)
-    except ValueError:
-        raise
-    unit = "deg" if ctype == "Angle" else "mm"
-    normalized = normalize_expression(expression, sketch.Document)
-    try:
-        result = sketch.evalExpression(normalized)
-    except Exception as exc:
-        raise ValueError("expression %r failed: %s"
-                         % (expression, exc))
-    value = _expression_float_value(result, unit, expression)
-    path = "Constraints[%d]" % int(index)
-    sketch.setExpression(path, normalized)
-    try:
-        sketch.Document.recompute()
-    except Exception:
-        pass
-    if "Invalid" in (sketch.State or []):
-        try:
-            sketch.setExpression(path, None)
-        except Exception as _exc:  # noqa: BLE001 - warn (R-10)
-            _warn_dangerous_swallow('setExpression', _exc)
-        try:
-            sketch.Document.recompute()
-        except Exception:
-            pass
+    if not dimension_is_driving(sketch, index):
         raise ValueError(
-            "expression %r did not recompute for constraint %d — "
-            "the binding was removed" % (expression, index))
-    return value
+            "constraint %d is a driven (reference) dimension — "
+            "expressions bind to driving dimensions only" % index)
+    unit = "deg" if ctype == "Angle" else "mm"
+    return _Parameters.bind_to_expression(
+        sketch, "Constraints[%d]" % int(index), expression, unit,
+        read_value=lambda: dimension_current_value(sketch, index)[0],
+        write_value=lambda value: edit_dimension(
+            sketch, index, float(value)),
+        subject="constraint %d" % int(index))
 
 
 def unbind_dimension(sketch, index):
     """Clear a dimension's expression binding, keeping its value.
 
     The datum keeps its current value as a plain static value.
-    Returns the value, or None when there was no binding.
+    Returns the value, or the current value when there was no
+    binding. A clear that fails raises ValueError instead of
+    leaving the caller believing the datum is unbound.
     The caller owns the transaction.
     """
-    if dimension_expression(sketch, index) is None:
-        try:
-            value, _unit = dimension_current_value(sketch, index)
-        except Exception:
-            value = None
-        return value
-    try:
-        value, _unit = dimension_current_value(sketch, index)
-    except Exception:
-        value = None
-    path = "Constraints[%d]" % int(index)
-    try:
-        sketch.setExpression(path, None)
-    except Exception as _exc:  # noqa: BLE001 - warn (R-10)
-        _warn_dangerous_swallow('setExpression', _exc)
-    if value is not None:
-        try:
-            edit_dimension(sketch, index, float(value))
-        except Exception:
-            pass
-    try:
-        sketch.Document.recompute()
-    except Exception:
-        pass
-    return value
-
-
-def _check_expression_result_unit(result, unit, name, expression):
-    """The eval result of a parameter expression must fit the
-    parameter's unit: a length result (or a plain number) for a
-    length parameter, an angle result (or a plain number) for an
-    angle parameter, a plain number only for a unitless one. A
-    mismatched unit fails loud naming the parameter — assigning a
-    length to a plain number would silently drop the unit.
-    """
-    try:
-        import FreeCAD as _App
-    except Exception:
-        _App = App
-    if isinstance(result, (int, float)):
-        return
-    try:
-        result_unit = result.Unit
-    except Exception:
-        return
-    try:
-        if unit == "mm":
-            ok = result_unit == _App.Units.Unit("mm") \
-                or result_unit == _App.Units.Unit("")
-        elif unit == "deg":
-            ok = result_unit == _App.Units.Unit("deg") \
-                or result_unit == _App.Units.Unit("")
-        else:
-            ok = result_unit == _App.Units.Unit("")
-    except Exception:
-        return
-    if not ok:
-        raise ValueError(
-            "expression %r for parameter '%s' evaluates to %s, "
-            "but '%s' is a %s parameter"
-            % (expression, name, result_unit, name,
-               "length" if unit == "mm"
-               else "angle" if unit == "deg" else "unitless"))
-
-
-def add_parameter(doc, name, value, unit="mm", expression=None,
-                  comment=""):
-    """Add a user parameter; returns its list_parameters() dict.
-
-    ``expression`` (user text, "=" optional) makes the parameter
-    itself expression-driven; otherwise ``value`` is the static
-    value. A bad name, a duplicate, a bad expression, or a failed
-    recompute raises ValueError naming the parameter — a failed add
-    removes the property again, so the document is left as it was.
-    The caller owns the transaction.
-    """
-    if not is_valid_parameter_name(name):
-        raise ValueError(
-            "'%s' is not a valid parameter name — use letters, "
-            "digits and _, not starting with a digit" % (name,))
-    if unit not in PARAMETER_UNITS:
-        raise ValueError("unknown unit %r for parameter '%s'"
-                         % (unit, name))
-    vs = get_parameters_object(doc, create=True)
-    if vs is None:
-        raise ValueError(
-            "could not create the Parameters object for '%s'" % name)
-    if name in (vs.PropertiesList or []):
-        raise ValueError("parameter '%s' already exists" % name)
-    expr_text = None
-    if expression is not None and str(expression).strip() != "":
-        expr_text = normalize_expression(expression, doc)
-        try:
-            result = vs.evalExpression(expr_text)
-        except Exception as exc:
-            raise ValueError(
-                "expression %r for parameter '%s' failed: %s"
-                % (expression, name, exc))
-        _check_expression_result_unit(result, unit, name, expression)
-    try:
-        vs.addProperty(_PARAMETER_PROPERTY_TYPES[unit], name,
-                       PARAMETERS_GROUP, comment or "")
-    except Exception as exc:
-        raise ValueError("could not add parameter '%s': %s"
-                         % (name, exc))
-    try:
-        if expr_text is not None:
-            vs.setExpression(name, expr_text)
-        else:
-            _set_parameter_property_value(vs, name, unit, float(value))
-        doc.recompute()
-    except Exception as exc:
-        try:
-            vs.removeProperty(name)
-        except Exception:
-            pass
-        try:
-            doc.recompute()
-        except Exception:
-            pass
-        if isinstance(exc, ValueError):
-            raise
-        raise ValueError("could not add parameter '%s': %s"
-                         % (name, exc))
-    if "Invalid" in (vs.State or []):
-        try:
-            vs.removeProperty(name)
-        except Exception:
-            pass
-        try:
-            doc.recompute()
-        except Exception:
-            pass
-        raise ValueError(
-            "parameter '%s' did not recompute — it was not added"
-            % name)
-    for entry in list_parameters(doc):
-        if entry["name"] == name:
-            return entry
-    raise ValueError("parameter '%s' was not added" % name)
-
-
-def set_parameter_value(doc, name, value):
-    """Set a parameter's static value and rebuild the document.
-
-    Refuses when the parameter is expression-driven (edit the
-    expression instead — a plain set would be silently overwritten
-    on recompute, probe 2026-12-07). On a failed rebuild the old
-    value is restored and ValueError names the parameter and the
-    objects left invalid. Returns the new value.
-    The caller owns the transaction.
-    """
-    vs = get_parameters_object(doc)
-    if vs is None:
-        raise ValueError("no Parameters object in this document")
-    params = {p["name"]: p for p in list_parameters(doc)}
-    if name not in params:
-        raise ValueError("no parameter '%s'" % name)
-    entry = params[name]
-    if entry["expression"]:
-        raise ValueError(
-            "parameter '%s' is driven by the expression %r — edit "
-            "the expression instead of its value"
-            % (name, entry["expression"]))
-    old = entry["value"]
-    _set_parameter_property_value(vs, name, entry["unit"], float(value))
-    doc.recompute()
-    invalid = _invalid_object_names(doc)
-    if invalid:
-        try:
-            _set_parameter_property_value(vs, name, entry["unit"], old)
-        except Exception:
-            pass
-        try:
-            doc.recompute()
-        except Exception:
-            pass
-        raise ValueError(
-            "setting '%s' to %s left %s invalid — the old value "
-            "%s was restored"
-            % (name, value, ", ".join(invalid), old))
-    return float(value)
-
-
-def set_parameter_expression(doc, name, expression):
-    """Set (or clear) a parameter's expression and rebuild.
-
-    An empty expression clears the binding and keeps the current
-    value. A bad expression raises ValueError naming the parameter
-    before anything is written; a failed rebuild restores the old
-    expression and value. Returns the parameter's dict.
-    The caller owns the transaction.
-    """
-    vs = get_parameters_object(doc)
-    if vs is None:
-        raise ValueError("no Parameters object in this document")
-    params = {p["name"]: p for p in list_parameters(doc)}
-    if name not in params:
-        raise ValueError("no parameter '%s'" % name)
-    entry = params[name]
-    old_expr = entry["expression"]
-    old_value = entry["value"]
-    expr_text = None
-    if expression is not None and str(expression).strip() != "":
-        expr_text = normalize_expression(expression, doc)
-        try:
-            result = vs.evalExpression(expr_text)
-        except Exception as exc:
-            raise ValueError(
-                "expression %r for parameter '%s' failed: %s"
-                % (expression, name, exc))
-        _check_expression_result_unit(result, entry["unit"], name,
-                                      expression)
-    try:
-        vs.setExpression(name, expr_text)
-        if expr_text is None:
-            _set_parameter_property_value(vs, name, entry["unit"],
-                                          old_value)
-        doc.recompute()
-    except Exception as exc:
-        try:
-            vs.setExpression(name, old_expr if old_expr else None)
-            if not old_expr:
-                _set_parameter_property_value(vs, name, entry["unit"],
-                                              old_value)
-        except Exception as _exc:  # noqa: BLE001 - warn (R-10)
-            _warn_dangerous_swallow('setExpression', _exc)
-        try:
-            doc.recompute()
-        except Exception:
-            pass
-        if isinstance(exc, ValueError):
-            raise
-        raise ValueError(
-            "could not set the expression for '%s': %s" % (name, exc))
-    invalid = _invalid_object_names(doc)
-    if invalid:
-        try:
-            vs.setExpression(name, old_expr if old_expr else None)
-            if not old_expr:
-                _set_parameter_property_value(vs, name, entry["unit"],
-                                              old_value)
-        except Exception as _exc:  # noqa: BLE001 - warn (R-10)
-            _warn_dangerous_swallow('setExpression', _exc)
-        try:
-            doc.recompute()
-        except Exception:
-            pass
-        raise ValueError(
-            "expression %r for '%s' left %s invalid — the old "
-            "expression was restored"
-            % (expression, name, ", ".join(invalid)))
-    for item in list_parameters(doc):
-        if item["name"] == name:
-            return item
-    raise ValueError("parameter '%s' was not updated" % name)
-
-
-def rename_parameter(doc, old_name, new_name):
-    """Rename a parameter; stock rewrites referencing expressions.
-
-    Raises ValueError on a bad or duplicate new name. Returns the
-    parameter's dict under its new name.
-    The caller owns the transaction.
-    """
-    if not is_valid_parameter_name(new_name):
-        raise ValueError(
-            "'%s' is not a valid parameter name — use letters, "
-            "digits and _, not starting with a digit" % (new_name,))
-    vs = get_parameters_object(doc)
-    if vs is None:
-        raise ValueError("no Parameters object in this document")
-    if old_name not in (vs.PropertiesList or []):
-        raise ValueError("no parameter '%s'" % old_name)
-    if new_name in (vs.PropertiesList or []):
-        raise ValueError("parameter '%s' already exists" % new_name)
-    try:
-        vs.renameProperty(old_name, new_name)
-    except Exception as exc:
-        raise ValueError("could not rename '%s' to '%s': %s"
-                         % (old_name, new_name, exc))
-    try:
-        doc.recompute()
-    except Exception:
-        pass
-    for entry in list_parameters(doc):
-        if entry["name"] == new_name:
-            return entry
-    raise ValueError("parameter '%s' was not renamed" % old_name)
-
-
-def find_parameter_references(doc, name):
-    """[(object Name, expression path)] referencing a parameter.
-
-    Scans every object's ExpressionEngine for the
-    "Parameters.<name>" token (the form the clone always stores).
-    A stock binding written as "<<Parameters>>.<name>" is not
-    matched — the clone never writes that form.
-    """
-    if doc is None:
-        return []
-    try:
-        pattern = _re.compile(
-            _PARAMETER_REF_RE_TEMPLATE % _re.escape(name))
-    except Exception:
-        return []
-    refs = []
-    try:
-        objects = list(doc.Objects)
-    except Exception:
-        return []
-    for obj in objects:
-        try:
-            engine = obj.ExpressionEngine or []
-        except Exception:
-            continue
-        for path, expr in engine:
-            try:
-                if pattern.search(str(expr)):
-                    refs.append((obj.Name, str(path)))
-            except Exception:
-                continue
-    return refs
-
-
-def delete_parameter(doc, name):
-    """Delete a parameter — refuses when anything references it.
-
-    The refusal names the referring objects, so the user can unbind
-    them first. Returns True. The caller owns the transaction.
-    """
-    vs = get_parameters_object(doc)
-    if vs is None:
-        raise ValueError("no Parameters object in this document")
-    if name not in (vs.PropertiesList or []):
-        raise ValueError("no parameter '%s'" % name)
-    refs = find_parameter_references(doc, name)
-    if refs:
-        who = ", ".join("%s (%s)" % (obj, path) for obj, path in refs)
-        raise ValueError(
-            "parameter '%s' is used by %s — remove those bindings "
-            "first" % (name, who))
-    try:
-        vs.removeProperty(name)
-    except Exception as exc:
-        raise ValueError("could not delete parameter '%s': %s"
-                         % (name, exc))
-    try:
-        doc.recompute()
-    except Exception:
-        pass
-    return True
+    return _Parameters.unbind(
+        sketch, "Constraints[%d]" % int(index),
+        read_value=lambda: dimension_current_value(sketch, index)[0],
+        write_value=lambda value: edit_dimension(
+            sketch, index, float(value)),
+        subject="constraint %d" % int(index))
 
 
 # --- drag values (headless-safe geometry) ----------------------------------
@@ -14281,7 +13632,12 @@ if QtWidgets is not None:
                     "'%s' is not a valid parameter name — use "
                     "letters, digits and _, not starting with a digit"
                     % name)
-            unit = fields.get("unit") or "mm"
+            # R-16: "" is the unitless unit, not a missing one --
+            # `or "mm"` silently turned every unitless add into a
+            # length parameter.
+            unit = fields.get("unit")
+            if unit is None:
+                unit = "mm"
             expr_text = (fields.get("expression") or "").strip()
             comment = fields.get("comment") or ""
             value_text = (fields.get("value") or "").strip()
@@ -14312,6 +13668,17 @@ if QtWidgets is not None:
                 self._set_parameters_message(
                     "Parameter '%s' added." % name)
             else:
+                # A parameter's unit is its property type; changing
+                # it in the dialog used to be silently ignored.
+                if unit != existing["unit"]:
+                    raise ValueError(
+                        "parameter '%s' is a %s parameter — its "
+                        "unit cannot be changed here; delete it "
+                        "and add it again with the new unit"
+                        % (existing["name"],
+                           "length" if existing["unit"] == "mm"
+                           else "angle" if existing["unit"] == "deg"
+                           else "unitless"))
                 old_name = existing["name"]
                 old_expr = existing["expression"]
                 doc.openTransaction("Modern Edit Parameter")
@@ -18881,8 +18248,18 @@ if QtWidgets is not None:
                 try:
                     if dimension_expression(sk, edit["index"]) is not None:
                         unbind_dimension(sk, edit["index"])
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # R-16: a failed unbind must not let the typed
+                    # value look live and then snap back on the
+                    # next recompute -- say so and write nothing.
+                    try:
+                        self._set_dim_prompt(
+                            "Could not unbind this dimension (%s) "
+                            "— the typed value was not applied."
+                            % exc)
+                    except Exception:
+                        pass
+                    return
                 edit_dimension(sk, edit["index"], float(value))
                 try:
                     Gui.updateGui()
@@ -19704,17 +19081,28 @@ if QtWidgets is not None:
                             # original binding (Esc undoes a rebind
                             # too, not just a value change).
                             orig_expr = edit.get("original_expr")
-                            if orig_expr:
-                                try:
+                            restore_error = None
+                            try:
+                                if orig_expr:
                                     bind_dimension_to_expression(
                                         sk, edit["index"], orig_expr)
-                                except Exception:
-                                    pass
-                            elif not edit.get("driven"):
-                                try:
+                                elif not edit.get("driven"):
                                     edit_dimension(
                                         sk, edit["index"],
                                         float(edit["original"]))
+                            except Exception as exc:
+                                restore_error = exc
+                            if restore_error is not None:
+                                # R-16: Esc could not put the
+                                # original back -- say so in the
+                                # prompt instead of closing as if
+                                # nothing had changed.
+                                try:
+                                    self._set_dim_prompt(
+                                        "Could not restore the "
+                                        "original dimension (%s) — "
+                                        "check its value before "
+                                        "continuing." % restore_error)
                                 except Exception:
                                     pass
                         else:
@@ -19744,6 +19132,7 @@ if QtWidgets is not None:
                                         bind_dimension_to_expression(
                                             sk, edit["index"], text)
                                     except Exception as exc:
+                                        restore_error = None
                                         try:
                                             orig_expr = edit.get(
                                                 "original_expr")
@@ -19755,13 +19144,28 @@ if QtWidgets is not None:
                                                 edit_dimension(
                                                     sk, edit["index"],
                                                     float(edit["original"]))
-                                        except Exception:
-                                            pass
+                                        except Exception as rexc:
+                                            restore_error = rexc
                                         try:
-                                            self._set_dim_prompt(
-                                                "Could not bind %r: %s — "
-                                                "the dimension is unchanged."
-                                                % (text, exc))
+                                            if restore_error is None:
+                                                self._set_dim_prompt(
+                                                    "Could not bind %r: "
+                                                    "%s — the dimension "
+                                                    "is unchanged."
+                                                    % (text, exc))
+                                            else:
+                                                # R-16: never claim
+                                                # unchanged when the
+                                                # restore failed.
+                                                self._set_dim_prompt(
+                                                    "Could not bind %r: "
+                                                    "%s — and the "
+                                                    "original dimension "
+                                                    "could not be "
+                                                    "restored (%s); "
+                                                    "check its value."
+                                                    % (text, exc,
+                                                       restore_error))
                                         except Exception:
                                             pass
                 self._edit_state = None

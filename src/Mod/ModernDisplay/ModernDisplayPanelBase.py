@@ -501,6 +501,11 @@ class GuidedTaskPanelBase:
         # F4 (D6): the last loud commit-path failure, or None.
         # While set, OK is greyed and the status line shows it.
         self._apply_error = None
+        # R-16: snapshot fields that could not be restored, in
+        # plain words. While non-empty the status line carries
+        # the warning on every refresh, so an edit panel never
+        # opens with wrong values unannounced.
+        self._restore_failures = []
         # Pick rows: name -> hide-solid policy (the long-standing
         # lookup every panel reads) plus the R-10 row table with
         # button/label/handler facts; the active row.
@@ -913,6 +918,7 @@ class GuidedTaskPanelBase:
                 self.status_label.setText(plain_user_text(text))
         except Exception:
             pass
+        self._append_restore_failure_note()
         self._refresh_unavailable_notes()
 
     def _update_ok_button(self):
@@ -1034,6 +1040,7 @@ class GuidedTaskPanelBase:
             self._form_fitted = fit_panel_form(
                 getattr(self, "form", None))
         if self._status_blocked():
+            self._append_restore_failure_note()
             self._refresh_d_hint()
             self._refresh_unavailable_notes()
             self._refresh_assumption_section()
@@ -1041,6 +1048,7 @@ class GuidedTaskPanelBase:
             return
         result = self._render_status()
         if result is None:
+            self._append_restore_failure_note()
             self._refresh_assumption_section()
             return
         if isinstance(result, dict):
@@ -1056,6 +1064,7 @@ class GuidedTaskPanelBase:
                     else " ".join(messages))
             if self.status_label is not None:
                 self.status_label.setText(plain_user_text(text))
+            self._append_restore_failure_note()
         if callable(readout):
             readout = readout()
         if readout is not None:
@@ -1378,6 +1387,27 @@ class GuidedTaskPanelBase:
         layout.addWidget(btn)
         return row
 
+    # -- restore-failure reporting (R-16) ----------------------------
+    def _restore_failure_note(self):
+        failures = getattr(self, "_restore_failures", None)
+        if not failures:
+            return ""
+        return ("Some panel settings could not be restored "
+                "(%s) — check the values before pressing OK."
+                % ", ".join(str(f) for f in failures))
+
+    def _append_restore_failure_note(self):
+        note = self._restore_failure_note()
+        label = getattr(self, "status_label", None)
+        if not note or label is None:
+            return
+        try:
+            current = label.text() or ""
+            if note not in current:
+                label.setText((current + " " + note).strip())
+        except Exception:
+            pass
+
     # -- snapshot field spec -----------------------------------------
     # A panel states its snapshot fields once, as tuples (or dicts
     # with the same keys):
@@ -1500,15 +1530,15 @@ class GuidedTaskPanelBase:
             if isinstance(method, str):
                 method = getattr(self, method)
             method()
-            return
+            return []
         key = spec["key"]
         default = spec.get("default", self._SNAPSHOT_MISSING)
         if kind == "custom":
             setter = spec.get("setter") or spec.get("converter")
             if isinstance(setter, str):
                 setter = getattr(self, setter)
-            setter(params.get(key), params)
-            return
+            result = setter(params.get(key), params)
+            return list(result) if result else []
         attr = spec["attr"]
         if kind == "combo":
             value = params.get(key)
@@ -1516,7 +1546,7 @@ class GuidedTaskPanelBase:
                     and default is not None:
                 value = value or default
             if value is None:
-                return
+                return []
             if spec.get("stringify"):
                 value = str(value)
             widget = getattr(self, attr)
@@ -1526,7 +1556,12 @@ class GuidedTaskPanelBase:
             if spec.get("sync_attr") and (
                     idx >= 0 or spec.get("sync_always")):
                 setattr(self, spec["sync_attr"], value)
-            return
+            if idx < 0:
+                # R-16: the saved choice is not offered any
+                # more; leaving the current one silently would
+                # open the panel with a value nobody chose.
+                return ["%s (%r is not available)" % (key, value)]
+            return []
         if kind == "spin":
             converter = spec.get("converter") or float
             if converter == "int":
@@ -1537,22 +1572,24 @@ class GuidedTaskPanelBase:
                 else default
             getattr(self, attr).setValue(
                 converter(params.get(key, fallback)))
-            return
+            return []
         if kind == "check":
             fallback = False if default is self._SNAPSHOT_MISSING \
                 else default
             getattr(self, attr).setChecked(
                 bool(params.get(key, fallback)))
-            return
+            return []
         if kind == "object":
             name = params.get(key)
-            setattr(self, attr,
-                    self.doc.getObject(name) if name else None)
-            return
+            restored = self.doc.getObject(name) if name else None
+            setattr(self, attr, restored)
+            if name and restored is None:
+                return ["%s (%s is gone)" % (key, name)]
+            return []
         if kind in ("pair", "pair_tuple"):
             pair = params.get(key)
             if not pair and spec.get("keep_if_missing"):
-                return
+                return []
             restored = None
             if pair:
                 obj = self.doc.getObject(pair[0])
@@ -1562,18 +1599,20 @@ class GuidedTaskPanelBase:
                         sub = spec.get("sub_default", "")
                     restored = (obj, sub)
             setattr(self, attr, restored)
-            return
+            if pair and restored is None:
+                return ["%s (%s is gone)" % (key, pair[0])]
+            return []
         if kind == "list_attr":
             setattr(self, attr, list(params.get(key) or []))
-            return
+            return []
         if kind == "set_attr":
             setattr(self, attr, set(
                 int(i) for i in (params.get(key) or [])))
-            return
+            return []
         # Plain attribute kinds.
         if key not in params \
                 and default is self._SNAPSHOT_MISSING:
-            return
+            return []
         value = params.get(
             key, None if default is self._SNAPSHOT_MISSING
             else default)
@@ -1591,23 +1630,28 @@ class GuidedTaskPanelBase:
                 converter = float
             value = converter(value)
         setattr(self, attr, value)
+        return []
 
     def _restore_field_values(self, fields, params):
+        """Restore declared fields; returns the failures.
+
+        Best-effort per field: one bad field never blocks the
+        rest of the panel coming back. R-16: failures are no
+        longer swallowed -- each is collected in plain words,
+        stored on ``_restore_failures`` for the status line,
+        and returned to the caller.
+        """
         params = params or {}
-        for raw in fields or ():
-            spec = self._normalise_snapshot_spec(raw)
+        failures = []
+
+        def _restore_one(spec):
             try:
-                if spec["kind"] == "group":
-                    for child in spec["fields"]:
-                        self._restore_one_field(
-                            self._normalise_snapshot_spec(child),
-                            params)
-                else:
-                    self._restore_one_field(spec, params)
-            except Exception:
-                # Restore is best-effort per field/group, exactly
-                # as the copied bodies were: one bad field never
-                # blocks the rest of the panel coming back.
+                result = self._restore_one_field(spec, params)
+                if result:
+                    failures.extend(result)
+            except Exception as exc:
+                key = spec.get("key") or spec.get("kind") or "field"
+                failures.append("%s (%s)" % (key, exc))
                 if "restore_fallback" in spec \
                         and spec.get("attr"):
                     try:
@@ -1615,12 +1659,25 @@ class GuidedTaskPanelBase:
                         if callable(fallback):
                             fallback = fallback()
                         setattr(self, spec["attr"], fallback)
-                    except Exception:
-                        pass
+                    except Exception as fexc:
+                        failures.append(
+                            "%s fallback (%s)" % (key, fexc))
+
+        for raw in fields or ():
+            spec = self._normalise_snapshot_spec(raw)
+            if spec["kind"] == "group":
+                for child in spec["fields"]:
+                    _restore_one(
+                        self._normalise_snapshot_spec(child))
+            else:
+                _restore_one(spec)
+        self._restore_failures = failures
+        return failures
 
     def _restore_params(self, params):
-        """Restore the panel's declared fields."""
-        self._restore_field_values(self._snapshot_fields(), params)
+        """Restore the panel's declared fields; returns failures."""
+        return self._restore_field_values(
+            self._snapshot_fields(), params)
 
     # -- form-destroyed reap -----------------------------------------
     def _arm_form_destroyed_hook(self):

@@ -3207,5 +3207,43 @@
     "r15_cancel_leaves_empty_body_no_feature"
    ]
   }
+ },
+ "r16_gui": {
+  "gates": {
+   "gate_r16": [
+    "r16_one_engine_identity",
+    "r16_no_diverged_copies",
+    "r16_leaf_layering",
+    "r16_bind_both_surfaces",
+    "r16_rebuild_both_surfaces",
+    "r16_bad_expression_both_refuse",
+    "r16_unit_mismatch_all_refuse",
+    "r16_bool_nan_count_refuse",
+    "r16_restore_on_refuse_both",
+    "r16_preexisting_invalid_no_block",
+    "r16_newly_invalid_refuses_restores",
+    "r16_unbind_both_keeps_value",
+    "r16_references_all_forms",
+    "r16_delete_referenced_refused",
+    "r16_rename_rewrites_all",
+    "r16_delete_sibling_only_refused",
+    "r16_fallback_normalize_bind",
+    "r16_fallback_rebuild_delete_refused",
+    "r16_offset_dotted_bind",
+    "r16_offset_dotted_unbind_keeps",
+    "r16_restore_placements_reports",
+    "r16_restore_failure_stated",
+    "r16_unbind_failure_stated",
+    "r16_panel_open",
+    "r16_panel_bind_field",
+    "r16_panel_bind_refused_keeps_binding",
+    "r16_restore_failures_collected",
+    "r16_restore_failure_in_status",
+    "r16_restore_clean_clears_warning",
+    "r16_panel_close_clean",
+    "r16_report_view_clean_happy_path"
+   ]
+  },
+  "total": 31
  }
 }

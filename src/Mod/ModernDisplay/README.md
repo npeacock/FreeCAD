@@ -52,6 +52,17 @@ selection-behaviour contract (A5a), and the task strip (A4).
   on the live document, so closing a document and opening another
   under the same name never retargets them. Bug fixes, no switch:
   the old behaviour was the defect.
+- **One parameter engine (R-16):** sketch dimensions, feature
+  panel fields and assembly drive/limit fields all bind through
+  the same engine, so `=width * 2`, unit refusals, rename
+  rewriting and delete-while-referenced mean the same thing on
+  every surface. A refused edit restores the old value or
+  binding (and says so if it cannot); an object that was already
+  invalid does not block an unrelated parameter edit; a
+  stock-created parameters object works under its own name.
+  Panel settings that cannot be restored are named in the panel
+  status instead of silently replaced. Pure internal
+  unification plus those refusal fixes, no switch.
 
 ## What it is / is not
 

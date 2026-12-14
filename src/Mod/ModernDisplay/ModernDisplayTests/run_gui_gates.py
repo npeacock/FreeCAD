@@ -9,7 +9,7 @@ fine -- that is the R-1 gate-trust contract.
 
 Usage:
   python3 run_gui_gates.py --freecad build/debug/bin/FreeCAD \
-      [--suite f0|walkthrough|sketch|sketch-all|r2|r4|asm0|hx1|r12|r13|r14|r15|all] [--only NAME] \
+      [--suite f0|walkthrough|sketch|sketch-all|r2|r4|asm0|hx1|r12|r13|r14|r15|r16|all] [--only NAME] \
       [--repeat N] [--timeout SECONDS] [--log-dir DIR]
 
 Exit code 0 only when every selected script is green and
@@ -64,6 +64,8 @@ SUITES = {
     "r14": [("verify_r14_gui", "verify_r14_gui.py", "r14_gui")],
     # R-15 transaction safety sweep.
     "r15": [("verify_r15_gui", "verify_r15_gui.py", "r15_gui")],
+    # R-16 one parameter engine.
+    "r16": [("verify_r16_gui", "verify_r16_gui.py", "r16_gui")],
 }
 
 # Restart suites share one HOME per suite per repeat; the phase
@@ -242,7 +244,7 @@ def main(argv=None):
     ap.add_argument("--suite", default="all",
                     choices=["f0", "walkthrough", "sketch", "sketch-all",
                          "r2", "r4", "asm0", "hx1", "r12", "r13",
-                         "r14", "r15", "all"])
+                         "r14", "r15", "r16", "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -276,11 +278,13 @@ def main(argv=None):
         selected += SUITES["r14"]
     if args.suite in ("r15", "all"):
         selected += SUITES["r15"]
+    if args.suite in ("r16", "all"):
+        selected += SUITES["r16"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
                 + SUITES["r2"] + SUITES["r4"] + SUITES["asm0"]
                 + SUITES["hx1"] + SUITES["r12"] + SUITES["r13"]
-                + SUITES["r14"] + SUITES["r15"]
+                + SUITES["r14"] + SUITES["r15"] + SUITES["r16"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:

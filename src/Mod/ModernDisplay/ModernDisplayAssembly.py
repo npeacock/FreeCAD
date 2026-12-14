@@ -69,6 +69,7 @@ import re
 import FreeCAD as App
 
 import ModernDisplayPanelBase as _PanelBase
+import ModernDisplayParameters as _Parameters
 import ModernDisplayRegistry as _Registry
 
 try:
@@ -1823,15 +1824,26 @@ def placement_snapshot(assembly):
 
 
 def restore_placements(doc, snapshot):
+    """Restore snapshot placements; returns the names that
+    could not be restored (each also warned). R-16: restore
+    failures are reported, never silently swallowed."""
+    failed = []
     for name, placement in (snapshot or {}).items():
-        obj = doc.getObject(name)
-        if obj is not None and hasattr(obj, "Placement"):
-            try:
-                obj.Placement = App.Placement(placement)
-            except Exception as exc:  # noqa: BLE001 - warn
-                App.Console.PrintWarning(
-                    "Modern Assembly: could not restore %s "
-                    "placement (%s)\n" % (name, exc))
+        obj = doc.getObject(name) if doc is not None else None
+        if obj is None or not hasattr(obj, "Placement"):
+            failed.append(name)
+            App.Console.PrintWarning(
+                "Modern Assembly: could not restore %s "
+                "placement (object is gone)\n" % name)
+            continue
+        try:
+            obj.Placement = App.Placement(placement)
+        except Exception as exc:  # noqa: BLE001 - warn
+            failed.append(name)
+            App.Console.PrintWarning(
+                "Modern Assembly: could not restore %s "
+                "placement (%s)\n" % (name, exc))
+    return failed
 
 
 def create_grounded_joint(assembly, component, name=None):
@@ -2455,8 +2467,8 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         """F7 expression edit beside a numeric field (ASM-5):
         type =name to bind the joint property to a parameter,
         a plain number to unbind and set it, empty to clear.
-        Reuses the feature-panel binding engine
-        (ModernDisplayGuided.bind_feature_to_expression)."""
+        Reuses the one parameter engine
+        (ModernDisplayParameters, R-16)."""
         edit = QtWidgets.QLineEdit()
         edit.setObjectName("ModernJointExpr" + key.title()
                            .replace("_", ""))
@@ -2670,13 +2682,13 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                     obj.Placement)
 
     def _restore_snapshot(self):
-        for name, placement in (self._snapshot or {}).items():
-            obj = self.doc.getObject(name)
-            if obj is not None and hasattr(obj, "Placement"):
-                try:
-                    obj.Placement = App.Placement(placement)
-                except Exception:
-                    pass
+        # R-16: one restore helper; failures are recorded for
+        # the status line instead of swallowed per object.
+        failed = restore_placements(self.doc, self._snapshot)
+        self._restore_failures = (
+            ["placement of %s" % name for name in failed]
+            if failed else [])
+        return failed
 
     def _delete_preview_joint(self):
         if getattr(self, "_edit_joint", None) is not None:
@@ -3289,23 +3301,35 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                     "following live.")
         self.drive_note.setText(note)
 
-    # F7 binding (reuses the feature-panel engine)
-    def _binding_engine(self):
-        try:
-            import ModernDisplayGuided as Guided
-            return Guided
-        except Exception:
-            return None
+    # F7 binding (the one parameter engine, R-16)
+    def _bind_joint(self, desc, text):
+        path = desc["path"]
+        return _Parameters.bind_to_expression(
+            self._joint, path, text, desc["unit"],
+            read_value=lambda: _Parameters.property_path_value(
+                self._joint, path),
+            write_value=lambda value:
+                _Parameters.set_property_path_value(
+                    self._joint, path, value),
+            subject=desc["label"])
+
+    def _unbind_joint(self, desc):
+        path = desc["path"]
+        return _Parameters.unbind(
+            self._joint, path,
+            read_value=lambda: _Parameters.property_path_value(
+                self._joint, path),
+            write_value=lambda value:
+                _Parameters.set_property_path_value(
+                    self._joint, path, value),
+            subject=desc["label"])
 
     def _field_binding(self, key):
         desc = self._binding_fields.get(key)
         if desc is None or self._joint is None:
             return None
-        guided = self._binding_engine()
-        if guided is None:
-            return None
         try:
-            return guided.feature_expression(
+            return _Parameters.bound_expression(
                 self._joint, desc["path"])
         except Exception:
             return None
@@ -3315,8 +3339,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         if not expr:
             return ""
         try:
-            import ModernDisplaySketch as Sketch
-            disp = Sketch.display_expression(expr, self.doc)
+            disp = _Parameters.display_expression(expr, self.doc)
         except Exception:
             disp = str(expr)
         return "=" + disp
@@ -3378,23 +3401,13 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             return
         self._binding_error = None
         self._refusal = None
-        guided = self._binding_engine()
-        if guided is None:
-            self._binding_error = (
-                "Parameter binding is unavailable in this "
-                "session; nothing was written.")
-            self._refresh_all()
-            return
         try:
             if text == "":
-                guided.unbind_feature(self._joint,
-                                      desc["path"])
+                self._unbind_joint(desc)
             elif text.startswith("=") or any(
                     ch.isalpha() or ch == "_"
                     for ch in text):
-                guided.bind_feature_to_expression(
-                    self._joint, desc["path"], text,
-                    desc["unit"])
+                self._bind_joint(desc, text)
                 # A bound drive field is a driven value:
                 # capture is the binding's value now.
                 if key in ("drive_angle", "drive_length"):
@@ -3409,8 +3422,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                         % (desc["label"],
                            desc["spin"].minimum(),
                            desc["spin"].maximum(), text))
-                guided.unbind_feature(self._joint,
-                                      desc["path"])
+                self._unbind_joint(desc)
                 self._set_spin_quiet(desc["spin"], value)
         except Exception as exc:
             # Loud refusal, nothing silently written (the
@@ -3555,7 +3567,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         except Exception:
             raw = {}
         tools = self._incanvas_tools()
-        shaped_fn = tools[5] if tools else None
+        shaped_fn = _Parameters.expression_is_shaped
         # Expression-shaped text binds (F7), never a static.
         for key, text in (raw or {}).items():
             shaped = False
@@ -3621,16 +3633,19 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         self._drive_captured = True
         self._refusal = None
         # A plain number over a bound field unbinds first.
-        guided = self._binding_engine()
+        # R-16: a failed unbind refuses -- writing the number
+        # over a live binding would snap back on recompute.
         for key in pending:
-            if guided is not None \
-                    and self._field_binding(key):
+            if self._field_binding(key):
                 try:
-                    guided.unbind_feature(
-                        self._joint,
-                        self._binding_fields[key]["path"])
-                except Exception:
-                    pass
+                    self._unbind_joint(self._binding_fields[key])
+                except Exception as exc:
+                    self._drive_incanvas_refuse(
+                        "Could not unbind %s: %s Nothing was "
+                        "written."
+                        % (self._binding_fields[key]["label"],
+                           exc))
+                    return
         self._hide_incanvas_input()
         self._sync_preview()
         self._refresh_all()
