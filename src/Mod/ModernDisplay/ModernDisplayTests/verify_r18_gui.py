@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-4.
+# verify_r18_gui.py -- R-18 file splits, slices 1-5.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -12,8 +12,12 @@
 # Guided F12/F8/F7 headless cluster (plus the
 # profile_faces / tool_interval / tool_shape_from_faces
 # helpers both sides call) moved from ModernDisplayGuided.py to
-# ModernDisplayGuidedCore.py behind the Guided shim.  This
-# gate pins the split contract for all four: every old
+# ModernDisplayGuidedCore.py behind the Guided shim.  Slice
+# 5: the Piece 2 revolve core (plus the _base_shape /
+# _detect_from_tool helpers both sides call) moved from
+# ModernDisplayGuided.py into the same GuidedCore behind
+# the same shim.  This gate pins the split contract for
+# all five: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> path
 # resolves to the same object as the new home's <name>
 # (identity, not a copy), the moved definitions live in the
@@ -149,6 +153,16 @@ first_face_distance uptofirst_effective_length
 _invalid_object_names feature_expression _feature_path_value
 _feature_set_path_value bind_feature_to_expression
 unbind_feature""".split()
+
+
+# Every name R-18 slice 5 moved (14 revolve-core functions +
+# the 2 shared helpers _base_shape / _detect_from_tool).
+MOVED_S5 = """_base_shape _detect_from_tool _norm_axis_ref
+resolve_axis axis_candidates profile_plane axis_line
+axis_refusal_reason axis_label revolve_angle_intervals
+revolve_tool_shape_from_faces revolve_tool_shape
+detect_operation_revolve detect_operation_revolve_faces
+profile_crosses_axis create_guided_revolution""".split()
 
 
 def _top_level_defs(path):
@@ -340,6 +354,54 @@ def _fresh_import_order_s4(first, second):
     out = proc.stdout + proc.stderr
     second_loaded = "R18S4_SECOND_LOADED True" in out
     identity = "R18S4_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded), (
+        "rc=%s second_loaded=%s identity=%s tail=%s"
+        % (proc.returncode, second_loaded, identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s5(first, second):
+    """Slice-5 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the revolve core.  GuidedCore-first must
+    not pull Guided in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S5_SECOND_LOADED', %r in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S5_IDENTITY',"
+        " Guided.resolve_axis is Core.resolve_axis"
+        " and Guided.revolve_tool_shape"
+        " is Core.revolve_tool_shape"
+        " and Guided._detect_from_tool"
+        " is Core._detect_from_tool"
+        " and Guided.create_guided_revolution.__module__"
+        " == 'ModernDisplayGuidedCore')\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s5-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s5_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S5_SECOND_LOADED True" in out
+    identity = "R18S5_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded), (
         "rc=%s second_loaded=%s identity=%s tail=%s"
@@ -910,6 +972,188 @@ try:
               _box, [_profile], _origin, _normal, False)
           == (10.0, False, True),
           "first=%s" % _first)
+    # --- R-18 slice 5: Piece 2 revolve core in GuidedCore --
+    for name in ("resolve_axis", "axis_candidates",
+                 "axis_refusal_reason", "revolve_tool_shape",
+                 "detect_operation_revolve",
+                 "profile_crosses_axis",
+                 "create_guided_revolution", "_base_shape"):
+        check("r18s5_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s5_all_moved_names_identity",
+          len(MOVED_S5) == 16
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S5),
+          "moved=%d" % len(MOVED_S5))
+
+    _defined_s5 = [n for n in MOVED_S5
+                   if callable(getattr(Core, n))
+                   and getattr(Core, n).__module__
+                   == "ModernDisplayGuidedCore"]
+    check("r18s5_moved_defs_live_in_guidedcore",
+          len(_defined_s5) == 16,
+          "defined=%d" % len(_defined_s5))
+
+    check("r18s5_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S5 if n in guided_defs],
+          "leaked=%s" % [n for n in MOVED_S5
+                         if n in guided_defs])
+
+    check("r18s5_guidedcore_never_imports_guided",
+          "ModernDisplayGuided" not in core_imports
+          and sorted(set(core_imports))
+          == ["FreeCAD", "ModernDisplayParameters", "Part"],
+          "imports=%s" % sorted(set(core_imports)))
+
+    ok, detail = _fresh_import_order_s5(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s5_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s5(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s5_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s5_helpers_moved_with_cluster",
+          Guided._base_shape is Core._base_shape
+          and Guided._detect_from_tool is Core._detect_from_tool
+          and Core._base_shape.__module__
+          == "ModernDisplayGuidedCore"
+          # The moved detectors resolve the shared helpers in
+          # GuidedCore globals (the slice-4 profile_faces
+          # lesson: pin the resolution, not just identity).
+          and Core.detect_operation_revolve.__globals__[
+              "_detect_from_tool"] is Core._detect_from_tool
+          and Core._detect_from_tool.__globals__[
+              "_base_shape"] is Core._base_shape
+          and Core.revolve_tool_shape.__globals__[
+              "profile_faces"] is Core.profile_faces
+          and Core.profile_crosses_axis.__globals__[
+              "resolve_axis"] is Core.resolve_axis)
+
+    check("r18s5_staying_code_stayed_in_guided",
+          Guided.detect_operation.__module__
+          == "ModernDisplayGuided"
+          and Guided.detect_operation_faces.__module__
+          == "ModernDisplayGuided"
+          and Guided.create_guided_pad.__module__
+          == "ModernDisplayGuided"
+          and Guided.ensure_document.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "detect_operation")
+          and not hasattr(Core, "create_guided_pad"))
+
+    # Pure helpers agree on both paths.
+    check("r18s5_pure_helpers_agree",
+          Guided.revolve_angle_intervals(90.0) == [(0.0, 90.0)]
+          and Core.revolve_angle_intervals(
+              90.0, 30.0, "?TwoAngles", True)
+          == [(0.0, -90.0), (30.0, 0.0)]
+          and Guided.revolve_angle_intervals(
+              180.0, 0.0, "Angle", False, True)
+          == [(-90.0, 90.0)]
+          and Core._norm_axis_ref(("obj", ["V_Axis"]))
+          == ("obj", "V_Axis")
+          and Guided._norm_axis_ref(None) is None
+          and Core.resolve_axis(None) is None
+          and Guided.axis_label(None) == "Select"
+          and Core.axis_refusal_reason(None, None) is None)
+
+    # Revolve geometry on both paths: a 3x10 profile at
+    # x=2..5 revolved 360 about the sketch V axis is a tube
+    # of volume pi*(5^2-2^2)*10, whichever module builds it.
+    import math as _math
+    _doc5 = App.newDocument("R18S5")
+    try:
+        _body5 = _doc5.addObject("PartDesign::Body", "Body")
+        _sk5 = _doc5.addObject("Sketcher::SketchObject",
+                               "Sketch")
+        _body5.addObject(_sk5)
+        for _p1, _p2 in (((2.0, 0.0), (5.0, 0.0)),
+                         ((5.0, 0.0), (5.0, 10.0)),
+                         ((5.0, 10.0), (2.0, 10.0)),
+                         ((2.0, 10.0), (2.0, 0.0))):
+            _sk5.addGeometry(_Part.LineSegment(
+                App.Vector(_p1[0], _p1[1], 0.0),
+                App.Vector(_p2[0], _p2[1], 0.0)), False)
+        _doc5.recompute()
+        _expected5 = _math.pi * (25.0 - 4.0) * 10.0
+        _tool5 = Core.revolve_tool_shape(
+            _sk5, None, (_sk5, "V_Axis"), 360.0)
+        _tool5g = Guided.revolve_tool_shape(
+            _sk5, None, (_sk5, "V_Axis"), 360.0)
+        check("r18s5_revolve_geometry_agrees",
+              _tool5 is not None
+              and abs(_tool5.Volume - _expected5) < 1e-6
+              and _tool5g is not None
+              and abs(_tool5g.Volume - _expected5) < 1e-6
+              and Core.profile_crosses_axis(
+                  _sk5, None, (_sk5, "V_Axis")) is False
+              and Guided.detect_operation_revolve(
+                  _body5, _sk5, None, (_sk5, "V_Axis"), 360.0)
+              == "NewBody",
+              "vol=%s expected=%s"
+              % (getattr(_tool5, "Volume", None), _expected5))
+
+        _cands5 = Core.axis_candidates(_doc5, _body5, _sk5)
+        _labels5 = [label for label, _ref in _cands5]
+        check("r18s5_axis_candidates_and_refusal_agree",
+              "Sketch H axis" in _labels5
+              and "Sketch V axis" in _labels5
+              and "Body X axis" in _labels5
+              and Guided.axis_label(
+                  (_sk5, "V_Axis"), _doc5, _body5, _sk5)
+              == "Sketch V axis"
+              and Core.axis_refusal_reason(
+                  (_sk5, "N_Axis"), _sk5) is not None
+              and Guided.axis_refusal_reason(
+                  (_sk5, "V_Axis"), _sk5) is None,
+              "labels=%s" % _labels5)
+
+        _rev5 = Core.create_guided_revolution(
+            _doc5, _body5, _sk5, (_sk5, "V_Axis"), 360.0)
+        check("r18s5_create_guided_revolution_builds",
+              _rev5.TypeId == "PartDesign::Revolution"
+              and abs(float(_rev5.Angle) - 360.0) < 1e-9
+              and _rev5.Shape is not None
+              and not _rev5.Shape.isNull()
+              and abs(_rev5.Shape.Volume - _expected5) < 1e-6,
+              "vol=%s" % getattr(_rev5.Shape, "Volume", None))
+    finally:
+        App.closeDocument(_doc5.Name)
+
+    # The shared three-way rule on both paths: overlapping
+    # tool cuts, face-touching tool joins, disjoint tool is
+    # a new body.
+    class _FakeTip5:
+        def __init__(self, shape):
+            self.Shape = shape
+
+    class _FakeBody5:
+        def __init__(self, shape):
+            self.Tip = _FakeTip5(shape)
+
+    _base5 = _FakeBody5(_Part.makeBox(10.0, 10.0, 10.0))
+    check("r18s5_detect_from_tool_agrees",
+          Core._detect_from_tool(
+              _base5,
+              _Part.makeBox(5.0, 5.0, 5.0,
+                            App.Vector(2.0, 2.0, 2.0)),
+              None) == "Cut"
+          and Guided._detect_from_tool(
+              _base5,
+              _Part.makeBox(5.0, 5.0, 5.0,
+                            App.Vector(10.0, 0.0, 0.0)),
+              None) == "Join"
+          and Core._detect_from_tool(
+              _base5,
+              _Part.makeBox(5.0, 5.0, 5.0,
+                            App.Vector(20.0, 0.0, 0.0)),
+              None) == "NewBody"
+          and abs(Guided._base_shape(_base5, None).Volume
+                  - 1000.0) < 1e-6)
 except Exception as exc:
     import traceback
     traceback.print_exc()

@@ -376,10 +376,11 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   R-18 re-export shims for the three split-out clusters (piece
   (b) delegates to `ModernDisplayTimeline.py`).
 - `ModernDisplayGuidedCore.py` — the headless F12 loft/sweep,
-  F8 extent and F7 parameter-binding helpers, plus the
-  `profile_faces` / `tool_interval` / `tool_shape_from_faces`
-  helpers both sides call (split out of
-  `ModernDisplayGuided.py` in R-18 slice 4;
+  F8 extent and F7 parameter-binding helpers and the Piece 2
+  revolve core (axis / tool shape / operation), plus the
+  `profile_faces` / `tool_interval` / `tool_shape_from_faces` /
+  `_base_shape` / `_detect_from_tool` helpers both sides call
+  (split out of `ModernDisplayGuided.py` in R-18 slices 4-5;
   Guided re-exports every name, so old paths still work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature
   list / Tip scrub / suppress-guard logic + the bottom dock widget.

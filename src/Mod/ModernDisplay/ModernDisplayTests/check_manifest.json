@@ -3370,10 +3370,31 @@
     "r18s4_parameter_aliases_resolve_to_leaf",
     "r18s4_pure_helpers_agree",
     "r18s4_uptoface_geometry_agrees",
-    "r18s4_first_face_distance_agrees"
+    "r18s4_first_face_distance_agrees",
+    "r18s5_identity_resolve_axis",
+    "r18s5_identity_axis_candidates",
+    "r18s5_identity_axis_refusal_reason",
+    "r18s5_identity_revolve_tool_shape",
+    "r18s5_identity_detect_operation_revolve",
+    "r18s5_identity_profile_crosses_axis",
+    "r18s5_identity_create_guided_revolution",
+    "r18s5_identity__base_shape",
+    "r18s5_all_moved_names_identity",
+    "r18s5_moved_defs_live_in_guidedcore",
+    "r18s5_guided_source_has_no_moved_defs",
+    "r18s5_guidedcore_never_imports_guided",
+    "r18s5_fresh_guidedcore_first_no_cycle",
+    "r18s5_fresh_guided_first_identity",
+    "r18s5_helpers_moved_with_cluster",
+    "r18s5_staying_code_stayed_in_guided",
+    "r18s5_pure_helpers_agree",
+    "r18s5_revolve_geometry_agrees",
+    "r18s5_axis_candidates_and_refusal_agree",
+    "r18s5_create_guided_revolution_builds",
+    "r18s5_detect_from_tool_agrees"
    ]
   },
-  "total": 83
+  "total": 104
  },
  "r19_gui": {
   "gates": {

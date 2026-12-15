@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Headless guided-feature helpers: F12 / F8 / F7 clusters.
+"""Headless guided-feature helpers: F12 / F8 / F7 / revolve.
 
-Split out of ModernDisplayGuided.py in R-18 slice 4 (file
+Split out of ModernDisplayGuided.py in R-18 slices 4-5 (file
 splits, sliced as touched).  ModernDisplayGuided re-exports
 every name defined here, so existing ModernDisplayGuided.<name>
 paths keep resolving to the same objects; new code may import
@@ -20,11 +20,19 @@ hosting them here keeps either side from importing the
 other: profile_faces, tool_interval and
 tool_shape_from_faces.
 
+Slice 5 added the Piece 2 revolve core (axis resolution /
+candidates / refusal, revolve tool shape, operation
+detection, profile-crosses-axis, create_guided_revolution)
+plus two more shared helpers both sides call: _base_shape
+and _detect_from_tool (the revolve detectors and the staying
+extrude detectors / removed-volume helpers share the
+three-way operation rule through them).
+
 No rebound state: the seven refusal strings are never
-rebound, and _invalid_object_names / _feature_path_value /
+rebound, _invalid_object_names / _feature_path_value /
 _feature_set_path_value are aliases of the Parameters leaf's
-functions, so the re-exported objects are the same objects
-on both paths.  Headless by construction: the only imports
+functions, and the revolve cluster is functions only, so the
+re-exported objects are the same objects on both paths.  Headless by construction: the only imports
 are FreeCAD (App), Part and the Parameters leaf, so this
 module
 imports cleanly from FreeCADCmd and does not pull Guided in.
@@ -587,3 +595,495 @@ def unbind_feature(feature, path):
         write_value=lambda value: _feature_set_path_value(
             feature, path, value),
         subject=path)
+
+
+def _base_shape(body, feature):
+    """The Body's existing solid EXCLUDING the feature being edited.
+
+    The feature under edit is itself the Body Tip on the create path,
+    so comparing the tool against the Tip would compare it against
+    its own solid (a fresh Pad always "intersects" itself).  The
+    correct base is the feature's BaseFeature — the solid before this
+    feature.
+
+    Piece 8 fix: the old code used the Tip whenever the feature was
+    NOT the Tip.  On the edit path the feature is mid-chain (the Tip
+    is a later feature), so the Tip already contains this feature's
+    own effect — a Pocket's tool then intersects the Tip by zero and
+    the removed-volume check reads 0, disabling OK.  The BaseFeature
+    is the solid before the feature on both paths, so it is used
+    whenever the feature has one; the Tip is used only when there is
+    no feature yet (feature is None).  Returns None when there is no
+    prior solid.
+    """
+    try:
+        tip = body.Tip
+    except Exception:
+        return None
+    base = None
+    if feature is not None:
+        try:
+            base = feature.BaseFeature
+        except Exception:
+            base = None
+    else:
+        base = tip
+    if base is None:
+        return None
+    try:
+        shape = base.Shape
+    except Exception:
+        return None
+    if shape is None or shape.isNull():
+        return None
+    return shape
+
+
+def _detect_from_tool(body, tool, feature):
+    """Three-way rule (recording §4 C-4, QA SF-2) for an already-built
+    tool solid: "NewBody" when it touches nothing, "Join" when it
+    touches the Body's existing solid without overlapping, "Cut" when
+    it volumetrically intersects.  Shared by the extrude and revolve
+    detectors so the rule cannot drift between panels."""
+    base_shape = _base_shape(body, feature)
+    if base_shape is None:
+        return "NewBody"
+    # Distance first: it is the only test that separates "touching"
+    # from "disjoint".  OCC's common() returns an EMPTY compound for
+    # both a face/edge contact and for disjoint solids, so the common
+    # alone cannot tell Join from New Body (measured Dec 5).
+    try:
+        dist = tool.distToShape(base_shape)[0]
+    except Exception:
+        dist = None
+    if dist is not None and dist > 1e-6:
+        return "NewBody"
+    try:
+        common = tool.common(base_shape)
+        if common is None or common.isNull():
+            return "NewBody"
+        if common.Volume > 1e-6:
+            return "Cut"
+        # Zero-volume common at zero distance: face/edge/vertex
+        # contact — Join, not New Body.
+        return "Join"
+    except Exception:
+        return "NewBody"
+
+
+
+# ---------------------------------------------------------------------------
+# Piece 2 core: revolve axis / tool shape / operation (GUI-optional)
+# ---------------------------------------------------------------------------
+
+def _norm_axis_ref(axis_ref):
+    """Normalise an axis ref to (object, subname-string).
+
+    Callers write the subname both ways — "V_Axis" (the
+    ``resolve_axis`` convention) and ["V_Axis"] (the
+    ``PropertyLinkSub`` assignment form) — so accept either; an
+    empty list becomes "" (a whole-object axis, e.g. an
+    ``App::Line``).
+    """
+    if axis_ref is None:
+        return None
+    try:
+        obj, sub = axis_ref
+    except Exception:
+        return None
+    if isinstance(sub, (list, tuple)):
+        sub = sub[0] if sub else ""
+    return (obj, sub if isinstance(sub, str) else "")
+
+
+def resolve_axis(axis_ref):
+    """(base Vector, direction Vector) of a revolve axis, or None.
+
+    ``axis_ref`` is (object, subname): a sketch ("H_Axis" / "V_Axis" /
+    "EdgeN"), a Body origin axis (``App::Line``, subname "") or any
+    model edge ("EdgeN").  Only straight lines resolve — an arc or
+    curve edge is not a valid axis and returns None.  All coordinates
+    are global (document) coordinates.
+    """
+    axis_ref = _norm_axis_ref(axis_ref)
+    if axis_ref is None:
+        return None
+    try:
+        obj, sub = axis_ref
+    except Exception:
+        return None
+    try:
+        if obj.isDerivedFrom("Sketcher::SketchObject"):
+            if sub == "H_Axis":
+                return (obj.Placement.Base,
+                        obj.Placement.Rotation.multVec(App.Vector(1, 0, 0)))
+            if sub == "V_Axis":
+                return (obj.Placement.Base,
+                        obj.Placement.Rotation.multVec(App.Vector(0, 1, 0)))
+        if obj.isDerivedFrom("App::Line"):
+            try:
+                direction = obj.Shape.Edges[0].Curve.Direction
+            except Exception:
+                return None
+            vec = App.Vector(direction)
+            vec.normalize()
+            return (obj.Placement.Base, vec)
+        if isinstance(sub, str) and sub.startswith("Edge"):
+            try:
+                edge = obj.getSubObject(sub)
+            except Exception:
+                return None
+            if edge is None or not hasattr(edge, "Curve"):
+                return None
+            try:
+                if edge.Curve.TypeId != "Part::GeomLine":
+                    return None
+                direction = edge.Curve.Direction
+                base = edge.Vertexes[0].Point
+            except Exception:
+                return None
+            vec = App.Vector(direction)
+            vec.normalize()
+            return (base, vec)
+    except Exception:
+        return None
+    return None
+
+
+def axis_candidates(doc, body, sketch, include_others=True):
+    """(label, axis_ref) pairs the panel's axis list offers: the
+    profile sketch's H/V axes (only once a profile sketch exists —
+    they are not clickable in the canvas), the Body origin axes, and
+    (F5) every other sketch's axes and drawn straight edges,
+    labelled by sketch.  The normal axis (``N_Axis``) is never
+    listed: it is perpendicular to its own sketch's plane, so it
+    can never be a valid axis.  ``include_others`` is False for
+    callers whose list must stay exactly as it was (the Pattern
+    direction list).
+    """
+    cands = []
+    if sketch is not None:
+        cands.append(("Sketch H axis", (sketch, "H_Axis")))
+        cands.append(("Sketch V axis", (sketch, "V_Axis")))
+    if body is not None:
+        try:
+            origin = body.Origin
+            feats = origin.OriginFeatures if origin else []
+        except Exception:
+            feats = []
+        for role, label in (("X_Axis", "Body X axis"),
+                            ("Y_Axis", "Body Y axis"),
+                            ("Z_Axis", "Body Z axis")):
+            for feat in feats:
+                if getattr(feat, "Role", "") == role:
+                    cands.append((label, (feat, "")))
+    if include_others and doc is not None:
+        try:
+            others = [o for o in doc.Objects
+                      if o.isDerivedFrom("Sketcher::SketchObject")
+                      and o is not sketch]
+        except Exception:
+            others = []
+        for other in others:
+            label = other.Label
+            cands.append(("%s H axis" % label, (other, "H_Axis")))
+            cands.append(("%s V axis" % label, (other, "V_Axis")))
+            try:
+                shape = other.Shape
+                edges = shape.Edges if shape is not None else []
+            except Exception:
+                edges = []
+            for i, _edge in enumerate(edges):
+                sub = "Edge%d" % (i + 1)
+                if resolve_axis((other, sub)) is None:
+                    continue  # an arc or curve edge is not an axis
+                cands.append(("%s %s" % (label, sub), (other, sub)))
+    return cands
+
+
+def profile_plane(profile):
+    """(base Vector, normal Vector) of a profile's plane, or None.
+
+    ``profile`` is a sketch object, or a (feature, "FaceN") face ref
+    (F2).  A non-planar face has no plane, and None has none — both
+    return None, and callers let the feature decide instead of
+    refusing on a guess.
+    """
+    if profile is None:
+        return None
+    try:
+        if isinstance(profile, tuple):
+            obj, sub = profile
+            face = obj.getSubObject(sub)
+            if face is None:
+                return None
+            surface = getattr(face, "Surface", None)
+            if getattr(surface, "TypeId", "") != "Part::GeomPlane":
+                return None
+            normal = App.Vector(surface.Axis)
+            normal.normalize()
+            return (face.CenterOfMass, normal)
+        if profile.isDerivedFrom("Sketcher::SketchObject"):
+            normal = profile.Placement.Rotation.multVec(
+                App.Vector(0, 0, 1))
+            normal.normalize()
+            return (profile.Placement.Base, normal)
+    except Exception:
+        return None
+    return None
+
+
+def axis_line(axis_ref):
+    """(base Vector, direction Vector) of an axis ref, or None.
+
+    ``resolve_axis`` plus the sketch normal axis (``N_Axis``): the
+    normal is a straight line through the sketch origin, so it
+    resolves here even though it can never be a valid revolve axis
+    — the refusal check below needs its direction to name the
+    reason.  ``resolve_axis`` itself is untouched (its None for
+    ``N_Axis`` is load-bearing in the tool-shape builders).
+    """
+    axis = resolve_axis(axis_ref)
+    if axis is not None:
+        return axis
+    try:
+        obj, sub = _norm_axis_ref(axis_ref)
+    except Exception:
+        return None
+    try:
+        if (obj is not None and sub == "N_Axis"
+                and obj.isDerivedFrom("Sketcher::SketchObject")):
+            direction = obj.Placement.Rotation.multVec(
+                App.Vector(0, 0, 1))
+            direction.normalize()
+            return (obj.Placement.Base, direction)
+    except Exception:
+        return None
+    return None
+
+
+def axis_refusal_reason(axis_ref, profile):
+    """Reason string when ``axis_ref`` cannot revolve ``profile``,
+    else None.
+
+    The stock feature fails exactly when the axis is perpendicular
+    to the profile plane ("Axis must not be perpendicular to the
+    sketch plane").  An axis parallel to the plane but offset from
+    it builds fine — measured: an XZ-sketch X-direction edge at
+    z=5 revolves an XY profile valid (25.1327 mm^3), and a top-face
+    profile revolves about the Body X axis at z=0 (F2 gate D) — so
+    only perpendicularity is refused, never mere offset.  When the
+    plane or the axis cannot be determined (no profile yet, a
+    non-planar face, an arc edge) this returns None and the
+    feature's own validity check is the backstop.
+    """
+    if axis_ref is None or profile is None:
+        return None
+    plane = profile_plane(profile)
+    if plane is None:
+        return None
+    line = axis_line(axis_ref)
+    if line is None:
+        return None
+    _base, normal = plane
+    _axis_base, direction = line
+    try:
+        if abs(direction.dot(normal)) > 1.0 - 1e-6:
+            return ("That axis is perpendicular to the profile's "
+                    "plane, so the feature cannot build — pick an "
+                    "axis that runs along the profile's plane (an "
+                    "edge or axis in the same plane as the profile).")
+    except Exception:
+        return None
+    return None
+
+
+def axis_label(axis_ref, doc=None, body=None, sketch=None):
+    """Display label for an axis ref: the candidate label when it is
+    a standard axis, else "EdgeN of <object label>"."""
+    if axis_ref is None:
+        return "Select"
+    for label, ref in axis_candidates(doc, body, sketch):
+        if ref[0] == axis_ref[0] and ref[1] == axis_ref[1]:
+            return label
+    obj, sub = axis_ref
+    try:
+        name = obj.Label
+    except Exception:
+        name = "?"
+    return "%s of %s" % (sub if sub else "axis", name)
+
+
+def revolve_angle_intervals(angle, angle2=0.0, type_="Angle",
+                            reversed_=False, midplane=False):
+    """[(a0, a1), ...] swept-angle intervals, in degrees, of a
+    Revolution with these parameters — the sign convention of the
+    stock feature, verified against probe4 (Dec 5): unreversed
+    "Angle" sweeps [0, +Angle]; Reversed sweeps [0, -Angle];
+    Midplane sweeps [-Angle/2, +Angle/2]; "TwoAngles" sweeps
+    [0, +Angle] and [-Angle2, 0], Reversed swaps the two sides.
+    """
+    angle = float(angle)
+    angle2 = float(angle2)
+    if type_ == "?TwoAngles":
+        if reversed_:
+            return [(0.0, -angle), (angle2, 0.0)]
+        return [(0.0, angle), (-angle2, 0.0)]
+    if midplane:
+        return [(-angle / 2.0, angle / 2.0)]
+    if reversed_:
+        return [(0.0, -angle)]
+    return [(0.0, angle)]
+
+
+def revolve_tool_shape_from_faces(faces, axis_ref, angle, angle2=0.0,
+                                  type_="Angle", reversed_=False,
+                                  midplane=False):
+    """The revolved tool solid for given faces + axis, or None.
+
+    The revolution core of ``revolve_tool_shape`` — the faces may come
+    from a sketch profile or from a picked solid face (F2). Used for
+    the operation auto-detection (and for nothing else — the feature
+    itself is the real solid).
+    """
+    if not faces:
+        return None
+    axis = resolve_axis(axis_ref)
+    if axis is None:
+        return None
+    base, direction = axis
+    intervals = revolve_angle_intervals(angle, angle2, type_,
+                                        reversed_, midplane)
+    solids = []
+    for a0, a1 in intervals:
+        if abs(a1 - a0) < 1e-9:
+            continue
+        for face in faces:
+            try:
+                moved = face.copy()
+                if abs(a0) > 1e-9:
+                    moved.rotate(base, direction, a0)
+                solid = moved.revolve(base, direction, a1 - a0)
+            except Exception:
+                continue
+            solids.append(solid)
+    if not solids:
+        return None
+    tool = solids[0]
+    for extra in solids[1:]:
+        try:
+            tool = tool.fuse(extra)
+        except Exception:
+            pass
+    return tool
+
+
+def revolve_tool_shape(sketch, subs, axis_ref, angle, angle2=0.0,
+                       type_="Angle", reversed_=False, midplane=False):
+    """The revolved tool solid for the profile, or None.
+
+    Built from the profile faces revolved about the resolved axis
+    over ``revolve_angle_intervals``.  Used for the operation
+    auto-detection (and for nothing else — the feature itself is the
+    real solid), mirroring ``tool_shape`` for extrude.
+    """
+    faces = profile_faces(sketch, subs)
+    if not faces:
+        return None
+    return revolve_tool_shape_from_faces(faces, axis_ref, angle, angle2,
+                                         type_, reversed_, midplane)
+
+
+def detect_operation_revolve(body, sketch, subs, axis_ref, angle,
+                             angle2=0.0, type_="Angle", reversed_=False,
+                             midplane=False, feature=None):
+    """Auto-detected operation for a revolve (same three-way rule as
+    ``detect_operation`` — see ``_detect_from_tool``).  Returns
+    "NewBody" when there is no solid yet, when the tool cannot be
+    built, when no axis is picked, or when the extent type has no
+    bounded tool.
+    """
+    if type_ not in ("Angle", "?TwoAngles"):
+        return "NewBody"
+    tool = revolve_tool_shape(sketch, subs, axis_ref, angle, angle2,
+                              type_, reversed_, midplane)
+    if tool is None:
+        return "NewBody"
+    return _detect_from_tool(body, tool, feature)
+
+
+def detect_operation_revolve_faces(body, faces, axis_ref, angle,
+                                   angle2=0.0, type_="Angle",
+                                   reversed_=False, midplane=False,
+                                   feature=None):
+    """Auto-detected operation for a revolve from a solid-face profile
+    (F2): the same three-way rule as ``detect_operation_revolve``,
+    with the tool revolved from the picked face instead of from a
+    sketch profile.
+    """
+    if type_ not in ("Angle", "?TwoAngles"):
+        return "NewBody"
+    tool = revolve_tool_shape_from_faces(faces, axis_ref, angle, angle2,
+                                         type_, reversed_, midplane)
+    if tool is None:
+        return "NewBody"
+    return _detect_from_tool(body, tool, feature)
+
+
+def profile_crosses_axis(sketch, subs, axis_ref):
+    """True when the revolve axis passes through the profile face —
+    the S11 failure (a profile crossing its axis fails recompute with
+    no panel-level guidance).  Only decidable when the axis lies in
+    the sketch plane (sketch H/V axes, sketch edges): the profile's
+    closed wires are tested in sketch-local 2D for vertices strictly
+    on both sides of the axis line.  Out-of-plane axes (Body axes,
+    model edges) return False — the feature-validity check still
+    greys OK for those, with the generic message.
+    """
+    axis = resolve_axis(axis_ref)
+    if axis is None or sketch is None:
+        return False
+    base, direction = axis
+    try:
+        inv = sketch.Placement.inverse()
+        base_l = inv.multVec(base)
+        dir_l = inv.Rotation.multVec(direction)
+        if abs(dir_l.z) > 1e-6:
+            return False
+        dx, dy = dir_l.x, dir_l.y
+        faces = profile_faces(sketch, subs)
+        for face in faces:
+            try:
+                wires = face.Wires
+            except Exception:
+                continue
+            for wire in wires:
+                ds = []
+                for vertex in wire.Vertexes:
+                    p = inv.multVec(vertex.Point)
+                    ds.append((p.x - base_l.x) * dy
+                              - (p.y - base_l.y) * dx)
+                if ds and min(ds) < -1e-6 and max(ds) > 1e-6:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
+def create_guided_revolution(doc, body, sketch, axis_ref, angle=360.0):
+    """Create a Revolution on ``sketch`` about ``axis_ref`` in ``body``
+    and recompute — the same App calls the stock flow makes, and the
+    helper the guided panel drives.  No transaction is opened here —
+    the GUI panel owns the transaction; the headless corpus calls this
+    directly.
+    """
+    rev = doc.addObject("PartDesign::Revolution", "Revolution")
+    body.addObject(rev)
+    if sketch is not None:
+        rev.Profile = sketch
+    if axis_ref is not None:
+        obj, sub = _norm_axis_ref(axis_ref)
+        rev.ReferenceAxis = (obj, [sub])
+    rev.Angle = float(angle)
+    doc.recompute()
+    return rev
