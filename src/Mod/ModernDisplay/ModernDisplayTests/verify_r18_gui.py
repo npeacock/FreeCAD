@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-3.
+# verify_r18_gui.py -- R-18 file splits, slices 1-4.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -8,14 +8,19 @@
 # Slice 3: the selection cluster (switching observer, toggle
 # accessors, drag manager, label/icon helpers, status readout)
 # moved to ModernDisplaySelection.py behind the same shim,
-# its rebound observer state delegated live.  This gate pins
-# the split contract for all three: every old
-# ModernDisplayCmd.<name> path resolves to the same object as
-# the new home's <name> (identity, not a copy), the moved
-# definitions live in the new module only, no new module
-# imports Cmd (shim direction Cmd -> Packs / DeleteGuard /
-# Selection, no cycle in either fresh-interpreter import
-# order), the command classes stayed in Cmd, a pack
+# its rebound observer state delegated live.  Slice 4: the
+# Guided F12/F8/F7 headless cluster (plus the
+# profile_faces / tool_interval / tool_shape_from_faces
+# helpers both sides call) moved from ModernDisplayGuided.py to
+# ModernDisplayGuidedCore.py behind the Guided shim.  This
+# gate pins the split contract for all four: every old
+# ModernDisplayCmd.<name> / ModernDisplayGuided.<name> path
+# resolves to the same object as the new home's <name>
+# (identity, not a copy), the moved definitions live in the
+# new module only, no new module imports its shim host (shim
+# direction Cmd -> Packs / DeleteGuard / Selection and
+# Guided -> GuidedCore, no cycle in either fresh-interpreter
+# import order), the command classes stayed in Cmd, a pack
 # apply/revert round-trip on this throwaway HOME restores the
 # exact pre-apply parameter state, and toggles flipped
 # through the old Cmd path read back through the new paths
@@ -126,6 +131,24 @@ selection_status_text status_readout_enabled set_status_readout
 _StatusBarSelectionObserver _schedule_statusbar_refresh
 _refresh_statusbar_selection install_statusbar_observer
 statusbar_observer_installed""".split()
+
+
+# Every name R-18 slice 4 moved (18 functions defined in
+# GuidedCore + 3 parameter-engine aliases + 7 refusal
+# strings, including the three shared helpers).
+MOVED_S4 = """profile_faces tool_interval tool_shape_from_faces
+LOFT_CONDITION_UNAVAILABLE LOFT_GUIDE_UNAVAILABLE
+SWEEP_TAPER_TWIST_UNAVAILABLE SWEEP_PATH_DISTANCE_UNAVAILABLE
+SWEEP_FULL_EXTENTS_UNAVAILABLE loft_condition_refusal
+sketch_plane_normal loft_profiles_order_reason
+sweep_same_plane_reason chain_wire_for_edge
+sweep_edge_meets_profile_reason UPTOFACE_PARALLEL
+UPTOFACE_COPLANAR _planar_face_plane uptoface_target_refusal
+uptoface_distance uptoface_effective_length
+first_face_distance uptofirst_effective_length
+_invalid_object_names feature_expression _feature_path_value
+_feature_set_path_value bind_feature_to_expression
+unbind_feature""".split()
 
 
 def _top_level_defs(path):
@@ -269,6 +292,54 @@ def _fresh_import_order_s3(first, second):
     out = proc.stdout + proc.stderr
     second_loaded = "R18S3_SECOND_LOADED True" in out
     identity = "R18S3_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded), (
+        "rc=%s second_loaded=%s identity=%s tail=%s"
+        % (proc.returncode, second_loaded, identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s4(first, second):
+    """Slice-4 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity.  GuidedCore-first must not pull Guided in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S4_SECOND_LOADED', %r in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S4_IDENTITY',"
+        " Guided.tool_shape_from_faces"
+        " is Core.tool_shape_from_faces"
+        " and Guided.uptoface_effective_length"
+        " is Core.uptoface_effective_length"
+        " and Guided.LOFT_GUIDE_UNAVAILABLE"
+        " is Core.LOFT_GUIDE_UNAVAILABLE"
+        " and Guided.tool_interval.__module__"
+        " == 'ModernDisplayGuidedCore')\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s4-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s4_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S4_SECOND_LOADED True" in out
+    identity = "R18S4_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded), (
         "rc=%s second_loaded=%s identity=%s tail=%s"
@@ -683,6 +754,162 @@ try:
     check("r18s3_toggle_round_trip_old_and_new_paths",
           _flipped and _restored,
           "original=%s" % _original)
+    # --- R-18 slice 4: Guided F12/F8/F7 cluster in GuidedCore -
+    import ModernDisplayGuided as Guided
+    import ModernDisplayGuidedCore as Core
+
+    check("r18s4_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in ("tool_shape_from_faces",
+                 "loft_profiles_order_reason",
+                 "sweep_edge_meets_profile_reason",
+                 "uptoface_effective_length",
+                 "uptofirst_effective_length",
+                 "bind_feature_to_expression",
+                 "LOFT_GUIDE_UNAVAILABLE",
+                 "_feature_path_value"):
+        check("r18s4_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s4_all_moved_names_identity",
+          len(MOVED_S4) == 28
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S4),
+          "moved=%d" % len(MOVED_S4))
+
+    # 18 functions are defined in GuidedCore; the three
+    # parameter aliases are the leaf's own functions.
+    import ModernDisplayParameters as _Parameters
+    _defined_s4 = [n for n in MOVED_S4
+                   if callable(getattr(Core, n))
+                   and getattr(Core, n).__module__
+                   == "ModernDisplayGuidedCore"]
+    check("r18s4_moved_defs_live_in_guidedcore",
+          len(_defined_s4) == 18
+          and Core._invalid_object_names
+          is _Parameters.invalid_object_names
+          and Core._feature_path_value
+          is _Parameters.property_path_value
+          and Core._feature_set_path_value
+          is _Parameters.set_property_path_value,
+          "defined=%d" % len(_defined_s4))
+
+    guided_defs = _top_level_defs(Guided.__file__)
+    check("r18s4_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S4 if n in guided_defs],
+          "leaked=%s" % [n for n in MOVED_S4
+                         if n in guided_defs])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree = _ast.parse(fh.read(), Core.__file__)
+    core_imports = []
+    for node in _ast.walk(core_tree):
+        if isinstance(node, _ast.Import):
+            core_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports.append(node.module)
+    check("r18s4_guidedcore_never_imports_guided",
+          "ModernDisplayGuided" not in core_imports
+          and sorted(set(core_imports))
+          == ["FreeCAD", "ModernDisplayParameters", "Part"],
+          "imports=%s" % sorted(set(core_imports)))
+
+    ok, detail = _fresh_import_order_s4(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s4_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s4(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s4_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s4_helpers_moved_with_cluster",
+          Guided.profile_faces is Core.profile_faces
+          and Core.profile_faces.__module__
+          == "ModernDisplayGuidedCore"
+          and Guided.tool_interval is Core.tool_interval
+          and Guided.tool_shape_from_faces
+          is Core.tool_shape_from_faces
+          and Core.tool_interval.__module__
+          == "ModernDisplayGuidedCore"
+          and Core.tool_shape_from_faces([], None, 5.0) is None
+          # The moved functions resolve their shared helpers in
+          # GuidedCore globals (a same-named parameter masked
+          # profile_faces in the first audit; SH-15 caught it).
+          and Core.sweep_edge_meets_profile_reason.__globals__[
+              "profile_faces"] is Core.profile_faces
+          and Core.first_face_distance.__globals__[
+              "tool_shape_from_faces"]
+          is Core.tool_shape_from_faces)
+
+    check("r18s4_staying_code_stayed_in_guided",
+          Guided.tool_shape.__module__ == "ModernDisplayGuided"
+          and Guided.pocket_params_for_interval.__module__
+          == "ModernDisplayGuided"
+          and Guided.ensure_document.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "tool_shape")
+          and not hasattr(Core, "GuidedExtrudePanel"))
+
+    check("r18s4_parameter_aliases_resolve_to_leaf",
+          Guided._feature_path_value
+          is _Parameters.property_path_value
+          and Guided._invalid_object_names
+          is _Parameters.invalid_object_names
+          and Core._Parameters is _Parameters)
+
+    # Pure helpers agree on both paths.
+    check("r18s4_pure_helpers_agree",
+          Guided.tool_interval(10.0, 4.0, "TwoLengths",
+                               False, False) == (-4.0, 10.0)
+          and Core.tool_interval(10.0, 0.0, "Length",
+                                 True, False) == (-10.0, 0.0)
+          and Guided.loft_condition_refusal("Connected") is None
+          and Core.loft_condition_refusal("Tangent")
+          == Core.LOFT_CONDITION_UNAVAILABLE % "Tangent"
+          and Guided.unbind_feature(None, "Length") is None
+          and Core.unbind_feature(None, "Length") is None)
+
+    # Extent geometry on both paths: a target face at z=10
+    # above a z=0 profile is 10 mm up, whichever module
+    # computes it.
+    import Part as _Part
+    _box = _Part.makeBox(10.0, 10.0, 10.0)
+    _top = [f for f in _box.Faces
+            if abs(f.CenterOfMass.z - 10.0) < 1e-6][0]
+    _origin = App.Vector(0.0, 0.0, 0.0)
+    _normal = App.Vector(0.0, 0.0, 1.0)
+    check("r18s4_uptoface_geometry_agrees",
+          abs(Guided.uptoface_distance(_origin, _normal, _top)
+              - 10.0) < 1e-6
+          and Core.uptoface_effective_length(
+              _origin, _normal, _top) == (10.0, False, True)
+          and Guided.uptoface_target_refusal(
+              _top, _origin, _normal) is None)
+
+    # First-face probe: the prism from a 5x5 profile in the
+    # z=0 plane meets the box top at z=10 (the staying
+    # tool_shape path and the moved first_face_distance share
+    # the moved tool_shape_from_faces).
+    _profile = _Part.Face(_Part.makePolygon([
+        App.Vector(1.0, 1.0, 0.0), App.Vector(6.0, 1.0, 0.0),
+        App.Vector(6.0, 6.0, 0.0), App.Vector(1.0, 6.0, 0.0),
+        App.Vector(1.0, 1.0, 0.0)]))
+    _first = Core.first_face_distance(
+        _box, [_profile], _origin, _normal)
+    check("r18s4_first_face_distance_agrees",
+          _first is not None and abs(_first - 10.0) < 1e-6
+          and Guided.first_face_distance(
+              _box, [_profile], _origin, _normal) == _first
+          and Guided.uptofirst_effective_length(
+              _box, [_profile], _origin, _normal, False)
+          == (10.0, False, True),
+          "first=%s" % _first)
 except Exception as exc:
     import traceback
     traceback.print_exc()

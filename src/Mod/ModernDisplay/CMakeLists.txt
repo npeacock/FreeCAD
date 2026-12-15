@@ -18,6 +18,7 @@ SET(ModernDisplay_SRCS
     ModernDisplayPalette.py
     ModernDisplayTaskStrip.py
     ModernDisplayTimeline.py
+    ModernDisplayGuidedCore.py
     ModernDisplayGuided.py
     ModernDisplaySketch.py
     ModernDisplayVersions.py

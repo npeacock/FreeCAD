@@ -3349,10 +3349,31 @@
     "r18s3_registry_toggle_paths_resolve",
     "r18s3_staying_code_stayed_in_cmd",
     "r18s3_classify_and_status_text_pure",
-    "r18s3_toggle_round_trip_old_and_new_paths"
+    "r18s3_toggle_round_trip_old_and_new_paths",
+    "r18s4_guidedcore_module_imports",
+    "r18s4_identity_tool_shape_from_faces",
+    "r18s4_identity_loft_profiles_order_reason",
+    "r18s4_identity_sweep_edge_meets_profile_reason",
+    "r18s4_identity_uptoface_effective_length",
+    "r18s4_identity_uptofirst_effective_length",
+    "r18s4_identity_bind_feature_to_expression",
+    "r18s4_identity_LOFT_GUIDE_UNAVAILABLE",
+    "r18s4_identity__feature_path_value",
+    "r18s4_all_moved_names_identity",
+    "r18s4_moved_defs_live_in_guidedcore",
+    "r18s4_guided_source_has_no_moved_defs",
+    "r18s4_guidedcore_never_imports_guided",
+    "r18s4_fresh_guidedcore_first_no_cycle",
+    "r18s4_fresh_guided_first_identity",
+    "r18s4_helpers_moved_with_cluster",
+    "r18s4_staying_code_stayed_in_guided",
+    "r18s4_parameter_aliases_resolve_to_leaf",
+    "r18s4_pure_helpers_agree",
+    "r18s4_uptoface_geometry_agrees",
+    "r18s4_first_face_distance_agrees"
    ]
   },
-  "total": 62
+  "total": 83
  },
  "r19_gui": {
   "gates": {

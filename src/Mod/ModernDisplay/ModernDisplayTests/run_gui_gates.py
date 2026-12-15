@@ -68,8 +68,9 @@ SUITES = {
     "r16": [("verify_r16_gui", "verify_r16_gui.py", "r16_gui")],
     # R-17 seam tidy.
     "r17": [("verify_r17_gui", "verify_r17_gui.py", "r17_gui")],
-    # R-18 file splits, slices 1-3 (packs, delete guard +
-    # toggles, then selection, out of Cmd behind shims).
+    # R-18 file splits, slices 1-4 (packs, delete guard +
+    # toggles, then selection, out of Cmd behind shims; then
+    # the Guided F12/F8/F7 headless cluster out of Guided).
     "r18": [("verify_r18_gui", "verify_r18_gui.py", "r18_gui")],
     # R-19 panel option parity.
     "r19": [("verify_r19_gui", "verify_r19_gui.py", "r19_gui")],
