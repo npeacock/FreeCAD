@@ -3433,10 +3433,34 @@
     "r18s7_canvas_backgrounds_agree",
     "r18s7_apply_restore_roundtrip",
     "r18s7_ensure_contrast_agrees",
-    "r18s7_ensure_visible_agrees"
+    "r18s7_ensure_visible_agrees",
+    "r18s8_sketchcore_module_imports",
+    "r18s8_identity_sketch_status",
+    "r18s8_identity_resolve_plane_pick",
+    "r18s8_identity_hit_test_plane_pick",
+    "r18s8_identity_snap_params",
+    "r18s8_identity_set_snap",
+    "r18s8_identity_apply_modern_sketch_defaults",
+    "r18s8_identity_restore_sketch_defaults",
+    "r18s8_identity_SKETCH_PARAM_GROUP",
+    "r18s8_all_moved_names_identity",
+    "r18s8_moved_defs_live_in_sketchcore",
+    "r18s8_sketch_source_has_no_moved_defs",
+    "r18s8_sketchcore_never_imports_sketch",
+    "r18s8_fresh_sketchcore_first_no_cycle",
+    "r18s8_fresh_sketch_first_identity",
+    "r18s8_helpers_resolve_in_sketchcore_globals",
+    "r18s8_staying_code_stayed_in_sketch",
+    "r18s8_pure_helpers_agree",
+    "r18s8_status_and_summary_agree",
+    "r18s8_plane_pick_and_hit_test_agree",
+    "r18s8_snap_params_roundtrip",
+    "r18s8_grid_visibility_agrees",
+    "r18s8_defaults_apply_restore_roundtrip",
+    "r18s8_defaults_touched_snap_persists"
    ]
   },
-  "total": 146
+  "total": 170
  },
  "r19_gui": {
   "gates": {

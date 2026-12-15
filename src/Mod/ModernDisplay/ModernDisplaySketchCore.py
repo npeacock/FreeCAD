@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Headless sketch helpers: S6 spline builders, HX-1 contrast.
+"""Headless sketch helpers: spline, contrast, core status.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-7 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-8 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -14,9 +14,15 @@ passes-through check, and the add/rebuild sketch builders.
 Slice 7 is the HX-1 sketch-contrast cluster: canvas
 backgrounds, WCAG contrast maths, the session edit-colour
 override/restore, and the per-sketch visibility contrast
-ensure.  No rebound state: the constants are never rebound
-and the rest is functions only, so the re-exported objects are
-the same objects on both paths.  Headless by construction: the
+ensure.  Slice 8 is the headless core status / plane-pick /
+grid+snap cluster (status + summary, origin-plane and planar-
+face picks, the canvas plane hit-test, sketcher snap params,
+grid visibility, and the session defaults apply/restore);
+``plane_entries`` stays in ModernDisplaySketch because it
+locally imports ModernDisplayGuided, which this leaf module
+must not depend on.  No rebound state: the constants are
+never rebound and the rest is functions only, so the
+re-exported objects are the same objects on both paths.  Headless by construction: the
 only imports are FreeCAD (App), Part and Sketcher, all
 App-level, so this module imports cleanly from FreeCADCmd and
 does not pull Sketch in.
@@ -559,3 +565,357 @@ def ensure_visible_sketch_contrast(objects):
         if ensure_sketch_contrast(obj):
             count += 1
     return count
+
+
+# ---------------------------------------------------------------------------
+# Headless-safe core: status, plane picks, grid/snap
+# ---------------------------------------------------------------------------
+
+SKETCH_PARAM_GROUP = "User parameter:BaseApp/Preferences/Mod/Sketcher"
+
+ORIGIN_PLANE_ROLES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
+
+
+def sketch_status(sketch):
+    """(status, DoF, solve_rc) — Modern's palette status in App terms.
+
+    The same calls the S0 corpus uses (``sketch_lib.status``):
+    ``solve()`` then ``Constrained`` iff ``FullyConstrained``.
+    """
+    rc = sketch.solve()
+    status = ("Constrained" if sketch.FullyConstrained
+              else "Under-Constrained")
+    return status, int(sketch.DoF), int(rc)
+
+
+def sketch_summary(sketch):
+    """Status dict for the palette + gates (never raises)."""
+    try:
+        status, dof, rc = sketch_status(sketch)
+    except Exception as exc:  # noqa: BLE001 - report, don't crash the poll
+        return {"status": "Unknown", "dof": None, "solve_rc": None,
+                "geometry": None, "constraints": None, "error": str(exc)}
+    try:
+        n_geo = len(sketch.Geometry)
+    except Exception:
+        n_geo = None
+    try:
+        n_con = len(sketch.Constraints)
+    except Exception:
+        n_con = None
+    return {"status": status, "dof": dof, "solve_rc": rc,
+            "geometry": n_geo, "constraints": n_con, "error": None}
+
+
+def is_origin_plane(obj):
+    """True for a Body origin plane (App::Plane, Role XY/XZ/YZ)."""
+    if obj is None:
+        return False
+    try:
+        if not obj.isDerivedFrom("App::Plane"):
+            return False
+    except Exception:
+        return False
+    try:
+        return getattr(obj, "Role", "") in ORIGIN_PLANE_ROLES
+    except Exception:
+        return False
+
+
+def planar_face_support(obj, sub):
+    """(obj, sub) when ``sub`` is a planar face of ``obj``, else None.
+
+    The face check is geometric (``Surface.TypeId ==
+    "Part::GeomPlane"``), not a name match — any solid feature's flat
+    face qualifies, not only the Body Tip's (the panel's
+    ``planar_faces`` list is Tip-only; the canvas pick is not).
+    """
+    if obj is None or not isinstance(sub, str):
+        return None
+    if not sub.startswith("Face"):
+        return None
+    try:
+        idx = int(sub[4:])
+    except (ValueError, TypeError):
+        return None
+    try:
+        shape = obj.Shape
+        if shape is None or shape.isNull():
+            return None
+        faces = shape.Faces
+    except Exception:
+        return None
+    if idx < 1 or idx > len(faces):
+        return None
+    try:
+        if faces[idx - 1].Surface.TypeId == "Part::GeomPlane":
+            return (obj, sub)
+    except Exception:
+        return None
+    return None
+
+
+def resolve_plane_pick(obj, sub):
+    """Support tuple for a canvas/tree pick, or None.
+
+    Accepts an origin plane (any subelement — the pick names the
+    whole object) or a planar face. Everything else — edges,
+    vertices, non-planar faces, datum planes, sketches — is None:
+    the pick dialog says so and stays in pick mode.
+    """
+    if obj is None:
+        return None
+    if is_origin_plane(obj):
+        return (obj, "")
+    return planar_face_support(obj, sub if isinstance(sub, str) else "")
+
+
+# --- canvas plane hit-test (manual ray pick) ------------------------------
+#
+# Stock datum-plane faces do NOT ray-pick in this build (probes
+# s1_click10–13, 2026-12-06): an 81-point ray grid over the XY
+# quad returned nothing but the single corner vertex, the four
+# border midpoints and the label returned nothing at any radius,
+# while the datum axes pick fine — so a canvas click on an origin
+# plane never reaches a selection observer. The pick observer
+# therefore hit-tests the click itself: it builds the camera ray
+# through the click pixel and intersects it with each candidate
+# plane's rendered quad / face. Solid planar faces DO select
+# (P-gates), so the selection observer stays as a second path.
+
+# Rendered origin-plane quad (ViewProviderPlane::updatePlaneSize):
+# [offset, size]^2 in the plane's local coords; size =
+# DatumPlaneSize (62.0) * DatumScale (100% -> 1.0) per ViewParams.
+DATUM_PLANE_SIZE = 62.0
+DATUM_PLANE_OFFSET = 8.0
+# Click tolerance around the quad edges (mm).
+DATUM_PLANE_TOL = 1.0
+
+
+def ray_plane_hit(origin, direction, point, normal):
+    """(t, hit_point) where the ray meets the plane, or None.
+
+    ``direction`` need not be unit length; ``t`` is in units of
+    ``direction``. None when the ray is parallel to the plane or
+    the plane is behind the ray origin.
+    """
+    try:
+        nrm = App.Vector(normal)
+        d = App.Vector(direction)
+        denom = d.dot(nrm)
+        if abs(denom) < 1e-12:
+            return None
+        t = (App.Vector(point) - App.Vector(origin)).dot(nrm) / denom
+        if t <= 0:
+            return None
+        return (t, App.Vector(origin) + d * t)
+    except Exception:
+        return None
+
+
+def _origin_plane_hit(obj, ray_origin, ray_dir):
+    """Hit point on an origin plane's rendered quad, or None."""
+    try:
+        placement = obj.Placement
+        normal = placement.Rotation.multVec(App.Vector(0, 0, 1))
+        base = placement.Base
+    except Exception:
+        return None
+    hit = ray_plane_hit(ray_origin, ray_dir, base, normal)
+    if hit is None:
+        return None
+    try:
+        local = placement.inverse().multVec(hit[1])
+    except Exception:
+        return None
+    lo = DATUM_PLANE_OFFSET - DATUM_PLANE_TOL
+    hi = DATUM_PLANE_SIZE + DATUM_PLANE_TOL
+    if lo <= local.x <= hi and lo <= local.y <= hi:
+        return hit[1]
+    return None
+
+
+def _planar_face_hit(obj, sub, ray_origin, ray_dir):
+    """Hit point inside a planar face, or None."""
+    try:
+        face = obj.getSubObject(sub)
+    except Exception:
+        return None
+    if face is None:
+        return None
+    try:
+        surf = face.Surface
+        if surf.TypeId != "Part::GeomPlane":
+            return None
+        hit = ray_plane_hit(ray_origin, ray_dir, surf.Position, surf.Axis)
+        if hit is None:
+            return None
+        if face.isInside(hit[1], 1e-7, True):
+            return hit[1]
+    except Exception:
+        return None
+    return None
+
+
+def hit_test_plane_pick(entries, ray_origin, ray_dir):
+    """Nearest (label, support, hit_point) the ray hits, or None.
+
+    ``entries`` is the ``plane_entries`` list. Origin planes are
+    tested against their rendered [8, 62]^2 quad (local coords);
+    solid faces against the face boundary itself. Edge-on planes
+    never hit: their normal is perpendicular to the ray, so the
+    ray/plane test returns None.
+    """
+    best = None
+    best_t = None
+    for label, support in entries:
+        try:
+            obj, sub = support
+        except Exception:
+            continue
+        hit_point = None
+        t = None
+        if is_origin_plane(obj):
+            hp = _origin_plane_hit(obj, ray_origin, ray_dir)
+            if hp is not None:
+                try:
+                    t = (hp - App.Vector(ray_origin)).Length
+                except Exception:
+                    t = 0.0
+                hit_point = hp
+        elif isinstance(sub, str) and sub.startswith("Face"):
+            hp = _planar_face_hit(obj, sub, ray_origin, ray_dir)
+            if hp is not None:
+                try:
+                    t = (hp - App.Vector(ray_origin)).Length
+                except Exception:
+                    t = 0.0
+                hit_point = hp
+        if hit_point is not None and (best_t is None or t < best_t):
+            best = (label, support, hit_point)
+            best_t = t
+    return best
+
+
+# --- grid + snap ------------------------------------------------------------
+
+def sketcher_params():
+    """The Sketcher preference group (``Snap`` / ``SnapToGrid`` live here)."""
+    return App.ParamGet(SKETCH_PARAM_GROUP)
+
+
+def snap_params():
+    """(snap, snap_to_grid) — the two stock params behind one Modern Snap."""
+    grp = sketcher_params()
+    return (grp.GetBool("Snap", True), grp.GetBool("SnapToGrid", False))
+
+
+def set_snap(snap_on):
+    """Set BOTH snap params together (one Modern Snap concept).
+
+    Headless-safe (parameters are App-level). Returns the new
+    (snap, snap_to_grid) pair.
+    """
+    grp = sketcher_params()
+    grp.SetBool("Snap", bool(snap_on))
+    grp.SetBool("SnapToGrid", bool(snap_on))
+    return (bool(snap_on), bool(snap_on))
+
+
+def grid_visible(sketch):
+    """The sketch's layout-grid display state, or None with no ViewObject."""
+    try:
+        vobj = sketch.ViewObject
+        if vobj is None:
+            return None
+        return bool(vobj.ShowGrid)
+    except Exception:
+        return None
+
+
+def set_grid_visible(sketch, show):
+    """Set the sketch's layout-grid display. False with no ViewObject."""
+    try:
+        vobj = sketch.ViewObject
+        if vobj is None:
+            return False
+        vobj.ShowGrid = bool(show)
+        return True
+    except Exception:
+        return False
+
+
+def snap_checkbox_state(sketch=None):
+    """The palette Snap row's state: snap works only when BOTH params are on."""
+    snap, snap_to_grid = snap_params()
+    return bool(snap and snap_to_grid)
+
+
+def apply_modern_sketch_defaults(sketch):
+    """Apply Modern's shipped grid/snap defaults to a sketch session.
+
+    Sets ``SnapToGrid`` True (the one stock default that differs
+    from Modern's: stock False, Modern snap-on means grid snap on)
+    and the sketch's ``ShowGrid`` True (per-sketch, default True
+    anyway). ``Snap`` is deliberately NOT forced: a user who turned
+    general snapping off keeps it off. Returns the previous values
+    so the session can restore them on close.
+    """
+    prev = {"snap": None, "snap_to_grid": None, "show_grid": None,
+            "edit_colors": None}
+    try:
+        snap, snap_to_grid = snap_params()
+        prev["snap"] = snap
+        prev["snap_to_grid"] = snap_to_grid
+        if not snap_to_grid:
+            sketcher_params().SetBool("SnapToGrid", True)
+    except Exception:
+        pass
+    try:
+        prev["show_grid"] = grid_visible(sketch)
+        set_grid_visible(sketch, True)
+    except Exception:
+        pass
+    # HX-1 (a): geometry being drawn must contrast the canvas
+    # background for the session (white-on-white drew invisibly
+    # on a light theme).  Session-scoped like SnapToGrid: the
+    # user's colour preferences are restored on close.
+    try:
+        prev["edit_colors"] = apply_sketch_edit_contrast()
+    except Exception:
+        pass
+    try:
+        ensure_sketch_contrast(sketch)
+    except Exception:
+        pass
+    return prev
+
+
+def restore_sketch_defaults(prev, snap_touched):
+    """Restore the pre-session ``SnapToGrid`` value on session close.
+
+    Only when the user did NOT touch the Snap row in the session —
+    a touched row is the user's explicit choice and persists, like
+    any preference change. ``Snap`` and ``ShowGrid`` are never
+    restored (``Snap`` was never forced; ``ShowGrid`` is per-sketch).
+    """
+    if prev is None:
+        return False
+    restored = False
+    # HX-1 (a): the session colour override always restores,
+    # even when the user touched Snap in the session.
+    try:
+        restored = restore_sketch_edit_contrast(
+            prev.get("edit_colors")) or restored
+    except Exception:
+        pass
+    if snap_touched:
+        return restored
+    try:
+        old = prev.get("snap_to_grid")
+        if old is None:
+            return restored
+        sketcher_params().SetBool("SnapToGrid", bool(old))
+        return True
+    except Exception:
+        return restored

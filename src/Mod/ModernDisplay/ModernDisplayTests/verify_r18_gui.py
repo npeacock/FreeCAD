@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-7.
+# verify_r18_gui.py -- R-18 file splits, slices 1-8.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -21,8 +21,13 @@
 # ModernDisplaySketchCore.py behind the Sketch shim.  Slice
 # 7: the HX-1 sketch-contrast cluster moved from
 # ModernDisplaySketch.py into the same SketchCore behind
-# the same shim.  This gate pins the split contract for
-# all seven: every old
+# the same shim.  Slice 8: the headless core status /
+# plane-pick / grid+snap cluster moved from
+# ModernDisplaySketch.py into the same SketchCore behind
+# the same shim (plane_entries stays in Sketch: it locally
+# imports ModernDisplayGuided, which the headless leaf
+# must not depend on).  This gate pins the split contract
+# for all eight: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -191,6 +196,17 @@ _rgb_to_packed _relative_luminance contrast_ratio
 canvas_backgrounds contrasting_rgb color_contrasts_canvas
 apply_sketch_edit_contrast restore_sketch_edit_contrast
 ensure_sketch_contrast ensure_visible_sketch_contrast""".split()
+
+
+# Every name R-18 slice 8 moved (17 core status / plane /
+# grid+snap functions + 5 constants; plane_entries stayed).
+MOVED_S8 = """SKETCH_PARAM_GROUP ORIGIN_PLANE_ROLES sketch_status
+sketch_summary is_origin_plane planar_face_support
+resolve_plane_pick DATUM_PLANE_SIZE DATUM_PLANE_OFFSET
+DATUM_PLANE_TOL ray_plane_hit _origin_plane_hit
+_planar_face_hit hit_test_plane_pick sketcher_params snap_params
+set_snap grid_visible set_grid_visible snap_checkbox_state
+apply_modern_sketch_defaults restore_sketch_defaults""".split()
 
 
 def _top_level_defs(path):
@@ -530,6 +546,62 @@ def _fresh_import_order_s7(first, second):
             and not second_loaded), (
         "rc=%s second_loaded=%s identity=%s tail=%s"
         % (proc.returncode, second_loaded, identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s8(first, second):
+    """Slice-8 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the core status cluster.  SketchCore-first
+    must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S8_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S8_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S8_IDENTITY',"
+        " Sketch.sketch_status is SCore.sketch_status"
+        " and Sketch.apply_modern_sketch_defaults"
+        " is SCore.apply_modern_sketch_defaults"
+        " and Sketch.SKETCH_PARAM_GROUP"
+        " is SCore.SKETCH_PARAM_GROUP"
+        " and Sketch.sketch_status.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.plane_entries.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'plane_entries'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s8-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s8_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S8_SECOND_LOADED True" in out
+    guided_loaded = "R18S8_GUIDED_LOADED True" in out
+    identity = "R18S8_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
@@ -1358,14 +1430,16 @@ try:
               "spline_natural_tangents"]
           is SCore.spline_natural_tangents)
 
+    # Slice 8 moved sketch_status on into SketchCore; the
+    # staying witness is now plane_entries (Guided import).
     check("r18s6_staying_code_stayed_in_sketch",
-          Sketch.sketch_status.__module__
+          Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and Sketch.add_rectangle.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
-          and not hasattr(SCore, "sketch_status")
+          and not hasattr(SCore, "plane_entries")
           and not hasattr(SCore, "ModernSplineCommand"))
 
     # Pure helpers agree on both paths.
@@ -1504,15 +1578,19 @@ try:
               "ensure_sketch_contrast"]
           is SCore.ensure_sketch_contrast)
 
+    # Slice 8 moved the defaults apply/restore and the
+    # status readout on into SketchCore; plane_entries is
+    # the staying witness (it locally imports Guided).
     check("r18s7_staying_code_stayed_in_sketch",
-          Sketch.apply_modern_sketch_defaults.__module__
+          Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
+          and not hasattr(SCore, "plane_entries")
+          and Sketch.apply_modern_sketch_defaults.__module__
+          == "ModernDisplaySketchCore"
           and Sketch.restore_sketch_defaults.__module__
-          == "ModernDisplaySketch"
+          == "ModernDisplaySketchCore"
           and Sketch.sketch_status.__module__
-          == "ModernDisplaySketch"
-          and not hasattr(SCore, "apply_modern_sketch_defaults")
-          and not hasattr(SCore, "restore_sketch_defaults"))
+          == "ModernDisplaySketchCore")
 
     # Pure contrast maths agree on both paths.
     check("r18s7_pure_helpers_agree",
@@ -1637,6 +1715,304 @@ try:
                         "FullyConstraintElementColor",
                         "ConstructionColor"):
             _grp7.SetUnsigned(_param7, _saved7[_param7])
+
+    # --- R-18 slice 8: core status/plane/grid+snap -------
+    check("r18s8_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("sketch_status", "resolve_plane_pick",
+                 "hit_test_plane_pick", "snap_params",
+                 "set_snap", "apply_modern_sketch_defaults",
+                 "restore_sketch_defaults",
+                 "SKETCH_PARAM_GROUP"):
+        check("r18s8_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s8_all_moved_names_identity",
+          len(MOVED_S8) == 22
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S8),
+          "moved=%d" % len(MOVED_S8))
+
+    _defined_s8 = [n for n in MOVED_S8
+                   if callable(getattr(SCore, n))
+                   and getattr(SCore, n).__module__
+                   == "ModernDisplaySketchCore"]
+    check("r18s8_moved_defs_live_in_sketchcore",
+          len(_defined_s8) == 17,
+          "defined=%d" % len(_defined_s8))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s8_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S8 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S8
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s8_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s8(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s8_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s8(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    # Sketch-first legitimately pulls SketchCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s8_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s8_helpers_resolve_in_sketchcore_globals",
+          SCore.sketch_summary.__globals__["sketch_status"]
+          is SCore.sketch_status
+          and SCore.resolve_plane_pick.__globals__[
+              "is_origin_plane"] is SCore.is_origin_plane
+          and SCore.resolve_plane_pick.__globals__[
+              "planar_face_support"]
+          is SCore.planar_face_support
+          and SCore.hit_test_plane_pick.__globals__[
+              "_origin_plane_hit"] is SCore._origin_plane_hit
+          and SCore.hit_test_plane_pick.__globals__[
+              "_planar_face_hit"] is SCore._planar_face_hit
+          and SCore.snap_checkbox_state.__globals__[
+              "snap_params"] is SCore.snap_params
+          and SCore.apply_modern_sketch_defaults.__globals__[
+              "apply_sketch_edit_contrast"]
+          is SCore.apply_sketch_edit_contrast
+          and SCore.apply_modern_sketch_defaults.__globals__[
+              "ensure_sketch_contrast"]
+          is SCore.ensure_sketch_contrast
+          and SCore.restore_sketch_defaults.__globals__[
+              "restore_sketch_edit_contrast"]
+          is SCore.restore_sketch_edit_contrast)
+
+    check("r18s8_staying_code_stayed_in_sketch",
+          Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "plane_entries")
+          and Sketch.add_rectangle.__module__
+          == "ModernDisplaySketch"
+          and Sketch.cleanup_sketch.__module__
+          == "ModernDisplaySketch")
+
+    # Pure plane helpers agree on both paths.
+    _hit8 = SCore.ray_plane_hit(
+        App.Vector(1.0, 2.0, 10.0), App.Vector(0.0, 0.0, -1.0),
+        App.Vector(0.0, 0.0, 0.0), App.Vector(0.0, 0.0, 1.0))
+    check("r18s8_pure_helpers_agree",
+          _hit8 is not None and abs(_hit8[0] - 10.0) < 1e-9
+          and _hit8[1].sub(App.Vector(1.0, 2.0, 0.0)).Length
+          < 1e-9
+          and Sketch.ray_plane_hit(
+              App.Vector(0.0, 0.0, 10.0),
+              App.Vector(1.0, 0.0, 0.0),
+              App.Vector(0.0, 0.0, 0.0),
+              App.Vector(0.0, 0.0, 1.0)) is None
+          and SCore.ray_plane_hit(
+              App.Vector(0.0, 0.0, 10.0),
+              App.Vector(0.0, 0.0, 1.0),
+              App.Vector(0.0, 0.0, 0.0),
+              App.Vector(0.0, 0.0, 1.0)) is None
+          and not SCore.is_origin_plane(None)
+          and not Sketch.is_origin_plane(object())
+          and SCore.planar_face_support(None, "Face1") is None
+          and Sketch.planar_face_support(object(), "Edge1")
+          is None
+          and SCore.resolve_plane_pick(None, "") is None
+          and SCore.ORIGIN_PLANE_ROLES
+          == ("XY_Plane", "XZ_Plane", "YZ_Plane")
+          and Sketch.DATUM_PLANE_SIZE == 62.0)
+
+    class _FakeStatus8(object):
+        FullyConstrained = True
+        DoF = 0
+        Geometry = [1, 2]
+        Constraints = [1]
+
+        def solve(self):
+            return 0
+
+    class _FakeBroken8(object):
+        def solve(self):
+            raise RuntimeError("no solver")
+
+    _sum8 = SCore.sketch_summary(_FakeStatus8())
+    _sum8b = Sketch.sketch_summary(_FakeBroken8())
+    check("r18s8_status_and_summary_agree",
+          SCore.sketch_status(_FakeStatus8())
+          == ("Constrained", 0, 0)
+          and Sketch.sketch_status(_FakeStatus8())
+          == ("Constrained", 0, 0)
+          and _sum8["status"] == "Constrained"
+          and _sum8["geometry"] == 2
+          and _sum8["constraints"] == 1
+          and _sum8["error"] is None
+          and _sum8b["status"] == "Unknown"
+          and _sum8b["error"] == "no solver")
+
+    class _FakePlane8(object):
+        Role = "XY_Plane"
+        Placement = App.Placement()
+
+        def isDerivedFrom(self, kind):
+            return kind == "App::Plane"
+
+    _plane8 = _FakePlane8()
+    _pick8 = SCore.hit_test_plane_pick(
+        [("XY", (_plane8, ""))],
+        App.Vector(35.0, 35.0, 10.0),
+        App.Vector(0.0, 0.0, -1.0))
+    check("r18s8_plane_pick_and_hit_test_agree",
+          SCore.is_origin_plane(_plane8)
+          and Sketch.resolve_plane_pick(_plane8, "Face9")
+          == (_plane8, "")
+          and _pick8 is not None and _pick8[0] == "XY"
+          and _pick8[2].sub(
+              App.Vector(35.0, 35.0, 0.0)).Length < 1e-9
+          and Sketch.hit_test_plane_pick(
+              [("XY", (_plane8, ""))],
+              App.Vector(0.0, 0.0, 10.0),
+              App.Vector(0.0, 0.0, -1.0)) is None
+          and SCore.hit_test_plane_pick(
+              [], App.Vector(0.0, 0.0, 10.0),
+              App.Vector(0.0, 0.0, -1.0)) is None)
+
+    # Snap params round-trip on this throwaway HOME.
+    _sgrp8 = App.ParamGet(SCore.SKETCH_PARAM_GROUP)
+    _saved_snap8 = (_sgrp8.GetBool("Snap", True),
+                    _sgrp8.GetBool("SnapToGrid", False))
+    try:
+        _off8 = Sketch.set_snap(False)
+        _off_state8 = (SCore.snap_params(),
+                       SCore.snap_checkbox_state())
+        _on8 = SCore.set_snap(True)
+        check("r18s8_snap_params_roundtrip",
+              _off8 == (False, False)
+              and _off_state8 == ((False, False), False)
+              and _on8 == (True, True)
+              and Sketch.snap_params() == (True, True)
+              and Sketch.snap_checkbox_state() is True
+              and SCore.sketcher_params() is not None)
+    finally:
+        _sgrp8.SetBool("Snap", _saved_snap8[0])
+        _sgrp8.SetBool("SnapToGrid", _saved_snap8[1])
+
+    class _FakeGridVObj8(object):
+        ShowGrid = False
+
+    class _FakeGrid8(object):
+        def __init__(self):
+            self.ViewObject = _FakeGridVObj8()
+
+    _grid8 = _FakeGrid8()
+    check("r18s8_grid_visibility_agrees",
+          SCore.grid_visible(_grid8) is False
+          and Sketch.set_grid_visible(_grid8, True)
+          and SCore.grid_visible(_grid8) is True
+          and SCore.grid_visible(None) is None
+          and not Sketch.set_grid_visible(None, True))
+
+    # Session defaults apply/restore round-trip: white
+    # canvas, SnapToGrid off, grid hidden, white edit edge.
+    _vgrp8 = App.ParamGet(SCore.VIEW_PARAM_GROUP)
+    _saved8 = {
+        "BackgroundColor": _vgrp8.GetUnsigned(
+            "BackgroundColor", 3940932863),
+        "Gradient": _vgrp8.GetBool("Gradient", True),
+        "EditedEdgeColor": _vgrp8.GetUnsigned(
+            "EditedEdgeColor", 0xFFFFFFFF),
+        "EditedVertexColor": _vgrp8.GetUnsigned(
+            "EditedVertexColor", 0xFFFFFFFF),
+        "FullyConstraintElementColor": _vgrp8.GetUnsigned(
+            "FullyConstraintElementColor", 0x80D0A0FF),
+        "ConstructionColor": _vgrp8.GetUnsigned(
+            "ConstructionColor", 0x0000DCFF),
+    }
+    _saved_snap8b = (_sgrp8.GetBool("Snap", True),
+                     _sgrp8.GetBool("SnapToGrid", False))
+
+    class _FakeDefaultsVObj8(object):
+        ShowGrid = False
+        LineColor = (0.0, 0.0, 0.0)
+        PointColor = (0.0, 0.0, 0.0)
+        AutoColor = True
+        Visibility = True
+
+    class _FakeDefaults8(object):
+        def __init__(self):
+            self.ViewObject = _FakeDefaultsVObj8()
+
+        def isDerivedFrom(self, kind):
+            return kind == "Sketcher::SketchObject"
+
+    try:
+        _vgrp8.SetUnsigned("BackgroundColor", 0xFFFFFFFF)
+        _vgrp8.SetBool("Gradient", False)
+        _vgrp8.SetUnsigned("EditedEdgeColor", 0xFFFFFFFF)
+        _vgrp8.SetUnsigned("EditedVertexColor", 0x000000FF)
+        _vgrp8.SetUnsigned("FullyConstraintElementColor",
+                           0x000000FF)
+        _vgrp8.SetUnsigned("ConstructionColor", 0x000000FF)
+        _sgrp8.SetBool("Snap", True)
+        _sgrp8.SetBool("SnapToGrid", False)
+        _fake8 = _FakeDefaults8()
+        _prev8 = SCore.apply_modern_sketch_defaults(_fake8)
+        _applied8 = (
+            _sgrp8.GetBool("SnapToGrid", False),
+            _fake8.ViewObject.ShowGrid,
+            _vgrp8.GetUnsigned("EditedEdgeColor", 0))
+        _restored8 = Sketch.restore_sketch_defaults(
+            _prev8, False)
+        check("r18s8_defaults_apply_restore_roundtrip",
+              _prev8["snap"] is True
+              and _prev8["snap_to_grid"] is False
+              and _prev8["show_grid"] is False
+              and _prev8["edit_colors"]
+              == {"EditedEdgeColor": 0xFFFFFFFF}
+              and _applied8[0] is True
+              and _applied8[1] is True
+              and _applied8[2] != 0xFFFFFFFF
+              and _restored8
+              and _sgrp8.GetBool("SnapToGrid", True) is False
+              and _vgrp8.GetUnsigned("EditedEdgeColor", 0)
+              == 0xFFFFFFFF,
+              "prev=%r applied=%r" % (_prev8, _applied8))
+        _fake8b = _FakeDefaults8()
+        _prev8b = Sketch.apply_modern_sketch_defaults(_fake8b)
+        _restored8b = SCore.restore_sketch_defaults(
+            _prev8b, True)
+        check("r18s8_defaults_touched_snap_persists",
+              _restored8b
+              and _sgrp8.GetBool("SnapToGrid", False) is True
+              and _vgrp8.GetUnsigned("EditedEdgeColor", 0)
+              == 0xFFFFFFFF
+              and SCore.restore_sketch_defaults(
+                  None, False) is False)
+    finally:
+        _vgrp8.SetUnsigned("BackgroundColor",
+                           _saved8["BackgroundColor"])
+        _vgrp8.SetBool("Gradient", _saved8["Gradient"])
+        for _param8 in ("EditedEdgeColor", "EditedVertexColor",
+                        "FullyConstraintElementColor",
+                        "ConstructionColor"):
+            _vgrp8.SetUnsigned(_param8, _saved8[_param8])
+        _sgrp8.SetBool("Snap", _saved_snap8b[0])
+        _sgrp8.SetBool("SnapToGrid", _saved_snap8b[1])
+
 
 except Exception as exc:
     import traceback
