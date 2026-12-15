@@ -3391,10 +3391,30 @@
     "r18s5_revolve_geometry_agrees",
     "r18s5_axis_candidates_and_refusal_agree",
     "r18s5_create_guided_revolution_builds",
-    "r18s5_detect_from_tool_agrees"
+    "r18s5_detect_from_tool_agrees",
+    "r18s6_sketchcore_module_imports",
+    "r18s6_identity_fit_spline_curve",
+    "r18s6_identity_control_spline_curve",
+    "r18s6_identity_spline_natural_tangents",
+    "r18s6_identity_spline_handle_points_fitpoint",
+    "r18s6_identity_spline_passes_through",
+    "r18s6_identity_add_spline_fitpoint",
+    "r18s6_identity_rebuild_spline_controlpoint",
+    "r18s6_identity_SPLINE_HANDLE_FRAC",
+    "r18s6_all_moved_names_identity",
+    "r18s6_moved_defs_live_in_sketchcore",
+    "r18s6_sketch_source_has_no_moved_defs",
+    "r18s6_sketchcore_never_imports_sketch",
+    "r18s6_fresh_sketchcore_first_no_cycle",
+    "r18s6_fresh_sketch_first_identity",
+    "r18s6_helpers_resolve_in_sketchcore_globals",
+    "r18s6_staying_code_stayed_in_sketch",
+    "r18s6_pure_helpers_agree",
+    "r18s6_spline_geometry_agrees",
+    "r18s6_add_and_rebuild_build"
    ]
   },
-  "total": 104
+  "total": 124
  },
  "r19_gui": {
   "gates": {

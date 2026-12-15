@@ -382,6 +382,11 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   `_base_shape` / `_detect_from_tool` helpers both sides call
   (split out of `ModernDisplayGuided.py` in R-18 slices 4-5;
   Guided re-exports every name, so old paths still work).
+- `ModernDisplaySketchCore.py` — the headless S6 spline core
+  (fit-point / control-point curve builders, natural tangents,
+  tangent-handle points, add/rebuild builders; split out of
+  `ModernDisplaySketch.py` in R-18 slice 6; Sketch re-exports
+  every name, so old paths still work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature
   list / Tip scrub / suppress-guard logic + the bottom dock widget.
   The logic functions (`body_features`, `set_tip`, `toggle_suppress`,

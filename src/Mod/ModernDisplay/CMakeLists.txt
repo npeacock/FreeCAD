@@ -20,6 +20,7 @@ SET(ModernDisplay_SRCS
     ModernDisplayTimeline.py
     ModernDisplayGuidedCore.py
     ModernDisplayGuided.py
+    ModernDisplaySketchCore.py
     ModernDisplaySketch.py
     ModernDisplayVersions.py
     ModernDisplayMacros.py

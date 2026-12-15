@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-5.
+# verify_r18_gui.py -- R-18 file splits, slices 1-6.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -16,14 +16,18 @@
 # 5: the Piece 2 revolve core (plus the _base_shape /
 # _detect_from_tool helpers both sides call) moved from
 # ModernDisplayGuided.py into the same GuidedCore behind
-# the same shim.  This gate pins the split contract for
-# all five: every old
-# ModernDisplayCmd.<name> / ModernDisplayGuided.<name> path
+# the same shim.  Slice 6: the S6 spline headless core
+# moved from ModernDisplaySketch.py to
+# ModernDisplaySketchCore.py behind the Sketch shim.  This
+# gate pins the split contract for all six: every old
+# ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
+# ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
 # (identity, not a copy), the moved definitions live in the
 # new module only, no new module imports its shim host (shim
-# direction Cmd -> Packs / DeleteGuard / Selection and
-# Guided -> GuidedCore, no cycle in either fresh-interpreter
+# direction Cmd -> Packs / DeleteGuard / Selection,
+# Guided -> GuidedCore and Sketch -> SketchCore, no cycle
+# in either fresh-interpreter
 # import order), the command classes stayed in Cmd, a pack
 # apply/revert round-trip on this throwaway HOME restores the
 # exact pre-apply parameter state, and toggles flipped
@@ -163,6 +167,17 @@ axis_refusal_reason axis_label revolve_angle_intervals
 revolve_tool_shape_from_faces revolve_tool_shape
 detect_operation_revolve detect_operation_revolve_faces
 profile_crosses_axis create_guided_revolution""".split()
+
+
+# Every name R-18 slice 6 moved (12 spline functions + the
+# 2 handle constants).
+MOVED_S6 = """SPLINE_HANDLE_FRAC SPLINE_HANDLE_EXTEND
+_spline_points_ok fit_spline_curve control_spline_curve
+spline_natural_tangents spline_handle_points_fitpoint
+spline_handle_points_controlpoint spline_passes_through
+_add_spline_origin add_spline_fitpoint
+add_spline_controlpoint rebuild_spline_fitpoint
+rebuild_spline_controlpoint""".split()
 
 
 def _top_level_defs(path):
@@ -402,6 +417,54 @@ def _fresh_import_order_s5(first, second):
     out = proc.stdout + proc.stderr
     second_loaded = "R18S5_SECOND_LOADED True" in out
     identity = "R18S5_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded), (
+        "rc=%s second_loaded=%s identity=%s tail=%s"
+        % (proc.returncode, second_loaded, identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s6(first, second):
+    """Slice-6 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the spline core.  SketchCore-first must
+    not pull Sketch in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S6_SECOND_LOADED', %r in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S6_IDENTITY',"
+        " Sketch.fit_spline_curve is SCore.fit_spline_curve"
+        " and Sketch.add_spline_fitpoint"
+        " is SCore.add_spline_fitpoint"
+        " and Sketch.SPLINE_HANDLE_FRAC"
+        " is SCore.SPLINE_HANDLE_FRAC"
+        " and Sketch.fit_spline_curve.__module__"
+        " == 'ModernDisplaySketchCore')\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s6-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s6_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S6_SECOND_LOADED True" in out
+    identity = "R18S6_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded), (
         "rc=%s second_loaded=%s identity=%s tail=%s"
@@ -1154,6 +1217,157 @@ try:
               None) == "NewBody"
           and abs(Guided._base_shape(_base5, None).Volume
                   - 1000.0) < 1e-6)
+    # --- R-18 slice 6: S6 spline core in SketchCore -------
+    import ModernDisplaySketch as Sketch
+    import ModernDisplaySketchCore as SCore
+
+    check("r18s6_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("fit_spline_curve", "control_spline_curve",
+                 "spline_natural_tangents",
+                 "spline_handle_points_fitpoint",
+                 "spline_passes_through", "add_spline_fitpoint",
+                 "rebuild_spline_controlpoint",
+                 "SPLINE_HANDLE_FRAC"):
+        check("r18s6_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s6_all_moved_names_identity",
+          len(MOVED_S6) == 14
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S6),
+          "moved=%d" % len(MOVED_S6))
+
+    _defined_s6 = [n for n in MOVED_S6
+                   if callable(getattr(SCore, n))
+                   and getattr(SCore, n).__module__
+                   == "ModernDisplaySketchCore"]
+    check("r18s6_moved_defs_live_in_sketchcore",
+          len(_defined_s6) == 12,
+          "defined=%d" % len(_defined_s6))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s6_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S6 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S6
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s6_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s6(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s6_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s6(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    # Sketch-first legitimately pulls SketchCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s6_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s6_helpers_resolve_in_sketchcore_globals",
+          Sketch._spline_points_ok is SCore._spline_points_ok
+          and Sketch._add_spline_origin
+          is SCore._add_spline_origin
+          and SCore.fit_spline_curve.__globals__[
+              "_spline_points_ok"] is SCore._spline_points_ok
+          and SCore.add_spline_fitpoint.__globals__[
+              "fit_spline_curve"] is SCore.fit_spline_curve
+          and SCore.add_spline_fitpoint.__globals__[
+              "_add_spline_origin"] is SCore._add_spline_origin
+          and SCore.rebuild_spline_fitpoint.__globals__[
+              "add_spline_fitpoint"]
+          is SCore.add_spline_fitpoint
+          and SCore.spline_handle_points_fitpoint.__globals__[
+              "spline_natural_tangents"]
+          is SCore.spline_natural_tangents)
+
+    check("r18s6_staying_code_stayed_in_sketch",
+          Sketch.sketch_status.__module__
+          == "ModernDisplaySketch"
+          and Sketch.add_rectangle.__module__
+          == "ModernDisplaySketch"
+          and Sketch.cleanup_sketch.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "sketch_status")
+          and not hasattr(SCore, "ModernSplineCommand"))
+
+    # Pure helpers agree on both paths.
+    _pts6 = [App.Vector(0.0, 0.0, 0.0),
+             App.Vector(10.0, 10.0, 0.0),
+             App.Vector(20.0, 0.0, 0.0),
+             App.Vector(30.0, 10.0, 0.0)]
+    _handles6 = SCore.spline_handle_points_controlpoint(_pts6)
+    check("r18s6_pure_helpers_agree",
+          Sketch._spline_points_ok(_pts6) is not None
+          and SCore._spline_points_ok(_pts6[:1]) is None
+          and Sketch._spline_points_ok(
+              [_pts6[0], _pts6[0]]) is None
+          and _handles6 is not None
+          and abs(_handles6["start"][1].x - 16.0) < 1e-9
+          and abs(_handles6["start"][1].y - 16.0) < 1e-9
+          and Sketch.spline_handle_points_controlpoint(
+              _pts6)["end"][1].sub(
+                  _handles6["end"][1]).Length < 1e-9
+          and SCore.spline_natural_tangents(_pts6) is not None
+          and Sketch.spline_handle_points_fitpoint(
+              _pts6) is not None)
+
+    # Spline geometry on both paths: the fit-point curve
+    # passes through every fit point; the control-point
+    # curve starts/ends on its end poles.
+    _fit6 = SCore.fit_spline_curve(_pts6)
+    _fit6s = Sketch.fit_spline_curve(_pts6)
+    _ctl6 = SCore.control_spline_curve(_pts6)
+    check("r18s6_spline_geometry_agrees",
+          _fit6 is not None
+          and SCore.spline_passes_through(_fit6, _pts6)
+          and _fit6s is not None
+          and Sketch.spline_passes_through(_fit6s, _pts6)
+          and _ctl6 is not None
+          and _ctl6.value(_ctl6.FirstParameter).sub(
+              _pts6[0]).Length < 1e-6
+          and _ctl6.value(_ctl6.LastParameter).sub(
+              _pts6[-1]).Length < 1e-6
+          and Sketch.control_spline_curve(_pts6) is not None)
+
+    # Add + rebuild in a real sketch, both paths.
+    _doc6 = App.newDocument("R18S6")
+    try:
+        _sk6 = _doc6.addObject("Sketcher::SketchObject",
+                               "Sketch")
+        _rec6 = SCore.add_spline_fitpoint(_sk6, _pts6)
+        _geo6 = _rec6["geo"] if _rec6 else None
+        _rec6b = (Sketch.rebuild_spline_fitpoint(
+            _sk6, _geo6, _pts6) if _geo6 is not None else None)
+        _rec6c = SCore.add_spline_controlpoint(_sk6, _pts6)
+        check("r18s6_add_and_rebuild_build",
+              _rec6 is not None
+              and _rec6["kind"] == "fit-point"
+              and _rec6b is not None
+              and _rec6b["kind"] == "fit-point"
+              and _rec6c is not None
+              and _rec6c["kind"] == "control-point"
+              and len(_sk6.Geometry) == 2,
+              "geos=%s" % len(_sk6.Geometry))
+    finally:
+        App.closeDocument(_doc6.Name)
+
 except Exception as exc:
     import traceback
     traceback.print_exc()
