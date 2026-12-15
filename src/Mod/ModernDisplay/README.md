@@ -365,9 +365,16 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   `ModernDisplayCmd.py` in R-18 slice 2; Cmd re-exports every
   name and delegates the rebound guard state live, so old paths
   still work).
-- `ModernDisplayCmd.py` — the Gui command classes, the selection-driven
-  switching observer, and the selection status readout (piece (b)
-  delegates to `ModernDisplayTimeline.py`).
+- `ModernDisplaySelection.py` — the selection-driven workbench
+  switching observer, the selection-switching / Instant3D /
+  status-readout toggle accessors, the drag-manager install, the
+  command label/icon helpers, and the status-bar selection
+  readout (split out of `ModernDisplayCmd.py` in R-18 slice 3;
+  Cmd re-exports every name and delegates the rebound observer
+  state live, so old paths still work).
+- `ModernDisplayCmd.py` — the Gui command classes, plus the
+  R-18 re-export shims for the three split-out clusters (piece
+  (b) delegates to `ModernDisplayTimeline.py`).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature
   list / Tip scrub / suppress-guard logic + the bottom dock widget.
   The logic functions (`body_features`, `set_tip`, `toggle_suppress`,

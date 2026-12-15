@@ -1,21 +1,25 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-2.
+# verify_r18_gui.py -- R-18 file splits, slices 1-3.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
 # accessors (plus the three helpers both clusters share) moved
 # to ModernDisplayDeleteGuard.py behind the same shim, with the
-# guard's rebound state delegated live instead of copied.  This
-# gate pins the split contract for both: every old
+# guard's rebound state delegated live instead of copied.
+# Slice 3: the selection cluster (switching observer, toggle
+# accessors, drag manager, label/icon helpers, status readout)
+# moved to ModernDisplaySelection.py behind the same shim,
+# its rebound observer state delegated live.  This gate pins
+# the split contract for all three: every old
 # ModernDisplayCmd.<name> path resolves to the same object as
 # the new home's <name> (identity, not a copy), the moved
-# definitions live in the new module only, neither new module
-# imports Cmd (shim direction Cmd -> Packs / DeleteGuard, no
-# cycle in either fresh-interpreter import order), the command
-# classes and selection logic stayed in Cmd, a pack
+# definitions live in the new module only, no new module
+# imports Cmd (shim direction Cmd -> Packs / DeleteGuard /
+# Selection, no cycle in either fresh-interpreter import
+# order), the command classes stayed in Cmd, a pack
 # apply/revert round-trip on this throwaway HOME restores the
-# exact pre-apply parameter state, and a delete-guard toggle
-# flipped through the old Cmd path reads back through the new
-# DeleteGuard path (and restores).
+# exact pre-apply parameter state, and toggles flipped
+# through the old Cmd path read back through the new paths
+# (and restore).
 import ast as _ast
 import os as _os
 import subprocess as _subprocess
@@ -103,6 +107,25 @@ _DeleteGuardObserver _delete_guard_handle_all
 _delete_guard_handle_record _on_delete_dialog_closed
 install_delete_guard delete_guard_installed""".split()
 
+
+
+# Every name R-18 slice 3 moved (24 functions + 2 classes +
+# 7 constants/state names).
+MOVED_S3 = """SURFACE_TYPEIDS classify_object
+selection_switch_target selection_switching_explicit
+selection_switching_enabled ensure_selection_switching_default
+set_selection_switching instant3d_enabled set_instant3d
+MODERN_COMMAND_ICONS _menu_text_without_ellipsis
+modern_command_label modern_command_pixmap modern_command_icon
+modern_workbench_icon _SELECTION_OBSERVER
+_SelectionSwitchObserver install_selection_observer
+selection_observer_installed _DRAG_MANAGER
+install_drag_manager drag_manager_installed
+_STATUSBAR_OBSERVER _STATUSBAR_TIMER _SUBELEMENT_KINDS
+selection_status_text status_readout_enabled set_status_readout
+_StatusBarSelectionObserver _schedule_statusbar_refresh
+_refresh_statusbar_selection install_statusbar_observer
+statusbar_observer_installed""".split()
 
 
 def _top_level_defs(path):
@@ -207,6 +230,52 @@ def _fresh_import_order_s2(first, second):
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
+def _fresh_import_order_s3(first, second):
+    """Slice-3 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity plus live rebound-state delegation."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S3_SECOND_LOADED', %r in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayCmd as Cmd\n"
+        "import ModernDisplaySelection as Sel\n"
+        "Sel._SELECTION_OBSERVER = object()\n"
+        "print('R18S3_IDENTITY',"
+        " Cmd.classify_object is Sel.classify_object"
+        " and Cmd.MODERN_COMMAND_ICONS is Sel.MODERN_COMMAND_ICONS"
+        " and Cmd._SELECTION_OBSERVER is Sel._SELECTION_OBSERVER"
+        " and Cmd.classify_object.__module__"
+        " == 'ModernDisplaySelection')\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s3-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s3_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S3_SECOND_LOADED True" in out
+    identity = "R18S3_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded), (
+        "rc=%s second_loaded=%s identity=%s tail=%s"
+        % (proc.returncode, second_loaded, identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
 try:
     import ModernDisplayCmd as Cmd
     import ModernDisplayPacks as Packs
@@ -278,7 +347,7 @@ try:
           Cmd.ApplyPackCommand.__module__ == "ModernDisplayCmd"
           and Cmd.RevertToStockCommand.__module__
           == "ModernDisplayCmd"
-          and Cmd.classify_object.__module__
+          and Cmd.ToggleSelectionSwitchingCommand.__module__
           == "ModernDisplayCmd"
           and not hasattr(Packs, "ApplyPackCommand"))
 
@@ -422,13 +491,6 @@ try:
           Cmd.ToggleComboViewCommand.__module__
           == "ModernDisplayCmd"
           and Cmd.SettingsCommand.__module__ == "ModernDisplayCmd"
-          and Cmd.classify_object.__module__ == "ModernDisplayCmd"
-          and Cmd.selection_switching_enabled.__module__
-          == "ModernDisplayCmd"
-          and Cmd.instant3d_enabled.__module__
-          == "ModernDisplayCmd"
-          and Cmd.status_readout_enabled.__module__
-          == "ModernDisplayCmd"
           and not hasattr(DG, "ToggleComboViewCommand")
           and not hasattr(DG, "classify_object"))
 
@@ -448,6 +510,177 @@ try:
         if DG.delete_guard_enabled() != _original:
             DG.set_delete_guard(_original)
     check("r18s2_toggle_round_trip_old_and_new_paths",
+          _flipped and _restored,
+          "original=%s" % _original)
+    # --- R-18 slice 3: selection cluster in Selection ---------
+    import ModernDisplaySelection as Sel
+
+    check("r18s3_selection_module_imports",
+          Sel.__name__ == "ModernDisplaySelection"
+          and _os.path.basename(Sel.__file__)
+          == "ModernDisplaySelection.py",
+          Sel.__file__)
+
+    for name in ("classify_object", "selection_switching_enabled",
+                 "set_selection_switching", "instant3d_enabled",
+                 "modern_command_icon", "install_selection_observer",
+                 "selection_status_text",
+                 "install_statusbar_observer"):
+        check("r18s3_identity_" + name,
+              getattr(Cmd, name) is getattr(Sel, name))
+
+    check("r18s3_all_moved_names_identity",
+          len(MOVED_S3) == 33
+          and all(getattr(Cmd, n) is getattr(Sel, n)
+                  for n in MOVED_S3),
+          "moved=%d" % len(MOVED_S3))
+
+    moved_s3_funcs = [n for n in MOVED_S3
+                      if callable(getattr(Sel, n))]
+    check("r18s3_moved_defs_live_in_selection",
+          len(moved_s3_funcs) == 26
+          and all(getattr(Cmd, n).__module__
+                  == "ModernDisplaySelection"
+                  for n in moved_s3_funcs),
+          "funcs=%d" % len(moved_s3_funcs))
+
+    check("r18s3_cmd_source_has_no_moved_defs",
+          not [n for n in MOVED_S3 if n in cmd_defs],
+          "leaked=%s" % [n for n in MOVED_S3 if n in cmd_defs])
+
+    with open(Sel.__file__, encoding="utf-8") as fh:
+        sel_tree = _ast.parse(fh.read(), Sel.__file__)
+    sel_imports = []
+    for node in _ast.walk(sel_tree):
+        if isinstance(node, _ast.Import):
+            sel_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            sel_imports.append(node.module)
+    check("r18s3_selection_never_imports_cmd",
+          "ModernDisplayCmd" not in sel_imports,
+          "imports=%s" % sorted(set(sel_imports)))
+
+    ok, detail = _fresh_import_order_s3(
+        "ModernDisplaySelection", "ModernDisplayCmd")
+    check("r18s3_fresh_selection_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s3(
+        "ModernDisplayCmd", "ModernDisplaySelection")
+    # Cmd-first legitimately pulls Selection in through the
+    # shim; only identity + clean exit are required here.
+    check("r18s3_fresh_cmd_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    # Rebound state reads live through Cmd, never a frozen
+    # copy: flip all four state names in Selection and read
+    # them back through the old Cmd path (the panel base
+    # suspend/resume and the task strip read
+    # Cmd._SELECTION_OBSERVER this way), then restore exactly.
+    _saved_state = {n: getattr(Sel, n) for n in
+                    ("_SELECTION_OBSERVER", "_DRAG_MANAGER",
+                     "_STATUSBAR_OBSERVER", "_STATUSBAR_TIMER")}
+    _sentinel = object()
+    try:
+        for _n in _saved_state:
+            setattr(Sel, _n, _sentinel)
+        _live = (
+            all(getattr(Cmd, n) is _sentinel
+                for n in _saved_state)
+            and Cmd.selection_observer_installed()
+            == Sel.selection_observer_installed()
+            and Cmd.drag_manager_installed()
+            == Sel.drag_manager_installed()
+            and Cmd.statusbar_observer_installed()
+            == Sel.statusbar_observer_installed()
+            and "_SELECTION_OBSERVER" in dir(Cmd)
+            and "_STATUSBAR_TIMER" in dir(Cmd))
+    finally:
+        for _n, _v in _saved_state.items():
+            setattr(Sel, _n, _v)
+    check("r18s3_rebound_state_reads_live",
+          _live and all(getattr(Cmd, n) is _saved_state[n]
+                        for n in _saved_state))
+
+    # The never-rebound tables are one shared object on both
+    # paths: a probe entry written through Cmd is seen (and
+    # removed) through Selection.
+    Cmd.MODERN_COMMAND_ICONS["r18s3-probe"] = "probe-icon"
+    _shared = (Sel.MODERN_COMMAND_ICONS.get("r18s3-probe")
+               == "probe-icon"
+               and Cmd._SUBELEMENT_KINDS is Sel._SUBELEMENT_KINDS
+               and Cmd.SURFACE_TYPEIDS is Sel.SURFACE_TYPEIDS)
+    del Sel.MODERN_COMMAND_ICONS["r18s3-probe"]
+    check("r18s3_tables_shared",
+          _shared
+          and "r18s3-probe" not in Cmd.MODERN_COMMAND_ICONS)
+
+    # The shared helpers Selection imports are the defining
+    # modules' objects, not copies.
+    check("r18s3_shared_helpers_resolve",
+          Sel._moderndisplay_param_group
+          is DG._moderndisplay_param_group
+          and Sel._active_workbench_name
+          is DG._active_workbench_name
+          and Sel.assembly_tools_enabled
+          is DG.assembly_tools_enabled
+          and Sel._param_has is Packs._param_has)
+
+    # The registry still names ModernDisplayCmd as the owning
+    # module for every toggle; the moved getter/setter paths
+    # (selection switching, Instant3D, status readout) must
+    # resolve through the shim to the Selection objects.
+    _moved_s3_paths = []
+    for _toggle in _Registry.TOGGLES:
+        for _key in ("getter", "setter"):
+            _mod, _fn = _toggle[_key]
+            if _mod == "ModernDisplayCmd" and _fn in MOVED_S3:
+                _moved_s3_paths.append(_fn)
+    check("r18s3_registry_toggle_paths_resolve",
+          len(_moved_s3_paths) == 6
+          and all(getattr(Cmd, n) is getattr(Sel, n)
+                  for n in _moved_s3_paths),
+          "paths=%d" % len(_moved_s3_paths))
+
+    check("r18s3_staying_code_stayed_in_cmd",
+          Cmd.ToggleComboViewCommand.__module__
+          == "ModernDisplayCmd"
+          and Cmd.SettingsCommand.__module__ == "ModernDisplayCmd"
+          and Cmd.ToggleSelectionSwitchingCommand.__module__
+          == "ModernDisplayCmd"
+          and not hasattr(Sel, "ToggleComboViewCommand")
+          and not hasattr(Sel, "ApplyPackCommand"))
+
+    # Pure helpers agree on both paths.
+    class _FakeObj:
+        def __init__(self, tid):
+            self.TypeId = tid
+    check("r18s3_classify_and_status_text_pure",
+          Cmd.classify_object(_FakeObj("Sketcher::SketchObject"))
+          == "SketcherWorkbench"
+          and Sel.classify_object(
+              _FakeObj("PartDesign::Body"))
+          == "PartDesignWorkbench"
+          and Cmd.selection_switch_target(
+              _FakeObj("App::Part")) is None
+          and Cmd.selection_status_text([]) == ""
+          and Sel.selection_status_text([]) == "")
+
+    # Toggle round-trip across the shim: flip Instant3D
+    # through the old Cmd path, read through the new
+    # Selection path, restore through Selection, read back
+    # through Cmd.
+    _original = Cmd.instant3d_enabled()
+    try:
+        Cmd.set_instant3d(not _original)
+        _flipped = (Sel.instant3d_enabled()
+                    == (not _original)
+                    and Cmd.status_readout_enabled()
+                    == Sel.status_readout_enabled())
+        Sel.set_instant3d(_original)
+        _restored = Cmd.instant3d_enabled() == _original
+    finally:
+        if Sel.instant3d_enabled() != _original:
+            Sel.set_instant3d(_original)
+    check("r18s3_toggle_round_trip_old_and_new_paths",
           _flipped and _restored,
           "original=%s" % _original)
 except Exception as exc:

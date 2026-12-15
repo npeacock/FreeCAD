@@ -3327,10 +3327,32 @@
     "r18s2_helpers_moved_with_cluster",
     "r18s2_registry_toggle_paths_resolve",
     "r18s2_staying_code_stayed_in_cmd",
-    "r18s2_toggle_round_trip_old_and_new_paths"
+    "r18s2_toggle_round_trip_old_and_new_paths",
+    "r18s3_selection_module_imports",
+    "r18s3_identity_classify_object",
+    "r18s3_identity_selection_switching_enabled",
+    "r18s3_identity_set_selection_switching",
+    "r18s3_identity_instant3d_enabled",
+    "r18s3_identity_modern_command_icon",
+    "r18s3_identity_install_selection_observer",
+    "r18s3_identity_selection_status_text",
+    "r18s3_identity_install_statusbar_observer",
+    "r18s3_all_moved_names_identity",
+    "r18s3_moved_defs_live_in_selection",
+    "r18s3_cmd_source_has_no_moved_defs",
+    "r18s3_selection_never_imports_cmd",
+    "r18s3_fresh_selection_first_no_cycle",
+    "r18s3_fresh_cmd_first_identity",
+    "r18s3_rebound_state_reads_live",
+    "r18s3_tables_shared",
+    "r18s3_shared_helpers_resolve",
+    "r18s3_registry_toggle_paths_resolve",
+    "r18s3_staying_code_stayed_in_cmd",
+    "r18s3_classify_and_status_text_pure",
+    "r18s3_toggle_round_trip_old_and_new_paths"
    ]
   },
-  "total": 40
+  "total": 62
  },
  "r19_gui": {
   "gates": {
