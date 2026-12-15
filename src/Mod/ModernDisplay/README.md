@@ -387,13 +387,17 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   tangent-handle points, add/rebuild builders), the HX-1
   sketch-contrast cluster (canvas backgrounds, contrast maths,
   session edit-colour override/restore, per-sketch visibility
-  contrast ensure) and the core status / plane-pick /
+  contrast ensure), the core status / plane-pick /
   grid+snap cluster (status readout, origin-plane and
   planar-face picks, canvas plane hit-test, snap params,
   session defaults apply/restore; `plane_entries` stays in
-  Sketch because it locally imports Guided; split out of
-  `ModernDisplaySketch.py` in R-18 slices 6-8; Sketch
-  re-exports every name, so old paths still work).
+  Sketch because it locally imports Guided) and the S2
+  dimension parse/spec cluster (typed-value parsing,
+  display formatting, dimension specs, measured values,
+  constraint-for-spec; the apply/edit/driving engine stays
+  in Sketch; split out of `ModernDisplaySketch.py` in
+  R-18 slices 6-9; Sketch re-exports every name, so old
+  paths still work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature
   list / Tip scrub / suppress-guard logic + the bottom dock widget.
   The logic functions (`body_features`, `set_tip`, `toggle_suppress`,

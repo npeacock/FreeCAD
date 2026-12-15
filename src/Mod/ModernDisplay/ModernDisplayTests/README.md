@@ -73,8 +73,9 @@ they differ, this package wins and the mirror is re-synced
   headless cluster and the Piece 2 revolve core in
   `ModernDisplayGuidedCore.py` behind the
   `ModernDisplayGuided` shim, plus the S6 spline headless
-  core, the HX-1 sketch-contrast cluster and the core
-  status / plane-pick / grid+snap cluster in
+  core, the HX-1 sketch-contrast cluster, the core
+  status / plane-pick / grid+snap cluster and the S2
+  dimension parse/spec cluster in
   `ModernDisplaySketchCore.py` behind the
   `ModernDisplaySketch` shim (identity, live rebound-state
   delegation, no cycle either import order, pack apply/revert

@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-8.
+# verify_r18_gui.py -- R-18 file splits, slices 1-9.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -26,8 +26,15 @@
 # ModernDisplaySketch.py into the same SketchCore behind
 # the same shim (plane_entries stays in Sketch: it locally
 # imports ModernDisplayGuided, which the headless leaf
-# must not depend on).  This gate pins the split contract
-# for all eight: every old
+# must not depend on).  Slice 9: the S2 dimension
+# parse/spec cluster moved from ModernDisplaySketch.py
+# into the same SketchCore behind the same shim (the
+# apply/edit/driving dimension engine stays in Sketch;
+# SketchCore gains the standard-library math import the
+# moved parsers use, so the slice-6/7/8 exact-import
+# checks now pin math alongside FreeCAD/Part/Sketcher).
+# This gate pins the split contract
+# for all nine: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -207,6 +214,15 @@ DATUM_PLANE_TOL ray_plane_hit _origin_plane_hit
 _planar_face_hit hit_test_plane_pick sketcher_params snap_params
 set_snap grid_visible set_grid_visible snap_checkbox_state
 apply_modern_sketch_defaults restore_sketch_defaults""".split()
+
+
+# Every name R-18 slice 9 moved (11 dimension parse/spec
+# functions; the apply/edit/driving engine stayed).
+MOVED_S9 = """parse_dimension_value _parse_signed_value
+parse_angle_value format_dimension_value
+dimension_spec_for_edge dimension_spec_for_point
+_point_of_ref _geo_type dimension_spec_for_pair
+spec_measured_value _constraint_for_spec""".split()
 
 
 def _top_level_defs(path):
@@ -596,6 +612,64 @@ def _fresh_import_order_s8(first, second):
     second_loaded = "R18S8_SECOND_LOADED True" in out
     guided_loaded = "R18S8_GUIDED_LOADED True" in out
     identity = "R18S8_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s9(first, second):
+    """Slice-9 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the dimension parse/spec cluster.
+    SketchCore-first must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S9_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S9_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S9_IDENTITY',"
+        " Sketch.parse_dimension_value"
+        " is SCore.parse_dimension_value"
+        " and Sketch.dimension_spec_for_pair"
+        " is SCore.dimension_spec_for_pair"
+        " and Sketch._constraint_for_spec"
+        " is SCore._constraint_for_spec"
+        " and Sketch.parse_dimension_value.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.apply_dimension.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'apply_dimension'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s9-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s9_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S9_SECOND_LOADED True" in out
+    guided_loaded = "R18S9_GUIDED_LOADED True" in out
+    identity = "R18S9_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -1400,7 +1474,7 @@ try:
     check("r18s6_sketchcore_never_imports_sketch",
           "ModernDisplaySketch" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher"],
+          == ["FreeCAD", "Part", "Sketcher", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s6(
@@ -1550,7 +1624,7 @@ try:
     check("r18s7_sketchcore_never_imports_sketch",
           "ModernDisplaySketch" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher"],
+          == ["FreeCAD", "Part", "Sketcher", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s7(
@@ -1763,7 +1837,7 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher"],
+          == ["FreeCAD", "Part", "Sketcher", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s8(
@@ -2013,6 +2087,201 @@ try:
         _sgrp8.SetBool("Snap", _saved_snap8b[0])
         _sgrp8.SetBool("SnapToGrid", _saved_snap8b[1])
 
+
+
+    # --- R-18 slice 9: dimension parse/spec in SketchCore --
+    check("r18s9_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("parse_dimension_value", "parse_angle_value",
+                 "format_dimension_value",
+                 "dimension_spec_for_edge",
+                 "dimension_spec_for_pair",
+                 "spec_measured_value",
+                 "_constraint_for_spec",
+                 "_parse_signed_value"):
+        check("r18s9_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s9_all_moved_names_identity",
+          len(MOVED_S9) == 11
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S9),
+          "moved=%d" % len(MOVED_S9))
+
+    _defined_s9 = [n for n in MOVED_S9
+                   if callable(getattr(SCore, n))
+                   and getattr(SCore, n).__module__
+                   == "ModernDisplaySketchCore"]
+    check("r18s9_moved_defs_live_in_sketchcore",
+          len(_defined_s9) == 11,
+          "defined=%d" % len(_defined_s9))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s9_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S9 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S9
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s9_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s9(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s9_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s9(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    # Sketch-first legitimately pulls SketchCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s9_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s9_helpers_resolve_in_sketchcore_globals",
+          SCore.dimension_spec_for_pair.__globals__[
+              "_geo_type"] is SCore._geo_type
+          and SCore.spec_measured_value.__globals__[
+              "_point_of_ref"] is SCore._point_of_ref
+          and SCore.parse_dimension_value.__globals__[
+              "_math"].__name__ == "math"
+          and SCore._constraint_for_spec.__globals__[
+              "_math"].__name__ == "math"
+          and Sketch._point_of_ref is SCore._point_of_ref
+          and Sketch._geo_type is SCore._geo_type)
+
+    check("r18s9_staying_code_stayed_in_sketch",
+          Sketch.apply_dimension.__module__
+          == "ModernDisplaySketch"
+          and Sketch.edit_dimension.__module__
+          == "ModernDisplaySketch"
+          and Sketch.set_dimension_driving.__module__
+          == "ModernDisplaySketch"
+          and Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "apply_dimension")
+          and not hasattr(SCore, "set_dimension_driving"))
+
+    # Typed-value parsing agrees on both paths, including
+    # the rejections (zero / negative / unparsable) and the
+    # signed displacement parser that allows them.
+    check("r18s9_parse_helpers_agree",
+          SCore.parse_dimension_value("50.8 mm") == 50.8
+          and abs(Sketch.parse_dimension_value("2 in") - 50.8)
+          < 1e-9
+          and SCore.parse_dimension_value("-5") is None
+          and Sketch.parse_dimension_value("0") is None
+          and SCore.parse_dimension_value("abc") is None
+          and SCore.parse_dimension_value(None) is None
+          and SCore._parse_signed_value("-5 mm") == -5.0
+          and Sketch._parse_signed_value("0") == 0.0
+          and SCore.parse_angle_value("45 deg") == 45.0
+          and Sketch.parse_angle_value("45") == 45.0
+          and SCore.parse_angle_value("360") is None
+          and SCore.parse_angle_value("0") is None)
+
+    check("r18s9_format_helpers_agree",
+          SCore.format_dimension_value(50.8) == "50.8000 mm"
+          and Sketch.format_dimension_value(45.0, "deg")
+          == "45.00 deg"
+          and SCore.format_dimension_value(3, "count") == "3"
+          and Sketch.format_dimension_value(1.5, "factor")
+          == "1.5"
+          and SCore.format_dimension_value("hi", "text")
+          == "hi")
+
+    # Specs + measured values on a real sketch, both paths:
+    # 30-40-50 line, horizontal line, radius-10 circle.
+    _doc9 = App.newDocument("R18S9")
+    try:
+        _sk9 = _doc9.addObject("Sketcher::SketchObject",
+                               "Sketch")
+        _l9 = _sk9.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(30.0, 40.0, 0.0)),
+            False)
+        _h9 = _sk9.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(10.0, 0.0, 0.0)),
+            False)
+        _c9 = _sk9.addGeometry(
+            _Part.Circle(App.Vector(50.0, 50.0, 0.0),
+                         App.Vector(0.0, 0.0, 1.0), 10.0),
+            False)
+        _edge9 = SCore.dimension_spec_for_edge(_sk9, _l9)
+        _circ9 = Sketch.dimension_spec_for_edge(_sk9, _c9)
+        _pt9 = SCore.dimension_spec_for_point(_sk9, _l9, 2)
+        check("r18s9_spec_and_measured_agree",
+              _edge9 == {"kind": "distance",
+                         "refs": [(_l9, 1), (_l9, 2)],
+                         "unit": "mm", "label": "Length"}
+              and SCore.spec_measured_value(_sk9, _edge9)
+              == (50.0, "mm")
+              and _circ9["kind"] == "diameter"
+              and Sketch.spec_measured_value(_sk9, _circ9)
+              == (20.0, "mm")
+              and _pt9["label"] == "Distance from origin"
+              and SCore.spec_measured_value(_sk9, _pt9)
+              == (50.0, "mm")
+              and SCore.spec_measured_value(
+                  _sk9, {"kind": "distance_x",
+                         "refs": [(_l9, 1), (_l9, 2)],
+                         "unit": "mm"}) == (30.0, "mm")
+              and SCore.dimension_spec_for_edge(_sk9, 99)
+              is None
+              and SCore.spec_measured_value(_sk9, None)
+              == (None, "mm"))
+
+        _ang9 = SCore.dimension_spec_for_pair(
+            _sk9, _edge9,
+            Sketch.dimension_spec_for_edge(_sk9, _h9))
+        _ang9_val = SCore.spec_measured_value(_sk9, _ang9)
+        _ptl9 = Sketch.dimension_spec_for_pair(
+            _sk9, _pt9,
+            SCore.dimension_spec_for_edge(_sk9, _h9))
+        check("r18s9_pair_specs_agree",
+              _ang9["kind"] == "angle"
+              and _ang9["unit"] == "deg"
+              and abs(_ang9_val[0] - 53.13010235415599)
+              < 1e-9
+              and _ptl9["kind"] == "distance"
+              and SCore.spec_measured_value(_sk9, _ptl9)
+              == (40.0, "mm")
+              and SCore.dimension_spec_for_pair(
+                  _sk9, _edge9, _edge9) is None
+              and Sketch.dimension_spec_for_pair(
+                  _sk9, None, _edge9) is None)
+
+        _con9 = SCore._constraint_for_spec(_edge9, 50.0)
+        _con9b = Sketch._constraint_for_spec(_circ9, 20.0)
+        _con9c = SCore._constraint_for_spec(_ang9, 45.0)
+        check("r18s9_constraint_for_spec_agrees",
+              _con9 is not None and _con9.Type == "Distance"
+              and abs(float(_con9.Value) - 50.0) < 1e-9
+              and _con9b is not None
+              and _con9b.Type == "Diameter"
+              and abs(float(_con9b.Value) - 20.0) < 1e-9
+              and _con9c is not None
+              and _con9c.Type == "Angle"
+              and abs(float(_con9c.Value) - 0.7853981633974483)
+              < 1e-9
+              and SCore._constraint_for_spec(
+                  {"kind": "nope", "refs": []}, 1.0) is None)
+    finally:
+        App.closeDocument(_doc9.Name)
 
 except Exception as exc:
     import traceback

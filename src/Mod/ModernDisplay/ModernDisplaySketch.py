@@ -86,12 +86,23 @@ import ModernDisplayAssumptions as _Assumptions
 import ModernDisplayParameters as _Parameters
 import ModernDisplayRegistry as _Registry
 
-# R-18 slices 6-8 shim: re-export the S6 spline headless
-# core, the HX-1 sketch-contrast cluster and the core
-# status / plane / grid+snap cluster from their new home.
-# These are the same objects, not copies; no rebound state
-# is involved.
+# R-18 slices 6-9 shim: re-export the S6 spline headless
+# core, the HX-1 sketch-contrast cluster, the core
+# status / plane / grid+snap cluster and the dimension
+# parse/spec cluster from their new home.  These are the
+# same objects, not copies; no rebound state is involved.
 from ModernDisplaySketchCore import (  # noqa: F401
+    parse_dimension_value,
+    _parse_signed_value,
+    parse_angle_value,
+    format_dimension_value,
+    dimension_spec_for_edge,
+    dimension_spec_for_point,
+    _point_of_ref,
+    _geo_type,
+    dimension_spec_for_pair,
+    spec_measured_value,
+    _constraint_for_spec,
     SKETCH_PARAM_GROUP,
     ORIGIN_PLANE_ROLES,
     sketch_status,
@@ -507,314 +518,15 @@ def set_slice(sketch, on):
 
 
 # ---------------------------------------------------------------------------
-# S2 dimension engine (headless-safe): kinds, specs, apply/edit, anchors,
-# drag values. The GUI (overlay, Dimension tool, double-click editor)
-# calls these; nothing here touches Qt or the view.
+# S2 dimension engine (headless-safe): apply/edit, anchors,
+# drag values. The parse/format/spec/measured/constraint-for-spec
+# cluster moved to ModernDisplaySketchCore in R-18 slice 9 and is
+# re-exported above; the GUI (overlay, Dimension tool,
+# double-click editor) calls these; nothing here touches Qt or
+# the view.
 # ---------------------------------------------------------------------------
 
 import math as _math
-
-
-def parse_dimension_value(text):
-    """float millimetres from typed text, or None when unparsable.
-
-    Accepts bare numbers ("50.8"), numbers with a unit ("50.8 mm",
-    "2 in"), and angles ("45 deg"). ``App.Units.Quantity`` does the
-    parsing; a bare number is millimetres. Negative and zero are
-    rejected (a dimension value must be positive).
-    """
-    if text is None:
-        return None
-    try:
-        txt = str(text).strip()
-    except Exception:
-        return None
-    if not txt:
-        return None
-    try:
-        qty = App.Units.Quantity(txt)
-    except Exception:
-        return None
-    try:
-        value = float(qty.Value)
-    except Exception:
-        return None
-    if not _math.isfinite(value) or value <= 0.0:
-        return None
-    return value
-
-
-def _parse_signed_value(text):
-    """float from typed text, sign and zero allowed (S12 dx/dy: a
-    displacement is signed, unlike a dimension value — the stock
-    dimension parser rejects zero and negatives)."""
-    if text is None:
-        return None
-    try:
-        txt = str(text).strip()
-    except Exception:
-        return None
-    if not txt:
-        return None
-    try:
-        qty = App.Units.Quantity(txt)
-    except Exception:
-        return None
-    try:
-        value = float(qty.Value)
-    except Exception:
-        return None
-    if not _math.isfinite(value):
-        return None
-    return value
-
-
-def parse_angle_value(text):
-    """float degrees from typed text, or None. Accepts "45", "45 deg"."""
-    if text is None:
-        return None
-    try:
-        txt = str(text).strip()
-    except Exception:
-        return None
-    if not txt:
-        return None
-    try:
-        qty = App.Units.Quantity(txt)
-    except Exception:
-        return None
-    try:
-        value = float(qty.Value)
-    except Exception:
-        return None
-    if not _math.isfinite(value) or value <= 0.0 or value >= 360.0:
-        return None
-    return value
-
-
-def format_dimension_value(value, unit="mm"):
-    """Display text for a dimension value: 4 decimals, as Modern shows."""
-    try:
-        if unit == "text":
-            # S5 Text tool: the field holds raw text, not a number.
-            return str(value)
-        if unit == "deg":
-            return "%.2f deg" % float(value)
-        if unit in ("count", "factor"):
-            # S12: counts and scale factors are plain numbers,
-            # not millimetres.
-            return "%g" % float(value)
-        return "%.4f mm" % float(value)
-    except Exception:
-        return str(value)
-
-
-# A dimension spec: {"kind", "refs", "unit"} where refs is a list of
-# (geo_id, pos_id) with pos_id 0 for "the whole geometry".
-# kinds: distance (length / point-point / point-line), diameter,
-# radius, angle, distance_x, distance_y.
-def dimension_spec_for_edge(sketch, geo_id):
-    """Spec for a whole-edge pick, or None for an undimensionable type."""
-    try:
-        geo = sketch.Geometry[geo_id]
-    except Exception:
-        return None
-    try:
-        type_id = geo.TypeId
-    except Exception:
-        return None
-    if type_id == "Part::GeomLineSegment":
-        return {"kind": "distance", "refs": [(geo_id, 1), (geo_id, 2)],
-                "unit": "mm", "label": "Length"}
-    if type_id == "Part::GeomCircle":
-        return {"kind": "diameter", "refs": [(geo_id, 0)],
-                "unit": "mm", "label": "Diameter"}
-    if type_id == "Part::GeomArcOfCircle":
-        return {"kind": "radius", "refs": [(geo_id, 0)],
-                "unit": "mm", "label": "Radius"}
-    return None
-
-
-def dimension_spec_for_point(sketch, geo_id, pos_id):
-    """Spec for a vertex pick: distance from the sketch origin."""
-    try:
-        sketch.getPoint(geo_id, pos_id)
-    except Exception:
-        return None
-    return {"kind": "distance", "refs": [(geo_id, pos_id), (-1, 1)],
-            "unit": "mm", "label": "Distance from origin"}
-
-
-def _point_of_ref(sketch, ref):
-    """App.Vector for a (geo_id, pos_id) ref, or None."""
-    try:
-        return sketch.getPoint(ref[0], ref[1])
-    except Exception:
-        return None
-
-
-def _geo_type(sketch, geo_id):
-    try:
-        return sketch.Geometry[geo_id].TypeId
-    except Exception:
-        return None
-
-
-def dimension_spec_for_pair(sketch, spec_a, spec_b):
-    """Combined spec for a second pick, or None when the pair is invalid.
-
-    Two points -> distance between them; two lines -> angle between
-    them; a point + a line -> point-to-line distance. Anything else
-    (circle/arc pairs, point + circle, ...) is None: the tool stays
-    in pick mode and says so.
-    """
-    if spec_a is None or spec_b is None:
-        return None
-    def _point_ref(spec):
-        """The real point ref of a point spec, or None."""
-        try:
-            refs = spec["refs"]
-        except Exception:
-            return None
-        if spec.get("kind") != "distance" or len(refs) != 2:
-            return None
-        real = [r for r in refs if r != (-1, 1)]
-        if len(real) == 1:
-            return real[0]
-        return None
-
-    def _line_geo(spec):
-        """The geo id of a line-length spec, or None."""
-        try:
-            refs = spec["refs"]
-        except Exception:
-            return None
-        if (spec.get("kind") == "distance" and len(refs) == 2
-                and refs[0][0] == refs[1][0]
-                and refs[0][1] == 1 and refs[1][1] == 2
-                and _geo_type(sketch, refs[0][0])
-                == "Part::GeomLineSegment"):
-            return refs[0][0]
-        return None
-
-    pa = _point_ref(spec_a)
-    pb = _point_ref(spec_b)
-    if pa is not None and pb is not None:
-        if pa == pb:
-            return None
-        return {"kind": "distance", "refs": [pa, pb],
-                "unit": "mm", "label": "Distance"}
-    ga = _line_geo(spec_a)
-    gb = _line_geo(spec_b)
-    if ga is not None and gb is not None:
-        if ga == gb:
-            return None
-        return {"kind": "angle", "refs": [(ga, 0), (gb, 0)],
-                "unit": "deg", "label": "Angle"}
-    for point_ref, line_geo in ((pa, gb), (pb, ga)):
-        if point_ref is not None and line_geo is not None:
-            return {"kind": "distance",
-                    "refs": [(line_geo, 0), point_ref],
-                    "unit": "mm", "label": "Distance"}
-    return None
-
-
-def spec_measured_value(sketch, spec):
-    """(value, unit) the spec measures on the current geometry."""
-    if spec is None:
-        return (None, "mm")
-    kind = spec.get("kind")
-    refs = spec.get("refs") or []
-    unit = spec.get("unit", "mm")
-    try:
-        if kind in ("distance_x", "distance_y"):
-            # S9: signed second-minus-first (per the S0 corpus note).
-            # The distance branch never handled these kinds, so a
-            # DistanceX/Y spec measured None.
-            pa = _point_of_ref(sketch, refs[0])
-            pb = _point_of_ref(sketch, refs[1])
-            if pa is None or pb is None:
-                return (None, unit)
-            if kind == "distance_x":
-                return (float(pb.x - pa.x), unit)
-            return (float(pb.y - pa.y), unit)
-        if kind == "distance":
-            if len(refs) == 2 and refs[0][1] == 0:
-                # Point-to-line: refs are [(line_geo, 0), (pt_geo, pos)].
-                line = sketch.Geometry[refs[0][0]]
-                pt = _point_of_ref(sketch, refs[1])
-                if pt is None:
-                    return (None, unit)
-                try:
-                    dist = line.distanceToPoint(pt)
-                except Exception:
-                    # Fallback: perpendicular distance by hand.
-                    a = line.StartPoint
-                    b = line.EndPoint
-                    ab = b.sub(a)
-                    dist = abs(ab.cross(pt.sub(a)).z) / ab.Length
-                return (float(dist), unit)
-            pa = _point_of_ref(sketch, refs[0])
-            pb = _point_of_ref(sketch, refs[1])
-            if pa is None or pb is None:
-                return (None, unit)
-            return (float((pb.sub(pa)).Length), unit)
-        if kind == "diameter":
-            return (float(sketch.Geometry[refs[0][0]].Radius) * 2.0, unit)
-        if kind == "radius":
-            return (float(sketch.Geometry[refs[0][0]].Radius), unit)
-        if kind == "angle":
-            ga = sketch.Geometry[refs[0][0]]
-            gb = sketch.Geometry[refs[1][0]]
-            da = ga.EndPoint.sub(ga.StartPoint)
-            db = gb.EndPoint.sub(gb.StartPoint)
-            cosv = da.dot(db) / (da.Length * db.Length)
-            cosv = max(-1.0, min(1.0, cosv))
-            return (_math.degrees(_math.acos(cosv)), unit)
-    except Exception:
-        return (None, unit)
-    return (None, unit)
-
-
-def _constraint_for_spec(spec, value):
-    """Sketcher.Constraint for the spec + value, or None."""
-    try:
-        import Sketcher
-    except Exception:
-        return None
-    kind = spec.get("kind")
-    refs = spec.get("refs") or []
-    try:
-        if kind == "distance":
-            if len(refs) == 2 and refs[0][1] == 0:
-                # Point-to-line.
-                return Sketcher.Constraint(
-                    "Distance", refs[0][0], refs[1][0], refs[1][1],
-                    float(value))
-            return Sketcher.Constraint(
-                "Distance", refs[0][0], refs[0][1],
-                refs[1][0], refs[1][1], float(value))
-        if kind == "diameter":
-            return Sketcher.Constraint(
-                "Diameter", refs[0][0], float(value))
-        if kind == "radius":
-            return Sketcher.Constraint(
-                "Radius", refs[0][0], float(value))
-        if kind == "angle":
-            return Sketcher.Constraint(
-                "Angle", refs[0][0], refs[1][0],
-                _math.radians(float(value)))
-        if kind == "distance_x":
-            return Sketcher.Constraint(
-                "DistanceX", refs[0][0], refs[0][1],
-                refs[1][0], refs[1][1], float(value))
-        if kind == "distance_y":
-            return Sketcher.Constraint(
-                "DistanceY", refs[0][0], refs[0][1],
-                refs[1][0], refs[1][1], float(value))
-    except Exception:
-        return None
-    return None
 
 
 def apply_dimension(sketch, spec, value):

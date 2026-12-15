@@ -3457,10 +3457,32 @@
     "r18s8_snap_params_roundtrip",
     "r18s8_grid_visibility_agrees",
     "r18s8_defaults_apply_restore_roundtrip",
-    "r18s8_defaults_touched_snap_persists"
+    "r18s8_defaults_touched_snap_persists",
+    "r18s9_sketchcore_module_imports",
+    "r18s9_identity_parse_dimension_value",
+    "r18s9_identity_parse_angle_value",
+    "r18s9_identity_format_dimension_value",
+    "r18s9_identity_dimension_spec_for_edge",
+    "r18s9_identity_dimension_spec_for_pair",
+    "r18s9_identity_spec_measured_value",
+    "r18s9_identity__constraint_for_spec",
+    "r18s9_identity__parse_signed_value",
+    "r18s9_all_moved_names_identity",
+    "r18s9_moved_defs_live_in_sketchcore",
+    "r18s9_sketch_source_has_no_moved_defs",
+    "r18s9_sketchcore_never_imports_sketch",
+    "r18s9_fresh_sketchcore_first_no_cycle",
+    "r18s9_fresh_sketch_first_identity",
+    "r18s9_helpers_resolve_in_sketchcore_globals",
+    "r18s9_staying_code_stayed_in_sketch",
+    "r18s9_parse_helpers_agree",
+    "r18s9_format_helpers_agree",
+    "r18s9_spec_and_measured_agree",
+    "r18s9_pair_specs_agree",
+    "r18s9_constraint_for_spec_agrees"
    ]
   },
-  "total": 170
+  "total": 192
  },
  "r19_gui": {
   "gates": {
