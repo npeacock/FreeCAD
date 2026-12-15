@@ -68,7 +68,8 @@ SUITES = {
     "r16": [("verify_r16_gui", "verify_r16_gui.py", "r16_gui")],
     # R-17 seam tidy.
     "r17": [("verify_r17_gui", "verify_r17_gui.py", "r17_gui")],
-    # R-18 file splits, slice 1 (packs out of Cmd behind shim).
+    # R-18 file splits, slices 1-2 (packs, then delete guard +
+    # toggles, out of Cmd behind shims).
     "r18": [("verify_r18_gui", "verify_r18_gui.py", "r18_gui")],
     # R-19 panel option parity.
     "r19": [("verify_r19_gui", "verify_r19_gui.py", "r19_gui")],

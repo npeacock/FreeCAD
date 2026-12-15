@@ -359,10 +359,15 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   plus the ribbon-layout apply / revert and the PieMenu-preset and
   SearchBar-defaults apply / revert (split out of `ModernDisplayCmd.py`
   in R-18; Cmd re-exports every name, so old paths still work).
+- `ModernDisplayDeleteGuard.py` — the delete guard (post-delete
+  repair dialog + observer) and the Settings toggle accessors,
+  plus the three small helpers both clusters share (split out of
+  `ModernDisplayCmd.py` in R-18 slice 2; Cmd re-exports every
+  name and delegates the rebound guard state live, so old paths
+  still work).
 - `ModernDisplayCmd.py` — the Gui command classes, the selection-driven
-  switching observer, the selection status readout, the delete guard,
-  and the Settings toggle accessors (piece (b) delegates to
-  `ModernDisplayTimeline.py`).
+  switching observer, and the selection status readout (piece (b)
+  delegates to `ModernDisplayTimeline.py`).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature
   list / Tip scrub / suppress-guard logic + the bottom dock widget.
   The logic functions (`body_features`, `set_tip`, `toggle_suppress`,

@@ -3306,10 +3306,31 @@
     "r18_addon_dir_and_pack_cfg_resolve",
     "r18_command_classes_stayed_in_cmd",
     "r18_pack_apply_writes",
-    "r18_pack_revert_restores"
+    "r18_pack_revert_restores",
+    "r18s2_deleteguard_module_imports",
+    "r18s2_identity_install_delete_guard",
+    "r18s2_identity_find_delete_dependents",
+    "r18s2_identity_delete_guard_enabled",
+    "r18s2_identity_set_delete_guard",
+    "r18s2_identity_versions_enabled",
+    "r18s2_identity_assembly_tools_enabled",
+    "r18s2_identity_confirm_key_enabled",
+    "r18s2_identity__DELETE_GUARD_RECORDS",
+    "r18s2_all_moved_names_identity",
+    "r18s2_moved_defs_live_in_deleteguard",
+    "r18s2_cmd_source_has_no_moved_defs",
+    "r18s2_deleteguard_never_imports_cmd",
+    "r18s2_fresh_deleteguard_first_no_cycle",
+    "r18s2_fresh_cmd_first_identity",
+    "r18s2_rebound_state_reads_live",
+    "r18s2_records_dict_shared",
+    "r18s2_helpers_moved_with_cluster",
+    "r18s2_registry_toggle_paths_resolve",
+    "r18s2_staying_code_stayed_in_cmd",
+    "r18s2_toggle_round_trip_old_and_new_paths"
    ]
   },
-  "total": 19
+  "total": 40
  },
  "r19_gui": {
   "gates": {

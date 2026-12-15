@@ -64,10 +64,13 @@ they differ, this package wins and the mirror is re-synced
   the seven formerly known-failing pins, so `--suite sketch-all`
   now runs the same set. `sketch/skh1_core.py` and
   `sketch/s8b_core.py` are the headless core checks.
-- `verify_r18_gui.py` — R-18 file splits, slice 1: the
-  preference-pack cluster in `ModernDisplayPacks.py` behind the
-  `ModernDisplayCmd` re-export shim (identity, no cycle either
-  import order, pack apply/revert round-trip; `--suite r18`).
+- `verify_r18_gui.py` — R-18 file splits, slices 1-2: the
+  preference-pack cluster in `ModernDisplayPacks.py` and the
+  delete guard + Settings toggle accessors in
+  `ModernDisplayDeleteGuard.py`, both behind the
+  `ModernDisplayCmd` re-export shim (identity, live rebound-state
+  delegation, no cycle either import order, pack apply/revert
+  and toggle round-trips; `--suite r18`).
 - `verify_r19_gui.py` — R-19 panel option parity: pick filter
   on every guided pick panel (All = off), Pocket Direction row,
   Along-path pattern, several originals, Mirror suppression

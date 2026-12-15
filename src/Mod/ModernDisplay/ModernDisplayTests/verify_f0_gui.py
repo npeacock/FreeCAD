@@ -8454,13 +8454,18 @@ def gate_r7():
     # -- B: Std_Delete, guard OFF + stock workbench: scrub ungated --
     doc, body, pad, pad2 = _fixture()
     scrub_calls = []
-    _orig_scrub = F._scrub_deleted_from_rollback
+    # R-18 slice 2: the scrub lives in ModernDisplayDeleteGuard
+    # now (Cmd re-exports it), so the counting patch goes on
+    # the defining module -- patching the Cmd shim name would
+    # not reach the observer's call.
+    import ModernDisplayDeleteGuard as _DG
+    _orig_scrub = _DG._scrub_deleted_from_rollback
 
     def _counting_scrub(d, names):
         scrub_calls.append(sorted(names))
         return _orig_scrub(d, names)
 
-    F._scrub_deleted_from_rollback = _counting_scrub
+    _DG._scrub_deleted_from_rollback = _counting_scrub
     try:
         F.set_delete_guard(False)
         Gui.activateWorkbench("PartDesignWorkbench")
@@ -8473,7 +8478,7 @@ def gate_r7():
         time.sleep(1.0)
         Gui.updateGui()
     finally:
-        F._scrub_deleted_from_rollback = _orig_scrub
+        _DG._scrub_deleted_from_rollback = _orig_scrub
         F.set_delete_guard(True)
         Gui.activateWorkbench("ModernDisplayWorkbench")
         Gui.updateGui()
