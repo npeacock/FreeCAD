@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-6.
+# verify_r18_gui.py -- R-18 file splits, slices 1-7.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -18,8 +18,11 @@
 # ModernDisplayGuided.py into the same GuidedCore behind
 # the same shim.  Slice 6: the S6 spline headless core
 # moved from ModernDisplaySketch.py to
-# ModernDisplaySketchCore.py behind the Sketch shim.  This
-# gate pins the split contract for all six: every old
+# ModernDisplaySketchCore.py behind the Sketch shim.  Slice
+# 7: the HX-1 sketch-contrast cluster moved from
+# ModernDisplaySketch.py into the same SketchCore behind
+# the same shim.  This gate pins the split contract for
+# all seven: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -178,6 +181,16 @@ spline_handle_points_controlpoint spline_passes_through
 _add_spline_origin add_spline_fitpoint
 add_spline_controlpoint rebuild_spline_fitpoint
 rebuild_spline_controlpoint""".split()
+
+
+# Every name R-18 slice 7 moved (11 HX-1 contrast functions
+# + 4 constants).
+MOVED_S7 = """VIEW_PARAM_GROUP _SKETCH_EDIT_COLOR_DEFAULTS
+_CONTRAST_CANDIDATES SKETCH_CONTRAST_MINIMUM _packed_to_rgb
+_rgb_to_packed _relative_luminance contrast_ratio
+canvas_backgrounds contrasting_rgb color_contrasts_canvas
+apply_sketch_edit_contrast restore_sketch_edit_contrast
+ensure_sketch_contrast ensure_visible_sketch_contrast""".split()
 
 
 def _top_level_defs(path):
@@ -465,6 +478,54 @@ def _fresh_import_order_s6(first, second):
     out = proc.stdout + proc.stderr
     second_loaded = "R18S6_SECOND_LOADED True" in out
     identity = "R18S6_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded), (
+        "rc=%s second_loaded=%s identity=%s tail=%s"
+        % (proc.returncode, second_loaded, identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s7(first, second):
+    """Slice-7 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the contrast cluster.  SketchCore-first
+    must not pull Sketch in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S7_SECOND_LOADED', %r in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S7_IDENTITY',"
+        " Sketch.contrast_ratio is SCore.contrast_ratio"
+        " and Sketch.ensure_sketch_contrast"
+        " is SCore.ensure_sketch_contrast"
+        " and Sketch.SKETCH_CONTRAST_MINIMUM"
+        " is SCore.SKETCH_CONTRAST_MINIMUM"
+        " and Sketch.contrast_ratio.__module__"
+        " == 'ModernDisplaySketchCore')\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s7-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s7_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S7_SECOND_LOADED True" in out
+    identity = "R18S7_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded), (
         "rc=%s second_loaded=%s identity=%s tail=%s"
@@ -1367,6 +1428,215 @@ try:
               "geos=%s" % len(_sk6.Geometry))
     finally:
         App.closeDocument(_doc6.Name)
+
+    # --- R-18 slice 7: HX-1 contrast cluster in SketchCore -
+    check("r18s7_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("contrast_ratio", "canvas_backgrounds",
+                 "contrasting_rgb", "color_contrasts_canvas",
+                 "apply_sketch_edit_contrast",
+                 "restore_sketch_edit_contrast",
+                 "ensure_sketch_contrast",
+                 "SKETCH_CONTRAST_MINIMUM"):
+        check("r18s7_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s7_all_moved_names_identity",
+          len(MOVED_S7) == 15
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S7),
+          "moved=%d" % len(MOVED_S7))
+
+    _defined_s7 = [n for n in MOVED_S7
+                   if callable(getattr(SCore, n))
+                   and getattr(SCore, n).__module__
+                   == "ModernDisplaySketchCore"]
+    check("r18s7_moved_defs_live_in_sketchcore",
+          len(_defined_s7) == 11,
+          "defined=%d" % len(_defined_s7))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s7_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S7 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S7
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s7_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s7(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s7_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s7(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    # Sketch-first legitimately pulls SketchCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s7_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s7_helpers_resolve_in_sketchcore_globals",
+          Sketch._packed_to_rgb is SCore._packed_to_rgb
+          and Sketch._relative_luminance
+          is SCore._relative_luminance
+          and SCore.contrast_ratio.__globals__[
+              "_relative_luminance"]
+          is SCore._relative_luminance
+          and SCore.canvas_backgrounds.__globals__[
+              "_packed_to_rgb"] is SCore._packed_to_rgb
+          and SCore.apply_sketch_edit_contrast.__globals__[
+              "canvas_backgrounds"] is SCore.canvas_backgrounds
+          and SCore.ensure_visible_sketch_contrast.__globals__[
+              "ensure_sketch_contrast"]
+          is SCore.ensure_sketch_contrast)
+
+    check("r18s7_staying_code_stayed_in_sketch",
+          Sketch.apply_modern_sketch_defaults.__module__
+          == "ModernDisplaySketch"
+          and Sketch.restore_sketch_defaults.__module__
+          == "ModernDisplaySketch"
+          and Sketch.sketch_status.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "apply_modern_sketch_defaults")
+          and not hasattr(SCore, "restore_sketch_defaults"))
+
+    # Pure contrast maths agree on both paths.
+    check("r18s7_pure_helpers_agree",
+          SCore._packed_to_rgb(0xFFFFFFFF) == (1.0, 1.0, 1.0)
+          and Sketch._packed_to_rgb(0x000000FF) == (0.0, 0.0, 0.0)
+          and SCore._rgb_to_packed((1.0, 0.0, 0.5)) == 0xFF0080FF
+          and Sketch._rgb_to_packed(
+              SCore._packed_to_rgb(0x123456FF)) == 0x123456FF
+          and abs(SCore._relative_luminance((0.0, 0.0, 0.0)))
+          < 1e-12
+          and abs(Sketch._relative_luminance((1.0, 1.0, 1.0))
+                  - 1.0) < 1e-9
+          and abs(SCore.contrast_ratio((0.0, 0.0, 0.0),
+                                       (1.0, 1.0, 1.0))
+                  - 21.0) < 1e-6
+          and abs(Sketch.contrast_ratio((1.0, 1.0, 1.0),
+                                        (1.0, 1.0, 1.0))
+                  - 1.0) < 1e-9
+          and SCore.contrasting_rgb([(1.0, 1.0, 1.0)])
+          == (0.0, 0.0, 0.0)
+          and Sketch.contrasting_rgb([(0.0, 0.0, 0.0)])
+          == (1.0, 1.0, 1.0)
+          and SCore.color_contrasts_canvas(
+              (0.0, 0.0, 0.0), [(1.0, 1.0, 1.0)])
+          and not Sketch.color_contrasts_canvas(
+              (1.0, 1.0, 1.0), [(1.0, 1.0, 1.0)]))
+
+    _bgs7 = SCore.canvas_backgrounds()
+    check("r18s7_canvas_backgrounds_agree",
+          _bgs7 == Sketch.canvas_backgrounds()
+          and len(_bgs7) >= 1
+          and all(len(bg) == 3
+                  and all(0.0 <= c <= 1.0 for c in bg)
+                  for bg in _bgs7),
+          "backgrounds=%r" % (_bgs7,))
+
+    # Deterministic white canvas on this throwaway HOME:
+    # apply overrides the invisible white edit colour,
+    # restore puts the exact packed value back, and the
+    # per-sketch ensure recolours a white-on-white fake.
+    _grp7 = App.ParamGet(SCore.VIEW_PARAM_GROUP)
+    _saved7 = {
+        "BackgroundColor": _grp7.GetUnsigned(
+            "BackgroundColor", 3940932863),
+        "Gradient": _grp7.GetBool("Gradient", True),
+        "EditedEdgeColor": _grp7.GetUnsigned(
+            "EditedEdgeColor", 0xFFFFFFFF),
+        "EditedVertexColor": _grp7.GetUnsigned(
+            "EditedVertexColor", 0xFFFFFFFF),
+        "FullyConstraintElementColor": _grp7.GetUnsigned(
+            "FullyConstraintElementColor", 0x80D0A0FF),
+        "ConstructionColor": _grp7.GetUnsigned(
+            "ConstructionColor", 0x0000DCFF),
+    }
+    try:
+        _grp7.SetUnsigned("BackgroundColor", 0xFFFFFFFF)
+        _grp7.SetBool("Gradient", False)
+        _grp7.SetUnsigned("EditedEdgeColor", 0xFFFFFFFF)
+        _grp7.SetUnsigned("EditedVertexColor", 0x000000FF)
+        _grp7.SetUnsigned("FullyConstraintElementColor",
+                          0x000000FF)
+        _grp7.SetUnsigned("ConstructionColor", 0x000000FF)
+        _prev7 = SCore.apply_sketch_edit_contrast()
+        _edited7 = _grp7.GetUnsigned("EditedEdgeColor",
+                                     0xFFFFFFFF)
+        _restored7 = Sketch.restore_sketch_edit_contrast(_prev7)
+        check("r18s7_apply_restore_roundtrip",
+              _prev7 == {"EditedEdgeColor": 0xFFFFFFFF}
+              and _edited7 != 0xFFFFFFFF
+              and SCore.color_contrasts_canvas(
+                  SCore._packed_to_rgb(_edited7),
+                  [(1.0, 1.0, 1.0)])
+              and _restored7
+              and _grp7.GetUnsigned("EditedEdgeColor", 0)
+              == 0xFFFFFFFF
+              and not SCore.restore_sketch_edit_contrast({}),
+              "prev=%r edited=%r" % (_prev7, _edited7))
+
+        class _FakeVObj7(object):
+            pass
+
+        class _FakeSketch7(object):
+            def __init__(self):
+                self.ViewObject = _FakeVObj7()
+                self.ViewObject.LineColor = (1.0, 1.0, 1.0)
+                self.ViewObject.PointColor = (1.0, 1.0, 1.0)
+                self.ViewObject.AutoColor = True
+                self.ViewObject.Visibility = True
+
+            def isDerivedFrom(self, kind):
+                return kind == "Sketcher::SketchObject"
+
+        _fake7 = _FakeSketch7()
+        _changed7 = SCore.ensure_sketch_contrast(_fake7)
+        _fake7b = _FakeSketch7()
+        _fake7b.ViewObject.LineColor = (0.0, 0.0, 0.0)
+        _fake7b.ViewObject.PointColor = (0.0, 0.0, 0.0)
+        check("r18s7_ensure_contrast_agrees",
+              _changed7
+              and _fake7.ViewObject.AutoColor is False
+              and SCore.color_contrasts_canvas(
+                  tuple(_fake7.ViewObject.LineColor)[:3],
+                  [(1.0, 1.0, 1.0)])
+              and SCore.color_contrasts_canvas(
+                  tuple(_fake7.ViewObject.PointColor)[:3],
+                  [(1.0, 1.0, 1.0)])
+              and not Sketch.ensure_sketch_contrast(_fake7b)
+              and _fake7b.ViewObject.AutoColor is True)
+        _fake7c = _FakeSketch7()
+        _fake7d = _FakeSketch7()
+        _fake7d.ViewObject.Visibility = False
+        check("r18s7_ensure_visible_agrees",
+              Sketch.ensure_visible_sketch_contrast(
+                  [_fake7c, _fake7d, None]) == 1
+              and SCore.ensure_visible_sketch_contrast([]) == 0
+              and SCore.ensure_visible_sketch_contrast(None) == 0)
+    finally:
+        _grp7.SetUnsigned("BackgroundColor",
+                          _saved7["BackgroundColor"])
+        _grp7.SetBool("Gradient", _saved7["Gradient"])
+        for _param7 in ("EditedEdgeColor", "EditedVertexColor",
+                        "FullyConstraintElementColor",
+                        "ConstructionColor"):
+            _grp7.SetUnsigned(_param7, _saved7[_param7])
 
 except Exception as exc:
     import traceback

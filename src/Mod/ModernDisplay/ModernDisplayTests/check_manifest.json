@@ -3411,10 +3411,32 @@
     "r18s6_staying_code_stayed_in_sketch",
     "r18s6_pure_helpers_agree",
     "r18s6_spline_geometry_agrees",
-    "r18s6_add_and_rebuild_build"
+    "r18s6_add_and_rebuild_build",
+    "r18s7_sketchcore_module_imports",
+    "r18s7_identity_contrast_ratio",
+    "r18s7_identity_canvas_backgrounds",
+    "r18s7_identity_contrasting_rgb",
+    "r18s7_identity_color_contrasts_canvas",
+    "r18s7_identity_apply_sketch_edit_contrast",
+    "r18s7_identity_restore_sketch_edit_contrast",
+    "r18s7_identity_ensure_sketch_contrast",
+    "r18s7_identity_SKETCH_CONTRAST_MINIMUM",
+    "r18s7_all_moved_names_identity",
+    "r18s7_moved_defs_live_in_sketchcore",
+    "r18s7_sketch_source_has_no_moved_defs",
+    "r18s7_sketchcore_never_imports_sketch",
+    "r18s7_fresh_sketchcore_first_no_cycle",
+    "r18s7_fresh_sketch_first_identity",
+    "r18s7_helpers_resolve_in_sketchcore_globals",
+    "r18s7_staying_code_stayed_in_sketch",
+    "r18s7_pure_helpers_agree",
+    "r18s7_canvas_backgrounds_agree",
+    "r18s7_apply_restore_roundtrip",
+    "r18s7_ensure_contrast_agrees",
+    "r18s7_ensure_visible_agrees"
    ]
   },
-  "total": 124
+  "total": 146
  },
  "r19_gui": {
   "gates": {
