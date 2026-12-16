@@ -3698,10 +3698,34 @@
     "r18s18_greyout_two_edges_agree",
     "r18s18_greyout_fallback_agree",
     "r18s18_greyout_two_vertices_agree",
-    "r18s18_greyout_junk_selection_agree"
+    "r18s18_greyout_junk_selection_agree",
+    "r18s19_sketchcore_module_imports",
+    "r18s19_identity_tangent_arc_params",
+    "r18s19_identity_tangent_arc_start_dir",
+    "r18s19_identity_add_tangent_arc_at",
+    "r18s19_all_moved_names_identity",
+    "r18s19_moved_defs_live_in_sketchcore",
+    "r18s19_sketch_source_has_no_moved_defs",
+    "r18s19_sketchcore_never_imports_sketch",
+    "r18s19_fresh_sketchcore_first_no_cycle",
+    "r18s19_fresh_sketch_first_identity",
+    "r18s19_helpers_resolve_in_sketchcore_globals",
+    "r18s19_staying_code_stayed_in_sketch",
+    "r18s19_params_ccw_agree",
+    "r18s19_params_other_side_agree",
+    "r18s19_params_degenerate_agree",
+    "r18s19_start_dir_line_agree",
+    "r18s19_start_dir_arc_agree",
+    "r18s19_start_dir_refusals_agree",
+    "r18s19_add_tangent_arc_at_agree",
+    "r18s19_add_constraint_recorded",
+    "r18s19_add_degenerate_refused_agree",
+    "r18s19_wrapper_staying_agree",
+    "r18s19_add_from_arc_endpoint_agree",
+    "r18s19_livebox_fields_agree"
    ]
   },
-  "total": 411
+  "total": 435
  },
  "r19_gui": {
   "gates": {

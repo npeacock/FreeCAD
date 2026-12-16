@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Headless sketch helpers: spline, contrast, status, dimension,
 modify, offset, mirror/patterns, constraints, snap, S5 create,
-S3 live-box values, constraint grey-out.
+S3 live-box values, constraint grey-out, tangent-arc helpers.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-18 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-19 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -63,6 +63,12 @@ Slice 18 is the constraint applicability / grey-out
 cluster: whether a constraint fits a selection, the
 selection-subelement to pick-ref mapping, and the
 per-constraint enabled map for the palette.
+Slice 19 is the tangent-arc helper trio shared by the
+S3 chain and the S4 circles/arcs tools: the arc
+parameters for a tangent start, the endpoint tangent
+direction, and tangent-arc placement.  Moving the
+helpers first breaks the S3/S4 mutual dependency, so
+each create cluster can follow as its own slice.
 No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
@@ -5513,5 +5519,134 @@ def constraint_greyout(sketch, subelements):
         return {entry["key"]: not entry.get("unavailable")
                 for entry in modern_constraint_catalog()}
     return out
+
+
+# ---------------------------------------------------------------------------
+# Tangent-arc helpers (headless-safe), moved verbatim
+# from ModernDisplaySketch in R-18 slice 19.  The S3
+# chain wrapper, the S4 live-box fields and the GUI
+# tangent-arc placement resolve these through the
+# Sketch shim; nothing here touches Qt or the view.
+# ---------------------------------------------------------------------------
+
+def tangent_arc_params(start_pt, tangent_dir, end_pt):
+    """(center, radius, a1, a2) for the arc starting at start_pt,
+    tangent to tangent_dir there, ending at end_pt — or None when the
+    end lies on the tangent line (degenerate, no arc) or coincides
+    with the start. Angles in radians; the arc is CCW from a1 to a2
+    (a2 > a1), the centre on the left of the travel direction.
+    """
+    try:
+        s = App.Vector(start_pt)
+        d = App.Vector(tangent_dir)
+        e = App.Vector(end_pt)
+    except Exception:
+        return None
+    try:
+        dl = d.Length
+        if dl < 1e-12:
+            return None
+        d = d.multiply(1.0 / dl)
+    except Exception:
+        return None
+    v = e.sub(s)
+    if v.Length < 1e-9:
+        return None
+    # Normal to the tangent, pointing toward the end point.
+    n = App.Vector(-d.y, d.x, 0.0)
+    if n.dot(v) < 0.0:
+        n = n.multiply(-1.0)
+    nv = n.dot(v)
+    if nv <= 1e-9:
+        return None
+    t = (v.dot(v)) / (2.0 * nv)
+    center = s.add(n.multiply(t))
+    radius = abs(t)
+    a1 = _math.atan2(s.y - center.y, s.x - center.x)
+    a2 = _math.atan2(e.y - center.y, e.x - center.x)
+    span = (a2 - a1) % (2.0 * _math.pi)
+    if span < 1e-12:
+        return None
+    return (center, radius, a1, a1 + span)
+
+
+def tangent_arc_start_dir(sketch, geo, pos_id):
+    """(start, tangent_dir) for a tangent arc leaving the picked
+    endpoint (pos 1 or 2) of a line or arc, or None. The tangent
+    leaves the endpoint away from the geometry: for a line at pos 1
+    the direction is start-minus-end; for an arc at pos 1 it is the
+    CCW travel direction reversed."""
+    try:
+        g = sketch.Geometry[geo]
+    except Exception:
+        return None
+    try:
+        if g.TypeId == "Part::GeomLineSegment":
+            if pos_id == 1:
+                start = App.Vector(g.StartPoint)
+                tangent = g.StartPoint.sub(g.EndPoint)
+            elif pos_id == 2:
+                start = App.Vector(g.EndPoint)
+                tangent = g.EndPoint.sub(g.StartPoint)
+            else:
+                return None
+        elif g.TypeId == "Part::GeomArcOfCircle":
+            if pos_id == 1:
+                start = App.Vector(g.StartPoint)
+                radial = g.StartPoint.sub(g.Center)
+                # CCW travel at the start is radial +90; leaving
+                # past the start is the reverse.
+                tangent = App.Vector(radial.y, -radial.x, 0.0)
+            elif pos_id == 2:
+                start = App.Vector(g.EndPoint)
+                radial = g.EndPoint.sub(g.Center)
+                tangent = App.Vector(-radial.y, radial.x, 0.0)
+            else:
+                return None
+        else:
+            return None
+    except Exception:
+        return None
+    return (App.Vector(start), App.Vector(tangent))
+
+
+def add_tangent_arc_at(sketch, geo, pos_id, end_pt):
+    """Tangent arc from the picked endpoint (pos 1 or 2) of a line
+    or arc, ending at end_pt — the dedicated Tangent Arc tool (the
+    S3 chain's add_tangent_arc is the pos-2 wrapper of this).
+    Endpoint Tangent ONLY (no separate Coincident — the S3 probe:
+    Tangent implies the joint, Coincident + Tangent solves
+    redundant). Returns the segment record (kind "arc") or None."""
+    got = tangent_arc_start_dir(sketch, geo, pos_id)
+    if got is None:
+        return None
+    start, tangent = got
+    params = tangent_arc_params(start, tangent, end_pt)
+    if params is None:
+        return None
+    center, radius, a1, a2 = params
+    try:
+        arc = Part.ArcOfCircle(
+            Part.Circle(center, App.Vector(0, 0, 1), radius), a1, a2)
+        new_geo = sketch.addGeometry(arc, False)
+    except Exception:
+        return None
+    try:
+        sketch.addConstraint(Sketcher.Constraint(
+            "Tangent", geo, pos_id, new_geo, 1))
+    except Exception:
+        pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    try:
+        end = App.Vector(sketch.Geometry[new_geo].EndPoint)
+    except Exception:
+        end = App.Vector(end_pt)
+    return {"kind": "arc", "geo": new_geo, "center": App.Vector(center),
+            "radius": radius, "a1": a1, "a2": a2,
+            "start": App.Vector(start), "end": end,
+            "prev_geo": geo}
 
 

@@ -86,7 +86,7 @@ import ModernDisplayAssumptions as _Assumptions
 import ModernDisplayParameters as _Parameters
 import ModernDisplayRegistry as _Registry
 
-# R-18 slices 6-18 shim: re-export the S6 spline headless
+# R-18 slices 6-19 shim: re-export the S6 spline headless
 # core, the HX-1 sketch-contrast cluster, the core
 # status / plane / grid+snap cluster, the dimension
 # parse/spec cluster, the dimension apply/edit/driving
@@ -104,11 +104,16 @@ import ModernDisplayRegistry as _Registry
 # slot / polygon / text create cluster (headless
 # builders + live-box value helpers), the S3
 # live-box values cluster (3-point / centre rectangle
-# and Midpoint Line field + typed-point helpers) and
-# the constraint applicability / grey-out cluster
-# from their new home.  These are the same objects,
-# not copies; no rebound state is involved.
+# and Midpoint Line field + typed-point helpers), the
+# constraint applicability / grey-out cluster and the
+# tangent-arc helpers (arc parameters, endpoint tangent
+# direction, tangent-arc placement) from their new
+# home.  These are the same objects, not copies; no
+# rebound state is involved.
 from ModernDisplaySketchCore import (  # noqa: F401
+    tangent_arc_params,
+    tangent_arc_start_dir,
+    add_tangent_arc_at,
     constraint_applicable,
     selection_refs_from_subelements,
     constraint_greyout,
@@ -1994,45 +1999,11 @@ def add_chain_segment(sketch, start_pt, end_pt, prev_geo=None):
             "origin": origin_snapped, "prev_geo": prev_geo}
 
 
-def tangent_arc_params(start_pt, tangent_dir, end_pt):
-    """(center, radius, a1, a2) for the arc starting at start_pt,
-    tangent to tangent_dir there, ending at end_pt — or None when the
-    end lies on the tangent line (degenerate, no arc) or coincides
-    with the start. Angles in radians; the arc is CCW from a1 to a2
-    (a2 > a1), the centre on the left of the travel direction.
-    """
-    try:
-        s = App.Vector(start_pt)
-        d = App.Vector(tangent_dir)
-        e = App.Vector(end_pt)
-    except Exception:
-        return None
-    try:
-        dl = d.Length
-        if dl < 1e-12:
-            return None
-        d = d.multiply(1.0 / dl)
-    except Exception:
-        return None
-    v = e.sub(s)
-    if v.Length < 1e-9:
-        return None
-    # Normal to the tangent, pointing toward the end point.
-    n = App.Vector(-d.y, d.x, 0.0)
-    if n.dot(v) < 0.0:
-        n = n.multiply(-1.0)
-    nv = n.dot(v)
-    if nv <= 1e-9:
-        return None
-    t = (v.dot(v)) / (2.0 * nv)
-    center = s.add(n.multiply(t))
-    radius = abs(t)
-    a1 = _math.atan2(s.y - center.y, s.x - center.x)
-    a2 = _math.atan2(e.y - center.y, e.x - center.x)
-    span = (a2 - a1) % (2.0 * _math.pi)
-    if span < 1e-12:
-        return None
-    return (center, radius, a1, a1 + span)
+# tangent_arc_params moved verbatim to
+# ModernDisplaySketchCore in R-18 slice 19 (with the
+# other tangent-arc helpers) and is re-exported above.
+# The S4 live-box arc_tangent_fields below resolves it
+# through the shim.
 
 
 def add_tangent_arc(sketch, prev_geo, end_pt):
@@ -2992,44 +2963,11 @@ def arc_center_end(center, start_pt, sweep):
                       c.y + radius * _math.sin(a2), 0.0)
 
 
-def tangent_arc_start_dir(sketch, geo, pos_id):
-    """(start, tangent_dir) for a tangent arc leaving the picked
-    endpoint (pos 1 or 2) of a line or arc, or None. The tangent
-    leaves the endpoint away from the geometry: for a line at pos 1
-    the direction is start-minus-end; for an arc at pos 1 it is the
-    CCW travel direction reversed."""
-    try:
-        g = sketch.Geometry[geo]
-    except Exception:
-        return None
-    try:
-        if g.TypeId == "Part::GeomLineSegment":
-            if pos_id == 1:
-                start = App.Vector(g.StartPoint)
-                tangent = g.StartPoint.sub(g.EndPoint)
-            elif pos_id == 2:
-                start = App.Vector(g.EndPoint)
-                tangent = g.EndPoint.sub(g.StartPoint)
-            else:
-                return None
-        elif g.TypeId == "Part::GeomArcOfCircle":
-            if pos_id == 1:
-                start = App.Vector(g.StartPoint)
-                radial = g.StartPoint.sub(g.Center)
-                # CCW travel at the start is radial +90; leaving
-                # past the start is the reverse.
-                tangent = App.Vector(radial.y, -radial.x, 0.0)
-            elif pos_id == 2:
-                start = App.Vector(g.EndPoint)
-                radial = g.EndPoint.sub(g.Center)
-                tangent = App.Vector(-radial.y, radial.x, 0.0)
-            else:
-                return None
-        else:
-            return None
-    except Exception:
-        return None
-    return (App.Vector(start), App.Vector(tangent))
+# tangent_arc_start_dir moved verbatim to
+# ModernDisplaySketchCore in R-18 slice 19 (with the
+# other tangent-arc helpers) and is re-exported above.
+# The GUI tangent-arc placement resolves it through
+# the shim.
 
 
 def arc_center_sweep(center, start_pt, end_pt, direction=1.0):
@@ -3052,44 +2990,11 @@ def arc_center_sweep(center, start_pt, end_pt, direction=1.0):
     return ccw - 2.0 * _math.pi
 
 
-def add_tangent_arc_at(sketch, geo, pos_id, end_pt):
-    """Tangent arc from the picked endpoint (pos 1 or 2) of a line
-    or arc, ending at end_pt — the dedicated Tangent Arc tool (the
-    S3 chain's add_tangent_arc is the pos-2 wrapper of this).
-    Endpoint Tangent ONLY (no separate Coincident — the S3 probe:
-    Tangent implies the joint, Coincident + Tangent solves
-    redundant). Returns the segment record (kind "arc") or None."""
-    got = tangent_arc_start_dir(sketch, geo, pos_id)
-    if got is None:
-        return None
-    start, tangent = got
-    params = tangent_arc_params(start, tangent, end_pt)
-    if params is None:
-        return None
-    center, radius, a1, a2 = params
-    try:
-        arc = Part.ArcOfCircle(
-            Part.Circle(center, App.Vector(0, 0, 1), radius), a1, a2)
-        new_geo = sketch.addGeometry(arc, False)
-    except Exception:
-        return None
-    try:
-        sketch.addConstraint(Sketcher.Constraint(
-            "Tangent", geo, pos_id, new_geo, 1))
-    except Exception:
-        pass
-    try:
-        sketch.solve()
-    except Exception:
-        pass
-    try:
-        end = App.Vector(sketch.Geometry[new_geo].EndPoint)
-    except Exception:
-        end = App.Vector(end_pt)
-    return {"kind": "arc", "geo": new_geo, "center": App.Vector(center),
-            "radius": radius, "a1": a1, "a2": a2,
-            "start": App.Vector(start), "end": end,
-            "prev_geo": geo}
+# add_tangent_arc_at moved verbatim to
+# ModernDisplaySketchCore in R-18 slice 19 (with the
+# other tangent-arc helpers) and is re-exported above.
+# The S3 chain wrapper add_tangent_arc and the GUI
+# tangent-arc placement resolve it through the shim.
 
 
 # --- S4 live-box values for the clone create tools --------------------------

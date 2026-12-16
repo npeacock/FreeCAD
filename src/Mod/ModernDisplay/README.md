@@ -416,9 +416,10 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   ellipse / slot / polygon / text create cluster
   (headless builders + live-box value helpers), the
   S3 live-box values cluster (3-point / centre
-  rectangle and Midpoint Line helpers) and the
-  constraint grey-out cluster; split
-  out of `ModernDisplaySketch.py` in R-18 slices 6-18;
+  rectangle and Midpoint Line helpers), the
+  constraint grey-out cluster and the tangent-arc
+  helpers; split
+  out of `ModernDisplaySketch.py` in R-18 slices 6-19;
   Sketch re-exports every name, so old paths still
   work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature

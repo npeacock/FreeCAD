@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-18.
+# verify_r18_gui.py -- R-18 file splits, slices 1-19.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -94,9 +94,16 @@
 # behind the same shim; its applicability check imports
 # the standard-library itertools locally, so the
 # slice-6..17 exact-import checks now pin itertools
-# alongside math/glob/FreeCAD/Part/Sketcher.
+# alongside math/glob/FreeCAD/Part/Sketcher.  Slice 19:
+# the tangent-arc helper trio (arc parameters, endpoint
+# tangent direction, tangent-arc placement) shared by
+# the S3 chain and the S4 circles/arcs tools moved from
+# ModernDisplaySketch.py into the same SketchCore behind
+# the same shim, breaking the S3/S4 mutual dependency so
+# each create cluster can follow as its own slice;
+# SketchCore's exact-import set is unchanged.
 # This gate pins the split contract
-# for all eighteen: every old
+# for all nineteen: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -385,6 +392,13 @@ rect_center_corner midline_fields midline_end""".split()
 MOVED_S18 = """constraint_applicable
 selection_refs_from_subelements
 constraint_greyout""".split()
+
+
+# Every name R-18 slice 19 moved (3 tangent-arc helper
+# functions).
+MOVED_S19 = """tangent_arc_params
+tangent_arc_start_dir
+add_tangent_arc_at""".split()
 
 
 def _top_level_defs(path):
@@ -1355,6 +1369,63 @@ def _fresh_import_order_s18(first, second):
     second_loaded = "R18S18_SECOND_LOADED True" in out
     guided_loaded = "R18S18_GUIDED_LOADED True" in out
     identity = "R18S18_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s19(first, second):
+    """Slice-19 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the tangent-arc helpers.  SketchCore-first
+    must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S19_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S19_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S19_IDENTITY',"
+        " Sketch.tangent_arc_params"
+        " is SCore.tangent_arc_params"
+        " and Sketch.tangent_arc_start_dir"
+        " is SCore.tangent_arc_start_dir"
+        " and Sketch.add_tangent_arc_at"
+        " is SCore.add_tangent_arc_at"
+        " and Sketch.add_tangent_arc_at.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.add_tangent_arc.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'add_tangent_arc'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s19-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s19_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S19_SECOND_LOADED True" in out
+    guided_loaded = "R18S19_GUIDED_LOADED True" in out
+    identity = "R18S19_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -5237,6 +5308,263 @@ try:
               == _all_on18)
     finally:
         App.closeDocument(_doc18.Name)
+
+
+    # --- R-18 slice 19: tangent-arc helpers ---
+    check("r18s19_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("tangent_arc_params",
+                 "tangent_arc_start_dir",
+                 "add_tangent_arc_at"):
+        check("r18s19_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s19_all_moved_names_identity",
+          len(MOVED_S19) == 3
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S19),
+          "moved=%d" % len(MOVED_S19))
+
+    _defined_s19 = [n for n in MOVED_S19
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s19_moved_defs_live_in_sketchcore",
+          len(_defined_s19) == 3,
+          "defined=%d" % len(_defined_s19))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s19_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S19 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S19
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s19_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s19(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s19_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s19(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    check("r18s19_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s19_helpers_resolve_in_sketchcore_globals",
+          SCore.add_tangent_arc_at.__globals__[
+              "tangent_arc_params"] is SCore.tangent_arc_params
+          and SCore.add_tangent_arc_at.__globals__[
+              "tangent_arc_start_dir"]
+          is SCore.tangent_arc_start_dir
+          and SCore.tangent_arc_params.__globals__[
+              "_math"].__name__ == "math"
+          and SCore.add_tangent_arc_at.__globals__[
+              "Part"].__name__ == "Part"
+          and SCore.add_tangent_arc_at.__globals__[
+              "Sketcher"].__name__ == "Sketcher"
+          and all(getattr(SCore, n).__defaults__ is None
+                  for n in MOVED_S19))
+
+    check("r18s19_staying_code_stayed_in_sketch",
+          Sketch.add_tangent_arc.__module__
+          == "ModernDisplaySketch"
+          and Sketch.arc_center_sweep.__module__
+          == "ModernDisplaySketch"
+          and Sketch.arc_tangent_fields.__module__
+          == "ModernDisplaySketch"
+          and Sketch.drag_live_values.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "add_tangent_arc")
+          and not hasattr(SCore, "arc_center_sweep")
+          and not hasattr(SCore, "arc_tangent_fields"))
+
+    def _vec19(v):
+        return (round(v.x, 9), round(v.y, 9), round(v.z, 9))
+
+    def _params19(got):
+        if got is None:
+            return None
+        return (_vec19(got[0]), round(got[1], 9),
+                round(got[2], 9), round(got[3], 9))
+
+    check("r18s19_params_ccw_agree",
+          _params19(SCore.tangent_arc_params(
+              App.Vector(0.0, 0.0, 0.0), App.Vector(1.0, 0.0, 0.0),
+              App.Vector(10.0, 10.0, 0.0)))
+          == ((0.0, 10.0, 0.0), 10.0, -1.570796327, 0.0)
+          and _params19(Sketch.tangent_arc_params(
+              App.Vector(0.0, 0.0, 0.0), App.Vector(1.0, 0.0, 0.0),
+              App.Vector(10.0, 10.0, 0.0)))
+          == ((0.0, 10.0, 0.0), 10.0, -1.570796327, 0.0))
+
+    check("r18s19_params_other_side_agree",
+          _params19(SCore.tangent_arc_params(
+              (0.0, 0.0, 0.0), (1.0, 0.0, 0.0),
+              (10.0, -10.0, 0.0)))
+          == ((0.0, -10.0, 0.0), 10.0, 1.570796327, 6.283185307)
+          and _params19(Sketch.tangent_arc_params(
+              (0.0, 0.0, 0.0), (5.0, 0.0, 0.0),
+              (10.0, 10.0, 0.0)))
+          == ((0.0, 10.0, 0.0), 10.0, -1.570796327, 0.0))
+
+    check("r18s19_params_degenerate_agree",
+          SCore.tangent_arc_params(
+              (0.0, 0.0, 0.0), (1.0, 0.0, 0.0),
+              (10.0, 0.0, 0.0)) is None
+          and Sketch.tangent_arc_params(
+              (0.0, 0.0, 0.0), (1.0, 0.0, 0.0),
+              (0.0, 0.0, 0.0)) is None
+          and SCore.tangent_arc_params(
+              (0.0, 0.0, 0.0), (0.0, 0.0, 0.0),
+              (10.0, 10.0, 0.0)) is None
+          and Sketch.tangent_arc_params(
+              "junk", (1.0, 0.0, 0.0),
+              (10.0, 10.0, 0.0)) is None
+          and SCore.tangent_arc_params(
+              (0.0, 0.0, 0.0), None,
+              (10.0, 10.0, 0.0)) is None)
+
+    _doc19 = App.newDocument("R18S19")
+    try:
+        import math as _math19
+        _sk19 = _doc19.addObject("Sketcher::SketchObject",
+                                 "Sketch")
+        _sk19.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(40.0, 0.0, 0.0)),
+            False)
+        _sk19.addGeometry(
+            _Part.ArcOfCircle(
+                _Part.Circle(App.Vector(0.0, 20.0, 0.0),
+                             App.Vector(0.0, 0.0, 1.0), 10.0),
+                0.0, _math19.pi / 2.0),
+            False)
+        _sk19.addGeometry(
+            _Part.Circle(App.Vector(20.0, 30.0, 0.0),
+                         App.Vector(0.0, 0.0, 1.0), 5.0),
+            False)
+        _doc19.recompute()
+
+        def _dir19(got):
+            if got is None:
+                return None
+            return (_vec19(got[0]), _vec19(got[1]))
+
+        check("r18s19_start_dir_line_agree",
+              _dir19(SCore.tangent_arc_start_dir(_sk19, 0, 1))
+              == ((0.0, 0.0, 0.0), (-40.0, 0.0, 0.0))
+              and _dir19(Sketch.tangent_arc_start_dir(
+                  _sk19, 0, 2))
+              == ((40.0, 0.0, 0.0), (40.0, 0.0, 0.0)))
+
+        check("r18s19_start_dir_arc_agree",
+              _dir19(SCore.tangent_arc_start_dir(_sk19, 1, 1))
+              == ((10.0, 20.0, 0.0), (0.0, -10.0, 0.0))
+              and _dir19(Sketch.tangent_arc_start_dir(
+                  _sk19, 1, 2))
+              == ((0.0, 30.0, 0.0), (-10.0, 0.0, 0.0)))
+
+        check("r18s19_start_dir_refusals_agree",
+              SCore.tangent_arc_start_dir(_sk19, 2, 1) is None
+              and Sketch.tangent_arc_start_dir(
+                  _sk19, 0, 3) is None
+              and SCore.tangent_arc_start_dir(
+                  _sk19, 99, 1) is None)
+
+        _rec19 = SCore.add_tangent_arc_at(
+            _sk19, 0, 2, App.Vector(50.0, 10.0, 0.0))
+        check("r18s19_add_tangent_arc_at_agree",
+              _rec19 is not None
+              and _rec19["kind"] == "arc"
+              and _rec19["geo"] == 3
+              and _vec19(_rec19["center"]) == (40.0, 10.0, 0.0)
+              and round(_rec19["radius"], 9) == 10.0
+              and round(_rec19["a1"], 9) == -1.570796327
+              and round(_rec19["a2"], 9) == 0.0
+              and _vec19(_rec19["start"]) == (40.0, 0.0, 0.0)
+              and _vec19(_rec19["end"]) == (50.0, 10.0, 0.0)
+              and _rec19["prev_geo"] == 0)
+
+        check("r18s19_add_constraint_recorded",
+              len(_sk19.Geometry) == 4
+              and [(c.Type, c.First, c.FirstPos,
+                    c.Second, c.SecondPos)
+                   for c in _sk19.Constraints]
+              == [("Tangent", 0, 2, 3, 1)])
+
+        check("r18s19_add_degenerate_refused_agree",
+              Sketch.add_tangent_arc_at(
+                  _sk19, 0, 2, App.Vector(50.0, 0.0, 0.0))
+              is None
+              and SCore.add_tangent_arc_at(
+                  _sk19, 99, 2, App.Vector(50.0, 10.0, 0.0))
+              is None
+              and len(_sk19.Geometry) == 4)
+
+        _sk19b = _doc19.addObject("Sketcher::SketchObject",
+                                  "SketchB")
+        _sk19b.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(40.0, 0.0, 0.0)),
+            False)
+        _doc19.recompute()
+        _rec19b = Sketch.add_tangent_arc(
+            _sk19b, 0, App.Vector(50.0, 10.0, 0.0))
+        check("r18s19_wrapper_staying_agree",
+              _rec19b is not None
+              and _rec19b["kind"] == "arc"
+              and _rec19b["geo"] == 1
+              and _vec19(_rec19b["center"]) == (40.0, 10.0, 0.0)
+              and round(_rec19b["radius"], 9) == 10.0
+              and _vec19(_rec19b["end"]) == (50.0, 10.0, 0.0))
+
+        _sk19c = _doc19.addObject("Sketcher::SketchObject",
+                                  "SketchC")
+        _sk19c.addGeometry(
+            _Part.ArcOfCircle(
+                _Part.Circle(App.Vector(0.0, 20.0, 0.0),
+                             App.Vector(0.0, 0.0, 1.0), 10.0),
+                0.0, _math19.pi / 2.0),
+            False)
+        _doc19.recompute()
+        _rec19c = Sketch.add_tangent_arc_at(
+            _sk19c, 0, 1, App.Vector(20.0, 10.0, 0.0))
+        check("r18s19_add_from_arc_endpoint_agree",
+              _rec19c is not None
+              and _rec19c["kind"] == "arc"
+              and _rec19c["geo"] == 1
+              and _vec19(_rec19c["center"]) == (20.0, 20.0, 0.0)
+              and round(_rec19c["radius"], 9) == 10.0
+              and _vec19(_rec19c["start"]) == (10.0, 20.0, 0.0)
+              and _vec19(_rec19c["end"]) == (20.0, 10.0, 0.0))
+
+        _fields19 = Sketch.arc_tangent_fields(
+            App.Vector(40.0, 0.0, 0.0), App.Vector(1.0, 0.0, 0.0),
+            App.Vector(50.0, 10.0, 0.0))
+        check("r18s19_livebox_fields_agree",
+              [(f[0], f[1], round(f[2], 9), f[3], f[4])
+               for f in _fields19]
+              == [("chord", "Chord", 14.142135624, "mm", True),
+                  ("radius", "Radius", 10.0, "mm", False)])
+    finally:
+        App.closeDocument(_doc19.Name)
 
 
 except Exception as exc:
