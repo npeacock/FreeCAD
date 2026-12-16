@@ -2,9 +2,10 @@
 """Headless sketch helpers: spline, contrast, status, dimension,
 modify, offset, mirror/patterns, constraints, snap, S5 create,
 S3 live-box values, constraint grey-out, tangent-arc helpers,
-S3 create, S4 circles/arcs.
+S3 create, S4 circles/arcs,
+S4 live-box values.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-21 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-22 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -83,9 +84,12 @@ parameters and builders (centre-diameter, 2-point,
 3-point, 2-tangent), the line point/direction and
 nearest-line helpers, the tangent-circle
 candidates/centre/preview, and the arc parameters,
-builders and end/apex/sweep helpers.  The S4
-live-box values stay in ModernDisplaySketch and
-resolve the moved helpers through the shim.
+builders and end/apex/sweep helpers.  Slice 22 is
+the S4 live-box values cluster: the Circle/Arc field
+lists the create overlay shows and the typed-value
+commit helpers that turn typed values into the next
+click point.  The GUI create tools in Sketch resolve
+them through the shim.
 No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
@@ -6799,5 +6803,222 @@ def arc_center_sweep(center, start_pt, end_pt, direction=1.0):
 # S3 chain wrapper add_tangent_arc above and the GUI
 # tangent-arc placement in Sketch resolve it
 # directly / through the shim.
+
+
+# ---------------------------------------------------------------------------
+# S4 live-box values cluster (headless-safe), moved
+# verbatim from ModernDisplaySketch in R-18 slice 22.
+# The manager's create overlay in Sketch resolves
+# these through the Sketch shim; nothing here touches
+# Qt or the view.
+# ---------------------------------------------------------------------------
+
+# --- S4 live-box values for the clone create tools --------------------------
+# The manager's create overlay shows these while a Circle/Arc tool is
+# active; the commit helpers turn typed values into the next click
+# point (same pattern as the S3 rect/midline helpers).
+
+def circle_center_fields(center, cursor_pt):
+    """[(key, label, value, unit, editable)] for the Center-Diameter
+    circle: Diameter (live = 2x the click distance, editable — the
+    value Modern shows) + Radius (read-only)."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    r = (p.sub(c)).Length
+    return [("diameter", "Diameter", 2.0 * r, "mm", True),
+            ("radius", "Radius", r, "mm", False)]
+
+
+def circle_center_point(center, typed, cursor_pt):
+    """The rim point from a typed diameter (preferred) or radius,
+    along the cursor direction; the cursor point when nothing is
+    typed."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = p.sub(c)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    u = d.multiply(1.0 / dl)
+    if "diameter" in typed:
+        try:
+            return c.add(u.multiply(float(typed["diameter"]) / 2.0))
+        except Exception:
+            return None
+    if "radius" in typed:
+        try:
+            return c.add(u.multiply(float(typed["radius"])))
+        except Exception:
+            return None
+    return App.Vector(p)
+
+
+def circle_2point_fields(p1, cursor_pt):
+    """[(key, label, value, unit, editable)] for the 2-point circle:
+    the Diameter is the distance between the two clicks."""
+    try:
+        a = App.Vector(p1)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    return [("diameter", "Diameter", (p.sub(a)).Length, "mm", True)]
+
+
+def circle_2point_second(p1, typed, cursor_pt):
+    """The second diameter endpoint from a typed diameter (along the
+    cursor direction), or the cursor point."""
+    try:
+        a = App.Vector(p1)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = p.sub(a)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    u = d.multiply(1.0 / dl)
+    if "diameter" in typed:
+        try:
+            return a.add(u.multiply(float(typed["diameter"])))
+        except Exception:
+            return None
+    return App.Vector(p)
+
+
+def circle_3point_phase2_fields(p1, p2, cursor_pt):
+    """[(key, label, value, unit, editable)] while the third rim
+    point is being placed: the circumcircle's Diameter + Radius
+    (read-only — the third point is a free click)."""
+    try:
+        params = circle_3point_params(p1, p2, cursor_pt)
+    except Exception:
+        return []
+    if params is None:
+        return []
+    _c, r = params
+    return [("diameter", "Diameter", 2.0 * r, "mm", False),
+            ("radius", "Radius", r, "mm", False)]
+
+
+def circle_2tangent_fields(line1, line2, cursor_pt):
+    """[(key, label, value, unit, editable)] while a 2-tangent
+    circle is being placed: the preview Radius (editable — typing
+    it places the circle at the candidate centre nearest the
+    cursor)."""
+    try:
+        preview = tangent_circle_preview(line1, line2, cursor_pt)
+    except Exception:
+        return []
+    if preview is None:
+        return []
+    _c, r = preview
+    return [("radius", "Radius", r, "mm", True)]
+
+
+def arc_3point_phase1_fields(start_pt, cursor_pt):
+    """[(key, label, value, unit, editable)] while the arc end is
+    being placed: the Chord (editable)."""
+    try:
+        s = App.Vector(start_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    return [("chord", "Chord", (c.sub(s)).Length, "mm", True)]
+
+
+def arc_center_phase1_fields(center, cursor_pt):
+    """[(key, label, value, unit, editable)] while the arc start is
+    being placed: the Radius (editable)."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    return [("radius", "Radius", (p.sub(c)).Length, "mm", True)]
+
+
+def arc_center_start(center, typed, cursor_pt):
+    """The arc start from a typed radius (along the cursor
+    direction), or the cursor point."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = p.sub(c)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    u = d.multiply(1.0 / dl)
+    if "radius" in typed:
+        try:
+            return c.add(u.multiply(float(typed["radius"])))
+        except Exception:
+            return None
+    return App.Vector(p)
+
+
+def arc_center_phase2_fields(center, start_pt, sweep):
+    """[(key, label, value, unit, editable)] while the arc end is
+    being placed: Radius (read-only) + sweep Angle (editable, in
+    the drag's direction)."""
+    try:
+        c = App.Vector(center)
+        s = App.Vector(start_pt)
+        sw = float(sweep)
+    except Exception:
+        return []
+    r = (s.sub(c)).Length
+    if r < 1e-9:
+        return []
+    return [("radius", "Radius", r, "mm", False),
+            ("angle", "Angle", _math.degrees(abs(sw)), "deg", True)]
+
+
+def arc_tangent_fields(start_pt, tangent_dir, cursor_pt):
+    """[(key, label, value, unit, editable)] while a tangent arc's
+    end is being placed: Chord (editable) + the tangent-arc Radius
+    (read-only)."""
+    try:
+        s = App.Vector(start_pt)
+        p = App.Vector(cursor_pt)
+        params = tangent_arc_params(s, tangent_dir, p)
+    except Exception:
+        return []
+    out = [("chord", "Chord", (p.sub(s)).Length, "mm", True)]
+    if params is not None:
+        out.append(("radius", "Radius", params[1], "mm", False))
+    return out
+
+
+def tangent_arc_end(start_pt, tangent_dir, typed, cursor_pt):
+    """The tangent-arc end from a typed chord (along the cursor
+    direction from the start), or the cursor point."""
+    try:
+        s = App.Vector(start_pt)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = p.sub(s)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    u = d.multiply(1.0 / dl)
+    if "chord" in typed:
+        try:
+            return s.add(u.multiply(float(typed["chord"])))
+        except Exception:
+            return None
+    return App.Vector(p)
 
 

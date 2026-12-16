@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-21.
+# verify_r18_gui.py -- R-18 file splits, slices 1-22.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -120,9 +120,18 @@
 # exact-import set is unchanged, the S4 live-box
 # values stay in Sketch, and the earlier staying-code
 # witnesses that named arc_center_sweep now name
-# circle_center_fields (still in Sketch).
+# circle_center_fields (still in Sketch).  Slice 22:
+# the S4 live-box values cluster (Circle/Arc field
+# lists and typed-point commit helpers) moved from
+# ModernDisplaySketch.py into the same SketchCore
+# behind the same shim; SketchCore's exact-import set
+# is unchanged, and the earlier staying-code witnesses
+# that named circle_center_fields / arc_tangent_fields
+# now name plane_entries / dimension_anchor (still in
+# Sketch; cleanup_sketch / drag_live_values already
+# witness in those checks).
 # This gate pins the split contract
-# for all twenty-one: every old
+# for all twenty-two: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -441,6 +450,16 @@ nearest_line_ref arc_3point_params add_arc_3point
 arc_3point_end arc_apex_from_radius
 arc_center_params add_arc_centerpoint arc_center_end
 arc_center_sweep""".split()
+
+
+# Every name R-18 slice 22 moved (the S4 live-box
+# values cluster: 12 functions).
+MOVED_S22 = """circle_center_fields circle_center_point
+circle_2point_fields circle_2point_second
+circle_3point_phase2_fields circle_2tangent_fields
+arc_3point_phase1_fields arc_center_phase1_fields
+arc_center_start arc_center_phase2_fields
+arc_tangent_fields tangent_arc_end""".split()
 
 
 def _top_level_defs(path):
@@ -1561,12 +1580,12 @@ def _fresh_import_order_s21(first, second):
         " is SCore.arc_center_sweep"
         " and Sketch.add_circle_2tangent.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.circle_center_fields.__module__"
+        " and Sketch.plane_entries.__module__"
         " == 'ModernDisplaySketch'"
-        " and Sketch.arc_tangent_fields.__module__"
+        " and Sketch.dimension_anchor.__module__"
         " == 'ModernDisplaySketch'"
-        " and not hasattr(SCore, 'circle_center_fields')"
-        " and not hasattr(SCore, 'arc_tangent_fields'))\n"
+        " and not hasattr(SCore, 'plane_entries')"
+        " and not hasattr(SCore, 'dimension_anchor'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s21-fresh-home-")
     env = dict(_os.environ)
@@ -1584,6 +1603,66 @@ def _fresh_import_order_s21(first, second):
     second_loaded = "R18S21_SECOND_LOADED True" in out
     guided_loaded = "R18S21_GUIDED_LOADED True" in out
     identity = "R18S21_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s22(first, second):
+    """Slice-22 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S4 live-box values cluster.
+    SketchCore-first must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S22_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S22_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S22_IDENTITY',"
+        " Sketch.circle_center_fields"
+        " is SCore.circle_center_fields"
+        " and Sketch.arc_tangent_fields"
+        " is SCore.arc_tangent_fields"
+        " and Sketch.tangent_arc_end is SCore.tangent_arc_end"
+        " and Sketch.circle_2tangent_fields.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.plane_entries.__module__"
+        " == 'ModernDisplaySketch'"
+        " and Sketch.dimension_anchor.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'plane_entries')"
+        " and not hasattr(SCore, 'dimension_anchor'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s22-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s22_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S22_SECOND_LOADED True" in out
+    guided_loaded = "R18S22_GUIDED_LOADED True" in out
+    identity = "R18S22_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -5543,15 +5622,15 @@ try:
     check("r18s19_staying_code_stayed_in_sketch",
           Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
-          and Sketch.circle_center_fields.__module__
+          and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
-          and Sketch.arc_tangent_fields.__module__
+          and Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.drag_live_values.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "cleanup_sketch")
-          and not hasattr(SCore, "circle_center_fields")
-          and not hasattr(SCore, "arc_tangent_fields"))
+          and not hasattr(SCore, "plane_entries")
+          and not hasattr(SCore, "dimension_anchor"))
 
     def _vec19(v):
         return (round(v.x, 9), round(v.y, 9), round(v.z, 9))
@@ -5806,16 +5885,16 @@ try:
           and SCore.add_rectangle.__defaults__ == (None, False))
 
     check("r18s20_staying_code_stayed_in_sketch",
-          Sketch.circle_center_fields.__module__
+          Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
-          and Sketch.arc_tangent_fields.__module__
+          and Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.drag_live_values.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
-          and not hasattr(SCore, "circle_center_fields")
-          and not hasattr(SCore, "arc_tangent_fields")
+          and not hasattr(SCore, "plane_entries")
+          and not hasattr(SCore, "dimension_anchor")
           and not hasattr(SCore, "drag_live_values")
           and not hasattr(SCore, "cleanup_sketch")
           and Sketch.Part.__name__ == "Part"
@@ -6182,16 +6261,16 @@ try:
           and SCore.arc_center_sweep.__defaults__ == (1.0,))
 
     check("r18s21_staying_code_stayed_in_sketch",
-          Sketch.circle_center_fields.__module__
+          Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
-          and Sketch.arc_tangent_fields.__module__
+          and Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.drag_live_values.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
-          and not hasattr(SCore, "circle_center_fields")
-          and not hasattr(SCore, "arc_tangent_fields")
+          and not hasattr(SCore, "plane_entries")
+          and not hasattr(SCore, "dimension_anchor")
           and not hasattr(SCore, "drag_live_values")
           and not hasattr(SCore, "cleanup_sketch")
           and Sketch.Part.__name__ == "Part"
@@ -6593,6 +6672,270 @@ try:
               and len(_ac21.Geometry) == 2)
     finally:
         App.closeDocument(_doc21.Name)
+
+
+    # --- R-18 slice 22: S4 live-box values cluster ---
+    check("r18s22_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in MOVED_S22:
+        check("r18s22_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s22_all_moved_names_identity",
+          len(MOVED_S22) == 12
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S22),
+          "moved=%d" % len(MOVED_S22))
+
+    _defined_s22 = [n for n in MOVED_S22
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s22_moved_defs_live_in_sketchcore",
+          len(_defined_s22) == 12,
+          "defined=%d" % len(_defined_s22))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s22_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S22 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S22
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s22_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s22(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s22_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s22(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    check("r18s22_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s22_helpers_resolve_in_sketchcore_globals",
+          SCore.circle_3point_phase2_fields.__globals__[
+              "circle_3point_params"]
+          is SCore.circle_3point_params
+          and SCore.circle_2tangent_fields.__globals__[
+              "tangent_circle_preview"]
+          is SCore.tangent_circle_preview
+          and SCore.arc_tangent_fields.__globals__[
+              "tangent_arc_params"] is SCore.tangent_arc_params
+          and SCore.arc_center_phase2_fields.__globals__[
+              "_math"].__name__ == "math"
+          and SCore.circle_center_fields.__globals__[
+              "App"].__name__ == "FreeCAD"
+          and all(getattr(SCore, n).__defaults__ is None
+                  for n in MOVED_S22))
+
+    check("r18s22_staying_code_stayed_in_sketch",
+          Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and Sketch.dimension_anchor.__module__
+          == "ModernDisplaySketch"
+          and Sketch.drag_live_values.__module__
+          == "ModernDisplaySketch"
+          and Sketch.cleanup_sketch.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "plane_entries")
+          and not hasattr(SCore, "dimension_anchor")
+          and not hasattr(SCore, "drag_live_values")
+          and not hasattr(SCore, "cleanup_sketch")
+          and Sketch.Part.__name__ == "Part"
+          and Sketch.Sketcher.__name__ == "Sketcher")
+
+    def _vec22(v):
+        if v is None:
+            return None
+        return (round(v.x, 9), round(v.y, 9), round(v.z, 9))
+
+    def _fields22(got):
+        return tuple((k, label, round(val, 9), unit, ed)
+                     for k, label, val, unit, ed in got)
+
+    _pi22 = SCore._math.pi
+    _l1_22 = (App.Vector(0, 0, 0), App.Vector(1, 0, 0))
+    _l2_22 = (App.Vector(0, 0, 0), App.Vector(0, 1, 0))
+    _lp_22 = (App.Vector(0, 20, 0), App.Vector(1, 0, 0))
+
+    check("r18s22_circle_center_fields_agree",
+          _fields22(SCore.circle_center_fields(
+              (10, 10, 0), (40, 50, 0)))
+          == (("diameter", "Diameter", 100.0, "mm", True),
+              ("radius", "Radius", 50.0, "mm", False))
+          and _fields22(Sketch.circle_center_fields(
+              (10, 10, 0), (10, 10, 0)))
+          == (("diameter", "Diameter", 0.0, "mm", True),
+              ("radius", "Radius", 0.0, "mm", False))
+          and SCore.circle_center_fields(
+              "junk", (1, 1, 0)) == [])
+
+    check("r18s22_circle_center_point_agree",
+          _vec22(SCore.circle_center_point(
+              (10, 10, 0), {"diameter": 60.0}, (40, 50, 0)))
+          == (28.0, 34.0, 0.0)
+          and _vec22(Sketch.circle_center_point(
+              (10, 10, 0), {"radius": 10.0}, (40, 50, 0)))
+          == (16.0, 18.0, 0.0)
+          and _vec22(SCore.circle_center_point(
+              (0, 0, 0), {"diameter": 20.0, "radius": 99.0},
+              (30, 40, 0))) == (6.0, 8.0, 0.0)
+          and _vec22(Sketch.circle_center_point(
+              (0, 0, 0), None, (30, 40, 0)))
+          == (30.0, 40.0, 0.0)
+          and _vec22(SCore.circle_center_point(
+              (0, 0, 0), {}, (30, 40, 0))) == (30.0, 40.0, 0.0)
+          and Sketch.circle_center_point(
+              (5, 5, 0), {"diameter": 20.0}, (5, 5, 0)) is None
+          and SCore.circle_center_point(
+              "junk", None, (1, 1, 0)) is None
+          and Sketch.circle_center_point(
+              (0, 0, 0), {"diameter": "junk"},
+              (30, 40, 0)) is None
+          and SCore.circle_center_point(
+              (0, 0, 0), {"radius": "junk"},
+              (30, 40, 0)) is None)
+
+    check("r18s22_circle_2point_fields_second_agree",
+          _fields22(SCore.circle_2point_fields(
+              (0, 0, 0), (40, 30, 0)))
+          == (("diameter", "Diameter", 50.0, "mm", True),)
+          and _fields22(Sketch.circle_2point_fields(
+              (5, 5, 0), (5, 5, 0)))
+          == (("diameter", "Diameter", 0.0, "mm", True),)
+          and SCore.circle_2point_fields("junk", (1, 1, 0)) == []
+          and _vec22(Sketch.circle_2point_second(
+              (0, 0, 0), {"diameter": 25.0}, (40, 30, 0)))
+          == (20.0, 15.0, 0.0)
+          and _vec22(SCore.circle_2point_second(
+              (0, 0, 0), None, (40, 30, 0))) == (40.0, 30.0, 0.0)
+          and Sketch.circle_2point_second(
+              (5, 5, 0), {"diameter": 10.0}, (5, 5, 0)) is None
+          and SCore.circle_2point_second(
+              (0, 0, 0), {"diameter": "junk"},
+              (40, 30, 0)) is None)
+
+    check("r18s22_circle_3point_phase2_fields_agree",
+          _fields22(SCore.circle_3point_phase2_fields(
+              App.Vector(0, 0, 0), App.Vector(40, 0, 0),
+              App.Vector(20, 20, 0)))
+          == (("diameter", "Diameter", 40.0, "mm", False),
+              ("radius", "Radius", 20.0, "mm", False))
+          and Sketch.circle_3point_phase2_fields(
+              App.Vector(0, 0, 0), App.Vector(20, 0, 0),
+              App.Vector(40, 0, 0)) == []
+          and SCore.circle_3point_phase2_fields(
+              (0, 0, 0), (40, 0, 0), (20, 20, 0)) == [])
+
+    check("r18s22_circle_2tangent_fields_agree",
+          _fields22(SCore.circle_2tangent_fields(
+              _l1_22, _l2_22, (30, 10, 0)))
+          == (("radius", "Radius", 20.0, "mm", True),)
+          and _fields22(Sketch.circle_2tangent_fields(
+              _l1_22, _lp_22, (35, 3, 0)))
+          == (("radius", "Radius", 10.0, "mm", True),)
+          and SCore.circle_2tangent_fields(
+              _l1_22, _l1_22, (10, 10, 0)) == []
+          and Sketch.circle_2tangent_fields(
+              "junk", _l2_22, (0, 0, 0)) == [])
+
+    check("r18s22_arc_phase1_fields_agree",
+          _fields22(SCore.arc_3point_phase1_fields(
+              (0, 0, 0), (40, 30, 0)))
+          == (("chord", "Chord", 50.0, "mm", True),)
+          and _fields22(Sketch.arc_3point_phase1_fields(
+              (5, 5, 0), (5, 5, 0)))
+          == (("chord", "Chord", 0.0, "mm", True),)
+          and SCore.arc_3point_phase1_fields(
+              "junk", (1, 1, 0)) == []
+          and _fields22(Sketch.arc_center_phase1_fields(
+              (10, 10, 0), (40, 50, 0)))
+          == (("radius", "Radius", 50.0, "mm", True),)
+          and _fields22(SCore.arc_center_phase1_fields(
+              (10, 10, 0), (10, 10, 0)))
+          == (("radius", "Radius", 0.0, "mm", True),)
+          and Sketch.arc_center_phase1_fields(
+              "junk", (1, 1, 0)) == [])
+
+    check("r18s22_arc_center_start_agree",
+          _vec22(SCore.arc_center_start(
+              (10, 10, 0), {"radius": 25.0}, (40, 50, 0)))
+          == (25.0, 30.0, 0.0)
+          and _vec22(Sketch.arc_center_start(
+              (10, 10, 0), None, (40, 50, 0)))
+          == (40.0, 50.0, 0.0)
+          and _vec22(SCore.arc_center_start(
+              (10, 10, 0), {}, (40, 50, 0))) == (40.0, 50.0, 0.0)
+          and Sketch.arc_center_start(
+              (5, 5, 0), {"radius": 10.0}, (5, 5, 0)) is None
+          and SCore.arc_center_start(
+              (0, 0, 0), {"radius": "junk"}, (30, 40, 0)) is None)
+
+    check("r18s22_arc_center_phase2_fields_agree",
+          _fields22(SCore.arc_center_phase2_fields(
+              (10, 10, 0), (40, 10, 0), _pi22 / 2))
+          == (("radius", "Radius", 30.0, "mm", False),
+              ("angle", "Angle", 90.0, "deg", True))
+          and _fields22(Sketch.arc_center_phase2_fields(
+              (10, 10, 0), (40, 10, 0), -_pi22 / 3))
+          == (("radius", "Radius", 30.0, "mm", False),
+              ("angle", "Angle", 60.0, "deg", True))
+          and SCore.arc_center_phase2_fields(
+              (10, 10, 0), (10, 10, 0), 1.0) == []
+          and Sketch.arc_center_phase2_fields(
+              (10, 10, 0), (40, 10, 0), "junk") == [])
+
+    check("r18s22_arc_tangent_fields_agree",
+          _fields22(SCore.arc_tangent_fields(
+              (0, 0, 0), (1, 0, 0), (40, 0, 0)))
+          == (("chord", "Chord", 40.0, "mm", True),)
+          and _fields22(Sketch.arc_tangent_fields(
+              App.Vector(0, 0, 0), App.Vector(1, 0, 0),
+              App.Vector(30, 40, 0)))
+          == (("chord", "Chord", 50.0, "mm", True),
+              ("radius", "Radius", 31.25, "mm", False))
+          and _fields22(SCore.arc_tangent_fields(
+              (0, 0, 0), (1, 0, 0), (0, 0, 0)))
+          == (("chord", "Chord", 0.0, "mm", True),)
+          and Sketch.arc_tangent_fields(
+              "junk", (1, 0, 0), (40, 0, 0)) == []
+          and _fields22(SCore.arc_tangent_fields(
+              (0, 0, 0), "junk", (40, 30, 0)))
+          == (("chord", "Chord", 50.0, "mm", True),))
+
+    check("r18s22_tangent_arc_end_agree",
+          _vec22(SCore.tangent_arc_end(
+              (0, 0, 0), (1, 0, 0), {"chord": 30.0}, (40, 30, 0)))
+          == (24.0, 18.0, 0.0)
+          and _vec22(Sketch.tangent_arc_end(
+              (0, 0, 0), (1, 0, 0), None, (40, 30, 0)))
+          == (40.0, 30.0, 0.0)
+          and _vec22(SCore.tangent_arc_end(
+              (0, 0, 0), (1, 0, 0), {}, (40, 30, 0)))
+          == (40.0, 30.0, 0.0)
+          and Sketch.tangent_arc_end(
+              (5, 5, 0), (1, 0, 0), {"chord": 10.0},
+              (5, 5, 0)) is None
+          and SCore.tangent_arc_end(
+              (0, 0, 0), (1, 0, 0), {"chord": "junk"},
+              (40, 30, 0)) is None)
 
 
 except Exception as exc:

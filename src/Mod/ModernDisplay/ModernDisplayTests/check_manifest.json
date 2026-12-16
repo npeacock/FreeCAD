@@ -3809,10 +3809,41 @@
     "r18s21_arc_3point_add_agree",
     "r18s21_arc_3point_snap_agree",
     "r18s21_arc_centerpoint_pos_agree",
-    "r18s21_arc_centerpoint_neg_degen_agree"
+    "r18s21_arc_centerpoint_neg_degen_agree",
+    "r18s22_sketchcore_module_imports",
+    "r18s22_identity_circle_center_fields",
+    "r18s22_identity_circle_center_point",
+    "r18s22_identity_circle_2point_fields",
+    "r18s22_identity_circle_2point_second",
+    "r18s22_identity_circle_3point_phase2_fields",
+    "r18s22_identity_circle_2tangent_fields",
+    "r18s22_identity_arc_3point_phase1_fields",
+    "r18s22_identity_arc_center_phase1_fields",
+    "r18s22_identity_arc_center_start",
+    "r18s22_identity_arc_center_phase2_fields",
+    "r18s22_identity_arc_tangent_fields",
+    "r18s22_identity_tangent_arc_end",
+    "r18s22_all_moved_names_identity",
+    "r18s22_moved_defs_live_in_sketchcore",
+    "r18s22_sketch_source_has_no_moved_defs",
+    "r18s22_sketchcore_never_imports_sketch",
+    "r18s22_fresh_sketchcore_first_no_cycle",
+    "r18s22_fresh_sketch_first_identity",
+    "r18s22_helpers_resolve_in_sketchcore_globals",
+    "r18s22_staying_code_stayed_in_sketch",
+    "r18s22_circle_center_fields_agree",
+    "r18s22_circle_center_point_agree",
+    "r18s22_circle_2point_fields_second_agree",
+    "r18s22_circle_3point_phase2_fields_agree",
+    "r18s22_circle_2tangent_fields_agree",
+    "r18s22_arc_phase1_fields_agree",
+    "r18s22_arc_center_start_agree",
+    "r18s22_arc_center_phase2_fields_agree",
+    "r18s22_arc_tangent_fields_agree",
+    "r18s22_tangent_arc_end_agree"
    ]
   },
-  "total": 522
+  "total": 553
  },
  "r19_gui": {
   "gates": {
