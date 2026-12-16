@@ -397,9 +397,11 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   constraint-for-spec) and the S2/S9 dimension
   apply/edit/driving engine (apply/edit, index helpers,
   solver state, over-constrain check, driving/driven
-  toggle; split out of `ModernDisplaySketch.py` in
-  R-18 slices 6-10; Sketch re-exports every name, so old
-  paths still work).
+  toggle) and the S10 modify cluster (Trim / Extend /
+  Break, plus the closest-point helper it shares with
+  the staying snap code; split out of
+  `ModernDisplaySketch.py` in R-18 slices 6-11; Sketch
+  re-exports every name, so old paths still work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature
   list / Tip scrub / suppress-guard logic + the bottom dock widget.
   The logic functions (`body_features`, `set_tip`, `toggle_suppress`,

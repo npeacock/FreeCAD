@@ -3501,10 +3501,33 @@
     "r18s10_apply_and_edit_agree",
     "r18s10_solver_state_and_overconstrain_agree",
     "r18s10_driven_apply_and_toggle_agree",
-    "r18s10_describe_and_ref_geos_agree"
+    "r18s10_describe_and_ref_geos_agree",
+    "r18s11_sketchcore_module_imports",
+    "r18s11_identity_trim_edge",
+    "r18s11_identity_extend_target",
+    "r18s11_identity_extend_edge",
+    "r18s11_identity_break_edge",
+    "r18s11_identity__s10_geo_endpoints",
+    "r18s11_identity__s8_closest_point_on_shape",
+    "r18s11_identity_S10_PICK_TOL_MM",
+    "r18s11_identity_S10_EXTEND_TYPES",
+    "r18s11_all_moved_names_identity",
+    "r18s11_moved_defs_live_in_sketchcore",
+    "r18s11_sketch_source_has_no_moved_defs",
+    "r18s11_sketchcore_never_imports_sketch",
+    "r18s11_fresh_sketchcore_first_no_cycle",
+    "r18s11_fresh_sketch_first_identity",
+    "r18s11_helpers_resolve_in_sketchcore_globals",
+    "r18s11_staying_code_stayed_in_sketch",
+    "r18s11_constants_agree",
+    "r18s11_endpoints_and_closest_agree",
+    "r18s11_extend_line_agrees",
+    "r18s11_extend_arc_and_refusals_agree",
+    "r18s11_break_agrees",
+    "r18s11_trim_agrees"
    ]
   },
-  "total": 214
+  "total": 237
  },
  "r19_gui": {
   "gates": {

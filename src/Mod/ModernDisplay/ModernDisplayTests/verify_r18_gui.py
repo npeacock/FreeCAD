@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-10.
+# verify_r18_gui.py -- R-18 file splits, slices 1-11.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -40,8 +40,14 @@
 # SketchCore behind the same shim; the slice-9 staying-code
 # witnesses now name dimension_anchor / cleanup_sketch
 # (still in Sketch) instead of the engine that moved.
+# Slice 11: the S10 modify cluster (Trim / Extend / Break,
+# pick tolerances, endpoint helpers, extend-target search)
+# plus _s8_closest_point_on_shape, the closest-point helper
+# Trim/Break share with the staying S8 snap code, moved
+# from ModernDisplaySketch.py into the same SketchCore
+# behind the same shim.
 # This gate pins the split contract
-# for all ten: every old
+# for all eleven: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -244,6 +250,16 @@ check_dimension_overconstrains apply_dimension_driven
 _dimension_ref_geos _driving_dimension_conflicts
 _describe_constraint set_dimension_driving
 toggle_dimension_driving""".split()
+
+
+# Every name R-18 slice 11 moved (9 modify-cluster
+# functions + 4 pick/extend constants, including the
+# closest-point helper shared with the staying snap code).
+MOVED_S11 = """_s8_closest_point_on_shape S10_PICK_TOL_MM
+S10_BREAK_ENDPOINT_TOL_MM S10_EXTEND_TARGET_EPS_MM
+S10_EXTEND_TYPES _s10_geo_endpoints _s10_nearest_end
+trim_edge extend_target _s10_extend_target_line
+_s10_extend_target_arc extend_edge break_edge""".split()
 
 
 def _top_level_defs(path):
@@ -746,6 +762,63 @@ def _fresh_import_order_s10(first, second):
     second_loaded = "R18S10_SECOND_LOADED True" in out
     guided_loaded = "R18S10_GUIDED_LOADED True" in out
     identity = "R18S10_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s11(first, second):
+    """Slice-11 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S10 modify cluster.  SketchCore-first
+    must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S11_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S11_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S11_IDENTITY',"
+        " Sketch.trim_edge is SCore.trim_edge"
+        " and Sketch.extend_edge is SCore.extend_edge"
+        " and Sketch.break_edge is SCore.break_edge"
+        " and Sketch._s8_closest_point_on_shape"
+        " is SCore._s8_closest_point_on_shape"
+        " and Sketch.trim_edge.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.snap_candidates.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'snap_candidates'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s11-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s11_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S11_SECOND_LOADED True" in out
+    guided_loaded = "R18S11_GUIDED_LOADED True" in out
+    identity = "R18S11_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -2545,6 +2618,223 @@ try:
               == (None, "no dimension 99"))
     finally:
         App.closeDocument(_doc10.Name)
+
+    # --- R-18 slice 11: S10 modify cluster in SketchCore ---
+    check("r18s11_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("trim_edge", "extend_target", "extend_edge",
+                 "break_edge", "_s10_geo_endpoints",
+                 "_s8_closest_point_on_shape",
+                 "S10_PICK_TOL_MM", "S10_EXTEND_TYPES"):
+        check("r18s11_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s11_all_moved_names_identity",
+          len(MOVED_S11) == 13
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S11),
+          "moved=%d" % len(MOVED_S11))
+
+    _defined_s11 = [n for n in MOVED_S11
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s11_moved_defs_live_in_sketchcore",
+          len(_defined_s11) == 9,
+          "defined=%d" % len(_defined_s11))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s11_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S11 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S11
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s11_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s11(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s11_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s11(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    # Sketch-first legitimately pulls SketchCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s11_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s11_helpers_resolve_in_sketchcore_globals",
+          SCore.trim_edge.__globals__[
+              "_s8_closest_point_on_shape"]
+          is SCore._s8_closest_point_on_shape
+          and SCore.break_edge.__globals__[
+              "_s10_geo_endpoints"]
+          is SCore._s10_geo_endpoints
+          and SCore.extend_target.__globals__[
+              "_s10_extend_target_line"]
+          is SCore._s10_extend_target_line
+          and SCore.extend_target.__globals__[
+              "_s10_extend_target_arc"]
+          is SCore._s10_extend_target_arc
+          and SCore._s10_extend_target_arc.__globals__[
+              "_math"] is SCore._math
+          and SCore.trim_edge.__globals__["S10_PICK_TOL_MM"]
+          == 2.0)
+
+    check("r18s11_staying_code_stayed_in_sketch",
+          Sketch.snap_candidates.__module__
+          == "ModernDisplaySketch"
+          and Sketch.chain_walk.__module__
+          == "ModernDisplaySketch"
+          and Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "snap_candidates")
+          and not hasattr(SCore, "chain_walk"))
+
+    check("r18s11_constants_agree",
+          (SCore.S10_PICK_TOL_MM,
+           SCore.S10_BREAK_ENDPOINT_TOL_MM,
+           SCore.S10_EXTEND_TARGET_EPS_MM)
+          == (2.0, 1.0, 1e-4)
+          and Sketch.S10_PICK_TOL_MM == 2.0
+          and SCore.S10_EXTEND_TYPES
+          == ("Part::GeomLineSegment",
+              "Part::GeomArcOfCircle"))
+
+    # Trim / Extend / Break on real sketches, both paths.
+    _doc11 = App.newDocument("R18S11")
+    try:
+        _sk11 = _doc11.addObject("Sketcher::SketchObject",
+                                 "Sketch")
+        _l11 = _sk11.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(30.0, 0.0, 0.0)),
+            False)
+        _v11 = _sk11.addGeometry(
+            _Part.LineSegment(App.Vector(50.0, -10.0, 0.0),
+                              App.Vector(50.0, 10.0, 0.0)),
+            False)
+        _ends11 = SCore._s10_geo_endpoints(_sk11, _l11)
+        _near11 = Sketch._s10_nearest_end(
+            _sk11, _l11, App.Vector(28.0, 1.0, 0.0))
+        _close11 = SCore._s8_closest_point_on_shape(
+            _sk11.Geometry[_l11].toShape(),
+            App.Vector(10.0, 3.0, 0.0))
+        check("r18s11_endpoints_and_closest_agree",
+              _ends11 == (App.Vector(0.0, 0.0, 0.0),
+                          App.Vector(30.0, 0.0, 0.0))
+              and Sketch._s10_geo_endpoints(_sk11, _l11)
+              == _ends11
+              and _near11[0] == 2
+              and abs(_near11[1] - 5.0 ** 0.5) < 1e-9
+              and _close11 == (3.0, App.Vector(10.0, 0.0, 0.0))
+              and Sketch._s8_closest_point_on_shape(
+                  _sk11.Geometry[_l11].toShape(),
+                  App.Vector(10.0, 3.0, 0.0)) == _close11)
+
+        _tgt11, _why11 = SCore.extend_target(_sk11, _l11, 2)
+        _ext11 = Sketch.extend_edge(_sk11, _l11, 2)
+        check("r18s11_extend_line_agrees",
+              _why11 is None
+              and _tgt11["increment"] == 20.0
+              and _tgt11["point"] == App.Vector(50.0, 0.0, 0.0)
+              and _tgt11["target_geo"] == _v11
+              and _ext11 == (True, App.Vector(50.0, 0.0, 0.0))
+              and SCore._s10_geo_endpoints(_sk11, _l11)[1]
+              == App.Vector(50.0, 0.0, 0.0)
+              and Sketch.extend_target(_sk11, _v11, 2)
+              == (None, "No geometry to extend to"))
+
+        _sk11b = _doc11.addObject("Sketcher::SketchObject",
+                                  "SketchArc")
+        _a11 = _sk11b.addGeometry(
+            _Part.ArcOfCircle(
+                _Part.Circle(App.Vector(0.0, 0.0, 0.0),
+                             App.Vector(0.0, 0.0, 1.0), 10.0),
+                0.0, 1.5707963267948966),
+            False)
+        _sk11b.addGeometry(
+            _Part.LineSegment(App.Vector(-10.0, -5.0, 0.0),
+                              App.Vector(-10.0, 5.0, 0.0)),
+            False)
+        _atgt11, _awhy11 = Sketch.extend_target(_sk11b, _a11, 2)
+        check("r18s11_extend_arc_and_refusals_agree",
+              _awhy11 is None
+              and abs(_atgt11["increment"]
+                      - 1.5707963267948966) < 1e-9
+              and (_atgt11["point"]
+                   - App.Vector(-10.0, 0.0, 0.0)).Length < 1e-6
+              and SCore.extend_target(_sk11b, 1, 3)
+              == (None, "bad end position 3")
+              and Sketch.extend_target(_sk11b, 99, 2)[0] is None)
+
+        _sk11c = _doc11.addObject("Sketcher::SketchObject",
+                                  "SketchBreak")
+        _l11c = _sk11c.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(40.0, 0.0, 0.0)),
+            False)
+        _bnear11 = SCore.break_edge(
+            _sk11c, _l11c, App.Vector(0.5, 0.0, 0.0))
+        _brk11 = Sketch.break_edge(
+            _sk11c, _l11c, App.Vector(15.0, 0.0, 0.0))
+        _bbad11 = None
+        try:
+            SCore.break_edge(_sk11c, 99, App.Vector(0.0, 0.0, 0.0))
+        except ValueError as _exc11:
+            _bbad11 = str(_exc11)
+        check("r18s11_break_agrees",
+              _bnear11[0] is False
+              and "near an endpoint" in _bnear11[1]
+              and _brk11 == (True, App.Vector(15.0, 0.0, 0.0))
+              and len(_sk11c.Geometry) == 2
+              and SCore._s10_geo_endpoints(_sk11c, 0)
+              == (App.Vector(0.0, 0.0, 0.0),
+                  App.Vector(15.0, 0.0, 0.0))
+              and _bbad11 == "no geometry 99")
+
+        _sk11d = _doc11.addObject("Sketcher::SketchObject",
+                                  "SketchTrim")
+        _h11 = _sk11d.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(40.0, 0.0, 0.0)),
+            False)
+        _sk11d.addGeometry(
+            _Part.LineSegment(App.Vector(20.0, -10.0, 0.0),
+                              App.Vector(20.0, 10.0, 0.0)),
+            False)
+        _toff11 = None
+        try:
+            Sketch.trim_edge(_sk11d, _h11,
+                             App.Vector(5.0, 20.0, 0.0))
+        except ValueError as _exc11b:
+            _toff11 = str(_exc11b)
+        _trim11 = SCore.trim_edge(
+            _sk11d, _h11, App.Vector(30.0, 0.0, 0.0))
+        check("r18s11_trim_agrees",
+              _toff11 == "point is not on the edge"
+              and _trim11 == (True, App.Vector(30.0, 0.0, 0.0))
+              and len(_sk11d.Geometry) == 2
+              and Sketch._s10_geo_endpoints(_sk11d, 0)
+              == (App.Vector(0.0, 0.0, 0.0),
+                  App.Vector(20.0, 0.0, 0.0)))
+    finally:
+        App.closeDocument(_doc11.Name)
 
 except Exception as exc:
     import traceback
