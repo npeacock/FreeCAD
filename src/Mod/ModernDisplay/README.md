@@ -399,11 +399,14 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   solver state, over-constrain check, driving/driven
   toggle), the S10 modify cluster (Trim / Extend /
   Break, plus the closest-point helper it shares with
-  the staying snap code) and the S11 offset / fillet /
-  chamfer cluster (chain walk, offset, corner tools;
-  split out of `ModernDisplaySketch.py` in R-18 slices
-  6-12; Sketch re-exports every name, so old paths
-  still work).
+  the staying snap code), the S11 offset / fillet /
+  chamfer cluster (chain walk, offset, corner tools)
+  and the S12 mirror / patterns / move / scale / copy
+  cluster (mirror + symmetric constraints, rectangular
+  and circular patterns, move, copy, scale; split out
+  of `ModernDisplaySketch.py` in R-18 slices 6-13;
+  Sketch re-exports every name, so old paths still
+  work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature
   list / Tip scrub / suppress-guard logic + the bottom dock widget.
   The logic functions (`body_features`, `set_tip`, `toggle_suppress`,

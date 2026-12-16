@@ -3549,10 +3549,35 @@
     "r18s12_offset_wire_agrees",
     "r18s12_find_corner_agrees",
     "r18s12_fillet_agrees",
-    "r18s12_chamfer_agrees"
+    "r18s12_chamfer_agrees",
+    "r18s13_sketchcore_module_imports",
+    "r18s13_identity_mirror_geometries",
+    "r18s13_identity_rectangular_pattern",
+    "r18s13_identity_circular_pattern",
+    "r18s13_identity_move_geometries",
+    "r18s13_identity_copy_geometries",
+    "r18s13_identity_scale_geometries",
+    "r18s13_identity_S12_PICK_TOL_MM",
+    "r18s13_identity_S12_MIRROR_REF",
+    "r18s13_all_moved_names_identity",
+    "r18s13_moved_defs_live_in_sketchcore",
+    "r18s13_sketch_source_has_no_moved_defs",
+    "r18s13_sketchcore_never_imports_sketch",
+    "r18s13_fresh_sketchcore_first_no_cycle",
+    "r18s13_fresh_sketch_first_identity",
+    "r18s13_helpers_resolve_in_sketchcore_globals",
+    "r18s13_staying_code_stayed_in_sketch",
+    "r18s13_constants_agree",
+    "r18s13_valid_ids_agrees",
+    "r18s13_mirror_agrees",
+    "r18s13_symmetric_constraints_agree",
+    "r18s13_rectangular_pattern_agrees",
+    "r18s13_circular_pattern_agrees",
+    "r18s13_move_copy_agree",
+    "r18s13_scale_agrees"
    ]
   },
-  "total": 262
+  "total": 287
  },
  "r19_gui": {
   "gates": {

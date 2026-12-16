@@ -86,16 +86,34 @@ import ModernDisplayAssumptions as _Assumptions
 import ModernDisplayParameters as _Parameters
 import ModernDisplayRegistry as _Registry
 
-# R-18 slices 6-12 shim: re-export the S6 spline headless
+# R-18 slices 6-13 shim: re-export the S6 spline headless
 # core, the HX-1 sketch-contrast cluster, the core
 # status / plane / grid+snap cluster, the dimension
 # parse/spec cluster, the dimension apply/edit/driving
 # engine, the S10 modify cluster (Trim / Extend / Break,
 # plus the closest-point helper it shares with the
-# staying snap code) and the S11 offset / fillet /
-# chamfer cluster from their new home.  These are the
-# same objects, not copies; no rebound state is involved.
+# staying snap code), the S11 offset / fillet / chamfer
+# cluster and the S12 mirror / patterns / move / scale /
+# copy cluster from their new home.  These are the same
+# objects, not copies; no rebound state is involved.
 from ModernDisplaySketchCore import (  # noqa: F401
+    S12_PICK_TOL_MM,
+    S12_CIRCPAT_TYPES,
+    S12_SCALE_TYPES,
+    S12_MIRROR_REF,
+    _s12_valid_ids,
+    mirror_geometries,
+    add_symmetric_constraints,
+    rectangular_pattern,
+    _s12_rotate_point,
+    _s12_rotate_geometry,
+    circular_pattern,
+    move_geometries,
+    copy_geometries,
+    _s12_scale_point,
+    _s12_scaled_geometry,
+    _s12_joint_constraints,
+    scale_geometries,
     S11_PICK_TOL_MM,
     S11_CHAIN_TOL_MM,
     S11_CORNER_TOL_MM,
@@ -4716,8 +4734,8 @@ def nearest_line_center(sketch, target, tolerance=2.0):
 # ModernDisplaySketchCore in R-18 slice 11 and is re-exported
 # above, together with _s8_closest_point_on_shape, the
 # closest-point helper Trim/Break share with the staying S8
-# snap code below.  Staying S12 code and the GUI modify
-# click path resolve the moved names through the shim.
+# snap code below.  The GUI modify click path resolves
+# the moved names through the shim.
 # ---------------------------------------------------------------------------
 
 
@@ -4733,546 +4751,16 @@ def nearest_line_center(sketch, target, tolerance=2.0):
 
 
 # ---------------------------------------------------------------------------
-# S12: Mirror, Patterns, Move, Scale, Copy (headless-safe)
+# S12: Mirror, Patterns, Move, Scale, Copy (headless-safe).
+# The cluster (pick tolerance and type sets, selection
+# validation, mirror + symmetric constraints, rectangular
+# and circular patterns, move, copy, and scale with its
+# joint re-adding) moved verbatim to
+# ModernDisplaySketchCore in R-18 slice 13 and is
+# re-exported above.  The GUI mirror/pattern/move/scale/
+# copy click paths resolve the moved names through the
+# shim.
 # ---------------------------------------------------------------------------
-# Plan §S12: Mirror via stock addSymmetric (about a line — the App
-# method silently no-ops on a non-line ref, so the clone validates
-# first); Rectangular Pattern via stock addRectangularArray (a real
-# parametric array: the clone drives it in-canvas, rows to the
-# clockwise perpendicular of the column vector, negative
-# perpendicular_scale flips the side); Circular Pattern as Gui-Python
-# computed copies in v1 (no stock API — the parametric version is
-# C-SK2 in the deferred backlog, and the panel says so); Move via
-# stock addMove (commit) + moveGeometries (live drag); Copy via
-# stock addCopy (which always adds a parametric construction
-# displacement line in this build — the clone flag makes no
-# difference, probed 2026-12-07); Scale has no stock API — the clone
-# replaces geometry with scaled copies (delete + add) and reports
-# the constraints it drops (dimensional constraints would fight the
-# new size, so they go by design; coincident joints between the
-# scaled copies are re-added, the _s11 joint rule).
-
-S12_PICK_TOL_MM = 2.0
-S12_CIRCPAT_TYPES = ("Part::GeomLineSegment",
-                     "Part::GeomArcOfCircle", "Part::GeomCircle")
-S12_SCALE_TYPES = ("Part::GeomLineSegment",
-                   "Part::GeomArcOfCircle", "Part::GeomCircle")
-S12_MIRROR_REF = "Part::GeomLineSegment"
-
-
-def _s12_valid_ids(sketch, geo_ids):
-    """[int] for a usable selection, or (None, reason)."""
-    try:
-        ids = [int(g) for g in geo_ids]
-    except Exception:
-        return None, "bad geometry selection %r" % (geo_ids,)
-    if not ids:
-        return None, "nothing selected"
-    try:
-        n = len(sketch.Geometry)
-    except Exception:
-        return None, "no sketch geometry"
-    for gid in ids:
-        if gid < 0 or gid >= n:
-            return None, "geometry %d does not exist" % gid
-    return ids, None
-
-
-def mirror_geometries(sketch, geo_ids, ref_geo_id):
-    """Mirror geo_ids about ref_geo_id. Returns ([new ids], None)
-    or (None, reason). ref is a line geo id, or -1 (X axis) / -2
-    (Y axis). Caller owns the transaction. addSymmetric silently
-    no-ops on a non-line ref (probed 2026-12-07: an arc ref
-    returned the ref id and added nothing), so the ref is
-    validated here first."""
-    ids, err = _s12_valid_ids(sketch, geo_ids)
-    if err is not None:
-        return None, err
-    try:
-        ref = int(ref_geo_id)
-    except Exception:
-        return None, "bad mirror line %r" % (ref_geo_id,)
-    if ref not in (-1, -2):
-        try:
-            rgeo = sketch.Geometry[ref]
-        except Exception:
-            return None, "mirror line %d does not exist" % ref
-        if rgeo.TypeId != S12_MIRROR_REF:
-            return None, ("the mirror line must be a line "
-                          "(that is a %s)" % rgeo.TypeId)
-    if ref in ids:
-        return None, "cannot mirror the mirror line itself"
-    try:
-        new_ids = sketch.addSymmetric(ids, ref)
-    except Exception as exc:  # noqa: BLE001 - report, stay live
-        return None, "mirror failed (%s)" % exc
-    try:
-        new_ids = list(new_ids)
-    except Exception:
-        return None, "mirror returned an unexpected result"
-    if len(new_ids) != len(ids):
-        return None, ("mirror added %d geometries for %d selected"
-                      % (len(new_ids), len(ids)))
-    return new_ids, None
-
-
-def add_symmetric_constraints(sketch, orig_ids, new_ids, ref_geo_id):
-    """Symmetric constraints between each original and its mirror
-    about ref_geo_id. Lines/arcs constrain both endpoints
-    (pos 1/2); circles/ellipses constrain the centre (pos 3).
-    Returns (count, [warnings]). The constraints only anchor the
-    mirror when the ref line itself is fixed — a free ref line
-    drifts under the solver (probed 2026-12-07: moving the
-    original moved the ref line, not just the mirror) — so the
-    caller tells the user to constrain the mirror line."""
-    if len(orig_ids) != len(new_ids):
-        return 0, ["mismatched mirror pairs"]
-    added = 0
-    warnings = []
-    # The constraints only anchor the mirror when the ref line
-    # itself is fixed — a free ref line drifts under the solver
-    # (probed 2026-12-07: moving the original moved the ref line,
-    # not just the mirror) — so a ref line no constraint touches
-    # earns a warning here (the axes -1/-2 are fixed by
-    # definition).
-    if ref_geo_id not in (-1, -2):
-        try:
-            anchored = any(ref_geo_id in (c.First, c.Second,
-                                          c.Third)
-                           for c in sketch.Constraints)
-        except Exception:
-            anchored = False
-        if not anchored:
-            warnings.append(
-                "the mirror line is not constrained — constrain "
-                "it to anchor the mirror")
-    for o, n in zip(orig_ids, new_ids):
-        try:
-            go = sketch.Geometry[o]
-            gn = sketch.Geometry[n]
-        except Exception:
-            warnings.append("mirror pair %s/%s: geometry gone"
-                            % (o, n))
-            continue
-        if (go.TypeId in ("Part::GeomCircle", "Part::GeomEllipse")
-                or gn.TypeId in ("Part::GeomCircle",
-                                 "Part::GeomEllipse")):
-            positions = (3,)
-        elif (go.TypeId in ("Part::GeomLineSegment",
-                            "Part::GeomArcOfCircle")
-                and gn.TypeId in ("Part::GeomLineSegment",
-                                  "Part::GeomArcOfCircle")):
-            positions = (1, 2)
-        else:
-            warnings.append("mirror pair %s/%s: no symmetric "
-                            "constraint form for %s"
-                            % (o, n, go.TypeId))
-            continue
-        for pos in positions:
-            try:
-                sketch.addConstraint(Sketcher.Constraint(
-                    "Symmetric", o, pos, n, pos, ref_geo_id))
-                added += 1
-            except Exception as exc:  # noqa: BLE001 - report
-                warnings.append("symmetric %s/%s pos %d: %s"
-                                % (o, n, pos, exc))
-    return added, warnings
-
-
-def rectangular_pattern(sketch, geo_ids, vector, rows, cols,
-                        perpendicular_scale=1.0, clone=True,
-                        constrain_displacement=True):
-    """Rectangular pattern via stock addRectangularArray (the
-    parametric array: copies + a construction displacement line
-    with Distance/Angle constraints). vector is the column
-    direction and spacing; rows go to the clockwise perpendicular
-    of the vector, spaced |vector| * perpendicular_scale apart —
-    a negative scale flips the rows to the other side (probed
-    2026-12-07). NOTE the stock arg order: addRectangularArray
-    takes (rows, cols) but counts its "rows" ALONG the vector —
-    so the helper passes (cols, rows) to get cols along the
-    vector and rows perpendicular (probed 2026-12-07: rows=2,
-    cols=3 gave 2 instances along the vector, 3 across it).
-    Returns (True, info) or (False, reason). The clone /
-    constrain_displacement flags made no difference to the
-    geometry in the probe — they are passed through as given.
-    Caller owns the transaction."""
-    ids, err = _s12_valid_ids(sketch, geo_ids)
-    if err is not None:
-        return False, err
-    try:
-        rows = int(rows)
-        cols = int(cols)
-    except Exception:
-        return False, "bad row/column count"
-    if rows < 1 or cols < 1:
-        return False, "rows and columns must be at least 1"
-    try:
-        vec = App.Vector(vector)
-    except Exception:
-        return False, "bad direction %r" % (vector,)
-    if vec.Length < 1e-9:
-        return False, "spacing must be positive"
-    try:
-        ps = float(perpendicular_scale)
-    except Exception:
-        return False, "bad row spacing scale %r" \
-            % (perpendicular_scale,)
-    if ps == 0:
-        return False, "row spacing scale must not be zero"
-    before = len(sketch.Geometry)
-    try:
-        sketch.addRectangularArray(ids, vec, bool(clone), cols,
-                                   rows, bool(constrain_displacement),
-                                   ps)
-    except Exception as exc:  # noqa: BLE001 - report, stay live
-        return False, "rectangular pattern failed (%s)" % exc
-    try:
-        if sketch.solve() != 0 or "Invalid" in str(sketch.State):
-            return False, ("rectangular pattern left the sketch "
-                           "unsolved")
-    except Exception as exc:  # noqa: BLE001 - report, stay live
-        return False, "rectangular pattern solve failed (%s)" % exc
-    return True, {"rows": rows, "cols": cols,
-                  "new_geos": len(sketch.Geometry) - before}
-
-
-def _s12_rotate_point(point, center, angle):
-    """point rotated angle (radians) about center (Z axis)."""
-    d = App.Vector(point).sub(App.Vector(center))
-    cos_a = _math.cos(angle)
-    sin_a = _math.sin(angle)
-    return App.Vector(center) + App.Vector(
-        d.x * cos_a - d.y * sin_a, d.x * sin_a + d.y * cos_a, d.z)
-
-
-def _s12_rotate_geometry(geo, center, angle_deg):
-    """[Part.Geometry] for geo rotated angle_deg about center
-    (Z axis). Lines, arcs and circles only; anything else raises
-    ValueError. Rotates the geometry parameters directly — the
-    shape route (_s11_offset_edges_to_geometry) drops the
-    rotation for arcs: an edge's First/LastParameter are in the
-    curve's local frame, so a rotated arc came back unrotated
-    (probed 2026-12-07: a 180-degree arc copy kept the original
-    endpoints while the circle copy rotated fine)."""
-    try:
-        angle = _math.radians(float(angle_deg))
-    except Exception:
-        raise ValueError("bad rotation angle %r" % (angle_deg,))
-    c = App.Vector(center)
-    try:
-        t = geo.TypeId
-    except Exception:
-        raise ValueError("geometry has no type")
-    try:
-        if t == "Part::GeomLineSegment":
-            return [Part.LineSegment(
-                _s12_rotate_point(geo.StartPoint, c, angle),
-                _s12_rotate_point(geo.EndPoint, c, angle))]
-        if t == "Part::GeomCircle":
-            return [Part.Circle(
-                _s12_rotate_point(geo.Center, c, angle),
-                App.Vector(geo.Axis), float(geo.Radius))]
-        if t == "Part::GeomArcOfCircle":
-            circ = Part.Circle(
-                _s12_rotate_point(geo.Center, c, angle),
-                App.Vector(geo.Axis), float(geo.Radius))
-            return [Part.ArcOfCircle(
-                circ, float(geo.FirstParameter) + angle,
-                float(geo.LastParameter) + angle)]
-    except ValueError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - report
-        raise ValueError("rotation failed (%s)" % exc)
-    raise ValueError("geometry %s cannot be rotated yet" % t)
-
-
-def circular_pattern(sketch, geo_ids, center, angle_deg, count):
-    """Circular pattern as computed copies in v1 (no stock API).
-    angle_deg is the TOTAL spread; the step is angle/count for a
-    full 360 degrees, angle/(count-1) otherwise. Returns
-    ([new ids], None) or (None, reason). The copies are plain
-    geometry — count is NOT a live parameter (C-SK2 in the
-    deferred backlog); the panel says so. Caller owns the
-    transaction."""
-    ids, err = _s12_valid_ids(sketch, geo_ids)
-    if err is not None:
-        return None, err
-    try:
-        count = int(count)
-    except Exception:
-        return None, "bad count %r" % (count,)
-    if count < 2:
-        return None, "count must be at least 2"
-    try:
-        angle = float(angle_deg)
-    except Exception:
-        return None, "bad angle %r" % (angle_deg,)
-    if angle == 0 or abs(angle) > 360:
-        return None, "angle must be between -360 and 360, not zero"
-    try:
-        c = App.Vector(center)
-    except Exception:
-        return None, "bad centre %r" % (center,)
-    try:
-        geos = sketch.Geometry
-    except Exception:
-        return None, "no sketch geometry"
-    for gid in ids:
-        if geos[gid].TypeId not in S12_CIRCPAT_TYPES:
-            return None, ("geometry %d is a %s — circular pattern "
-                          "supports lines, arcs and circles only"
-                          % (gid, geos[gid].TypeId))
-    if abs(angle) == 360.0:
-        step = angle / count
-    else:
-        step = angle / (count - 1)
-    new_ids = []
-    for k in range(1, count):
-        for gid in ids:
-            try:
-                rotated = _s12_rotate_geometry(geos[gid], c,
-                                               step * k)
-            except ValueError as exc:
-                return None, str(exc)
-            for g in rotated:
-                try:
-                    new_ids.append(sketch.addGeometry(g, False))
-                except Exception as exc:  # noqa: BLE001 - report
-                    return None, ("pattern copy could not be added "
-                                  "(%s)" % exc)
-    return new_ids, None
-
-
-def move_geometries(sketch, geo_ids, vector):
-    """Move geo_ids by vector via stock addMove. Returns
-    (True, None) or (False, reason). Caller owns the
-    transaction."""
-    ids, err = _s12_valid_ids(sketch, geo_ids)
-    if err is not None:
-        return False, err
-    try:
-        vec = App.Vector(vector)
-    except Exception:
-        return False, "bad displacement %r" % (vector,)
-    try:
-        sketch.addMove(ids, vec)
-    except Exception as exc:  # noqa: BLE001 - report, stay live
-        return False, "move failed (%s)" % exc
-    return True, None
-
-
-def copy_geometries(sketch, geo_ids, vector, clone=False):
-    """Copy geo_ids displaced by vector via stock addCopy.
-    Returns ([new ids], None) or (None, reason). addCopy always
-    adds a parametric construction displacement line in this
-    build (probed 2026-12-07) — the clone flag makes no
-    difference to the result. The tuple addCopy returns does
-    NOT reliably identify the copies (probed 2026-12-07: one
-    geo returned just the displacement line's id; two geos
-    returned one copy id plus the displacement line's id), so
-    the copies are found by a before/after snapshot, filtering
-    out the displacement line — the construction line that
-    starts on a source point and spans exactly the displacement
-    vector. Caller owns the transaction."""
-    ids, err = _s12_valid_ids(sketch, geo_ids)
-    if err is not None:
-        return None, err
-    try:
-        vec = App.Vector(vector)
-    except Exception:
-        return None, "bad displacement %r" % (vector,)
-    if vec.Length < 1e-9:
-        return None, "copy displacement must not be zero"
-    try:
-        before = len(sketch.Geometry)
-        source_pts = []
-        for gid in ids:
-            try:
-                for p in _s10_geo_endpoints(sketch, gid):
-                    source_pts.append(App.Vector(p))
-            except Exception:
-                continue
-    except Exception:
-        before = None
-        source_pts = []
-    try:
-        sketch.addCopy(ids, vec, bool(clone))
-    except Exception as exc:  # noqa: BLE001 - report, stay live
-        return None, "copy failed (%s)" % exc
-    if before is None:
-        return None, "copy could not be verified"
-    try:
-        copies = []
-        for gid in range(before, len(sketch.Geometry)):
-            try:
-                g = sketch.Geometry[gid]
-            except Exception:
-                continue
-            if g.TypeId == "Part::GeomLineSegment" \
-                    and sketch.getConstruction(gid):
-                try:
-                    span = App.Vector(g.EndPoint).sub(
-                        App.Vector(g.StartPoint))
-                except Exception:
-                    span = None
-                if span is not None \
-                        and (span.sub(vec)).Length < 1e-6 \
-                        and any((App.Vector(g.StartPoint).sub(p))
-                               .Length < 1e-6 for p in source_pts):
-                    continue
-            copies.append(gid)
-    except Exception as exc:  # noqa: BLE001 - report
-        return None, "copy could not be verified (%s)" % exc
-    if len(copies) != len(ids):
-        return None, ("copy added %d geometries for %d selected"
-                      % (len(copies), len(ids)))
-    return copies, None
-
-
-def _s12_scale_point(point, center, factor):
-    """point scaled about center by factor."""
-    return center + (App.Vector(point) - center) * factor
-
-
-def _s12_scaled_geometry(geo, center, factor):
-    """The scaled copy of one geometry object, or ValueError.
-    Lines, circles and arcs in v1 — ellipses and splines are
-    refused (no exact scale primitive for them here)."""
-    t = geo.TypeId
-    c = App.Vector(center)
-    if t == "Part::GeomLineSegment":
-        return Part.LineSegment(
-            _s12_scale_point(geo.StartPoint, c, factor),
-            _s12_scale_point(geo.EndPoint, c, factor))
-    if t == "Part::GeomCircle":
-        return Part.Circle(
-            _s12_scale_point(geo.Center, c, factor),
-            App.Vector(geo.Axis), float(geo.Radius) * factor)
-    if t == "Part::GeomArcOfCircle":
-        circ = Part.Circle(
-            _s12_scale_point(geo.Center, c, factor),
-            App.Vector(geo.Axis), float(geo.Radius) * factor)
-        return Part.ArcOfCircle(circ, float(geo.FirstParameter),
-                                float(geo.LastParameter))
-    raise ValueError("geometry %s cannot be scaled yet" % t)
-
-
-def _s12_joint_constraints(sketch, ids):
-    """Coincident/Tangent joints between the given geos (the
-    _s11_add_offset_geos joint rule, reused for scaled copies).
-    Returns (count, [warnings])."""
-    added = 0
-    warnings = []
-    for i in range(len(ids)):
-        for j in range(i + 1, len(ids)):
-            try:
-                gi = sketch.Geometry[ids[i]]
-                gj = sketch.Geometry[ids[j]]
-            except Exception:
-                continue
-            ei = _s10_geo_endpoints(sketch, ids[i])
-            ej = _s10_geo_endpoints(sketch, ids[j])
-            if ei is None or ej is None:
-                continue
-            match = None
-            for pi, p in ((1, ei[0]), (2, ei[1])):
-                for pj, q in ((1, ej[0]), (2, ej[1])):
-                    if (App.Vector(p).sub(App.Vector(q))).Length \
-                            <= 1e-4:
-                        match = (pi, pj)
-                        break
-                if match is not None:
-                    break
-            if match is None:
-                continue
-            arc_involved = (gi.TypeId == "Part::GeomArcOfCircle"
-                            or gj.TypeId == "Part::GeomArcOfCircle")
-            ctype = "Tangent" if arc_involved else "Coincident"
-            try:
-                sketch.addConstraint(Sketcher.Constraint(
-                    ctype, ids[i], match[0], ids[j], match[1]))
-                added += 1
-            except Exception as exc:  # noqa: BLE001 - report
-                warnings.append("joint %s-%s: %s"
-                                % (ids[i], ids[j], exc))
-    return added, warnings
-
-
-def scale_geometries(sketch, geo_ids, center, factor):
-    """Scale geo_ids about center by factor. No stock API exists,
-    so the clone replaces the geometry with scaled copies
-    (delete + add, preserving the construction flag). Constraints
-    on the scaled geometry are dropped by the delete — by design,
-    a dimensional constraint would fight the new size — and the
-    count is reported; coincident joints between the scaled
-    copies are re-added (the _s11 joint rule). Deletes run in
-    descending id order (ids shift on delete). Returns
-    ([new ids], {"dropped": n, "rejoined": m}) or (None, reason).
-    Caller owns the transaction."""
-    ids, err = _s12_valid_ids(sketch, geo_ids)
-    if err is not None:
-        return None, err
-    try:
-        factor = float(factor)
-    except Exception:
-        return None, "bad factor %r" % (factor,)
-    if factor <= 0:
-        return None, "factor must be positive"
-    try:
-        c = App.Vector(center)
-    except Exception:
-        return None, "bad base point %r" % (center,)
-    try:
-        geos = sketch.Geometry
-    except Exception:
-        return None, "no sketch geometry"
-    scaled = []
-    for gid in ids:
-        if geos[gid].TypeId not in S12_SCALE_TYPES:
-            return None, ("geometry %d is a %s — scale supports "
-                          "lines, arcs and circles in v1"
-                          % (gid, geos[gid].TypeId))
-        try:
-            g = _s12_scaled_geometry(geos[gid], c, factor)
-        except ValueError as exc:
-            return None, str(exc)
-        try:
-            # Part geometry objects carry no Construction flag
-            # (probed 2026-12-07: geo.Construction raises
-            # AttributeError) — the flag lives on the sketch.
-            construction = bool(sketch.getConstruction(gid))
-        except Exception:
-            construction = False
-        scaled.append((gid, g, construction))
-    try:
-        cons = sketch.Constraints
-    except Exception:
-        cons = []
-    dropped = 0
-    for con in cons:
-        try:
-            if (con.First in ids or con.Second in ids
-                    or con.Third in ids):
-                dropped += 1
-        except Exception:
-            continue
-    try:
-        for gid, _g, _c in sorted(scaled, reverse=True):
-            sketch.delGeometry(gid)
-    except Exception as exc:  # noqa: BLE001 - report, stay live
-        return None, "scale delete failed (%s)" % exc
-    new_ids = []
-    try:
-        for _gid, g, construction in scaled:
-            new_ids.append(sketch.addGeometry(g, construction))
-    except Exception as exc:  # noqa: BLE001 - report, stay live
-        return None, "scale add failed (%s)" % exc
-    try:
-        rejoined, _warn = _s12_joint_constraints(sketch, new_ids)
-    except Exception:
-        rejoined = 0
-    return new_ids, {"dropped": dropped, "rejoined": rejoined}
 
 
 # ---------------------------------------------------------------------------

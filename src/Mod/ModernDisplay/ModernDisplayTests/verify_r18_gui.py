@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-12.
+# verify_r18_gui.py -- R-18 file splits, slices 1-13.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -52,8 +52,17 @@
 # SketchCore behind the same shim; the slice-11
 # staying-code witness now names mirror_geometries
 # (still in Sketch) instead of chain_walk, which moved.
+# Slice 13: the S12 mirror / patterns / move / scale /
+# copy cluster (selection validation, mirror + symmetric
+# constraints, rectangular and circular patterns, move,
+# copy, scale) moved from ModernDisplaySketch.py into
+# the same SketchCore behind the same shim; the
+# slice-11/12 staying-code witnesses and the slice-12
+# fresh-import probe now name tangent_points_from_point
+# (still in Sketch) instead of mirror_geometries, which
+# moved.
 # This gate pins the split contract
-# for all twelve: every old
+# for all thirteen: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -278,6 +287,17 @@ _s11_offset_single_line offset_chain
 offset_distance_to_chain find_corner _s11_corner_geometry
 _s11_ensure_coincident _s11_corner_ref_points
 fillet_corner chamfer_corner""".split()
+
+
+# Every name R-18 slice 13 moved (13 mirror/pattern/move/
+# scale/copy functions + 4 pick/type/ref constants).
+MOVED_S13 = """S12_PICK_TOL_MM S12_CIRCPAT_TYPES
+S12_SCALE_TYPES S12_MIRROR_REF _s12_valid_ids
+mirror_geometries add_symmetric_constraints
+rectangular_pattern _s12_rotate_point
+_s12_rotate_geometry circular_pattern move_geometries
+copy_geometries _s12_scale_point _s12_scaled_geometry
+_s12_joint_constraints scale_geometries""".split()
 
 
 def _top_level_defs(path):
@@ -873,9 +893,9 @@ def _fresh_import_order_s12(first, second):
         " and Sketch.chamfer_corner is SCore.chamfer_corner"
         " and Sketch.chain_walk.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.mirror_geometries.__module__"
+        " and Sketch.tangent_points_from_point.__module__"
         " == 'ModernDisplaySketch'"
-        " and not hasattr(SCore, 'mirror_geometries'))\n"
+        " and not hasattr(SCore, 'tangent_points_from_point'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s12-fresh-home-")
     env = dict(_os.environ)
@@ -893,6 +913,64 @@ def _fresh_import_order_s12(first, second):
     second_loaded = "R18S12_SECOND_LOADED True" in out
     guided_loaded = "R18S12_GUIDED_LOADED True" in out
     identity = "R18S12_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s13(first, second):
+    """Slice-13 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S12 mirror/patterns/move/scale/copy
+    cluster.  SketchCore-first must not pull Sketch (or
+    Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S13_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S13_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S13_IDENTITY',"
+        " Sketch.mirror_geometries is SCore.mirror_geometries"
+        " and Sketch.rectangular_pattern"
+        " is SCore.rectangular_pattern"
+        " and Sketch.circular_pattern is SCore.circular_pattern"
+        " and Sketch.scale_geometries is SCore.scale_geometries"
+        " and Sketch.mirror_geometries.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.tangent_points_from_point.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'tangent_points_from_point'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s13-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s13_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S13_SECOND_LOADED True" in out
+    guided_loaded = "R18S13_GUIDED_LOADED True" in out
+    identity = "R18S13_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -2773,12 +2851,12 @@ try:
     check("r18s11_staying_code_stayed_in_sketch",
           Sketch.snap_candidates.__module__
           == "ModernDisplaySketch"
-          and Sketch.mirror_geometries.__module__
+          and Sketch.tangent_points_from_point.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "snap_candidates")
-          and not hasattr(SCore, "mirror_geometries"))
+          and not hasattr(SCore, "tangent_points_from_point"))
 
     check("r18s11_constants_agree",
           (SCore.S10_PICK_TOL_MM,
@@ -2989,12 +3067,12 @@ try:
     check("r18s12_staying_code_stayed_in_sketch",
           Sketch.snap_candidates.__module__
           == "ModernDisplaySketch"
-          and Sketch.mirror_geometries.__module__
+          and Sketch.tangent_points_from_point.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "snap_candidates")
-          and not hasattr(SCore, "mirror_geometries"))
+          and not hasattr(SCore, "tangent_points_from_point"))
 
     check("r18s12_constants_agree",
           (SCore.S11_PICK_TOL_MM, SCore.S11_CHAIN_TOL_MM,
@@ -3144,6 +3222,269 @@ try:
               and len(_sk12h.Geometry) == 4)
     finally:
         App.closeDocument(_doc12.Name)
+
+    # --- R-18 slice 13: S12 mirror/patterns/move/scale/copy --
+    check("r18s13_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("mirror_geometries", "rectangular_pattern",
+                 "circular_pattern", "move_geometries",
+                 "copy_geometries", "scale_geometries",
+                 "S12_PICK_TOL_MM", "S12_MIRROR_REF"):
+        check("r18s13_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s13_all_moved_names_identity",
+          len(MOVED_S13) == 17
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S13),
+          "moved=%d" % len(MOVED_S13))
+
+    _defined_s13 = [n for n in MOVED_S13
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s13_moved_defs_live_in_sketchcore",
+          len(_defined_s13) == 13,
+          "defined=%d" % len(_defined_s13))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s13_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S13 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S13
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s13_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s13(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s13_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s13(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    # Sketch-first legitimately pulls SketchCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s13_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s13_helpers_resolve_in_sketchcore_globals",
+          SCore.mirror_geometries.__globals__["_s12_valid_ids"]
+          is SCore._s12_valid_ids
+          and SCore.mirror_geometries.__globals__["S12_MIRROR_REF"]
+          == "Part::GeomLineSegment"
+          and SCore.circular_pattern.__globals__[
+              "_s12_rotate_geometry"]
+          is SCore._s12_rotate_geometry
+          and SCore.circular_pattern.__globals__[
+              "S12_CIRCPAT_TYPES"] == SCore.S12_CIRCPAT_TYPES
+          and SCore.copy_geometries.__globals__[
+              "_s10_geo_endpoints"]
+          is SCore._s10_geo_endpoints
+          and SCore.scale_geometries.__globals__[
+              "_s12_joint_constraints"]
+          is SCore._s12_joint_constraints
+          and SCore.scale_geometries.__globals__[
+              "S12_SCALE_TYPES"] == SCore.S12_SCALE_TYPES
+          and SCore._s12_rotate_point.__globals__["_math"]
+          is SCore._math
+          and SCore.rectangular_pattern.__defaults__
+          == (1.0, True, True)
+          and SCore.copy_geometries.__defaults__ == (False,))
+
+    check("r18s13_staying_code_stayed_in_sketch",
+          Sketch.snap_candidates.__module__
+          == "ModernDisplaySketch"
+          and Sketch.tangent_points_from_point.__module__
+          == "ModernDisplaySketch"
+          and Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "snap_candidates")
+          and not hasattr(SCore, "tangent_points_from_point"))
+
+    check("r18s13_constants_agree",
+          SCore.S12_PICK_TOL_MM == 2.0
+          and Sketch.S12_PICK_TOL_MM == 2.0
+          and SCore.S12_MIRROR_REF == "Part::GeomLineSegment"
+          and SCore.S12_CIRCPAT_TYPES
+          == ("Part::GeomLineSegment",
+              "Part::GeomArcOfCircle", "Part::GeomCircle")
+          and SCore.S12_SCALE_TYPES == SCore.S12_CIRCPAT_TYPES)
+
+    # Mirror / patterns / move / copy / scale on real
+    # sketches, both paths.
+    _doc13 = App.newDocument("R18S13")
+    try:
+        def _line13(_sk, _p, _q):
+            return _sk.addGeometry(
+                _Part.LineSegment(App.Vector(*_p),
+                                  App.Vector(*_q)),
+                False)
+
+        _sk13 = _doc13.addObject("Sketcher::SketchObject",
+                                 "SketchMirror")
+        _line13(_sk13, (10.0, 0.0, 0.0), (20.0, 5.0, 0.0))
+        check("r18s13_valid_ids_agrees",
+              SCore._s12_valid_ids(_sk13, [0]) == ([0], None)
+              and Sketch._s12_valid_ids(_sk13, [])
+              == (None, "nothing selected")
+              and SCore._s12_valid_ids(_sk13, [99])
+              == (None, "geometry 99 does not exist")
+              and Sketch._s12_valid_ids(_sk13, "x")
+              == (None, "bad geometry selection 'x'"))
+
+        _sk13b = _doc13.addObject("Sketcher::SketchObject",
+                                  "SketchMirrorBad")
+        _sk13b.addGeometry(
+            _Part.Circle(App.Vector(0.0, 0.0, 0.0),
+                         App.Vector(0.0, 0.0, 1.0), 10.0),
+            False)
+        _line13(_sk13b, (20.0, 0.0, 0.0), (30.0, 0.0, 0.0))
+        _mir13, _merr13 = SCore.mirror_geometries(_sk13, [0], -2)
+        check("r18s13_mirror_agrees",
+              _merr13 is None and _mir13 == [1]
+              and SCore._s10_geo_endpoints(_sk13, 1)
+              == (App.Vector(-10.0, 0.0, 0.0),
+                  App.Vector(-20.0, 5.0, 0.0))
+              and Sketch.mirror_geometries(_sk13b, [1], 0)
+              == (None, "the mirror line must be a line "
+                  "(that is a Part::GeomCircle)")
+              and SCore.mirror_geometries(_sk13, [0], 0)
+              == (None, "cannot mirror the mirror line itself"))
+
+        check("r18s13_symmetric_constraints_agree",
+              SCore.add_symmetric_constraints(
+                  _sk13, [0], [1, 2], -2)
+              == (0, ["mismatched mirror pairs"])
+              and Sketch.add_symmetric_constraints(
+                  _sk13, [0], _mir13, -2) == (2, [])
+              and len(_sk13.Constraints) == 2)
+
+        _sk13r = _doc13.addObject("Sketcher::SketchObject",
+                                  "SketchRect")
+        _line13(_sk13r, (0.0, 0.0, 0.0), (10.0, 0.0, 0.0))
+        _rect13 = Sketch.rectangular_pattern(
+            _sk13r, [0], App.Vector(20.0, 0.0, 0.0), 2, 3)
+        check("r18s13_rectangular_pattern_agrees",
+              SCore.rectangular_pattern(
+                  _sk13r, [0], App.Vector(20.0, 0.0, 0.0), 0, 2)
+              == (False, "rows and columns must be at least 1")
+              and SCore.rectangular_pattern(
+                  _sk13r, [0], App.Vector(0.0, 0.0, 0.0), 2, 2)
+              == (False, "spacing must be positive")
+              and _rect13 == (True, {"rows": 2, "cols": 3,
+                                     "new_geos": 10})
+              and len(_sk13r.Geometry) == 11
+              and SCore._s10_geo_endpoints(_sk13r, 1)
+              == (App.Vector(20.0, 0.0, 0.0),
+                  App.Vector(30.0, 0.0, 0.0))
+              and Sketch._s10_geo_endpoints(_sk13r, 5)
+              == (App.Vector(0.0, -20.0, 0.0),
+                  App.Vector(10.0, -20.0, 0.0)))
+
+        _sk13c = _doc13.addObject("Sketcher::SketchObject",
+                                  "SketchCirc")
+        _line13(_sk13c, (10.0, 0.0, 0.0), (20.0, 0.0, 0.0))
+        _circ13, _cerr13 = Sketch.circular_pattern(
+            _sk13c, [0], App.Vector(0.0, 0.0, 0.0), 360, 4)
+        _circ_pts13 = [SCore._s10_geo_endpoints(_sk13c, _i)
+                       for _i in (_circ13 or [])]
+        check("r18s13_circular_pattern_agrees",
+              SCore.circular_pattern(
+                  _sk13c, [0], App.Vector(0.0, 0.0, 0.0), 360, 1)
+              == (None, "count must be at least 2")
+              and SCore.circular_pattern(
+                  _sk13c, [0], App.Vector(0.0, 0.0, 0.0), 0, 4)
+              == (None, "angle must be between -360 and 360, "
+                  "not zero")
+              and _cerr13 is None and _circ13 == [1, 2, 3]
+              and (_circ_pts13[0][0]
+                   - App.Vector(0.0, 10.0, 0.0)).Length < 1e-9
+              and (_circ_pts13[0][1]
+                   - App.Vector(0.0, 20.0, 0.0)).Length < 1e-9
+              and (_circ_pts13[1][0]
+                   - App.Vector(-10.0, 0.0, 0.0)).Length < 1e-9
+              and (_circ_pts13[2][1]
+                   - App.Vector(0.0, -20.0, 0.0)).Length < 1e-9
+              and (SCore._s12_rotate_point(
+                       App.Vector(10.0, 0.0, 0.0),
+                       App.Vector(0.0, 0.0, 0.0),
+                       1.5707963267948966)
+                   - App.Vector(0.0, 10.0, 0.0)).Length < 1e-9)
+
+        _sk13m = _doc13.addObject("Sketcher::SketchObject",
+                                  "SketchMoveCopy")
+        _line13(_sk13m, (0.0, 0.0, 0.0), (10.0, 0.0, 0.0))
+        _copy13, _copyerr13 = Sketch.copy_geometries(
+            _sk13m, [0], App.Vector(0.0, 20.0, 0.0))
+        check("r18s13_move_copy_agree",
+              SCore.copy_geometries(
+                  _sk13m, [0], App.Vector(0.0, 0.0, 0.0))
+              == (None, "copy displacement must not be zero")
+              and _copyerr13 is None and _copy13 == [1]
+              and SCore._s10_geo_endpoints(_sk13m, 1)
+              == (App.Vector(0.0, 20.0, 0.0),
+                  App.Vector(10.0, 20.0, 0.0))
+              and len(_sk13m.Geometry) == 3
+              and SCore.move_geometries(_sk13m, [0], "bad")
+              == (False, "bad displacement 'bad'")
+              and Sketch.move_geometries(
+                  _sk13m, [0], App.Vector(5.0, 5.0, 0.0))
+              == (True, None)
+              and SCore._s10_geo_endpoints(_sk13m, 0)
+              == (App.Vector(5.0, 5.0, 0.0),
+                  App.Vector(15.0, 5.0, 0.0)))
+
+        _sk13s = _doc13.addObject("Sketcher::SketchObject",
+                                  "SketchScale")
+        _line13(_sk13s, (0.0, 0.0, 0.0), (40.0, 0.0, 0.0))
+        _line13(_sk13s, (40.0, 0.0, 0.0), (40.0, 30.0, 0.0))
+        _scale13, _sinfo13 = Sketch.scale_geometries(
+            _sk13s, [0, 1], App.Vector(0.0, 0.0, 0.0), 0.5)
+        _scaled_circ13 = SCore._s12_scaled_geometry(
+            _Part.Circle(App.Vector(10.0, 0.0, 0.0),
+                         App.Vector(0.0, 0.0, 1.0), 5.0),
+            App.Vector(0.0, 0.0, 0.0), 2)
+        check("r18s13_scale_agrees",
+              SCore.scale_geometries(
+                  _sk13s, [0, 1], App.Vector(0.0, 0.0, 0.0), 0)
+              == (None, "factor must be positive")
+              and SCore.scale_geometries(
+                  _sk13s, [0, 1], App.Vector(0.0, 0.0, 0.0), "x")
+              == (None, "bad factor 'x'")
+              and _scale13 == [0, 1]
+              and _sinfo13 == {"dropped": 0, "rejoined": 1}
+              and SCore._s10_geo_endpoints(_sk13s, 0)
+              == (App.Vector(0.0, 0.0, 0.0),
+                  App.Vector(20.0, 0.0, 0.0))
+              and Sketch._s10_geo_endpoints(_sk13s, 1)
+              == (App.Vector(20.0, 0.0, 0.0),
+                  App.Vector(20.0, 15.0, 0.0))
+              and len(_sk13s.Geometry) == 2
+              and len(_sk13s.Constraints) == 1
+              and SCore._s12_scale_point(
+                  App.Vector(10.0, 20.0, 0.0),
+                  App.Vector(0.0, 0.0, 0.0), 2)
+              == App.Vector(20.0, 40.0, 0.0)
+              and _scaled_circ13.Center
+              == App.Vector(20.0, 0.0, 0.0)
+              and _scaled_circ13.Radius == 10.0)
+    finally:
+        App.closeDocument(_doc13.Name)
 
 except Exception as exc:
     import traceback
