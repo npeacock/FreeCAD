@@ -83,7 +83,8 @@ they differ, this package wins and the mirror is re-synced
   the S8 snap / inference engine, the S5 ellipse /
   slot / polygon / text create cluster, the S3
   live-box values cluster, the constraint
-  grey-out cluster and the tangent-arc helpers in
+  grey-out cluster, the tangent-arc helpers and the
+  S3 create cluster in
   `ModernDisplaySketchCore.py` behind the
   `ModernDisplaySketch` shim (identity, live rebound-state
   delegation, no cycle either import order, pack apply/revert

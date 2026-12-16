@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-19.
+# verify_r18_gui.py -- R-18 file splits, slices 1-20.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -75,7 +75,7 @@
 # behind the same shim; the S8b assumption log stays in
 # Sketch, and the slice-11/12/13/14 staying-code
 # witnesses and fresh-import probes now name
-# find_constraint_by_signature / snap_to_origin (still
+# find_constraint_by_signature / cleanup_sketch (still
 # in Sketch) instead of the snap engine that moved.
 # Slice 16: the S5 ellipse / slot / polygon / text
 # create cluster (headless builders + live-box value
@@ -101,9 +101,19 @@
 # ModernDisplaySketch.py into the same SketchCore behind
 # the same shim, breaking the S3/S4 mutual dependency so
 # each create cluster can follow as its own slice;
-# SketchCore's exact-import set is unchanged.
+# SketchCore's exact-import set is unchanged.  Slice 20:
+# the S3 create cluster (Line chain, Rectangles, Point,
+# Midpoint Line, plus the axis snap tolerance and snap
+# helpers) moved from ModernDisplaySketch.py into the
+# same SketchCore behind the same shim; its Part /
+# Sketcher imports stay in Sketch for the S4 cluster
+# and the GUI, SketchCore's exact-import set is
+# unchanged, and the earlier staying-code witnesses
+# that named snap_to_origin / add_rectangle /
+# add_tangent_arc now name cleanup_sketch /
+# drag_live_values (still in Sketch).
 # This gate pins the split contract
-# for all nineteen: every old
+# for all twenty: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -399,6 +409,15 @@ constraint_greyout""".split()
 MOVED_S19 = """tangent_arc_params
 tangent_arc_start_dir
 add_tangent_arc_at""".split()
+
+
+# Every name R-18 slice 20 moved (the S3 create cluster:
+# 1 constant + 12 functions).
+MOVED_S20 = """AXIS_SNAP_DEG snap_to_origin snap_line_axis
+add_chain_segment add_tangent_arc restore_chain_tail
+rect_corners_2point rect_corners_3point
+rect_corners_center add_rectangle add_point
+midpoint_line_endpoints add_midpoint_line""".split()
 
 
 def _top_level_defs(path):
@@ -1406,9 +1425,9 @@ def _fresh_import_order_s19(first, second):
         " is SCore.add_tangent_arc_at"
         " and Sketch.add_tangent_arc_at.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.add_tangent_arc.__module__"
+        " and Sketch.cleanup_sketch.__module__"
         " == 'ModernDisplaySketch'"
-        " and not hasattr(SCore, 'add_tangent_arc'))\n"
+        " and not hasattr(SCore, 'cleanup_sketch'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s19-fresh-home-")
     env = dict(_os.environ)
@@ -1426,6 +1445,62 @@ def _fresh_import_order_s19(first, second):
     second_loaded = "R18S19_SECOND_LOADED True" in out
     guided_loaded = "R18S19_GUIDED_LOADED True" in out
     identity = "R18S19_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s20(first, second):
+    """Slice-20 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S3 create cluster.  SketchCore-first
+    must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S20_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S20_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S20_IDENTITY',"
+        " Sketch.snap_to_origin is SCore.snap_to_origin"
+        " and Sketch.add_rectangle is SCore.add_rectangle"
+        " and Sketch.add_midpoint_line"
+        " is SCore.add_midpoint_line"
+        " and Sketch.AXIS_SNAP_DEG is SCore.AXIS_SNAP_DEG"
+        " and Sketch.add_rectangle.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.cleanup_sketch.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'cleanup_sketch'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s20-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s20_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S20_SECOND_LOADED True" in out
+    guided_loaded = "R18S20_GUIDED_LOADED True" in out
+    identity = "R18S20_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -2266,7 +2341,7 @@ try:
     check("r18s6_staying_code_stayed_in_sketch",
           Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
-          and Sketch.add_rectangle.__module__
+          and Sketch.drag_live_values.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
@@ -2637,7 +2712,7 @@ try:
           Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "plane_entries")
-          and Sketch.add_rectangle.__module__
+          and Sketch.drag_live_values.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch")
@@ -3312,13 +3387,13 @@ try:
     check("r18s11_staying_code_stayed_in_sketch",
           Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.snap_to_origin.__module__
+          and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
                           "find_constraint_by_signature")
-          and not hasattr(SCore, "snap_to_origin"))
+          and not hasattr(SCore, "cleanup_sketch"))
 
     check("r18s11_constants_agree",
           (SCore.S10_PICK_TOL_MM,
@@ -3530,13 +3605,13 @@ try:
     check("r18s12_staying_code_stayed_in_sketch",
           Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.snap_to_origin.__module__
+          and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
                           "find_constraint_by_signature")
-          and not hasattr(SCore, "snap_to_origin"))
+          and not hasattr(SCore, "cleanup_sketch"))
 
     check("r18s12_constants_agree",
           (SCore.S11_PICK_TOL_MM, SCore.S11_CHAIN_TOL_MM,
@@ -3774,13 +3849,13 @@ try:
     check("r18s13_staying_code_stayed_in_sketch",
           Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.snap_to_origin.__module__
+          and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
                           "find_constraint_by_signature")
-          and not hasattr(SCore, "snap_to_origin"))
+          and not hasattr(SCore, "cleanup_sketch"))
 
     check("r18s13_constants_agree",
           SCore.S12_PICK_TOL_MM == 2.0
@@ -4042,7 +4117,7 @@ try:
     check("r18s14_staying_code_stayed_in_sketch",
           Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.snap_to_origin.__module__
+          and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
@@ -4292,7 +4367,7 @@ try:
     check("r18s15_staying_code_stayed_in_sketch",
           Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.snap_to_origin.__module__
+          and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
@@ -4300,7 +4375,7 @@ try:
           == "ModernDisplaySketch"
           and not hasattr(SCore,
                           "find_constraint_by_signature")
-          and not hasattr(SCore, "snap_to_origin")
+          and not hasattr(SCore, "cleanup_sketch")
           and Sketch.snap_to_origin.__defaults__
           == (SCore.ORIGIN_SNAP_MM,))
 
@@ -4604,7 +4679,7 @@ try:
     check("r18s16_staying_code_stayed_in_sketch",
           Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.snap_to_origin.__module__
+          and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
@@ -4612,7 +4687,7 @@ try:
           == "ModernDisplaySketch"
           and not hasattr(SCore,
                           "find_constraint_by_signature")
-          and not hasattr(SCore, "snap_to_origin"))
+          and not hasattr(SCore, "cleanup_sketch"))
 
     _v16 = App.Vector
     _raw16 = SCore._ellipse_raw_params(
@@ -4923,7 +4998,7 @@ try:
     check("r18s17_staying_code_stayed_in_sketch",
           Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.snap_to_origin.__module__
+          and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
@@ -4933,7 +5008,7 @@ try:
           == "ModernDisplaySketch"
           and not hasattr(SCore,
                           "find_constraint_by_signature")
-          and not hasattr(SCore, "snap_to_origin")
+          and not hasattr(SCore, "cleanup_sketch")
           and not hasattr(SCore, "drag_live_values"))
 
     _v17 = App.Vector
@@ -5148,7 +5223,7 @@ try:
     check("r18s18_staying_code_stayed_in_sketch",
           Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.snap_to_origin.__module__
+          and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
@@ -5158,7 +5233,7 @@ try:
           == "ModernDisplaySketch"
           and not hasattr(SCore,
                           "find_constraint_by_signature")
-          and not hasattr(SCore, "snap_to_origin")
+          and not hasattr(SCore, "cleanup_sketch")
           and not hasattr(SCore, "drag_live_values"))
 
     _doc18 = App.newDocument("R18S18")
@@ -5383,7 +5458,7 @@ try:
                   for n in MOVED_S19))
 
     check("r18s19_staying_code_stayed_in_sketch",
-          Sketch.add_tangent_arc.__module__
+          Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.arc_center_sweep.__module__
           == "ModernDisplaySketch"
@@ -5391,7 +5466,7 @@ try:
           == "ModernDisplaySketch"
           and Sketch.drag_live_values.__module__
           == "ModernDisplaySketch"
-          and not hasattr(SCore, "add_tangent_arc")
+          and not hasattr(SCore, "cleanup_sketch")
           and not hasattr(SCore, "arc_center_sweep")
           and not hasattr(SCore, "arc_tangent_fields"))
 
@@ -5565,6 +5640,375 @@ try:
                   ("radius", "Radius", 10.0, "mm", False)])
     finally:
         App.closeDocument(_doc19.Name)
+
+
+    # --- R-18 slice 20: S3 create cluster ---
+    check("r18s20_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in MOVED_S20:
+        check("r18s20_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s20_all_moved_names_identity",
+          len(MOVED_S20) == 13
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S20),
+          "moved=%d" % len(MOVED_S20))
+
+    _defined_s20 = [n for n in MOVED_S20
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s20_moved_defs_live_in_sketchcore",
+          len(_defined_s20) == 12,
+          "defined=%d" % len(_defined_s20))
+
+    check("r18s20_axis_constant_agree",
+          Sketch.AXIS_SNAP_DEG == 3.0
+          and SCore.AXIS_SNAP_DEG == 3.0
+          and Sketch.AXIS_SNAP_DEG is SCore.AXIS_SNAP_DEG)
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s20_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S20 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S20
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s20_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s20(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s20_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s20(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    check("r18s20_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s20_helpers_resolve_in_sketchcore_globals",
+          SCore.add_chain_segment.__globals__[
+              "snap_line_axis"] is SCore.snap_line_axis
+          and SCore.add_tangent_arc.__globals__[
+              "add_tangent_arc_at"] is SCore.add_tangent_arc_at
+          and SCore.add_midpoint_line.__globals__[
+              "midpoint_line_endpoints"]
+          is SCore.midpoint_line_endpoints
+          and SCore.snap_line_axis.__globals__[
+              "_math"].__name__ == "math"
+          and SCore.add_rectangle.__globals__[
+              "Part"].__name__ == "Part"
+          and SCore.add_rectangle.__globals__[
+              "Sketcher"].__name__ == "Sketcher"
+          and SCore.snap_to_origin.__defaults__
+          == (SCore.ORIGIN_SNAP_MM,)
+          and SCore.snap_line_axis.__defaults__ == (3.0,)
+          and SCore.add_chain_segment.__defaults__ == (None,)
+          and SCore.add_rectangle.__defaults__ == (None, False))
+
+    check("r18s20_staying_code_stayed_in_sketch",
+          Sketch.arc_center_sweep.__module__
+          == "ModernDisplaySketch"
+          and Sketch.arc_tangent_fields.__module__
+          == "ModernDisplaySketch"
+          and Sketch.drag_live_values.__module__
+          == "ModernDisplaySketch"
+          and Sketch.cleanup_sketch.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "arc_center_sweep")
+          and not hasattr(SCore, "arc_tangent_fields")
+          and not hasattr(SCore, "drag_live_values")
+          and not hasattr(SCore, "cleanup_sketch")
+          and Sketch.Part.__name__ == "Part"
+          and Sketch.Sketcher.__name__ == "Sketcher")
+
+    def _vec20(v):
+        if v is None:
+            return None
+        return (round(v.x, 9), round(v.y, 9), round(v.z, 9))
+
+    def _vecs20(vs):
+        if vs is None:
+            return None
+        return tuple(_vec20(v) for v in vs)
+
+    def _cons20(sk):
+        return [(c.Type, c.First, c.FirstPos, c.Second,
+                 c.SecondPos, c.Third, c.ThirdPos)
+                for c in sk.Constraints]
+
+    def _geos20(sk):
+        out = []
+        for g in sk.Geometry:
+            if hasattr(g, "StartPoint"):
+                out.append((g.TypeId, _vec20(g.StartPoint),
+                            _vec20(g.EndPoint)))
+            elif hasattr(g, "X"):
+                out.append((g.TypeId, round(g.X, 9),
+                            round(g.Y, 9)))
+            else:
+                out.append((g.TypeId,))
+        return out
+
+    check("r18s20_snap_origin_agree",
+          _vec20(SCore.snap_to_origin((1.0, 1.0, 0.0)))
+          == (0.0, 0.0, 0.0)
+          and _vec20(Sketch.snap_to_origin((10.0, 0.0, 0.0)))
+          == (10.0, 0.0, 0.0)
+          and _vec20(SCore.snap_to_origin(
+              (5.0, 0.0, 0.0), tolerance=6.0)) == (0.0, 0.0, 0.0)
+          and _vec20(Sketch.snap_to_origin(
+              (5.0, 0.0, 0.0), tolerance=4.0)) == (5.0, 0.0, 0.0)
+          and SCore.snap_to_origin("junk") is None
+          and Sketch.snap_to_origin(None) is None)
+
+    _axis20 = SCore.snap_line_axis((0, 0, 0), (40, 1, 0))
+    _axis20b = Sketch.snap_line_axis((0, 0, 0), (1, 40, 0))
+    _axis20c = SCore.snap_line_axis((0, 0, 0), (40, 40, 0))
+    check("r18s20_snap_axis_agree",
+          (_vec20(_axis20[0]), _axis20[1])
+          == ((40.0, 0.0, 0.0), "horizontal")
+          and (_vec20(_axis20b[0]), _axis20b[1])
+          == ((0.0, 40.0, 0.0), "vertical")
+          and (_vec20(_axis20c[0]), _axis20c[1])
+          == ((40.0, 40.0, 0.0), None)
+          and Sketch.snap_line_axis("junk", (1, 0, 0))
+          == (None, None)
+          and _vec20(SCore.snap_line_axis(
+              (0, 0, 0), (40, 4, 0), tol_deg=10.0)[0])
+          == (40.0, 0.0, 0.0)
+          and Sketch.snap_line_axis((0, 0, 0), (40, 4, 0))[1]
+          is None)
+
+    check("r18s20_rect_corners_2_3_agree",
+          _vecs20(SCore.rect_corners_2point(
+              (10, 10, 0), (50, 40, 0)))
+          == ((10.0, 10.0, 0.0), (50.0, 10.0, 0.0),
+              (50.0, 40.0, 0.0), (10.0, 40.0, 0.0))
+          and _vecs20(Sketch.rect_corners_3point(
+              (0, 0, 0), (40, 0, 0), (10, -30, 0)))
+          == ((0.0, 0.0, 0.0), (40.0, 0.0, 0.0),
+              (40.0, -30.0, 0.0), (0.0, -30.0, 0.0))
+          and _vecs20(SCore.rect_corners_3point(
+              (0, 0, 0), (30, 40, 0), (0, 40, 0)))
+          == ((0.0, 0.0, 0.0), (30.0, 40.0, 0.0),
+              (10.8, 54.4, 0.0), (-19.2, 14.4, 0.0))
+          and Sketch.rect_corners_2point(
+              (10, 10, 0), (10, 10, 0)) is None
+          and SCore.rect_corners_3point(
+              (0, 0, 0), (40, 0, 0), (10, 0, 0)) is None)
+
+    check("r18s20_rect_center_midpoint_agree",
+          _vecs20(SCore.rect_corners_center(
+              (20, 20, 0), (50, 40, 0)))
+          == ((-10.0, 0.0, 0.0), (50.0, 0.0, 0.0),
+              (50.0, 40.0, 0.0), (-10.0, 40.0, 0.0))
+          and Sketch.rect_corners_center(
+              (20, 20, 0), (20, 40, 0)) is None
+          and _vecs20(SCore.midpoint_line_endpoints(
+              (20, 10, 0), (50, 10, 0)))
+          == ((-10.0, 10.0, 0.0), (50.0, 10.0, 0.0))
+          and _vecs20(Sketch.midpoint_line_endpoints(
+              (0, 0, 0), (30, 40, 0)))
+          == ((-30.0, -40.0, 0.0), (30.0, 40.0, 0.0))
+          and SCore.midpoint_line_endpoints(
+              (5, 5, 0), (5, 5, 0)) is None)
+
+    _doc20 = App.newDocument("R18S20")
+    try:
+        def _sk20(name):
+            sk = _doc20.addObject(
+                "Sketcher::SketchObject", name)
+            _doc20.recompute()
+            return sk
+
+        _chain20 = _sk20("Chain")
+        _r20a = SCore.add_chain_segment(
+            _chain20, (1.0, 1.0, 0.0), (40.0, 1.5, 0.0))
+        check("r18s20_chain_segment_agree",
+              _r20a is not None
+              and _r20a["kind"] == "line"
+              and _r20a["geo"] == 0
+              and _vec20(_r20a["start"]) == (0.0, 0.0, 0.0)
+              and _vec20(_r20a["end"]) == (40.0, 0.0, 0.0)
+              and _r20a["axis"] == "horizontal"
+              and _r20a["origin"] is True
+              and _r20a["prev_geo"] is None
+              and _cons20(_chain20)
+              == [("Coincident", 0, 1, -1, 1, -2000, 0),
+                  ("Horizontal", 0, 0, -2000, 0, -2000, 0)])
+
+        _r20b = Sketch.add_chain_segment(
+            _chain20, (40.0, 0.0, 0.0), (41.0, 40.0, 0.0),
+            prev_geo=_r20a["geo"])
+        check("r18s20_chain_second_refusals_agree",
+              _r20b is not None
+              and _r20b["geo"] == 1
+              and _vec20(_r20b["end"]) == (40.0, 40.0, 0.0)
+              and _r20b["axis"] == "vertical"
+              and _r20b["prev_geo"] == 0
+              and ("Coincident", 0, 2, 1, 1, -2000, 0)
+              in _cons20(_chain20)
+              and SCore.add_chain_segment(
+                  _chain20, (10, 10, 0), (10, 10, 0)) is None
+              and Sketch.add_chain_segment(
+                  _chain20, "junk", (10, 10, 0)) is None
+              and len(_chain20.Geometry) == 2)
+
+        _r20c = Sketch.add_tangent_arc(
+            _chain20, _r20b["geo"], App.Vector(60.0, 50.0, 0.0))
+        check("r18s20_tangent_arc_wrapper_agree",
+              _r20c is not None
+              and _r20c["kind"] == "arc"
+              and _r20c["geo"] == 2
+              and _vec20(_r20c["center"]) == (52.5, 40.0, 0.0)
+              and round(_r20c["radius"], 9) == 12.5
+              and _vec20(_r20c["start"]) == (40.0, 40.0, 0.0)
+              and _vec20(_r20c["end"]) == (60.0, 50.0, 0.0)
+              and ("Tangent", 1, 2, 2, 1, -2000, 0)
+              in _cons20(_chain20))
+
+        _rest20 = _sk20("RestoreLine")
+        _ra20 = SCore.add_chain_segment(
+            _rest20, (0.0, 0.0, 0.0), (40.0, 0.0, 0.0))
+        _rb20 = SCore.add_chain_segment(
+            _rest20, (40.0, 0.0, 0.0), (40.0, 40.0, 0.0),
+            prev_geo=_ra20["geo"])
+        _before20 = (_geos20(_rest20), _cons20(_rest20))
+        check("r18s20_restore_line_agree",
+              Sketch.restore_chain_tail(_rest20, _rb20) == 1
+              and (_geos20(_rest20), _cons20(_rest20))
+              == _before20
+              and SCore.restore_chain_tail(_rest20, None)
+              is None)
+
+        _rest20b = _sk20("RestoreArc")
+        _rc20 = Sketch.add_chain_segment(
+            _rest20b, (0.0, 0.0, 0.0), (40.0, 0.0, 0.0))
+        _rd20 = Sketch.add_tangent_arc(
+            _rest20b, _rc20["geo"], App.Vector(50.0, 10.0, 0.0))
+        _before20b = (_geos20(_rest20b), _cons20(_rest20b))
+        check("r18s20_restore_arc_agree",
+              SCore.restore_chain_tail(_rest20b, _rd20) == 1
+              and (_geos20(_rest20b), _cons20(_rest20b))
+              == _before20b)
+
+        _rect20 = _sk20("RectAxis")
+        _rect20res = SCore.add_rectangle(
+            _rect20, SCore.rect_corners_2point(
+                (0, 0, 0), (50, 30, 0)))
+        check("r18s20_rectangle_axis_agree",
+              _rect20res == ([0, 1, 2, 3], [])
+              and [c[0] for c in _cons20(_rect20)]
+              == ["Coincident"] * 4
+              + ["Horizontal", "Vertical",
+                 "Horizontal", "Vertical"]
+              and _geos20(_rect20)[0]
+              == ("Part::GeomLineSegment", (0.0, 0.0, 0.0),
+                  (50.0, 0.0, 0.0)))
+
+        _rect20b = _sk20("RectRot")
+        _rect20bres = Sketch.add_rectangle(
+            _rect20b, Sketch.rect_corners_3point(
+                (0, 0, 0), (30, 40, 0), (0, 40, 0)))
+        check("r18s20_rectangle_rotated_agree",
+              _rect20bres == ([0, 1, 2, 3], [])
+              and [c[0] for c in _cons20(_rect20b)]
+              == ["Coincident"] * 4
+              + ["Parallel", "Parallel", "Perpendicular"])
+
+        _rect20c = _sk20("RectCorner0")
+        _rect20cres = Sketch.add_rectangle(
+            _rect20c, Sketch.rect_corners_2point(
+                (0, 0, 0), (50, 30, 0)), snap="corner0")
+        _rect20d = _sk20("RectCenterPt")
+        _rect20dres = SCore.add_rectangle(
+            _rect20d, SCore.rect_corners_center(
+                (20, 15, 0), (45, 30, 0)), center_point=True)
+        _rect20e = _sk20("RectSnapCenter")
+        _rect20eres = Sketch.add_rectangle(
+            _rect20e, Sketch.rect_corners_center(
+                (0, 0, 0), (25, 15, 0)), snap="center")
+        check("r18s20_rectangle_snap_center_agree",
+              _rect20cres == ([0, 1, 2, 3], [8])
+              and _cons20(_rect20c)[-1]
+              == ("Coincident", 0, 1, -1, 1, -2000, 0)
+              and _rect20dres == ([0, 1, 2, 3], [8])
+              and _cons20(_rect20d)[-1]
+              == ("Symmetric", 0, 1, 2, 1, 4, 1)
+              and bool(_rect20d.getConstruction(4))
+              and _rect20eres == ([0, 1, 2, 3], [8, 9])
+              and _cons20(_rect20e)[-1]
+              == ("Coincident", 4, 1, -1, 1, -2000, 0))
+
+        check("r18s20_rectangle_degenerate_agree",
+              SCore.add_rectangle(_rect20e, None) is None
+              and Sketch.add_rectangle(
+                  _rect20e, [(0, 0, 0)] * 4) is None
+              and SCore.add_rectangle(
+                  _rect20e,
+                  [(0, 0, 0), (10, 0, 0), (10, 10, 0)])
+              is None
+              and Sketch.add_rectangle(_rect20e, "junkjunk")
+              is None)
+
+        _pts20 = _sk20("Points")
+        _pt20a = SCore.add_point(_pts20, (1.0, 0.5, 0.0))
+        _pt20b = Sketch.add_point(_pts20, (30.0, 20.0, 0.0))
+        check("r18s20_point_agree",
+              _pt20a[0] == 0
+              and _vec20(_pt20a[1]) == (0.0, 0.0, 0.0)
+              and _pt20b[0] == 1
+              and _vec20(_pt20b[1]) == (30.0, 20.0, 0.0)
+              and _cons20(_pts20)
+              == [("Coincident", 0, 1, -1, 1, -2000, 0)]
+              and SCore.add_point(_pts20, "junk") is None
+              and len(_pts20.Geometry) == 2)
+
+        _mid20 = _sk20("MidLine")
+        _mid20res = SCore.add_midpoint_line(
+            _mid20, (20.0, 10.0, 0.0), (50.0, 10.0, 0.0))
+        check("r18s20_midpoint_line_agree",
+              _mid20res == (0, 1, [0])
+              and _geos20(_mid20)
+              == [("Part::GeomLineSegment", (-10.0, 10.0, 0.0),
+                   (50.0, 10.0, 0.0)),
+                  ("Part::GeomPoint", 20.0, 10.0)]
+              and _cons20(_mid20)
+              == [("Symmetric", 0, 1, 0, 2, 1, 1)]
+              and bool(_mid20.getConstruction(1)))
+
+        _mid20b = _sk20("MidLineOrigin")
+        _mid20bres = Sketch.add_midpoint_line(
+            _mid20b, (1.0, 0.0, 0.0), (40.0, 0.0, 0.0))
+        _mid20geo = _mid20b.Geometry[0]
+        check("r18s20_midpoint_line_origin_agree",
+              _mid20bres == (0, None, [0])
+              and _cons20(_mid20b)
+              == [("Symmetric", 0, 1, 0, 2, -1, 1)]
+              and abs(_mid20geo.StartPoint.x
+                      + _mid20geo.EndPoint.x) < 1e-6
+              and Sketch.add_midpoint_line(
+                  _mid20b, (5, 5, 0), (5, 5, 0)) is None
+              and len(_mid20b.Geometry) == 1)
+    finally:
+        App.closeDocument(_doc20.Name)
 
 
 except Exception as exc:

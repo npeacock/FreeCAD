@@ -86,7 +86,7 @@ import ModernDisplayAssumptions as _Assumptions
 import ModernDisplayParameters as _Parameters
 import ModernDisplayRegistry as _Registry
 
-# R-18 slices 6-19 shim: re-export the S6 spline headless
+# R-18 slices 6-20 shim: re-export the S6 spline headless
 # core, the HX-1 sketch-contrast cluster, the core
 # status / plane / grid+snap cluster, the dimension
 # parse/spec cluster, the dimension apply/edit/driving
@@ -105,12 +105,26 @@ import ModernDisplayRegistry as _Registry
 # builders + live-box value helpers), the S3
 # live-box values cluster (3-point / centre rectangle
 # and Midpoint Line field + typed-point helpers), the
-# constraint applicability / grey-out cluster and the
+# constraint applicability / grey-out cluster, the
 # tangent-arc helpers (arc parameters, endpoint tangent
-# direction, tangent-arc placement) from their new
-# home.  These are the same objects, not copies; no
-# rebound state is involved.
+# direction, tangent-arc placement) and the S3 create
+# cluster (Line chain, Rectangles, Point, Midpoint
+# Line) from their new home.  These are the same
+# objects, not copies; no rebound state is involved.
 from ModernDisplaySketchCore import (  # noqa: F401
+    AXIS_SNAP_DEG,
+    snap_to_origin,
+    snap_line_axis,
+    add_chain_segment,
+    add_tangent_arc,
+    restore_chain_tail,
+    rect_corners_2point,
+    rect_corners_3point,
+    rect_corners_center,
+    add_rectangle,
+    add_point,
+    midpoint_line_endpoints,
+    add_midpoint_line,
     tangent_arc_params,
     tangent_arc_start_dir,
     add_tangent_arc_at,
@@ -1867,482 +1881,21 @@ def apply_arc_exact_chord(sketch, geo_id, chord):
 
 # ---------------------------------------------------------------------------
 # S3 create tools (headless-safe): Line chain, Rectangles, Point,
-# Midpoint Line. The GUI (manager + commands below) calls these; nothing
-# here touches Qt or the view.
-#
-# Two probes shape this section (2026-12-07, stock 26.3, Xvfb):
-# - A left-drag starting ON a line endpoint moves the endpoint (35.7 mm
-#   on a 30 mm drag) — the stock drag-move runs under any click-drag
-#   with no tool active. The tangent-arc gesture therefore RESTORES the
-#   chain tail (delete + re-add, see restore_chain_tail) before placing
-#   the arc; it never trusts the endpoint to have stayed put.
-#   setGeometry/movePoint do NOT exist in this build (the P9 finding),
-#   so delete + re-add is the restore path.
-# - `Sketcher_CreateRectangle3Points` does NOT exist as a command in
-#   26.3 (the stock-measurement doc's C4 command name is wrong): the
-#   3-point rectangle is a MODE of `Sketcher_CreateRectangle`
-#   (ConstructionMethod::ThreePoints, chosen in the tool widget). The
-#   clone therefore implements all three rectangle variants itself
-#   (add_rectangle) instead of driving the stock mode combo — the S2
-#   finding that stock tool widgets cannot be driven applies here too.
+# Midpoint Line.
+# The S3 create cluster (axis snap tolerance + snap
+# helpers, chain segment / tangent-arc wrapper /
+# chain-tail restore, rectangle corners + builder,
+# point, Midpoint Line endpoints + builder) moved
+# verbatim to ModernDisplaySketchCore in R-18 slice 20
+# and is re-exported above.  The GUI create tools
+# resolve the moved names through the shim.
+# Part / Sketcher stay imported here: the S4 create
+# cluster and the GUI below resolve those globals in
+# this module.
 # ---------------------------------------------------------------------------
 
 import Part
 import Sketcher
-
-# Snap tolerances (sketch mm / degrees). The line axis snap mirrors the
-# stock line handler's auto H/V suggestion; the origin snap mirrors the
-# S1 E9 prompt ("snap the first point to the origin"). Both are
-# inferences the S8b assumption log will surface; S3 records them here.
-# ORIGIN_SNAP_MM moved verbatim to
-# ModernDisplaySketchCore in R-18 slice 15 and is
-# re-exported above (snap_to_origin's default below
-# binds the shimmed value).
-AXIS_SNAP_DEG = 3.0
-
-
-def snap_to_origin(pt, tolerance=ORIGIN_SNAP_MM):
-    """App.Vector(pt) snapped to the origin when within tolerance."""
-    try:
-        p = App.Vector(pt)
-    except Exception:
-        return None
-    if p.Length <= tolerance:
-        return App.Vector(0.0, 0.0, 0.0)
-    return p
-
-
-def snap_line_axis(start_pt, end_pt, tol_deg=AXIS_SNAP_DEG):
-    """(snapped_end, kind) for a line start -> end.
-
-    When the segment is within ``tol_deg`` of an axis, the end is
-    snapped exactly onto that axis through the start point and kind is
-    "horizontal" or "vertical"; otherwise the end is unchanged and kind
-    is None.
-    """
-    try:
-        s = App.Vector(start_pt)
-        e = App.Vector(end_pt)
-    except Exception:
-        return None, None
-    dx = e.x - s.x
-    dy = e.y - s.y
-    if abs(dx) < 1e-12 and abs(dy) < 1e-12:
-        return e, None
-    angle = _math.degrees(_math.atan2(dy, dx)) % 180.0
-    d_h = min(angle, 180.0 - angle)
-    d_v = abs(angle - 90.0)
-    if d_h <= tol_deg and d_h <= d_v:
-        return App.Vector(e.x, s.y, 0.0), "horizontal"
-    if d_v <= tol_deg:
-        return App.Vector(s.x, e.y, 0.0), "vertical"
-    return e, None
-
-
-def add_chain_segment(sketch, start_pt, end_pt, prev_geo=None):
-    """Add one line segment of a chain.
-
-    Returns {"geo", "start", "end", "axis", "origin"} or None for a
-    zero-length segment. Axis snap (see snap_line_axis) adds the H/V
-    constraint; origin snap places a start within ORIGIN_SNAP_MM of
-    the origin exactly at the origin with a Coincident to (-1, 1);
-    Coincident(prev end, this start) joins the chain when prev_geo is
-    given. "kind" is "line" (the restore path's discriminator).
-    """
-    try:
-        s = App.Vector(start_pt)
-        e = App.Vector(end_pt)
-    except Exception:
-        return None
-    if (e.sub(s)).Length < 1e-9:
-        return None
-    origin_snapped = False
-    if s.Length <= ORIGIN_SNAP_MM:
-        s = App.Vector(0.0, 0.0, 0.0)
-        origin_snapped = True
-    e, axis_kind = snap_line_axis(s, e)
-    if (e.sub(s)).Length < 1e-9:
-        return None
-    try:
-        geo = sketch.addGeometry(
-            Part.LineSegment(App.Vector(s), App.Vector(e)), False)
-    except Exception:
-        return None
-    if origin_snapped:
-        try:
-            sketch.addConstraint(
-                Sketcher.Constraint("Coincident", geo, 1, -1, 1))
-        except Exception:
-            pass
-    if prev_geo is not None:
-        try:
-            sketch.addConstraint(
-                Sketcher.Constraint("Coincident", prev_geo, 2, geo, 1))
-        except Exception:
-            pass
-    if axis_kind == "horizontal":
-        try:
-            sketch.addConstraint(Sketcher.Constraint("Horizontal", geo))
-        except Exception:
-            pass
-    elif axis_kind == "vertical":
-        try:
-            sketch.addConstraint(Sketcher.Constraint("Vertical", geo))
-        except Exception:
-            pass
-    try:
-        sketch.solve()
-    except Exception:
-        pass
-    return {"kind": "line", "geo": geo, "start": App.Vector(s),
-            "end": App.Vector(e), "axis": axis_kind,
-            "origin": origin_snapped, "prev_geo": prev_geo}
-
-
-# tangent_arc_params moved verbatim to
-# ModernDisplaySketchCore in R-18 slice 19 (with the
-# other tangent-arc helpers) and is re-exported above.
-# The S4 live-box arc_tangent_fields below resolves it
-# through the shim.
-
-
-def add_tangent_arc(sketch, prev_geo, end_pt):
-    """Arc from the end of prev_geo, tangent to it, ending at end_pt.
-
-    The chain-tail wrapper of add_tangent_arc_at (pos 2). Endpoint
-    Tangent ONLY — no separate Coincident: the endpoint Tangent
-    already implies the joint (the stock Polyline adds Tangent XOR
-    Coincident, never both, and Coincident + Tangent together solve
-    RedundantConstraints, rc -2 — probed 2026-12-07). Returns the
-    segment record (kind "arc") or None when degenerate.
-    """
-    return add_tangent_arc_at(sketch, prev_geo, 2, end_pt)
-
-
-def restore_chain_tail(sketch, record):
-    """Undo a stock drag-move of the chain's tail geometry.
-
-    Deletes the moved geometry and re-adds it at its recorded
-    endpoints with its constraints rebuilt (the record is a segment
-    dict from add_chain_segment / add_tangent_arc). The record must
-    be the NEWEST geometry — deleting it removes only its own
-    constraints, and the re-add takes the same geo id. Returns the
-    new geo id, or None.
-    """
-    if record is None:
-        return None
-    try:
-        geo = record["geo"]
-        prev_geo = record.get("prev_geo")
-        sketch.delGeometry(geo)
-    except Exception:
-        return None
-    try:
-        if record["kind"] == "arc":
-            arc = Part.ArcOfCircle(
-                Part.Circle(record["center"], App.Vector(0, 0, 1),
-                            record["radius"]),
-                record["a1"], record["a2"])
-            new_geo = sketch.addGeometry(arc, False)
-            try:
-                sketch.addConstraint(
-                    Sketcher.Constraint("Tangent", prev_geo, 2,
-                                        new_geo, 1))
-            except Exception:
-                pass
-        else:
-            new_geo = sketch.addGeometry(
-                Part.LineSegment(App.Vector(record["start"]),
-                                 App.Vector(record["end"])), False)
-            if record.get("origin"):
-                try:
-                    sketch.addConstraint(
-                        Sketcher.Constraint("Coincident", new_geo, 1,
-                                            -1, 1))
-                except Exception:
-                    pass
-            if prev_geo is not None:
-                try:
-                    sketch.addConstraint(
-                        Sketcher.Constraint("Coincident", prev_geo, 2,
-                                            new_geo, 1))
-                except Exception:
-                    pass
-            if record.get("axis") == "horizontal":
-                try:
-                    sketch.addConstraint(
-                        Sketcher.Constraint("Horizontal", new_geo))
-                except Exception:
-                    pass
-            elif record.get("axis") == "vertical":
-                try:
-                    sketch.addConstraint(
-                        Sketcher.Constraint("Vertical", new_geo))
-                except Exception:
-                    pass
-    except Exception:
-        return None
-    try:
-        sketch.solve()
-    except Exception:
-        pass
-    return new_geo
-
-
-def rect_corners_2point(p1, p2):
-    """Ordered corners [p1, (p2.x, p1.y), p2, (p1.x, p2.y)], or None."""
-    try:
-        a = App.Vector(p1)
-        b = App.Vector(p2)
-    except Exception:
-        return None
-    if (b.sub(a)).Length < 1e-9:
-        return None
-    return [App.Vector(a),
-            App.Vector(b.x, a.y, 0.0),
-            App.Vector(b),
-            App.Vector(a.x, b.y, 0.0)]
-
-
-def rect_corners_3point(p1, p2, p3):
-    """Ordered corners for the 3-point rectangle: p1 -> p2 is the
-    width edge; p3 sets the height on its side of that edge.
-    Returns None when p3 is colinear with p1-p2 (no height) or the
-    width edge is degenerate.
-    """
-    try:
-        a = App.Vector(p1)
-        b = App.Vector(p2)
-        c = App.Vector(p3)
-    except Exception:
-        return None
-    edge = b.sub(a)
-    el = edge.Length
-    if el < 1e-9:
-        return None
-    u = edge.multiply(1.0 / el)
-    n = App.Vector(-u.y, u.x, 0.0)
-    h = (c.sub(a)).dot(n)
-    if abs(h) < 1e-9:
-        return None
-    off = n.multiply(h)
-    return [App.Vector(a), App.Vector(b),
-            b.add(off), a.add(off)]
-
-
-def rect_corners_center(center, corner):
-    """Ordered corners for the centre rectangle, or None when the
-    corner shares the centre's x or y (no width / no height).
-    """
-    try:
-        c = App.Vector(center)
-        k = App.Vector(corner)
-    except Exception:
-        return None
-    dx = k.x - c.x
-    dy = k.y - c.y
-    if abs(dx) < 1e-9 or abs(dy) < 1e-9:
-        return None
-    return [App.Vector(c.x - dx, c.y - dy, 0.0),
-            App.Vector(c.x + dx, c.y - dy, 0.0),
-            App.Vector(c.x + dx, c.y + dy, 0.0),
-            App.Vector(c.x - dx, c.y + dy, 0.0)]
-
-
-def add_rectangle(sketch, corners, snap=None, center_point=False):
-    """Create a 4-line rectangle from ordered corners + the stock
-    alignment constraints (the DrawSketchHandlerRectangle rule: 2H+2V
-    when the edges are axis-aligned, else 2 Parallel + 1
-    Perpendicular). snap: None | "corner0" (Coincident corners[0] to
-    the origin) | "center" (the centre point is Coincident to the
-    origin). center_point: the Center variant always creates a
-    construction point at the centre + Symmetric(diagonal corners,
-    point) — that is what makes the rectangle centre-anchored and
-    parametric; snap="center" implies center_point. The origin
-    Coincident is only added when the centre is origin-snapped.
-    Returns (geo_ids, extra_constraint_indices) or None when
-    degenerate.
-    """
-    if corners is None or len(corners) != 4:
-        return None
-    try:
-        pts = [App.Vector(c) for c in corners]
-    except Exception:
-        return None
-    for i in range(4):
-        if (pts[(i + 1) % 4].sub(pts[i])).Length < 1e-9:
-            return None
-    try:
-        geos = []
-        for i in range(4):
-            geos.append(sketch.addGeometry(
-                Part.LineSegment(pts[i], pts[(i + 1) % 4]), False))
-    except Exception:
-        return None
-    for i in range(4):
-        try:
-            sketch.addConstraint(Sketcher.Constraint(
-                "Coincident", geos[i], 2, geos[(i + 1) % 4], 1))
-        except Exception:
-            pass
-    # Alignment: axis-aligned edges take H/V, a rotated rectangle
-    # takes the Parallel + Perpendicular set (3 constraints — a 4th
-    # perpendicular would be redundant: 3 right angles imply the 4th).
-    axis_aligned = True
-    for i in range(4):
-        d = pts[(i + 1) % 4].sub(pts[i])
-        if abs(d.x) >= 1e-9 and abs(d.y) >= 1e-9:
-            axis_aligned = False
-            break
-    if axis_aligned:
-        for g in geos:
-            try:
-                gg = sketch.Geometry[g]
-                d = gg.EndPoint.sub(gg.StartPoint)
-                if abs(d.y) < 1e-9:
-                    sketch.addConstraint(
-                        Sketcher.Constraint("Horizontal", g))
-                elif abs(d.x) < 1e-9:
-                    sketch.addConstraint(
-                        Sketcher.Constraint("Vertical", g))
-            except Exception:
-                continue
-    else:
-        try:
-            sketch.addConstraint(Sketcher.Constraint(
-                "Parallel", geos[0], geos[2]))
-        except Exception:
-            pass
-        try:
-            sketch.addConstraint(Sketcher.Constraint(
-                "Parallel", geos[1], geos[3]))
-        except Exception:
-            pass
-        try:
-            sketch.addConstraint(Sketcher.Constraint(
-                "Perpendicular", geos[0], geos[1]))
-        except Exception:
-            pass
-    extra = []
-    if snap == "corner0":
-        try:
-            extra.append(sketch.addConstraint(
-                Sketcher.Constraint("Coincident", geos[0], 1, -1, 1)))
-        except Exception:
-            pass
-    # Centre anchor: the construction centre point + Symmetric are
-    # what make a Center-variant rectangle centre-anchored (moving
-    # the point moves the rectangle); they are created whether or
-    # not the centre is origin-snapped. snap="center" implies
-    # center_point. The origin Coincident is only added when the
-    # centre is origin-snapped.
-    if snap == "center" or center_point:
-        try:
-            cx = sum(p.x for p in pts) / 4.0
-            cy = sum(p.y for p in pts) / 4.0
-            pt_geo = sketch.addGeometry(
-                Part.Point(App.Vector(cx, cy, 0.0)), True)
-            extra.append(sketch.addConstraint(
-                Sketcher.Constraint("Symmetric", geos[0], 1, geos[2], 1,
-                                    pt_geo, 1)))
-            if snap == "center":
-                extra.append(sketch.addConstraint(
-                    Sketcher.Constraint("Coincident", pt_geo, 1, -1, 1)))
-        except Exception:
-            pass
-    try:
-        sketch.solve()
-    except Exception:
-        pass
-    return (geos, extra)
-
-
-def add_point(sketch, pt):
-    """Add a sketch point; origin snap + Coincident when within
-    ORIGIN_SNAP_MM of the origin. Returns (geo_id, actual_pt) or None.
-    """
-    try:
-        p = App.Vector(pt)
-    except Exception:
-        return None
-    snapped = p.Length <= ORIGIN_SNAP_MM
-    if snapped:
-        p = App.Vector(0.0, 0.0, 0.0)
-    try:
-        geo = sketch.addGeometry(Part.Point(App.Vector(p)), False)
-    except Exception:
-        return None
-    if snapped:
-        try:
-            sketch.addConstraint(
-                Sketcher.Constraint("Coincident", geo, 1, -1, 1))
-        except Exception:
-            pass
-    try:
-        sketch.solve()
-    except Exception:
-        pass
-    return (geo, App.Vector(p))
-
-
-def midpoint_line_endpoints(mid_pt, end_pt):
-    """(a, b): the line through mid_pt and end_pt, symmetric about
-    mid_pt — or None when the two points coincide.
-    """
-    try:
-        m = App.Vector(mid_pt)
-        e = App.Vector(end_pt)
-    except Exception:
-        return None
-    d = e.sub(m)
-    if d.Length < 1e-9:
-        return None
-    return (m.sub(d), m.add(d))
-
-
-def add_midpoint_line(sketch, mid_pt, end_pt):
-    """Line centred on mid_pt through end_pt: a construction point at
-    the midpoint + Symmetric(endpoints, midpoint). When the midpoint
-    is origin-snapped the symmetry point is the origin itself
-    ((-1, 1)) and no construction point is needed. Returns
-    (line_geo, mid_geo_or_None, [constraint indices]) or None.
-    """
-    ends = midpoint_line_endpoints(mid_pt, end_pt)
-    if ends is None:
-        return None
-    a, b = ends
-    try:
-        m = App.Vector(mid_pt)
-    except Exception:
-        return None
-    mid_snapped = m.Length <= ORIGIN_SNAP_MM
-    if mid_snapped:
-        m = App.Vector(0.0, 0.0, 0.0)
-    try:
-        line_geo = sketch.addGeometry(
-            Part.LineSegment(App.Vector(a), App.Vector(b)), False)
-    except Exception:
-        return None
-    idxs = []
-    mid_geo = None
-    try:
-        if mid_snapped:
-            idxs.append(sketch.addConstraint(
-                Sketcher.Constraint("Symmetric", line_geo, 1,
-                                    line_geo, 2, -1, 1)))
-        else:
-            mid_geo = sketch.addGeometry(
-                Part.Point(App.Vector(m)), True)
-            idxs.append(sketch.addConstraint(
-                Sketcher.Constraint("Symmetric", line_geo, 1,
-                                    line_geo, 2, mid_geo, 1)))
-    except Exception:
-        pass
-    try:
-        sketch.solve()
-    except Exception:
-        pass
-    return (line_geo, mid_geo, idxs)
 
 
 # --- S3 live-box values for the clone create tools --------------------------
