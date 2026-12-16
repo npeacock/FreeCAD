@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-15.
+# verify_r18_gui.py -- R-18 file splits, slices 1-16.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -77,8 +77,15 @@
 # witnesses and fresh-import probes now name
 # find_constraint_by_signature / snap_to_origin (still
 # in Sketch) instead of the snap engine that moved.
+# Slice 16: the S5 ellipse / slot / polygon / text
+# create cluster (headless builders + live-box value
+# helpers) moved from ModernDisplaySketch.py into the
+# same SketchCore behind the same shim; its default-font
+# search imports the standard-library glob locally, so
+# the slice-6..15 exact-import checks now pin glob
+# alongside math/FreeCAD/Part/Sketcher.
 # This gate pins the split contract
-# for all fifteen: every old
+# for all sixteen: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -339,6 +346,19 @@ tangent_points_from_point perpendicular_foot
 snap_to_grid snap_candidates best_snap
 snap_create_point _s8_snap_target_text
 _s8_snap_hint_text apply_snap_inference""".split()
+
+
+# Every name R-18 slice 16 moved (23 S5 create
+# functions: ellipse, slot, polygon and text).
+MOVED_S16 = """ellipse_minor_radius _ellipse_raw_params
+ellipse_params _add_ellipse_axes add_ellipse
+ellipse_phase1_fields ellipse_phase1_point
+ellipse_phase2_fields ellipse_phase2_point
+slot_centers slot_arcs _slot_joint_constraints
+add_slot slot_phase2_fields slot_phase2_point
+slot_phase3_radius slot_phase3_fields
+polygon_points add_polygon polygon_fields
+polygon_point default_text_font add_text""".split()
 
 
 def _top_level_defs(path):
@@ -1148,6 +1168,63 @@ def _fresh_import_order_s15(first, second):
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
+
+def _fresh_import_order_s16(first, second):
+    """Slice-16 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S5 create cluster.
+    SketchCore-first must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S16_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S16_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S16_IDENTITY',"
+        " Sketch.add_ellipse is SCore.add_ellipse"
+        " and Sketch.add_slot is SCore.add_slot"
+        " and Sketch.add_polygon is SCore.add_polygon"
+        " and Sketch.add_text is SCore.add_text"
+        " and Sketch.add_ellipse.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.find_constraint_by_signature.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore,"
+        " 'find_constraint_by_signature'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s16-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s16_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S16_SECOND_LOADED True" in out
+    guided_loaded = "R18S16_GUIDED_LOADED True" in out
+    identity = "R18S16_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
 try:
     import ModernDisplayCmd as Cmd
     import ModernDisplayPacks as Packs
@@ -1943,7 +2020,7 @@ try:
     check("r18s6_sketchcore_never_imports_sketch",
           "ModernDisplaySketch" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s6(
@@ -2093,7 +2170,7 @@ try:
     check("r18s7_sketchcore_never_imports_sketch",
           "ModernDisplaySketch" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s7(
@@ -2306,7 +2383,7 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s8(
@@ -2607,7 +2684,7 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s9(
@@ -2798,7 +2875,7 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s10(
@@ -2985,7 +3062,7 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s11(
@@ -3203,7 +3280,7 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s12(
@@ -3439,7 +3516,7 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s13(
@@ -3704,7 +3781,7 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s14(
@@ -3946,7 +4023,7 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s15(
@@ -4223,6 +4300,334 @@ try:
               and len(_sk15b.Constraints) == 1)
     finally:
         App.closeDocument(_doc15.Name)
+
+    # --- R-18 slice 16: S5 ellipse/slot/polygon/text ---
+    check("r18s16_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("add_ellipse", "add_slot", "add_polygon",
+                 "add_text", "ellipse_params", "slot_centers",
+                 "polygon_points", "default_text_font"):
+        check("r18s16_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s16_all_moved_names_identity",
+          len(MOVED_S16) == 23
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S16),
+          "moved=%d" % len(MOVED_S16))
+
+    _defined_s16 = [n for n in MOVED_S16
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s16_moved_defs_live_in_sketchcore",
+          len(_defined_s16) == 23,
+          "defined=%d" % len(_defined_s16))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s16_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S16 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S16
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s16_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s16(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s16_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s16(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    check("r18s16_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s16_helpers_resolve_in_sketchcore_globals",
+          SCore.add_ellipse.__globals__["ORIGIN_SNAP_MM"] == 2.0
+          and SCore.add_ellipse.__globals__[
+              "_ellipse_raw_params"]
+          is SCore._ellipse_raw_params
+          and SCore.add_ellipse.__globals__["_add_ellipse_axes"]
+          is SCore._add_ellipse_axes
+          and SCore.add_slot.__globals__["slot_centers"]
+          is SCore.slot_centers
+          and SCore.add_slot.__globals__["slot_arcs"]
+          is SCore.slot_arcs
+          and SCore.add_polygon.__globals__["polygon_points"]
+          is SCore.polygon_points
+          and SCore.add_text.__globals__["default_text_font"]
+          is SCore.default_text_font
+          and SCore.ellipse_minor_radius.__globals__[
+              "_math"] is SCore._math
+          and SCore.add_ellipse.__defaults__ == (None, None)
+          and SCore.add_slot.__defaults__ == (None, None)
+          and SCore.polygon_points.__defaults__ == (0.0,)
+          and SCore.add_polygon.__defaults__ == (None,)
+          and SCore.add_text.__defaults__ == (10.0, None))
+
+    check("r18s16_staying_code_stayed_in_sketch",
+          Sketch.find_constraint_by_signature.__module__
+          == "ModernDisplaySketch"
+          and Sketch.snap_to_origin.__module__
+          == "ModernDisplaySketch"
+          and Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and Sketch._s14b_constraint_icon.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore,
+                          "find_constraint_by_signature")
+          and not hasattr(SCore, "snap_to_origin"))
+
+    _v16 = App.Vector
+    _raw16 = SCore._ellipse_raw_params(
+        _v16(0.0, 0.0, 0.0), _v16(20.0, 0.0, 0.0),
+        _v16(0.0, 10.0, 0.0))
+    _par16 = Sketch.ellipse_params(
+        _v16(0.0, 0.0, 0.0), _v16(10.0, 0.0, 0.0),
+        _v16(0.0, 20.0, 0.0))
+    check("r18s16_ellipse_pure_agree",
+          SCore.ellipse_minor_radius(
+              _v16(0.0, 0.0, 0.0), _v16(20.0, 0.0, 0.0),
+              _v16(0.0, 10.0, 0.0)) == 10.0
+          and Sketch.ellipse_minor_radius(
+              _v16(0.0, 0.0, 0.0), _v16(20.0, 0.0, 0.0),
+              _v16(10.0, 0.0, 0.0)) is None
+          and SCore.ellipse_minor_radius(
+              _v16(0.0, 0.0, 0.0), _v16(20.0, 0.0, 0.0),
+              _v16(30.0, 5.0, 0.0)) == 5.0
+          and _raw16[0] == _v16(0.0, 0.0, 0.0)
+          and _raw16[1:] == (20.0, 10.0, 0.0)
+          and _par16[1:] == (20.0, 10.0, 90.0)
+          and SCore.ellipse_params(
+              _v16(0.0, 0.0, 0.0), _v16(0.0, 0.0, 0.0),
+              _v16(0.0, 10.0, 0.0)) is None)
+
+    check("r18s16_ellipse_fields_points_agree",
+          SCore.ellipse_phase1_fields(
+              _v16(0.0, 0.0, 0.0), _v16(20.0, 0.0, 0.0))
+          == [("major", "Major", 20.0, "mm", True),
+              ("angle", "Angle", 0.0, "deg", False)]
+          and Sketch.ellipse_phase1_fields(
+              _v16(0.0, 0.0, 0.0), _v16(0.0, 0.0, 0.0)) == []
+          and SCore.ellipse_phase1_point(
+              _v16(0.0, 0.0, 0.0), {"major": 30.0},
+              _v16(20.0, 0.0, 0.0)) == _v16(30.0, 0.0, 0.0)
+          and Sketch.ellipse_phase1_point(
+              _v16(0.0, 0.0, 0.0), {"major": "x"},
+              _v16(20.0, 0.0, 0.0)) is None
+          and SCore.ellipse_phase2_fields(
+              _v16(0.0, 0.0, 0.0), _v16(20.0, 0.0, 0.0),
+              _v16(0.0, 10.0, 0.0))
+          == [("minor", "Minor", 10.0, "mm", True)]
+          and Sketch.ellipse_phase2_fields(
+              _v16(0.0, 0.0, 0.0), _v16(20.0, 0.0, 0.0),
+              _v16(10.0, 0.0, 0.0)) == []
+          and SCore.ellipse_phase2_point(
+              _v16(0.0, 0.0, 0.0), _v16(20.0, 0.0, 0.0),
+              {"minor": 8.0}, _v16(0.0, -5.0, 0.0))
+          == _v16(0.0, -8.0, 0.0)
+          and Sketch.ellipse_phase2_point(
+              _v16(0.0, 0.0, 0.0), _v16(20.0, 0.0, 0.0),
+              {}, _v16(3.0, 4.0, 0.0)) == _v16(3.0, 4.0, 0.0))
+
+    check("r18s16_slot_pure_agree",
+          SCore.slot_centers("center-to-center",
+                             _v16(0.0, 0.0, 0.0),
+                             _v16(40.0, 0.0, 0.0), 5.0)
+          == (_v16(0.0, 0.0, 0.0), _v16(40.0, 0.0, 0.0))
+          and Sketch.slot_centers("overall",
+                                  _v16(0.0, 0.0, 0.0),
+                                  _v16(40.0, 0.0, 0.0), 5.0)
+          == (_v16(5.0, 0.0, 0.0), _v16(35.0, 0.0, 0.0))
+          and SCore.slot_centers("center-to-end",
+                                 _v16(0.0, 0.0, 0.0),
+                                 _v16(40.0, 0.0, 0.0), 5.0)
+          == (_v16(0.0, 0.0, 0.0), _v16(35.0, 0.0, 0.0))
+          and Sketch.slot_centers("overall",
+                                  _v16(0.0, 0.0, 0.0),
+                                  _v16(8.0, 0.0, 0.0),
+                                  5.0) is None
+          and SCore.slot_centers("bogus", _v16(0.0, 0.0, 0.0),
+                                 _v16(40.0, 0.0, 0.0),
+                                 5.0) is None
+          and SCore.slot_phase2_fields(_v16(0.0, 0.0, 0.0),
+                                       _v16(40.0, 0.0, 0.0))
+          == [("length", "Length", 40.0, "mm", True)]
+          and Sketch.slot_phase2_point(_v16(0.0, 0.0, 0.0),
+                                       {"length": 50.0},
+                                       _v16(40.0, 0.0, 0.0))
+          == _v16(50.0, 0.0, 0.0)
+          and SCore.slot_phase3_radius(_v16(0.0, 0.0, 0.0),
+                                       _v16(40.0, 0.0, 0.0),
+                                       _v16(20.0, 6.0, 0.0))
+          == 6.0
+          and Sketch.slot_phase3_radius(_v16(0.0, 0.0, 0.0),
+                                        _v16(40.0, 0.0, 0.0),
+                                        _v16(20.0, 0.0, 0.0))
+          is None
+          and SCore.slot_phase3_fields(_v16(0.0, 0.0, 0.0),
+                                       _v16(40.0, 0.0, 0.0),
+                                       _v16(20.0, 6.0, 0.0))
+          == [("width", "Width", 12.0, "mm", True)])
+
+    _pts16 = SCore.polygon_points(_v16(0.0, 0.0, 0.0),
+                                  10.0, 4, True)
+    _pts16b = Sketch.polygon_points(_v16(0.0, 0.0, 0.0),
+                                    10.0, 4, False)
+    check("r18s16_polygon_pure_agree",
+          len(_pts16) == 4
+          and _pts16[0] == _v16(10.0, 0.0, 0.0)
+          and abs(_pts16[1].y - 10.0) < 1e-9
+          and len(_pts16b) == 4
+          and abs(_pts16b[0].x - 10.0) < 1e-9
+          and abs(_pts16b[0].y - 10.0) < 1e-9
+          and SCore.polygon_points(_v16(0.0, 0.0, 0.0),
+                                   10.0, 2, True) == []
+          and SCore.polygon_fields(_v16(0.0, 0.0, 0.0),
+                                   _v16(10.0, 0.0, 0.0))
+          == [("radius", "Radius", 10.0, "mm", True)]
+          and Sketch.polygon_point(_v16(0.0, 0.0, 0.0),
+                                   {"radius": 25.0},
+                                   _v16(10.0, 0.0, 0.0))
+          == _v16(25.0, 0.0, 0.0)
+          and SCore.polygon_point(_v16(0.0, 0.0, 0.0), {},
+                                  _v16(10.0, 0.0, 0.0))
+          == _v16(10.0, 0.0, 0.0))
+
+    _doc16 = App.newDocument("R18S16")
+    try:
+        _ske16 = _doc16.addObject("Sketcher::SketchObject",
+                                  "SketchEllipse")
+        _el16 = SCore.add_ellipse(_ske16, _v16(0.0, 0.0, 0.0),
+                                  _v16(20.0, 0.0, 0.0),
+                                  _v16(0.0, 10.0, 0.0))
+        _ske16b = _doc16.addObject("Sketcher::SketchObject",
+                                   "SketchEllipseTyped")
+        _elt16 = Sketch.add_ellipse(_ske16b,
+                                    _v16(50.0, 50.0, 0.0),
+                                    _v16(70.0, 50.0, 0.0),
+                                    _v16(50.0, 60.0, 0.0),
+                                    major=25.0, minor=8.0)
+        check("r18s16_add_ellipse_agrees",
+              _el16["kind"] == "ellipse" and _el16["geo"] == 0
+              and _el16["major_line"] == 1
+              and _el16["minor_line"] == 2
+              and _el16["major"] == 20.0
+              and _el16["minor"] == 10.0
+              and _el16["origin"] is True
+              and len(_ske16.Geometry) == 3
+              and [c.Type for c in _ske16.Constraints]
+              == ["Coincident", "InternalAlignment",
+                  "InternalAlignment"]
+              and _elt16["major"] == 25.0
+              and _elt16["minor"] == 8.0
+              and _elt16["origin"] is False
+              and [(c.Type, c.Value)
+                   for c in _ske16b.Constraints[2:]]
+              == [("Distance", 25.0), ("Distance", 8.0)]
+              and SCore.add_ellipse(_ske16b,
+                                    _v16(0.0, 0.0, 0.0),
+                                    _v16(0.0, 0.0, 0.0),
+                                    _v16(0.0, 10.0, 0.0)) is None)
+
+        _sks16 = _doc16.addObject("Sketcher::SketchObject",
+                                  "SketchSlot")
+        _sl16 = SCore.add_slot(_sks16, "center-to-center",
+                               _v16(0.0, 0.0, 0.0),
+                               _v16(40.0, 0.0, 0.0), 5.0)
+        _sks16b = _doc16.addObject("Sketcher::SketchObject",
+                                   "SketchSlotTyped")
+        _slt16 = Sketch.add_slot(_sks16b, "overall",
+                                 _v16(0.0, 0.0, 0.0),
+                                 _v16(50.0, 0.0, 0.0), 5.0,
+                                 length=50.0, width=10.0)
+        check("r18s16_add_slot_agrees",
+              _sl16["kind"] == "slot"
+              and _sl16["centreline"] == 0
+              and _sl16["arc1"] == 1 and _sl16["arc2"] == 2
+              and _sl16["radius"] == 5.0
+              and len(_sks16.Geometry) == 5
+              and [c.Type for c in _sks16.Constraints]
+              == ["Tangent"] * 4 + ["Equal", "Coincident",
+                                     "Coincident"]
+              and _slt16["c1"] == _v16(5.0, 0.0, 0.0)
+              and _slt16["c2"] == _v16(45.0, 0.0, 0.0)
+              and [(c.Type, c.Value)
+                   for c in _sks16b.Constraints[-2:]]
+              == [("Distance", 50.0), ("Radius", 5.0)]
+              and SCore.add_slot(_sks16b, "overall",
+                                 _v16(0.0, 0.0, 0.0),
+                                 _v16(8.0, 0.0, 0.0),
+                                 5.0) is None)
+
+        _skp16 = _doc16.addObject("Sketcher::SketchObject",
+                                  "SketchPolygon")
+        _pg16 = SCore.add_polygon(_skp16, _v16(0.0, 0.0, 0.0),
+                                  _v16(10.0, 0.0, 0.0), 6, True)
+        _skp16b = _doc16.addObject("Sketcher::SketchObject",
+                                   "SketchPolygonTyped")
+        _pgt16 = Sketch.add_polygon(_skp16b,
+                                    _v16(50.0, 50.0, 0.0),
+                                    _v16(60.0, 50.0, 0.0), 5,
+                                    False, radius=12.0)
+        check("r18s16_add_polygon_agrees",
+              _pg16["kind"] == "polygon"
+              and _pg16["geos"] == [0, 1, 2, 3, 4, 5]
+              and _pg16["circle"] == 6
+              and _pg16["origin"] is True
+              and len(_skp16.Geometry) == 7
+              and [c.Type for c in _skp16.Constraints].count(
+                  "Coincident") == 7
+              and _pgt16["sides"] == 5
+              and _pgt16["radius"] == 12.0
+              and _pgt16["inscribed"] is False
+              and (_skp16b.Constraints[-1].Type,
+                   _skp16b.Constraints[-1].Value)
+              == ("Distance", 12.0)
+              and SCore.add_polygon(_skp16b,
+                                    _v16(0.0, 0.0, 0.0),
+                                    _v16(10.0, 0.0, 0.0), 2,
+                                    True) is None)
+
+        _skt16 = _doc16.addObject("Sketcher::SketchObject",
+                                  "SketchText")
+        _tx16 = SCore.add_text(_skt16, _v16(0.0, 0.0, 0.0),
+                               "Hi", height=10.0)
+        _font16 = Sketch.default_text_font()
+        check("r18s16_add_text_and_refusals_agree",
+              _tx16 is not None
+              and _tx16["kind"] == "text"
+              and _tx16["handle"] == 0
+              and _tx16["text"] == "Hi"
+              and _tx16["height"] == 10.0
+              and _tx16["origin"] is True
+              and _tx16["font"] == _font16
+              and _font16 is not None
+              and len(_skt16.Geometry) > 1
+              and [c.Type for c in _skt16.Constraints]
+              == ["Text", "Coincident"]
+              and Sketch.add_text(_skt16,
+                                  _v16(0.0, 0.0, 0.0),
+                                  "  ") is None
+              and SCore.add_text(_skt16, _v16(0.0, 0.0, 0.0),
+                                 "Hi", height=0.0) is None)
+    finally:
+        App.closeDocument(_doc16.Name)
 
 except Exception as exc:
     import traceback

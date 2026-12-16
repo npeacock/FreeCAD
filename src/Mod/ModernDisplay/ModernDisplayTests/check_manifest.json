@@ -3624,10 +3624,35 @@
     "r18s15_best_and_create_agree",
     "r18s15_text_agree",
     "r18s15_apply_agrees",
-    "r18s15_grid_suppressed_refusal_agree"
+    "r18s15_grid_suppressed_refusal_agree",
+    "r18s16_sketchcore_module_imports",
+    "r18s16_identity_add_ellipse",
+    "r18s16_identity_add_slot",
+    "r18s16_identity_add_polygon",
+    "r18s16_identity_add_text",
+    "r18s16_identity_ellipse_params",
+    "r18s16_identity_slot_centers",
+    "r18s16_identity_polygon_points",
+    "r18s16_identity_default_text_font",
+    "r18s16_all_moved_names_identity",
+    "r18s16_moved_defs_live_in_sketchcore",
+    "r18s16_sketch_source_has_no_moved_defs",
+    "r18s16_sketchcore_never_imports_sketch",
+    "r18s16_fresh_sketchcore_first_no_cycle",
+    "r18s16_fresh_sketch_first_identity",
+    "r18s16_helpers_resolve_in_sketchcore_globals",
+    "r18s16_staying_code_stayed_in_sketch",
+    "r18s16_ellipse_pure_agree",
+    "r18s16_ellipse_fields_points_agree",
+    "r18s16_slot_pure_agree",
+    "r18s16_polygon_pure_agree",
+    "r18s16_add_ellipse_agrees",
+    "r18s16_add_slot_agrees",
+    "r18s16_add_polygon_agrees",
+    "r18s16_add_text_and_refusals_agree"
    ]
   },
-  "total": 337
+  "total": 362
  },
  "r19_gui": {
   "gates": {
