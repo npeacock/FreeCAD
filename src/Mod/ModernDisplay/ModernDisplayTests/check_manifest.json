@@ -3479,10 +3479,32 @@
     "r18s9_format_helpers_agree",
     "r18s9_spec_and_measured_agree",
     "r18s9_pair_specs_agree",
-    "r18s9_constraint_for_spec_agrees"
+    "r18s9_constraint_for_spec_agrees",
+    "r18s10_sketchcore_module_imports",
+    "r18s10_identity_apply_dimension",
+    "r18s10_identity_edit_dimension",
+    "r18s10_identity_dimension_current_value",
+    "r18s10_identity_solver_state",
+    "r18s10_identity_check_dimension_overconstrains",
+    "r18s10_identity_set_dimension_driving",
+    "r18s10_identity_toggle_dimension_driving",
+    "r18s10_identity__DIMENSIONAL_TYPES",
+    "r18s10_all_moved_names_identity",
+    "r18s10_moved_defs_live_in_sketchcore",
+    "r18s10_sketch_source_has_no_moved_defs",
+    "r18s10_sketchcore_never_imports_sketch",
+    "r18s10_fresh_sketchcore_first_no_cycle",
+    "r18s10_fresh_sketch_first_identity",
+    "r18s10_helpers_resolve_in_sketchcore_globals",
+    "r18s10_staying_code_stayed_in_sketch",
+    "r18s10_constants_agree",
+    "r18s10_apply_and_edit_agree",
+    "r18s10_solver_state_and_overconstrain_agree",
+    "r18s10_driven_apply_and_toggle_agree",
+    "r18s10_describe_and_ref_geos_agree"
    ]
   },
-  "total": 192
+  "total": 214
  },
  "r19_gui": {
   "gates": {

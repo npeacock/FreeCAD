@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Headless sketch helpers: spline, contrast, status, dimension.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-9 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-10 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -24,8 +24,11 @@ must not depend on.  Slice 9 is the S2 dimension parse/spec
 cluster: typed-value parsing (dimension / signed / angle),
 display formatting, dimension specs for edge / point / pair
 picks, the spec measured value, and the Sketcher constraint
-built for a spec; the apply/edit/driving dimension engine
-stays in ModernDisplaySketch for a later slice.  No rebound
+built for a spec.  Slice 10 is the rest of the
+S2/S9 dimension engine: apply/edit, the dimensional index
+helpers, solver state, the over-constrain check and the
+driving/driven toggle (with the solver-status constants).
+No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
 objects on both paths.  Headless by construction: the only
@@ -1239,3 +1242,451 @@ def _constraint_for_spec(spec, value):
     except Exception:
         return None
     return None
+
+
+# ---------------------------------------------------------------------------
+# S2/S9 dimension apply/edit/driving engine (headless-safe):
+# apply/edit a placed dimension, the dimensional index helpers,
+# solver state, the over-constrain check, driven apply, and the
+# driving/driven toggle.  Moved verbatim from
+# ModernDisplaySketch in R-18 slice 10; it resolves the slice-9
+# parse/spec helpers (_constraint_for_spec, spec_measured_value,
+# format_dimension_value) in this module's globals.  The GUI
+# (overlay, Dimension tool, double-click editor) calls these
+# through the Sketch shim; nothing here touches Qt or the view.
+# ---------------------------------------------------------------------------
+
+def apply_dimension(sketch, spec, value):
+    """Add the driving constraint for the spec + value; returns its index.
+
+    Raises on failure (bad spec, conflicting/redundant constraint).
+    The caller owns the transaction; the geometry re-solves at once —
+    a placed dimension drives the geometry immediately.
+    """
+    con = _constraint_for_spec(spec, value)
+    if con is None:
+        raise ValueError("no constraint for spec %r" % (spec,))
+    idx = sketch.addConstraint(con)
+    if idx is None or idx < 0:
+        raise ValueError("addConstraint refused spec %r" % (spec,))
+    sketch.solve()
+    return int(idx)
+
+
+def edit_dimension(sketch, index, value):
+    """Set a placed datum to ``value`` (mm, or degrees for an angle).
+
+    Returns the datum's new value. Live-reshapes dependents: the
+    solve runs at once.
+
+    Raises on a driven (reference) dimension: stock ``setDatum`` on
+    a driven constraint is a silent no-op (the datum is the measured
+    value, probe 2026-12-07), so the clone must not pretend to edit
+    it — make it driving first (see ``set_dimension_driving``).
+    """
+    try:
+        ctype = sketch.Constraints[index].Type
+    except Exception:
+        raise ValueError("no constraint %r" % (index,))
+    try:
+        if not dimension_is_driving(sketch, index):
+            raise ValueError(
+                "constraint %d is a driven (reference) dimension — "
+                "make it driving before editing its value" % index)
+    except ValueError:
+        raise
+    except Exception:
+        pass
+    if ctype == "Angle":
+        qty = App.Units.Quantity("%s deg" % float(value))
+    else:
+        qty = App.Units.Quantity("%s mm" % float(value))
+    sketch.setDatum(index, qty)
+    sketch.solve()
+    return dimension_current_value(sketch, index)
+
+
+def dimension_current_value(sketch, index):
+    """(value, unit) of a placed dimensional constraint."""
+    try:
+        con = sketch.Constraints[index]
+    except Exception:
+        return (None, "mm")
+    try:
+        datum = sketch.getDatum(index)
+    except Exception:
+        return (None, "mm")
+    try:
+        if con.Type == "Angle":
+            return (float(datum.Value), "deg")
+        return (float(datum.Value), "mm")
+    except Exception:
+        return (None, "mm")
+
+
+def dimensional_constraint_indices(sketch):
+    """Indices of the driving dimensional constraints (the datum set).
+
+    S9 fix: this used to read ``con.isDriving`` — which does not
+    exist on a ``Sketcher.Constraint`` (probe 2026-12-07: the
+    attribute access raises), so ``getattr(..., True)`` returned True
+    for every constraint and driven dimensions were listed as
+    driving. The driving state lives on the sketch
+    (``sketch.getDriving(i)``), not on the constraint object.
+    """
+    out = []
+    try:
+        for i, con in enumerate(sketch.Constraints):
+            try:
+                if con.Type in ("Distance", "DistanceX", "DistanceY",
+                                "Diameter", "Radius", "Angle"):
+                    if dimension_is_driving(sketch, i):
+                        out.append(i)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def all_dimensional_constraint_indices(sketch):
+    """Indices of every dimensional constraint, driving or driven."""
+    out = []
+    try:
+        for i, con in enumerate(sketch.Constraints):
+            try:
+                if con.Type in ("Distance", "DistanceX", "DistanceY",
+                                "Diameter", "Radius", "Angle"):
+                    out.append(i)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def dimension_is_driving(sketch, index):
+    """True when the dimensional constraint is driving, False when
+    it is a driven (reference) dimension. Raises ValueError on a bad
+    index."""
+    try:
+        return bool(sketch.getDriving(int(index)))
+    except Exception:
+        raise ValueError("no constraint %r" % (index,))
+
+
+# ---------------------------------------------------------------------------
+# S9 driving/driven + over-constrain (headless-safe).
+#
+# Stock solver status, from src/Mod/Sketcher/App/SketchAnalysis.h
+# (enum SketchSolveStatus): Success 0, SolverError -1,
+# RedundantConstraints -2, ConflictingConstraints -3, Overconstrained
+# -4, MalformedConstraints -5, InvalidGeometry -6. Two probes shape
+# this section (2026-12-07, stock 26.3, FreeCADCmd):
+# - ``addConstraint`` does NOT raise for a redundant or conflicting
+#   dimension — it returns the index and the failure surfaces in
+#   ``solve()``'s return code plus ``RedundantConstraints`` /
+#   ``ConflictingConstraints``. (``apply_dimension``'s old docstring
+#   claimed it raises; it does not.)
+# - ``RedundantConstraints`` / ``ConflictingConstraints`` are
+#   1-based: a redundant constraint at index 5 is listed as 6, a
+#   conflicting pair at indices 4,5 as [5, 6]. Map with -1.
+# - ``setDriving(idx, False)`` clears a redundancy (solve back to 0)
+#   and a driven datum reads the MEASURED value (``getDatum`` returns
+#   the geometry's value, not the typed one); ``setDatum`` on a driven
+#   constraint is a silent no-op. ``setDriving(idx, True)`` never
+#   raises when another dimension already drives — the failure
+#   surfaces as solve rc -2/-3/-4 afterwards, so the toggle must
+#   check and revert.
+# - Overconstrained (-4) is DoF < 0: more constraints than parameters
+#   where the extra ones are not redundant (e.g. 60 mm against a
+#   driving 50 mm) — it names NO conflicting constraints, so the
+#   message falls back to the ref-overlap scan.
+# ---------------------------------------------------------------------------
+
+_SOLVE_OK = 0
+_SOLVE_ERROR = -1
+_SOLVE_REDUNDANT = -2
+_SOLVE_CONFLICTING = -3
+_SOLVE_OVERCONSTRAINED = -4
+_SOLVE_MALFORMED = -5
+_SOLVE_INVALID_GEOMETRY = -6
+
+_DIMENSIONAL_TYPES = ("Distance", "DistanceX", "DistanceY",
+                      "Diameter", "Radius", "Angle")
+
+
+def solver_state(sketch):
+    """(rc, redundant, conflicting) after a solve.
+
+    ``redundant`` / ``conflicting`` are 0-based constraint indices
+    (the stock lists are 1-based; out-of-range entries are dropped).
+    """
+    try:
+        rc = int(sketch.solve())
+    except Exception:
+        rc = _SOLVE_ERROR
+    red = set()
+    conf = set()
+    try:
+        for cid in sketch.RedundantConstraints:
+            i = int(cid) - 1
+            if 0 <= i < len(sketch.Constraints):
+                red.add(i)
+    except Exception:
+        pass
+    try:
+        for cid in sketch.ConflictingConstraints:
+            i = int(cid) - 1
+            if 0 <= i < len(sketch.Constraints):
+                conf.add(i)
+    except Exception:
+        pass
+    return (rc, red, conf)
+
+
+def check_dimension_overconstrains(sketch, spec, value):
+    """Would adding this dimension (driving) over-constrain the sketch?
+
+    Tentatively adds the constraint, solves, and deletes it again —
+    the sketch is left exactly as found (same constraint count,
+    same solve state). Returns a verdict dict:
+
+    - ``{"verdict": "ok", "measured": (value, unit)}`` — safe to add
+      driving.
+    - ``{"verdict": "redundant" | "conflicting" | "overconstrained"
+      | "solver-error", "measured": ..., "other": [indices]}`` — the
+      dimension would over-constrain. ``measured`` is what the
+      geometry measures now (what a driven dimension would show);
+      ``other`` names the existing constraints the solver implicates
+      (0-based, the new one excluded; empty when the solver names
+      nobody, which the -4 state sometimes does).
+
+    Attribution is by DELTA: only redundant/conflicting entries that
+    appear because of this constraint count. A sketch that is
+    already redundant before the check does not make every new
+    dimension "over-constraining" — the new constraint is judged on
+    what it adds.
+    """
+    con = _constraint_for_spec(spec, value)
+    if con is None:
+        raise ValueError("no constraint for spec %r" % (spec,))
+    measured, unit = spec_measured_value(sketch, spec)
+    before_rc, before_red, before_conf = solver_state(sketch)
+    before_count = len(sketch.Constraints)
+    idx = sketch.addConstraint(con)
+    if idx is None or idx < 0:
+        raise ValueError("addConstraint refused spec %r" % (spec,))
+    idx = int(idx)
+    after_rc, after_red, after_conf = solver_state(sketch)
+    new_red = after_red - before_red
+    new_conf = after_conf - before_conf
+    caused = (idx in new_red) or (idx in new_conf) \
+        or (after_rc in (_SOLVE_REDUNDANT, _SOLVE_CONFLICTING,
+                         _SOLVE_OVERCONSTRAINED)
+            and (new_red or new_conf or before_rc == _SOLVE_OK))
+    # The add+delete leaves the sketch as found; the caller owns the
+    # transaction (or none — a scratch doc is fine).
+    try:
+        sketch.delConstraint(idx)
+    except Exception:
+        pass
+    try:
+        sketch.solve()
+    except Exception:
+        pass
+    if len(sketch.Constraints) != before_count:
+        raise ValueError("over-constrain check left the sketch changed")
+    if not caused:
+        return {"verdict": "ok", "measured": (measured, unit),
+                "other": []}
+    # The verdict follows the solver's own status (-2 redundant, -3
+    # conflicting, -4 overconstrained); ``other`` names the existing
+    # constraints the solver implicates, the new one excluded. Note
+    # -4 CAN name a conflicting pair (probe 2026-12-07: conf={4, 6}
+    # for the 60-vs-50 DistanceX) — the earlier "empty lists" reading
+    # came from a probe that only printed the redundant list.
+    other = sorted((new_conf | new_red) - {idx})
+    if after_rc == _SOLVE_REDUNDANT:
+        verdict = "redundant"
+    elif after_rc == _SOLVE_CONFLICTING:
+        verdict = "conflicting"
+    elif after_rc == _SOLVE_OVERCONSTRAINED:
+        verdict = "overconstrained"
+    else:
+        verdict = "solver-error"
+    return {"verdict": verdict, "measured": (measured, unit),
+            "other": other}
+
+
+def apply_dimension_driven(sketch, spec, value):
+    """Add the constraint as a DRIVEN (reference) dimension.
+
+    Returns its index. The datum shows the measured value after the
+    solve — the typed value does not drive the geometry (probe
+    2026-12-07: a driven DistanceX typed 60 reads back 50.0, the
+    geometry's value). The caller owns the transaction.
+    """
+    con = _constraint_for_spec(spec, value)
+    if con is None:
+        raise ValueError("no constraint for spec %r" % (spec,))
+    idx = sketch.addConstraint(con)
+    if idx is None or idx < 0:
+        raise ValueError("addConstraint refused spec %r" % (spec,))
+    idx = int(idx)
+    try:
+        sketch.setDriving(idx, False)
+    except Exception:
+        try:
+            sketch.delConstraint(idx)
+        except Exception:
+            pass
+        raise
+    sketch.solve()
+    return idx
+
+
+def _dimension_ref_geos(sketch, index):
+    """Geo ids a dimensional constraint touches (First/Second)."""
+    try:
+        con = sketch.Constraints[index]
+    except Exception:
+        return set()
+    out = set()
+    try:
+        for g in (con.First, con.Second):
+            if g is not None and int(g) >= 0:
+                out.add(int(g))
+    except Exception:
+        pass
+    return out
+
+
+def _driving_dimension_conflicts(sketch, index):
+    """Driving dimensional constraints sharing geometry with ``index``.
+
+    The "other dimension already drives this" candidates for the
+    toggle error: stock's over-constrained state (-4) names no
+    conflicting constraints, so the message falls back to this
+    ref-overlap scan. Sorted 0-based indices, ``index`` excluded.
+    """
+    try:
+        geos = _dimension_ref_geos(sketch, index)
+    except Exception:
+        return []
+    out = []
+    try:
+        for i in dimensional_constraint_indices(sketch):
+            if i == index:
+                continue
+            try:
+                if _dimension_ref_geos(sketch, i) & geos:
+                    out.append(i)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return sorted(out)
+
+
+def _describe_constraint(sketch, index):
+    """Short text for a constraint, for messages ("#5 DistanceX
+    50.0000 mm")."""
+    try:
+        con = sketch.Constraints[index]
+    except Exception:
+        return "#%d" % (index + 1)
+    try:
+        value, unit = dimension_current_value(sketch, index)
+        if value is None:
+            return "#%d %s" % (index + 1, con.Type)
+        return "#%d %s %s" % (index + 1, con.Type,
+                              format_dimension_value(value, unit))
+    except Exception:
+        return "#%d %s" % (index + 1, con.Type)
+
+
+def set_dimension_driving(sketch, index, driving):
+    """Set a dimensional constraint driving (True) or driven (False).
+
+    Returns ``(ok, error)``. Driving -> driven always succeeds.
+    Driven -> driving follows Lars's rule: if another dimension
+    already drives that DoF, the toggle is reverted and the error
+    names the other constraint — the dimension stays driven
+    (reference). ``setDriving`` itself never raises for this (probe
+    2026-12-07), so the check is the post-toggle solve state.
+    """
+    try:
+        index = int(index)
+        con = sketch.Constraints[index]
+    except Exception:
+        return (False, "no dimension %r" % (index,))
+    if con.Type not in _DIMENSIONAL_TYPES:
+        return (False, "#%d is a %s constraint, not a dimension"
+                % (index + 1, con.Type))
+    try:
+        current = dimension_is_driving(sketch, index)
+    except Exception:
+        return (False, "no dimension %r" % (index,))
+    if bool(driving) == current:
+        return (True, None)
+    if not driving:
+        try:
+            sketch.setDriving(index, False)
+            sketch.solve()
+        except Exception as exc:
+            return (False, "could not make #%d driven (%s)"
+                    % (index + 1, exc))
+        return (True, None)
+    # Driven -> driving: attempt, then check the solve state.
+    before_rc, before_red, before_conf = solver_state(sketch)
+    try:
+        sketch.setDriving(index, True)
+    except Exception as exc:
+        return (False, "could not make #%d driving (%s)"
+                % (index + 1, exc))
+    after_rc, after_red, after_conf = solver_state(sketch)
+    new_red = after_red - before_red
+    new_conf = after_conf - before_conf
+    bad = (index in new_red) or (index in new_conf) \
+        or (after_rc in (_SOLVE_REDUNDANT, _SOLVE_CONFLICTING,
+                         _SOLVE_OVERCONSTRAINED)
+            and (new_red or new_conf or before_rc == _SOLVE_OK))
+    if not bad:
+        return (True, None)
+    try:
+        sketch.setDriving(index, False)
+        sketch.solve()
+    except Exception:
+        pass
+    others = _driving_dimension_conflicts(sketch, index)
+    if others:
+        names = ", ".join(_describe_constraint(sketch, o)
+                          for o in others)
+        return (False,
+                "Another dimension already drives this (%s) — "
+                "constraint #%d stays driven (reference)."
+                % (names, index + 1))
+    return (False,
+            "Another dimension already drives this — constraint #%d "
+            "stays driven (reference)." % (index + 1))
+
+
+def toggle_dimension_driving(sketch, index):
+    """Flip a dimension's driving state. Returns
+    ``(new_driving, error)`` — ``new_driving`` is None on failure."""
+    try:
+        con = sketch.Constraints[int(index)]
+    except Exception:
+        return (None, "no dimension %r" % (index,))
+    if con.Type not in _DIMENSIONAL_TYPES:
+        return (None, "#%d is a %s constraint, not a dimension"
+                % (int(index) + 1, con.Type))
+    try:
+        current = dimension_is_driving(sketch, index)
+    except Exception:
+        return (None, "no dimension %r" % (index,))
+    ok, error = set_dimension_driving(sketch, index, not current)
+    if not ok:
+        return (None, error)
+    return (not current, None)

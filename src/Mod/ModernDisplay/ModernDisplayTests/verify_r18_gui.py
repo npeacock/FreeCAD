@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-9.
+# verify_r18_gui.py -- R-18 file splits, slices 1-10.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -33,8 +33,15 @@
 # SketchCore gains the standard-library math import the
 # moved parsers use, so the slice-6/7/8 exact-import
 # checks now pin math alongside FreeCAD/Part/Sketcher).
+# Slice 10: the rest of the S2/S9 dimension engine
+# (apply/edit, index helpers, solver state, over-constrain
+# check, driving/driven toggle, solver-status constants)
+# moved from ModernDisplaySketch.py into the same
+# SketchCore behind the same shim; the slice-9 staying-code
+# witnesses now name dimension_anchor / cleanup_sketch
+# (still in Sketch) instead of the engine that moved.
 # This gate pins the split contract
-# for all nine: every old
+# for all ten: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -223,6 +230,20 @@ parse_angle_value format_dimension_value
 dimension_spec_for_edge dimension_spec_for_point
 _point_of_ref _geo_type dimension_spec_for_pair
 spec_measured_value _constraint_for_spec""".split()
+
+
+# Every name R-18 slice 10 moved (14 dimension-engine
+# functions + 8 solver/dimensional constants).
+MOVED_S10 = """apply_dimension edit_dimension
+dimension_current_value dimensional_constraint_indices
+all_dimensional_constraint_indices dimension_is_driving
+_SOLVE_OK _SOLVE_ERROR _SOLVE_REDUNDANT _SOLVE_CONFLICTING
+_SOLVE_OVERCONSTRAINED _SOLVE_MALFORMED
+_SOLVE_INVALID_GEOMETRY _DIMENSIONAL_TYPES solver_state
+check_dimension_overconstrains apply_dimension_driven
+_dimension_ref_geos _driving_dimension_conflicts
+_describe_constraint set_dimension_driving
+toggle_dimension_driving""".split()
 
 
 def _top_level_defs(path):
@@ -650,9 +671,9 @@ def _fresh_import_order_s9(first, second):
         " is SCore._constraint_for_spec"
         " and Sketch.parse_dimension_value.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.apply_dimension.__module__"
+        " and Sketch.dimension_anchor.__module__"
         " == 'ModernDisplaySketch'"
-        " and not hasattr(SCore, 'apply_dimension'))\n"
+        " and not hasattr(SCore, 'dimension_anchor'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s9-fresh-home-")
     env = dict(_os.environ)
@@ -670,6 +691,61 @@ def _fresh_import_order_s9(first, second):
     second_loaded = "R18S9_SECOND_LOADED True" in out
     guided_loaded = "R18S9_GUIDED_LOADED True" in out
     identity = "R18S9_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s10(first, second):
+    """Slice-10 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the dimension apply/edit/driving engine.
+    SketchCore-first must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S10_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S10_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S10_IDENTITY',"
+        " Sketch.apply_dimension is SCore.apply_dimension"
+        " and Sketch.solver_state is SCore.solver_state"
+        " and Sketch._DIMENSIONAL_TYPES"
+        " is SCore._DIMENSIONAL_TYPES"
+        " and Sketch.apply_dimension.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.dimension_anchor.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'dimension_anchor'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s10-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s10_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S10_SECOND_LOADED True" in out
+    guided_loaded = "R18S10_GUIDED_LOADED True" in out
+    identity = "R18S10_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -2164,16 +2240,14 @@ try:
           and Sketch._geo_type is SCore._geo_type)
 
     check("r18s9_staying_code_stayed_in_sketch",
-          Sketch.apply_dimension.__module__
+          Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
-          and Sketch.edit_dimension.__module__
-          == "ModernDisplaySketch"
-          and Sketch.set_dimension_driving.__module__
+          and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
-          and not hasattr(SCore, "apply_dimension")
-          and not hasattr(SCore, "set_dimension_driving"))
+          and not hasattr(SCore, "dimension_anchor")
+          and not hasattr(SCore, "cleanup_sketch"))
 
     # Typed-value parsing agrees on both paths, including
     # the rejections (zero / negative / unparsable) and the
@@ -2282,6 +2356,195 @@ try:
                   {"kind": "nope", "refs": []}, 1.0) is None)
     finally:
         App.closeDocument(_doc9.Name)
+
+    # --- R-18 slice 10: dimension engine in SketchCore ---
+    check("r18s10_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("apply_dimension", "edit_dimension",
+                 "dimension_current_value", "solver_state",
+                 "check_dimension_overconstrains",
+                 "set_dimension_driving",
+                 "toggle_dimension_driving",
+                 "_DIMENSIONAL_TYPES"):
+        check("r18s10_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s10_all_moved_names_identity",
+          len(MOVED_S10) == 22
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S10),
+          "moved=%d" % len(MOVED_S10))
+
+    _defined_s10 = [n for n in MOVED_S10
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s10_moved_defs_live_in_sketchcore",
+          len(_defined_s10) == 14,
+          "defined=%d" % len(_defined_s10))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s10_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S10 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S10
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s10_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s10(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s10_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s10(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    # Sketch-first legitimately pulls SketchCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s10_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s10_helpers_resolve_in_sketchcore_globals",
+          SCore.apply_dimension.__globals__[
+              "_constraint_for_spec"]
+          is SCore._constraint_for_spec
+          and SCore.check_dimension_overconstrains.__globals__[
+              "spec_measured_value"]
+          is SCore.spec_measured_value
+          and SCore._describe_constraint.__globals__[
+              "format_dimension_value"]
+          is SCore.format_dimension_value
+          and SCore.edit_dimension.__globals__["App"] is App
+          and SCore.solver_state.__globals__[
+              "_SOLVE_ERROR"] == -1
+          and SCore.set_dimension_driving.__globals__[
+              "_DIMENSIONAL_TYPES"]
+          is SCore._DIMENSIONAL_TYPES)
+
+    check("r18s10_staying_code_stayed_in_sketch",
+          Sketch.dimension_anchor.__module__
+          == "ModernDisplaySketch"
+          and Sketch.cleanup_sketch.__module__
+          == "ModernDisplaySketch"
+          and Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "dimension_anchor")
+          and not hasattr(SCore, "cleanup_sketch"))
+
+    check("r18s10_constants_agree",
+          (SCore._SOLVE_OK, SCore._SOLVE_ERROR,
+           SCore._SOLVE_REDUNDANT, SCore._SOLVE_CONFLICTING,
+           SCore._SOLVE_OVERCONSTRAINED,
+           SCore._SOLVE_MALFORMED,
+           SCore._SOLVE_INVALID_GEOMETRY)
+          == (0, -1, -2, -3, -4, -5, -6)
+          and Sketch._SOLVE_OK == 0
+          and SCore._DIMENSIONAL_TYPES
+          == ("Distance", "DistanceX", "DistanceY",
+              "Diameter", "Radius", "Angle"))
+
+    # Apply/edit/driving on a real sketch, both paths:
+    # 30-40-50 line, driven to 60, then a driven twin.
+    _doc10 = App.newDocument("R18S10")
+    try:
+        _sk10 = _doc10.addObject("Sketcher::SketchObject",
+                                 "Sketch")
+        _l10 = _sk10.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(30.0, 40.0, 0.0)),
+            False)
+        _spec10 = SCore.dimension_spec_for_edge(_sk10, _l10)
+        _idx10 = SCore.apply_dimension(_sk10, _spec10, 50.0)
+        _cur10 = Sketch.dimension_current_value(_sk10, _idx10)
+        _edit10 = Sketch.edit_dimension(_sk10, _idx10, 60.0)
+        check("r18s10_apply_and_edit_agree",
+              _idx10 == 0
+              and _cur10 == (50.0, "mm")
+              and _edit10 == (60.0, "mm")
+              and SCore.dimension_current_value(
+                  _sk10, _idx10) == (60.0, "mm")
+              and Sketch.dimensional_constraint_indices(_sk10)
+              == [_idx10]
+              and SCore.all_dimensional_constraint_indices(
+                  _sk10) == [_idx10]
+              and Sketch.dimension_is_driving(_sk10, _idx10)
+              is True)
+
+        _state10 = SCore.solver_state(_sk10)
+        _red10 = Sketch.check_dimension_overconstrains(
+            _sk10, _spec10, 60.0)
+        _conf10 = SCore.check_dimension_overconstrains(
+            _sk10, _spec10, 70.0)
+        check("r18s10_solver_state_and_overconstrain_agree",
+              _state10 == (0, set(), set())
+              and Sketch.solver_state(_sk10) == _state10
+              and _red10["verdict"] == "redundant"
+              and abs(_red10["measured"][0] - 60.0) < 1e-9
+              and _conf10["verdict"] == "conflicting"
+              and _conf10["other"] == [_idx10]
+              and len(_sk10.Constraints) == 1)
+
+        _didx10 = Sketch.apply_dimension_driven(
+            _sk10, _spec10, 60.0)
+        _edit_driven10 = None
+        try:
+            SCore.edit_dimension(_sk10, _didx10, 70.0)
+        except ValueError as _exc10:
+            _edit_driven10 = str(_exc10)
+        _set10 = SCore.set_dimension_driving(
+            _sk10, _didx10, True)
+        _tog10 = Sketch.toggle_dimension_driving(
+            _sk10, _idx10)
+        _tog10b = SCore.toggle_dimension_driving(
+            _sk10, _idx10)
+        check("r18s10_driven_apply_and_toggle_agree",
+              _didx10 == 1
+              and SCore.dimension_is_driving(_sk10, _didx10)
+              is False
+              and Sketch.dimensional_constraint_indices(_sk10)
+              == [_idx10]
+              and SCore.all_dimensional_constraint_indices(
+                  _sk10) == [_idx10, _didx10]
+              and _edit_driven10 is not None
+              and "driven" in _edit_driven10
+              and _set10[0] is False
+              and "already drives" in (_set10[1] or "")
+              and SCore.dimension_is_driving(_sk10, _didx10)
+              is False
+              and _tog10 == (False, None)
+              and _tog10b == (True, None)
+              and Sketch.dimension_is_driving(_sk10, _idx10)
+              is True)
+
+        check("r18s10_describe_and_ref_geos_agree",
+              SCore._describe_constraint(_sk10, _idx10)
+              == "#1 Distance 60.0000 mm"
+              and Sketch._describe_constraint(_sk10, 99)
+              == "#100"
+              and SCore._dimension_ref_geos(_sk10, _idx10)
+              == {_l10}
+              and Sketch._driving_dimension_conflicts(
+                  _sk10, _didx10) == [_idx10]
+              and SCore.dimension_current_value(_sk10, 99)
+              == (None, "mm")
+              and Sketch.toggle_dimension_driving(_sk10, 99)
+              == (None, "no dimension 99"))
+    finally:
+        App.closeDocument(_doc10.Name)
 
 except Exception as exc:
     import traceback
