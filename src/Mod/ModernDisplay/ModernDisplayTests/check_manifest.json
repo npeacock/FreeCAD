@@ -3840,10 +3840,40 @@
     "r18s22_arc_center_start_agree",
     "r18s22_arc_center_phase2_fields_agree",
     "r18s22_arc_tangent_fields_agree",
-    "r18s22_tangent_arc_end_agree"
+    "r18s22_tangent_arc_end_agree",
+    "r18s23_sketchcore_module_imports",
+    "r18s23_identity_S8B_DOC_PROP",
+    "r18s23_identity_S8B_PARAM_GROUP",
+    "r18s23_identity_S8B_PARAM_KEY",
+    "r18s23_identity_S8B_LEVELS",
+    "r18s23_identity_S8B_LEVEL_LABELS",
+    "r18s23_identity_find_constraint_by_signature",
+    "r18s23_identity_revert_inference",
+    "r18s23_identity_doc_suppressed_rules",
+    "r18s23_identity_doc_suppress_rule",
+    "r18s23_identity_doc_unsuppress_rule",
+    "r18s23_identity_never_suppressed_rules",
+    "r18s23_identity_never_suppress_rule",
+    "r18s23_identity_never_unsuppress_rule",
+    "r18s23_identity_suppression_scopes",
+    "r18s23_identity_suppression_scope",
+    "r18s23_identity_is_rule_suppressed",
+    "r18s23_all_moved_names_identity",
+    "r18s23_moved_defs_live_in_sketchcore",
+    "r18s23_sketch_source_has_no_moved_defs",
+    "r18s23_sketchcore_never_imports_sketch",
+    "r18s23_fresh_sketchcore_first_no_cycle",
+    "r18s23_fresh_sketch_first_identity",
+    "r18s23_helpers_resolve_in_sketchcore_globals",
+    "r18s23_staying_code_stayed_in_sketch",
+    "r18s23_constants_agree",
+    "r18s23_doc_store_agree",
+    "r18s23_scopes_agree",
+    "r18s23_never_store_agree",
+    "r18s23_find_revert_agree"
    ]
   },
-  "total": 553
+  "total": 583
  },
  "r19_gui": {
   "gates": {

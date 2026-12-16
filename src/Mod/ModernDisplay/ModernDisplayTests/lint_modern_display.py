@@ -116,7 +116,11 @@ DANGEROUS_BASELINE = {
         "SketchPalette._apply_hidden_categories|commitTransaction": 2,
         "SketchPalette._on_visibility_toggled|commitTransaction": 1,
         "cleanup_sketch|abortTransaction": 1,
-        "cleanup_sketch|commitTransaction": 1,
+        "cleanup_sketch|commitTransaction": 1
+    },
+    # R-18 slice 23: revert_inference moved verbatim from
+    # ModernDisplaySketch.py; its baseline entry follows it.
+    "ModernDisplaySketchCore.py": {
         "revert_inference|commitTransaction": 2
     }
 }

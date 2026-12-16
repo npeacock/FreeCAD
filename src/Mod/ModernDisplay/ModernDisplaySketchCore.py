@@ -3,9 +3,9 @@
 modify, offset, mirror/patterns, constraints, snap, S5 create,
 S3 live-box values, constraint grey-out, tangent-arc helpers,
 S3 create, S4 circles/arcs,
-S4 live-box values.
+S4 live-box values, S8b assumption log.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-22 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-23 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -54,8 +54,7 @@ Slice 15 is the S8 snap / inference engine: snap
 candidates, ranking, create-point, target/hint text
 and inference apply, plus its origin snap tolerance
 and nearest-point / line-intersection /
-constraint-signature helpers.  The S8b assumption log
-stays in ModernDisplaySketch.  Slice 16 is the S5
+constraint-signature helpers.  Slice 16 is the S5
 ellipse / slot / polygon / text create cluster:
 headless builders plus their live-box value helpers.
 Slice 17 is the S3 live-box values cluster: the
@@ -89,7 +88,17 @@ the S4 live-box values cluster: the Circle/Arc field
 lists the create overlay shows and the typed-value
 commit helpers that turn typed values into the next
 click point.  The GUI create tools in Sketch resolve
-them through the shim.
+them through the shim.  Slice 23 is the S8b
+assumption-log cluster: the decline-level constants,
+find-by-signature, inference revert and the
+suppression-store wrappers.  It reads the leaf
+ModernDisplayAssumptions engine, so this module now
+imports that leaf directly -- deliberate: the leaf
+imports nothing at all, so SketchCore -> Assumptions
+cannot cycle back, and SketchCore-first still pulls
+in neither Sketch nor Guided (gate-proven both
+orders).  The manager's log widget/engine in Sketch
+resolves the moved names through the shim.
 No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
@@ -98,7 +107,9 @@ imports are the standard-library ``math`` (plus ``glob``,
 imported inside the S5 default-font search, and
 ``itertools``, imported inside the constraint
 applicability check) plus FreeCAD
-(App), Part and Sketcher (App-level), so this module imports
+(App), Part and Sketcher (App-level) and the leaf
+ModernDisplayAssumptions (slice 23; imports nothing),
+so this module imports
 cleanly from FreeCADCmd and does not pull Sketch in.
 """
 
@@ -107,6 +118,8 @@ import math as _math
 import FreeCAD as App
 import Part
 import Sketcher
+
+import ModernDisplayAssumptions as _Assumptions
 
 
 # ---------------------------------------------------------------------------
@@ -7020,5 +7033,185 @@ def tangent_arc_end(start_pt, tangent_dir, typed, cursor_pt):
         except Exception:
             return None
     return App.Vector(p)
+
+
+# ---------------------------------------------------------------------------
+# S8b assumption-log cluster (headless-safe), moved
+# verbatim from ModernDisplaySketch in R-18 slice 23.
+# The manager's assumption-log code in Sketch resolves
+# these through the Sketch shim; nothing here touches
+# Qt or the view.  The suppression stores delegate to
+# the leaf ModernDisplayAssumptions engine imported
+# above (deliberate leaf import: it imports nothing,
+# so no cycle in either import order).
+# ---------------------------------------------------------------------------
+
+# --- S8b: assumption log + decline levels (Neal's idea, 2026-12-06) ------
+# Every inferred action carries a rule id (the snap rule, e.g.
+# "snap-midpoint"). Declining one writes a suppression at one of four
+# scopes: "once" (this instance only — no store), "feature" (the
+# current sketch-edit session — a plain set owned by the manager,
+# cleared when the session ends, so the suppression lifts when the
+# operation closes), "document" (this part — an
+# App::PropertyStringList on the document, so it survives save/load
+# of the part), "never" (the user's settings — one comma-separated
+# string parameter under Mod/ModernDisplay, so it survives a
+# restart). Suppression gates the INFERENCE (the constraint), never
+# the positional snap: the point still lands on the target — the
+# user aimed there — but no constraint is added, and no log entry is
+# made. Suppressed rules show greyed-out in the log with a way to
+# re-enable them. All of this section is headless-safe (the GUI log
+# widget lives in the manager, below).
+
+# R-14: the engine (levels, suppression stores, scope resolution,
+# the operation log) lives in the leaf ModernDisplayAssumptions
+# module, shared with the guided panels.  These names stay as the
+# sketch-side spelling; the constraint-signature revert below is
+# sketch-specific and stays here.
+S8B_DOC_PROP = _Assumptions.DOC_PROP
+S8B_PARAM_GROUP = _Assumptions.PARAM_GROUP
+S8B_PARAM_KEY = _Assumptions.PARAM_KEY
+S8B_LEVELS = _Assumptions.LEVELS
+S8B_LEVEL_LABELS = _Assumptions.LEVEL_LABELS
+
+
+# _constraint_signature / _constraint_signatures moved
+# verbatim to ModernDisplaySketchCore in R-18 slice 15
+# (S8 snap prerequisites) and are re-exported above.
+# find_constraint_by_signature stays here and resolves
+# them through the shim.
+
+
+def find_constraint_by_signature(sketch, sig, hint=None):
+    """Index of the constraint matching ``sig`` in ``sketch`` now,
+    or None. The recorded index is tried first (the common case —
+    nothing else changed); otherwise the whole list is scanned. A
+    signature matches at most once in practice: the solver rejects
+    a redundant duplicate (rc -2), so the apply path can never add
+    two identical constraints."""
+    try:
+        cons = sketch.Constraints
+    except Exception:
+        return None
+    try:
+        sig = tuple(sig)
+    except Exception:
+        return None
+    if hint is not None:
+        try:
+            hint = int(hint)
+            if 0 <= hint < len(cons) \
+                    and _constraint_signature(cons[hint]) == sig:
+                return hint
+        except Exception:
+            pass
+    for idx, con in enumerate(cons):
+        try:
+            if _constraint_signature(con) == sig:
+                return idx
+        except Exception:
+            continue
+    return None
+
+
+def revert_inference(sketch, action, txn_name="Modern Assumption Undo"):
+    """Delete exactly the constraints one inferred action added —
+    nothing else. The action's applied steps carry the constraint
+    signatures recorded at apply time, so later additions/removals
+    shifting the indices do not matter. Runs in its own
+    transaction, so the revert is itself undoable. Returns
+    {"removed": n, "missing": n}; never raises. A step whose
+    constraint is already gone (the user deleted it, or undid the
+    geometry) counts as missing, not an error. A step with no
+    recorded signature cannot be identified safely and counts as
+    missing — it is never deleted by bare index."""
+    removed = 0
+    missing = 0
+    try:
+        targets = []
+        for step in (action or {}).get("applied") or []:
+            sigs = step.get("signatures") or []
+            idxs = step.get("indices") or []
+            for j, sig in enumerate(sigs):
+                hint = idxs[j] if j < len(idxs) else None
+                found = find_constraint_by_signature(sketch, sig, hint)
+                if found is None:
+                    missing += 1
+                else:
+                    targets.append(found)
+            if not sigs and idxs:
+                # No signature to identify by — never guess.
+                missing += len(idxs)
+        targets = sorted(set(targets), reverse=True)
+        if not targets:
+            return {"removed": 0, "missing": missing}
+        try:
+            sketch.Document.openTransaction(txn_name)
+        except Exception:
+            pass
+        try:
+            for idx in targets:
+                try:
+                    sketch.delConstraint(idx)
+                    removed += 1
+                except Exception:
+                    pass
+            sketch.solve()
+        finally:
+            try:
+                sketch.Document.commitTransaction()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return {"removed": removed, "missing": missing}
+
+
+def doc_suppressed_rules(doc):
+    """The document-level (No++) suppressed rules (leaf engine)."""
+    return _Assumptions.doc_suppressed_rules(doc)
+
+
+def doc_suppress_rule(doc, rule):
+    """Add ``rule`` to the document's No++ list (leaf engine)."""
+    return _Assumptions.doc_suppress_rule(doc, rule)
+
+
+def doc_unsuppress_rule(doc, rule):
+    """Remove ``rule`` from the document's No++ list (leaf)."""
+    return _Assumptions.doc_unsuppress_rule(doc, rule)
+
+
+def never_suppressed_rules():
+    """The never-again (No+++) rules from user parameters (leaf)."""
+    return _Assumptions.never_suppressed_rules(App)
+
+
+def never_suppress_rule(rule):
+    """Add ``rule`` to the never-again list, flushed (leaf)."""
+    return _Assumptions.never_suppress_rule(App, rule)
+
+
+def never_unsuppress_rule(rule):
+    """Remove ``rule`` from the never-again list, flushed (leaf)."""
+    return _Assumptions.never_unsuppress_rule(App, rule)
+
+
+def suppression_scopes(rule, doc=None, session_suppressed=None):
+    """The scopes suppressing ``rule`` right now, widest first:
+    subset of ["never", "document", "feature"] (leaf engine)."""
+    return _Assumptions.suppression_scopes(
+        App, rule, doc=doc, session_suppressed=session_suppressed)
+
+
+def suppression_scope(rule, doc=None, session_suppressed=None):
+    """The widest scope suppressing ``rule``, or None."""
+    return _Assumptions.suppression_scope(
+        App, rule, doc=doc, session_suppressed=session_suppressed)
+
+
+def is_rule_suppressed(rule, doc=None, session_suppressed=None):
+    """Whether ``rule`` is suppressed at any scope."""
+    return suppression_scope(rule, doc, session_suppressed) is not None
 
 

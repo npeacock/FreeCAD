@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-22.
+# verify_r18_gui.py -- R-18 file splits, slices 1-23.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -72,11 +72,13 @@
 # nearest-point / line-intersection /
 # constraint-signature helpers) moved from
 # ModernDisplaySketch.py into the same SketchCore
-# behind the same shim; the S8b assumption log stays in
-# Sketch, and the slice-11/12/13/14 staying-code
-# witnesses and fresh-import probes now name
+# behind the same shim; the S8b assumption log stayed in
+# Sketch then (moved in slice 23), and the
+# slice-11/12/13/14 staying-code witnesses and
+# fresh-import probes named
 # find_constraint_by_signature / cleanup_sketch (still
-# in Sketch) instead of the snap engine that moved.
+# in Sketch then) instead of the snap engine that
+# moved.
 # Slice 16: the S5 ellipse / slot / polygon / text
 # create cluster (headless builders + live-box value
 # helpers) moved from ModernDisplaySketch.py into the
@@ -129,9 +131,24 @@
 # that named circle_center_fields / arc_tangent_fields
 # now name plane_entries / dimension_anchor (still in
 # Sketch; cleanup_sketch / drag_live_values already
-# witness in those checks).
+# witness in those checks).  Slice 23: the S8b
+# assumption-log cluster (decline-level constants,
+# find-by-signature, inference revert, suppression-
+# store wrappers) moved from ModernDisplaySketch.py
+# into the same SketchCore behind the same shim.
+# Deliberate leaf import: SketchCore now imports
+# ModernDisplayAssumptions directly (the leaf imports
+# nothing, so no cycle either order; Sketch keeps its
+# own _Assumptions import for the manager), so the
+# slice-6..22 exact-import checks now pin
+# ModernDisplayAssumptions alongside
+# math/glob/itertools/FreeCAD/Part/Sketcher, and the
+# earlier staying-code witnesses / fresh-import probes
+# that named find_constraint_by_signature now name
+# dimension_anchor (still in Sketch; plane_entries /
+# cleanup_sketch already witness in those checks).
 # This gate pins the split contract
-# for all twenty-two: every old
+# for all twenty-three: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -460,6 +477,17 @@ circle_3point_phase2_fields circle_2tangent_fields
 arc_3point_phase1_fields arc_center_phase1_fields
 arc_center_start arc_center_phase2_fields
 arc_tangent_fields tangent_arc_end""".split()
+
+
+# Every name R-18 slice 23 moved (the S8b assumption-log
+# cluster: 5 constants + 11 functions).
+MOVED_S23 = """S8B_DOC_PROP S8B_PARAM_GROUP S8B_PARAM_KEY
+S8B_LEVELS S8B_LEVEL_LABELS find_constraint_by_signature
+revert_inference doc_suppressed_rules doc_suppress_rule
+doc_unsuppress_rule never_suppressed_rules
+never_suppress_rule never_unsuppress_rule
+suppression_scopes suppression_scope
+is_rule_suppressed""".split()
 
 
 def _top_level_defs(path):
@@ -999,10 +1027,10 @@ def _fresh_import_order_s11(first, second):
         " is SCore._s8_closest_point_on_shape"
         " and Sketch.trim_edge.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.find_constraint_by_signature.__module__"
+        " and Sketch.dimension_anchor.__module__"
         " == 'ModernDisplaySketch'"
         " and not hasattr(SCore,"
-        " 'find_constraint_by_signature'))\n"
+        " 'dimension_anchor'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s11-fresh-home-")
     env = dict(_os.environ)
@@ -1056,10 +1084,10 @@ def _fresh_import_order_s12(first, second):
         " and Sketch.chamfer_corner is SCore.chamfer_corner"
         " and Sketch.chain_walk.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.find_constraint_by_signature.__module__"
+        " and Sketch.dimension_anchor.__module__"
         " == 'ModernDisplaySketch'"
         " and not hasattr(SCore,"
-        " 'find_constraint_by_signature'))\n"
+        " 'dimension_anchor'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s12-fresh-home-")
     env = dict(_os.environ)
@@ -1115,10 +1143,10 @@ def _fresh_import_order_s13(first, second):
         " and Sketch.scale_geometries is SCore.scale_geometries"
         " and Sketch.mirror_geometries.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.find_constraint_by_signature.__module__"
+        " and Sketch.dimension_anchor.__module__"
         " == 'ModernDisplaySketch'"
         " and not hasattr(SCore,"
-        " 'find_constraint_by_signature'))\n"
+        " 'dimension_anchor'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s13-fresh-home-")
     env = dict(_os.environ)
@@ -1175,10 +1203,10 @@ def _fresh_import_order_s14(first, second):
         " is SCore._S7_CENTER_TYPES"
         " and Sketch.apply_modern_constraint.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.find_constraint_by_signature.__module__"
+        " and Sketch.dimension_anchor.__module__"
         " == 'ModernDisplaySketch'"
         " and not hasattr(SCore,"
-        " 'find_constraint_by_signature')"
+        " 'dimension_anchor')"
         " and Sketch._s14b_constraint_icon.__module__"
         " == 'ModernDisplaySketch'"
         " and not hasattr(SCore, '_s14b_constraint_icon'))\n"
@@ -1237,10 +1265,10 @@ def _fresh_import_order_s15(first, second):
         " and Sketch._S8_SNAP_RULE is SCore._S8_SNAP_RULE"
         " and Sketch.snap_candidates.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.find_constraint_by_signature.__module__"
+        " and Sketch.dimension_anchor.__module__"
         " == 'ModernDisplaySketch'"
         " and not hasattr(SCore,"
-        " 'find_constraint_by_signature')"
+        " 'dimension_anchor')"
         " and Sketch.snap_to_origin.__defaults__"
         " == (SCore.ORIGIN_SNAP_MM,))\n"
         % (first, second, second))
@@ -1296,10 +1324,10 @@ def _fresh_import_order_s16(first, second):
         " and Sketch.add_text is SCore.add_text"
         " and Sketch.add_ellipse.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.find_constraint_by_signature.__module__"
+        " and Sketch.dimension_anchor.__module__"
         " == 'ModernDisplaySketch'"
         " and not hasattr(SCore,"
-        " 'find_constraint_by_signature'))\n"
+        " 'dimension_anchor'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s16-fresh-home-")
     env = dict(_os.environ)
@@ -1663,6 +1691,72 @@ def _fresh_import_order_s22(first, second):
     second_loaded = "R18S22_SECOND_LOADED True" in out
     guided_loaded = "R18S22_GUIDED_LOADED True" in out
     identity = "R18S22_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s23(first, second):
+    """Slice-23 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S8b assumption-log cluster.
+    SketchCore-first must pull in the leaf assumptions
+    module but not Sketch (or Guided)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S23_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S23_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "print('R18S23_LEAF_LOADED',"
+        " 'ModernDisplayAssumptions' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "import ModernDisplayAssumptions as Assump\n"
+        "print('R18S23_IDENTITY',"
+        " Sketch.find_constraint_by_signature"
+        " is SCore.find_constraint_by_signature"
+        " and Sketch.revert_inference is SCore.revert_inference"
+        " and Sketch.suppression_scope"
+        " is SCore.suppression_scope"
+        " and Sketch.S8B_LEVEL_LABELS is Assump.LEVEL_LABELS"
+        " and SCore._Assumptions is Assump"
+        " and Sketch.doc_suppress_rule.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.plane_entries.__module__"
+        " == 'ModernDisplaySketch'"
+        " and Sketch.dimension_anchor.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'plane_entries')"
+        " and not hasattr(SCore, 'dimension_anchor'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s23-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s23_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S23_SECOND_LOADED True" in out
+    guided_loaded = "R18S23_GUIDED_LOADED True" in out
+    identity = "R18S23_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -2467,7 +2561,8 @@ try:
     check("r18s6_sketchcore_never_imports_sketch",
           "ModernDisplaySketch" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -2618,7 +2713,8 @@ try:
     check("r18s7_sketchcore_never_imports_sketch",
           "ModernDisplaySketch" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -2832,7 +2928,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -3134,7 +3231,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -3326,7 +3424,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -3514,7 +3613,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -3547,14 +3647,14 @@ try:
           == 2.0)
 
     check("r18s11_staying_code_stayed_in_sketch",
-          Sketch.find_constraint_by_signature.__module__
+          Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
-                          "find_constraint_by_signature")
+                          "dimension_anchor")
           and not hasattr(SCore, "cleanup_sketch"))
 
     check("r18s11_constants_agree",
@@ -3733,7 +3833,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -3765,14 +3866,14 @@ try:
           and SCore.find_corner.__defaults__ == (2.0,))
 
     check("r18s12_staying_code_stayed_in_sketch",
-          Sketch.find_constraint_by_signature.__module__
+          Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
-                          "find_constraint_by_signature")
+                          "dimension_anchor")
           and not hasattr(SCore, "cleanup_sketch"))
 
     check("r18s12_constants_agree",
@@ -3970,7 +4071,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -4009,14 +4111,14 @@ try:
           and SCore.copy_geometries.__defaults__ == (False,))
 
     check("r18s13_staying_code_stayed_in_sketch",
-          Sketch.find_constraint_by_signature.__module__
+          Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
-                          "find_constraint_by_signature")
+                          "dimension_anchor")
           and not hasattr(SCore, "cleanup_sketch"))
 
     check("r18s13_constants_agree",
@@ -4236,7 +4338,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -4277,7 +4380,7 @@ try:
           and SCore._s7_pick_geo.__defaults__ == (None,))
 
     check("r18s14_staying_code_stayed_in_sketch",
-          Sketch.find_constraint_by_signature.__module__
+          Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
@@ -4286,7 +4389,7 @@ try:
           and Sketch._s14b_constraint_icon.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
-                          "find_constraint_by_signature")
+                          "dimension_anchor")
           and not hasattr(SCore, "_s14b_constraint_icon"))
 
     check("r18s14_constants_agree",
@@ -4479,7 +4582,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -4527,7 +4631,7 @@ try:
           == (False,))
 
     check("r18s15_staying_code_stayed_in_sketch",
-          Sketch.find_constraint_by_signature.__module__
+          Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
@@ -4536,7 +4640,7 @@ try:
           and Sketch._s14b_constraint_icon.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
-                          "find_constraint_by_signature")
+                          "dimension_anchor")
           and not hasattr(SCore, "cleanup_sketch")
           and Sketch.snap_to_origin.__defaults__
           == (SCore.ORIGIN_SNAP_MM,))
@@ -4803,7 +4907,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -4839,7 +4944,7 @@ try:
           and SCore.add_text.__defaults__ == (10.0, None))
 
     check("r18s16_staying_code_stayed_in_sketch",
-          Sketch.find_constraint_by_signature.__module__
+          Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
@@ -4848,7 +4953,7 @@ try:
           and Sketch._s14b_constraint_icon.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
-                          "find_constraint_by_signature")
+                          "dimension_anchor")
           and not hasattr(SCore, "cleanup_sketch"))
 
     _v16 = App.Vector
@@ -5135,7 +5240,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -5158,7 +5264,7 @@ try:
                   for n in MOVED_S17))
 
     check("r18s17_staying_code_stayed_in_sketch",
-          Sketch.find_constraint_by_signature.__module__
+          Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
@@ -5169,7 +5275,7 @@ try:
           and Sketch.drag_live_values.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
-                          "find_constraint_by_signature")
+                          "dimension_anchor")
           and not hasattr(SCore, "cleanup_sketch")
           and not hasattr(SCore, "drag_live_values"))
 
@@ -5356,7 +5462,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -5383,7 +5490,7 @@ try:
                   for n in MOVED_S18))
 
     check("r18s18_staying_code_stayed_in_sketch",
-          Sketch.find_constraint_by_signature.__module__
+          Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
@@ -5394,7 +5501,7 @@ try:
           and Sketch.drag_live_values.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
-                          "find_constraint_by_signature")
+                          "dimension_anchor")
           and not hasattr(SCore, "cleanup_sketch")
           and not hasattr(SCore, "drag_live_values"))
 
@@ -5592,7 +5699,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -5852,7 +5960,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -6216,7 +6325,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -6717,7 +6827,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob",
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+               "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -6936,6 +7047,217 @@ try:
           and SCore.tangent_arc_end(
               (0, 0, 0), (1, 0, 0), {"chord": "junk"},
               (40, 30, 0)) is None)
+
+
+    # --- R-18 slice 23: S8b assumption-log cluster ---
+    check("r18s23_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in MOVED_S23:
+        check("r18s23_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s23_all_moved_names_identity",
+          len(MOVED_S23) == 16
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S23),
+          "moved=%d" % len(MOVED_S23))
+
+    _defined_s23 = [n for n in MOVED_S23
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s23_moved_defs_live_in_sketchcore",
+          len(_defined_s23) == 11,
+          "defined=%d" % len(_defined_s23))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s23_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S23 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S23
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s23_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+              "Sketcher", "glob", "itertools", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s23(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s23_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s23(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    check("r18s23_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    import ModernDisplayAssumptions as _Assump23
+    check("r18s23_helpers_resolve_in_sketchcore_globals",
+          SCore.find_constraint_by_signature.__globals__[
+              "_constraint_signature"]
+          is SCore._constraint_signature
+          and SCore.doc_suppressed_rules.__globals__[
+              "_Assumptions"] is _Assump23
+          and SCore._Assumptions is _Assump23
+          and Sketch._Assumptions is _Assump23
+          and SCore.never_suppressed_rules.__globals__[
+              "App"].__name__ == "FreeCAD"
+          and SCore.is_rule_suppressed.__globals__[
+              "suppression_scope"] is SCore.suppression_scope
+          and SCore.find_constraint_by_signature.__defaults__
+          == (None,)
+          and SCore.revert_inference.__defaults__
+          == ("Modern Assumption Undo",)
+          and SCore.suppression_scopes.__defaults__
+          == (None, None))
+
+    check("r18s23_staying_code_stayed_in_sketch",
+          Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and Sketch.dimension_anchor.__module__
+          == "ModernDisplaySketch"
+          and Sketch.drag_live_values.__module__
+          == "ModernDisplaySketch"
+          and Sketch.cleanup_sketch.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "plane_entries")
+          and not hasattr(SCore, "dimension_anchor")
+          and not hasattr(SCore, "drag_live_values")
+          and not hasattr(SCore, "cleanup_sketch")
+          and Sketch.Part.__name__ == "Part"
+          and Sketch.Sketcher.__name__ == "Sketcher")
+
+    check("r18s23_constants_agree",
+          SCore.S8B_DOC_PROP == "ModernSuppressedRules"
+          and SCore.S8B_PARAM_GROUP
+          == "User parameter:BaseApp/Preferences/Mod/"
+             "ModernDisplay"
+          and SCore.S8B_PARAM_KEY == "SuppressedRules"
+          and SCore.S8B_LEVELS
+          == ("once", "feature", "document", "never")
+          and SCore.S8B_LEVELS is _Assump23.LEVELS
+          and SCore.S8B_LEVEL_LABELS is _Assump23.LEVEL_LABELS
+          and Sketch.S8B_LEVEL_LABELS["document"] == "this part")
+
+    _doc23 = App.newDocument("r18s23")
+    try:
+        check("r18s23_doc_store_agree",
+              SCore.doc_suppressed_rules(_doc23) == []
+              and Sketch.doc_suppressed_rules(None) == []
+              and SCore.doc_suppress_rule(
+                  _doc23, "snap-r18s23") is True
+              and Sketch.doc_suppressed_rules(_doc23)
+              == ["snap-r18s23"]
+              and SCore.doc_suppress_rule(
+                  _doc23, "snap-r18s23") is True
+              and Sketch.doc_suppressed_rules(_doc23)
+              == ["snap-r18s23"]
+              and SCore.doc_suppress_rule(None, "x") is False
+              and Sketch.doc_unsuppress_rule(
+                  _doc23, "snap-r18s23") is True
+              and SCore.doc_suppressed_rules(_doc23) == [])
+
+        SCore.doc_suppress_rule(_doc23, "snap-r18s23")
+        check("r18s23_scopes_agree",
+              SCore.suppression_scopes(
+                  "snap-r18s23", doc=_doc23) == ["document"]
+              and Sketch.suppression_scope(
+                  "snap-r18s23", doc=_doc23) == "document"
+              and SCore.is_rule_suppressed(
+                  "snap-r18s23", doc=_doc23) is True
+              and Sketch.suppression_scope(
+                  "snap-other", doc=_doc23) is None
+              and SCore.is_rule_suppressed(
+                  "snap-other", doc=_doc23) is False
+              and Sketch.suppression_scopes(
+                  "snap-feat", doc=_doc23,
+                  session_suppressed={"snap-feat"})
+              == ["feature"]
+              and SCore.suppression_scope(
+                  "snap-feat",
+                  session_suppressed={"snap-feat"}) == "feature")
+        Sketch.doc_unsuppress_rule(_doc23, "snap-r18s23")
+
+        check("r18s23_never_store_agree",
+              "snap-r18s23" not in SCore.never_suppressed_rules()
+              and SCore.never_suppress_rule("snap-r18s23")
+              is True
+              and "snap-r18s23"
+              in Sketch.never_suppressed_rules()
+              and SCore.suppression_scopes(
+                  "snap-r18s23", doc=_doc23,
+                  session_suppressed={"snap-r18s23"})
+              == ["never", "feature"]
+              and Sketch.suppression_scope(
+                  "snap-r18s23", doc=_doc23) == "never"
+              and Sketch.never_unsuppress_rule("snap-r18s23")
+              is True
+              and "snap-r18s23"
+              not in SCore.never_suppressed_rules()
+              and SCore.is_rule_suppressed("snap-r18s23")
+              is False)
+
+        _sk23 = _doc23.addObject(
+            "Sketcher::SketchObject", "S8b23")
+        _g0_23 = _sk23.addGeometry(
+            Sketch.Part.LineSegment(
+                App.Vector(0, 0, 0), App.Vector(30, 0, 0)),
+            False)
+        _sk23.addGeometry(
+            Sketch.Part.LineSegment(
+                App.Vector(15, -20, 0), App.Vector(15, 20, 0)),
+            False)
+        _sk23.solve()
+        _g4_23 = _sk23.addGeometry(
+            Sketch.Part.LineSegment(
+                App.Vector(30, 0, 0), App.Vector(45, 0, 0)),
+            False)
+        _res23 = Sketch.apply_snap_inference(
+            _sk23,
+            {"rule": "snap-endpoint", "kind": "endpoint",
+             "refs": {"point": (_g0_23, 2)}}, _g4_23, 1)
+        _sig23 = _res23["applied"][0]["signatures"][0]
+        _idx23 = _res23["applied"][0]["indices"][0]
+        check("r18s23_find_revert_agree",
+              SCore.find_constraint_by_signature(
+                  _sk23, _sig23, hint=_idx23) == _idx23
+              and Sketch.find_constraint_by_signature(
+                  _sk23, _sig23) == _idx23
+              and SCore.find_constraint_by_signature(
+                  _sk23,
+                  ("Coincident", 99, 1, 98, 1, -2000, 0))
+              is None
+              and Sketch.find_constraint_by_signature(
+                  None, _sig23) is None
+              and SCore.find_constraint_by_signature(
+                  _sk23, "junk") is None
+              and Sketch.find_constraint_by_signature(
+                  _sk23, _sig23, hint="junk") == _idx23
+              and SCore.revert_inference(_sk23, _res23)
+              == {"removed": 1, "missing": 0}
+              and len(_sk23.Constraints) == 0
+              and Sketch.revert_inference(_sk23, _res23)
+              == {"removed": 0, "missing": 1}
+              and SCore.revert_inference(_sk23, None)
+              == {"removed": 0, "missing": 0}
+              and Sketch.revert_inference(
+                  _sk23, {"applied": [{"indices": [0]}]})
+              == {"removed": 0, "missing": 1})
+    finally:
+        App.closeDocument(_doc23.Name)
 
 
 except Exception as exc:

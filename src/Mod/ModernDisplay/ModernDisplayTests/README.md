@@ -84,8 +84,9 @@ they differ, this package wins and the mirror is re-synced
   slot / polygon / text create cluster, the S3
   live-box values cluster, the constraint
   grey-out cluster, the tangent-arc helpers, the
-  S3 create cluster, the S4 circles/arcs cluster and
-  the S4 live-box values cluster in
+  S3 create cluster, the S4 circles/arcs cluster, the
+  S4 live-box values cluster and the S8b assumption-log
+  cluster in
   `ModernDisplaySketchCore.py` behind the
   `ModernDisplaySketch` shim (identity, live rebound-state
   delegation, no cycle either import order, pack apply/revert
