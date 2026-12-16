@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Headless sketch helpers: spline, contrast, status, dimension,
-modify, offset, mirror/patterns.
+modify, offset, mirror/patterns, constraints.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-13 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-14 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -41,7 +41,12 @@ and the fillet/chamfer corner tools.  Slice 13 is the
 S12 mirror / patterns / move / scale / copy cluster:
 selection validation, mirror + symmetric constraints,
 rectangular and circular patterns, move, copy, and scale
-with its joint re-adding.
+with its joint re-adding.  Slice 14 is the S7
+constraint engine: the constraint catalogue, pick
+validation, constraint building + apply with rollback,
+phase prompts, and the nearest geometry / centre /
+line-centre picks.  The S14b palette icon helpers stay
+in ModernDisplaySketch: they read the Gui global.
 No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
@@ -3229,3 +3234,541 @@ def scale_geometries(sketch, geo_ids, center, factor):
     except Exception:
         rejoined = 0
     return new_ids, {"dropped": dropped, "rejoined": rejoined}
+
+
+# ---------------------------------------------------------------------------
+# S7 constraint engine cluster (headless-safe), moved
+# verbatim from ModernDisplaySketch in R-18 slice 14.
+# The staying snap code, the constraint grey-out code
+# and the GUI constraint click paths call these through
+# the Sketch shim; nothing here touches Qt or the view.
+# The S14b palette icon helpers that sat between the
+# catalogue and the validation helpers stay in
+# ModernDisplaySketch (they read the Gui global).
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# S7 constraints I: the missing three (emulation first). Headless-safe.
+#
+# Modern's 12 sketch constraints against stock Sketcher (plan §2,
+# rows K1–K12): 9 exist as stock types, 3 are missing. The clone
+# ships emulations for two of the three and records the third as an
+# App piece:
+#   Concentric  -> Coincident on the two centers (PointPos 3)
+#   Colinear    -> Parallel + PointOnObject
+#   Curvature (G2) -> NO emulation; App piece C-SK1, shown disabled
+#                     with the reason in the panel, never claimed.
+# Fixed is stock Block under a Modern name; Midpoint is 3-point
+# Symmetric (the stock line-center hover suggestion is the GUI
+# half, in the manager below).
+#
+# Hard rule (probed 2026-12-07, S7): an INVALID Sketcher.Constraint
+# construction — an unknown type string ("HorVer" is NOT a type, it
+# is a command-level 45-degree rule) or a wrong arity — raises a C++
+# exception that escapes `except BaseException` and aborts the whole
+# FreeCADCmd script / session. It does NOT raise a catchable Python
+# error. Every apply function below therefore validates the key, the
+# geo ids, the geo types and the point positions in Python BEFORE
+# constructing anything; a bad input is a ValueError from the
+# validation, never a constructor call. The same rule applies to
+# getPoint: pos 3 is only a point on circle/arc/ellipse (S5 finding)
+# — never ask for it on a line.
+# ---------------------------------------------------------------------------
+
+# PointPos 3 (mid/center) is a real point only on these geometry
+# types (S5 finding: on a LineSegment it is malformed, rc -5).
+_S7_CENTER_TYPES = ("Part::GeomCircle", "Part::GeomArcOfCircle",
+                    "Part::GeomEllipse")
+_S7_LINE_TYPE = "Part::GeomLineSegment"
+
+# Solver return codes (SketchAnalysis.h:43-51, probed S5).
+_S7_RC_TEXT = {
+    -1: "solver error",
+    -2: "redundant",
+    -3: "conflicting",
+    -4: "over-constrained",
+    -5: "malformed",
+    -6: "invalid geometry",
+}
+
+CURVATURE_UNAVAILABLE = (
+    "Curvature is not available yet \u2014 sketches cannot hold "
+    "a curvature (G2) constraint in this version.")
+
+# What each pick kind means in a prompt ("pick a ...").
+_S7_PICK_WHAT = {
+    "point": "a point",
+    "line": "a line",
+    "geo": "geometry",
+    "point_or_line": "a point, or a line",
+    "geo_or_point": "geometry, or a point",
+}
+
+
+def modern_constraint_catalog():
+    """The 12 Modern sketch constraints as the clone presents them.
+
+    One entry per Modern constraint (plan §S7 DoD). "stock" is the
+    stock Sketcher type the entry maps to (None = emulation or
+    unavailable); "emulation" is the label shown in the panel for
+    the emulated ones — never hidden; "unavailable" is the reason
+    shown for Curvature. "picks" is the pick plan the manager
+    follows: "point" = a point ref, "line" = a LineSegment,
+    "geo" = any geometry, "point_or_line" / "geo_or_point" = a
+    point ref first, else the nearest geometry. A fresh list per
+    call, so callers cannot mutate shared state.
+    """
+    return [
+        {"key": "horver", "modern": "Horizontal / Vertical",
+         "stock": "Horizontal|Vertical", "emulation": None,
+         "picks": ("line",),
+         "hint": "Pick a line — Horizontal or Vertical by the 45° rule."},
+        {"key": "coincident", "modern": "Coincident",
+         "stock": "Coincident", "emulation": None,
+         "picks": ("point", "point_or_line"),
+         "hint": "Pick two points — or a point, then a line "
+                 "(point on line)."},
+        {"key": "tangent", "modern": "Tangent",
+         "stock": "Tangent", "emulation": None,
+         "picks": ("geo_or_point", "geo_or_point"),
+         "hint": "Pick two curves — or two endpoints for endpoint "
+                 "tangency."},
+        {"key": "equal", "modern": "Equal",
+         "stock": "Equal", "emulation": None,
+         "picks": ("geo", "geo"),
+         "hint": "Pick two curves of equal length / radius."},
+        {"key": "perpendicular", "modern": "Perpendicular",
+         "stock": "Perpendicular", "emulation": None,
+         "picks": ("geo", "geo"),
+         "hint": "Pick two lines."},
+        {"key": "parallel", "modern": "Parallel",
+         "stock": "Parallel", "emulation": None,
+         "picks": ("geo", "geo"),
+         "hint": "Pick two lines."},
+        {"key": "fixed", "modern": "Fixed",
+         "stock": "Block", "emulation": None,
+         "picks": ("geo",),
+         "hint": "Pick geometry to lock in place."},
+        {"key": "midpoint", "modern": "Midpoint",
+         "stock": None, "emulation": "3-point Symmetric",
+         "picks": ("point_or_line", "point_or_line"),
+         "hint": "Pick a point, then a line — the point becomes the "
+                 "line's midpoint (3-point Symmetric). Either order "
+                 "works."},
+        {"key": "concentric", "modern": "Concentric",
+         "stock": None, "emulation": "Coincident on centers",
+         "picks": ("geo", "geo"),
+         "hint": "Pick two circles, arcs or ellipses — their centers "
+                 "coincide."},
+        {"key": "colinear", "modern": "Colinear",
+         "stock": None, "emulation": "Parallel + PointOnObject",
+         "picks": ("geo", "geo"),
+         "hint": "Pick two lines — Parallel plus a point-on-line."},
+        {"key": "symmetric", "modern": "Symmetry",
+         "stock": "Symmetric", "emulation": None,
+         "picks": ("point", "point", "line"),
+         "hint": "Pick two points, then the symmetry line."},
+        {"key": "curvature", "modern": "Curvature (G2)",
+         "stock": None, "emulation": None,
+         "unavailable": CURVATURE_UNAVAILABLE,
+         "picks": (),
+         "hint": "Not available yet."},
+    ]
+
+
+def _s7_catalog_entry(key):
+    """Catalogue entry for ``key``; ValueError on an unknown key."""
+    for entry in modern_constraint_catalog():
+        if entry["key"] == key:
+            return entry
+    raise ValueError("unknown Modern constraint %r" % (key,))
+
+
+def _s7_geo(sketch, geo_id):
+    """Geometry object for ``geo_id``; ValueError when it is not
+    a geometry of this sketch."""
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        raise ValueError("no sketch geometry")
+    if not isinstance(geo_id, int) or isinstance(geo_id, bool) \
+            or geo_id < 0 or geo_id >= len(geos):
+        raise ValueError("no geometry %r" % (geo_id,))
+    return geos[geo_id]
+
+
+def _s7_geo_type(sketch, geo_id):
+    return _s7_geo(sketch, geo_id).TypeId
+
+
+def _s7_point_ok(sketch, geo_id, pos_id):
+    """Whether (geo, pos) is a real sketch point. pos 1/2 are the
+    endpoints of any geometry; pos 3 is a point only on
+    circle/arc/ellipse; (-1, 1) is the origin."""
+    if geo_id == -1 and pos_id == 1:
+        return True
+    if pos_id in (1, 2):
+        _s7_geo(sketch, geo_id)
+        return True
+    if pos_id == 3:
+        return _s7_geo_type(sketch, geo_id) in _S7_CENTER_TYPES
+    return False
+
+
+def _s7_pick_point(sketch, pick):
+    """(geo, pos) from a ("point", (geo, pos)) pick, validated."""
+    if not isinstance(pick, tuple) or len(pick) != 2 \
+            or pick[0] != "point":
+        raise ValueError("expected a point pick, got %r" % (pick,))
+    ref = pick[1]
+    if not isinstance(ref, tuple) or len(ref) != 2:
+        raise ValueError("bad point ref %r" % (ref,))
+    geo_id, pos_id = ref
+    if not _s7_point_ok(sketch, geo_id, pos_id):
+        raise ValueError("not a sketch point: %r" % (ref,))
+    return (geo_id, pos_id)
+
+
+def _s7_pick_geo(sketch, pick, types=None):
+    """geo id from a ("geo", gid) pick, optionally type-checked."""
+    if not isinstance(pick, tuple) or len(pick) != 2 \
+            or pick[0] != "geo":
+        raise ValueError("expected a geometry pick, got %r" % (pick,))
+    geo_id = pick[1]
+    t = _s7_geo_type(sketch, geo_id)
+    if types is not None and t not in types:
+        raise ValueError("geometry %d is %s, not %s"
+                         % (geo_id, t, " / ".join(types)))
+    return geo_id
+
+
+def _s7_line_angle_deg(sketch, geo_id):
+    """Direction of a LineSegment in [0, 180) degrees (a line has
+    no direction, so 10° and 190° are the same line)."""
+    g = _s7_geo(sketch, geo_id)
+    try:
+        d = App.Vector(g.EndPoint).sub(App.Vector(g.StartPoint))
+    except Exception:
+        raise ValueError("geometry %d has no endpoints" % geo_id)
+    if d.Length < 1e-9:
+        raise ValueError("geometry %d is a zero-length line" % geo_id)
+    ang = _math.degrees(_math.atan2(d.y, d.x)) % 180.0
+    return ang
+
+
+def _s7_rollback(sketch, indices):
+    """Delete the just-added constraints (reverse order) and
+    re-solve. Best effort — never raises."""
+    try:
+        for idx in sorted(indices, reverse=True):
+            try:
+                sketch.delConstraint(idx)
+            except Exception:
+                pass
+        sketch.solve()
+    except Exception:
+        pass
+
+
+def _s7_rc_message(key, rc):
+    """Human reason for a non-zero solve rc after an apply."""
+    text = _S7_RC_TEXT.get(rc, "solver rc %d" % rc)
+    return ("%s — %s; nothing added" % (key, text))
+
+
+def _s7_build_constraints(sketch, key, refs):
+    """The Sketcher.Constraint objects for one Modern constraint.
+
+    Every input is validated in Python before anything is
+    constructed (see the hard rule above). Returns the list of
+    constraints to add (one for the direct types, two for the
+    Colinear emulation). Raises ValueError with the reason on any
+    bad input; constructs nothing in that case.
+    """
+    entry = _s7_catalog_entry(key)
+    if key == "curvature":
+        raise ValueError(CURVATURE_UNAVAILABLE)
+    plan = entry.get("picks") or ()
+    if len(refs) != len(plan):
+        raise ValueError("%s needs %d picks, got %d"
+                         % (entry["modern"], len(plan), len(refs)))
+    if key == "horver":
+        gid = _s7_pick_geo(sketch, refs[0], (_S7_LINE_TYPE,))
+        ang = _s7_line_angle_deg(sketch, gid)
+        # The stock HorVer command's 45-degree rule (plan §2 K1):
+        # within 45° of horizontal -> Horizontal, else Vertical;
+        # exactly 45° goes Horizontal (documented tie-break).
+        ctype = "Horizontal" if (ang <= 45.0 or ang >= 135.0) \
+            else "Vertical"
+        return [Sketcher.Constraint(ctype, gid)]
+    if key == "coincident":
+        p1 = _s7_pick_point(sketch, refs[0])
+        if refs[1][0] == "point":
+            p2 = _s7_pick_point(sketch, refs[1])
+            return [Sketcher.Constraint("Coincident",
+                                        p1[0], p1[1], p2[0], p2[1])]
+        gid = _s7_pick_geo(sketch, refs[1])
+        # Point-on-line is its own stock type (PointOnObject);
+        # Coincident has no (geo, pos, geo) constructor form.
+        return [Sketcher.Constraint("PointOnObject",
+                                    p1[0], p1[1], gid)]
+    if key == "tangent":
+        a, b = refs
+        if a[0] == "point" and b[0] == "point":
+            p1 = _s7_pick_point(sketch, a)
+            p2 = _s7_pick_point(sketch, b)
+            if p1[0] == p2[0]:
+                raise ValueError(
+                    "endpoint tangency needs two different geometries")
+            return [Sketcher.Constraint("Tangent",
+                                        p1[0], p1[1], p2[0], p2[1])]
+        g1 = _s7_pick_geo(sketch, a) if a[0] == "geo" \
+            else _s7_pick_point(sketch, a)[0]
+        g2 = _s7_pick_geo(sketch, b) if b[0] == "geo" \
+            else _s7_pick_point(sketch, b)[0]
+        if g1 == g2:
+            raise ValueError("tangent needs two different geometries")
+        return [Sketcher.Constraint("Tangent", g1, g2)]
+    if key == "equal":
+        g1 = _s7_pick_geo(sketch, refs[0])
+        g2 = _s7_pick_geo(sketch, refs[1])
+        if g1 == g2:
+            raise ValueError("equal needs two different geometries")
+        return [Sketcher.Constraint("Equal", g1, g2)]
+    if key == "perpendicular":
+        g1 = _s7_pick_geo(sketch, refs[0], (_S7_LINE_TYPE,))
+        g2 = _s7_pick_geo(sketch, refs[1], (_S7_LINE_TYPE,))
+        if g1 == g2:
+            raise ValueError(
+                "perpendicular needs two different lines")
+        return [Sketcher.Constraint("Perpendicular", g1, g2)]
+    if key == "parallel":
+        g1 = _s7_pick_geo(sketch, refs[0], (_S7_LINE_TYPE,))
+        g2 = _s7_pick_geo(sketch, refs[1], (_S7_LINE_TYPE,))
+        if g1 == g2:
+            raise ValueError("parallel needs two different lines")
+        return [Sketcher.Constraint("Parallel", g1, g2)]
+    if key == "fixed":
+        gid = _s7_pick_geo(sketch, refs[0])
+        return [Sketcher.Constraint("Block", gid)]
+    if key == "midpoint":
+        # Either order: one point pick + one line pick.
+        point_ref = None
+        line_geo = None
+        for pick in refs:
+            if pick[0] == "point":
+                point_ref = _s7_pick_point(sketch, pick)
+            else:
+                line_geo = _s7_pick_geo(sketch, pick, (_S7_LINE_TYPE,))
+        if point_ref is None or line_geo is None:
+            raise ValueError(
+                "midpoint needs one point and one line")
+        if point_ref[0] == line_geo and point_ref[1] in (1, 2):
+            raise ValueError(
+                "the point is the line's own endpoint — it cannot "
+                "be its midpoint")
+        return [Sketcher.Constraint("Symmetric",
+                                    line_geo, 1, line_geo, 2,
+                                    point_ref[0], point_ref[1])]
+    if key == "concentric":
+        g1 = _s7_pick_geo(sketch, refs[0], _S7_CENTER_TYPES)
+        g2 = _s7_pick_geo(sketch, refs[1], _S7_CENTER_TYPES)
+        if g1 == g2:
+            raise ValueError(
+                "concentric needs two different geometries")
+        return [Sketcher.Constraint("Coincident", g1, 3, g2, 3)]
+    if key == "colinear":
+        g1 = _s7_pick_geo(sketch, refs[0], (_S7_LINE_TYPE,))
+        g2 = _s7_pick_geo(sketch, refs[1], (_S7_LINE_TYPE,))
+        if g1 == g2:
+            raise ValueError("colinear needs two different lines")
+        return [Sketcher.Constraint("Parallel", g1, g2),
+                Sketcher.Constraint("PointOnObject", g1, 1, g2)]
+    if key == "symmetric":
+        p1 = _s7_pick_point(sketch, refs[0])
+        p2 = _s7_pick_point(sketch, refs[1])
+        line_geo = _s7_pick_geo(sketch, refs[2], (_S7_LINE_TYPE,))
+        return [Sketcher.Constraint("Symmetric",
+                                    p1[0], p1[1], p2[0], p2[1],
+                                    line_geo)]
+    raise ValueError("unknown Modern constraint %r" % (key,))
+
+
+def _s7_note(key, cons):
+    """Status note for a successful apply (what was applied, and
+    the emulation label where one was used)."""
+    entry = _s7_catalog_entry(key)
+    name = entry["modern"]
+    if entry.get("emulation"):
+        return "%s applied" % name
+    if key == "horver":
+        return "%s applied (45° rule)" % cons[0].Type
+    if key == "fixed":
+        return "Fixed applied"
+    if key == "coincident" and cons[0].Type == "PointOnObject":
+        return "Point on line applied"
+    return "%s applied" % name
+
+
+def apply_modern_constraint(sketch, key, refs):
+    """Apply one Modern constraint (or its emulation) to ``refs``.
+
+    ``refs``: list of ("point", (geo, pos)) | ("geo", geo_id)
+    picks, in the catalogue's pick order (midpoint is
+    order-insensitive). Returns {"indices", "rc", "note"} on
+    success (solve rc 0). Raises ValueError with the reason on any
+    failure — and leaves the sketch unchanged: constraints added
+    by a failed apply are deleted in reverse order and the sketch
+    is re-solved, so a redundant / conflicting / invalid apply is
+    a no-op with a reason, never a half-applied constraint.
+    """
+    cons = _s7_build_constraints(sketch, key, refs)
+    added = []
+    try:
+        for con in cons:
+            idx = sketch.addConstraint(con)
+            if idx is None or idx < 0:
+                raise ValueError("addConstraint refused %s"
+                                 % (key,))
+            added.append(idx)
+    except Exception as exc:
+        _s7_rollback(sketch, added)
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError("%s — could not add (%s)"
+                         % (key, exc))
+    rc = sketch.solve()
+    if rc != 0:
+        _s7_rollback(sketch, added)
+        raise ValueError(_s7_rc_message(key, rc))
+    return {"indices": added, "rc": 0,
+            "note": _s7_note(key, cons)}
+
+
+def constraint_phase_prompt(key, picks):
+    """Prompt text for a constraint-apply mode at ``picks`` so far."""
+    entry = _s7_catalog_entry(key)
+    plan = entry.get("picks") or ()
+    n = len(picks)
+    if n == 0:
+        return entry["hint"]
+    if n < len(plan):
+        kind = plan[n]
+        return ("Picked %d of %d — now pick %s."
+                % (n, len(plan), _S7_PICK_WHAT.get(kind, "geometry")))
+    return entry["hint"]
+
+
+def nearest_geo_ref(sketch, target, tolerance=2.0):
+    """(geo_id, distance) of the nearest sketch geometry to
+    ``target`` (mm), by point-to-curve distance (distToShape) —
+    lines, circles, arcs, ellipses, splines. None beyond
+    tolerance. Degenerate (empty) shapes are skipped: an empty
+    BSpline's toShape reports distance 0.0 (probed S7) and must
+    not win every pick."""
+    try:
+        t = App.Vector(target)
+        tol = float(tolerance)
+    except Exception:
+        return None
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None
+    best = None
+    for gid, g in enumerate(geos):
+        try:
+            sh = g.toShape()
+        except Exception:
+            continue
+        try:
+            if sh is None or sh.isNull() or not sh.Edges:
+                continue
+        except Exception:
+            continue
+        try:
+            d = Part.Vertex(t).distToShape(sh)[0]
+        except Exception:
+            continue
+        if d <= tol and (best is None or d < best[1]):
+            best = (gid, d)
+    return best
+
+
+def nearest_center_ref(sketch, target, tolerance=1.0):
+    """(geo_id, 3) of the circle/arc/ellipse whose CENTER is
+    nearest ``target`` (mm), or None. The constraint tools'
+    center pick: clicking near a circle's center picks the
+    center point (nearest_point_ref only sees endpoints)."""
+    try:
+        t = App.Vector(target)
+        tol = float(tolerance)
+    except Exception:
+        return None
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None
+    best = None
+    for gid, g in enumerate(geos):
+        try:
+            if g.TypeId not in _S7_CENTER_TYPES:
+                continue
+            c = App.Vector(g.Center)
+        except Exception:
+            continue
+        try:
+            d = (c.sub(t)).Length
+        except Exception:
+            continue
+        if d <= tol and (best is None or d < best[1]):
+            best = ((gid, 3), d)
+    return best[0] if best is not None else None
+
+
+def line_center_point(sketch, geo_id):
+    """Midpoint of a LineSegment, or None."""
+    try:
+        g = sketch.Geometry[geo_id]
+    except Exception:
+        return None
+    if g.TypeId != _S7_LINE_TYPE:
+        return None
+    try:
+        a = App.Vector(g.StartPoint)
+        b = App.Vector(g.EndPoint)
+        return a.add(b) * 0.5
+    except Exception:
+        return None
+
+
+def nearest_line_center(sketch, target, tolerance=2.0):
+    """(geo_id, distance) of the LineSegment whose CENTRE is
+    nearest ``target`` (mm), or None. The Midpoint tool's
+    line-center hover suggestion (stock DrawSketchHandler.cpp
+    suggests Symmetric when hovering a line centre)."""
+    try:
+        t = App.Vector(target)
+        tol = float(tolerance)
+    except Exception:
+        return None
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None
+    best = None
+    for gid, g in enumerate(geos):
+        try:
+            if g.TypeId != _S7_LINE_TYPE:
+                continue
+            c = line_center_point(sketch, gid)
+            if c is None:
+                continue
+            d = (c.sub(t)).Length
+        except Exception:
+            continue
+        if d <= tol and (best is None or d < best[1]):
+            best = (gid, d)
+    return best
+
+

@@ -401,10 +401,14 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   Break, plus the closest-point helper it shares with
   the staying snap code), the S11 offset / fillet /
   chamfer cluster (chain walk, offset, corner tools)
-  and the S12 mirror / patterns / move / scale / copy
+  the S12 mirror / patterns / move / scale / copy
   cluster (mirror + symmetric constraints, rectangular
-  and circular patterns, move, copy, scale; split out
-  of `ModernDisplaySketch.py` in R-18 slices 6-13;
+  and circular patterns, move, copy, scale) and the S7
+  constraint engine (catalogue, pick validation,
+  constraint building + apply with rollback, phase
+  prompts, nearest picks; the S14b palette icon helpers
+  stay in Sketch, they read the Gui global; split out
+  of `ModernDisplaySketch.py` in R-18 slices 6-14;
   Sketch re-exports every name, so old paths still
   work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature

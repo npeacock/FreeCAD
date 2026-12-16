@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-13.
+# verify_r18_gui.py -- R-18 file splits, slices 1-14.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -60,9 +60,15 @@
 # slice-11/12 staying-code witnesses and the slice-12
 # fresh-import probe now name tangent_points_from_point
 # (still in Sketch) instead of mirror_geometries, which
-# moved.
+# moved.  Slice 14: the S7 constraint engine (catalogue,
+# pick validation, constraint building + apply with
+# rollback, phase prompts, nearest picks) moved from
+# ModernDisplaySketch.py into the same SketchCore behind
+# the same shim; the S14b palette icon helpers stay in
+# Sketch (they read the Gui global), and the S8 snap
+# engine stays too (it still reads staying helpers).
 # This gate pins the split contract
-# for all thirteen: every old
+# for all fourteen: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -298,6 +304,19 @@ rectangular_pattern _s12_rotate_point
 _s12_rotate_geometry circular_pattern move_geometries
 copy_geometries _s12_scale_point _s12_scaled_geometry
 _s12_joint_constraints scale_geometries""".split()
+
+
+# Every name R-18 slice 14 moved (18 constraint-engine
+# functions + 5 type/text constants).
+MOVED_S14 = """_S7_CENTER_TYPES _S7_LINE_TYPE _S7_RC_TEXT
+CURVATURE_UNAVAILABLE _S7_PICK_WHAT
+modern_constraint_catalog _s7_catalog_entry _s7_geo
+_s7_geo_type _s7_point_ok _s7_pick_point _s7_pick_geo
+_s7_line_angle_deg _s7_rollback _s7_rc_message
+_s7_build_constraints _s7_note apply_modern_constraint
+constraint_phase_prompt nearest_geo_ref
+nearest_center_ref line_center_point
+nearest_line_center""".split()
 
 
 def _top_level_defs(path):
@@ -971,6 +990,68 @@ def _fresh_import_order_s13(first, second):
     second_loaded = "R18S13_SECOND_LOADED True" in out
     guided_loaded = "R18S13_GUIDED_LOADED True" in out
     identity = "R18S13_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s14(first, second):
+    """Slice-14 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S7 constraint engine.  SketchCore-first
+    must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S14_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S14_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S14_IDENTITY',"
+        " Sketch.apply_modern_constraint"
+        " is SCore.apply_modern_constraint"
+        " and Sketch.modern_constraint_catalog"
+        " is SCore.modern_constraint_catalog"
+        " and Sketch.nearest_geo_ref is SCore.nearest_geo_ref"
+        " and Sketch._S7_CENTER_TYPES"
+        " is SCore._S7_CENTER_TYPES"
+        " and Sketch.apply_modern_constraint.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.snap_candidates.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'snap_candidates')"
+        " and Sketch._s14b_constraint_icon.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, '_s14b_constraint_icon'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s14-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s14_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S14_SECOND_LOADED True" in out
+    guided_loaded = "R18S14_GUIDED_LOADED True" in out
+    identity = "R18S14_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -3485,6 +3566,247 @@ try:
               and _scaled_circ13.Radius == 10.0)
     finally:
         App.closeDocument(_doc13.Name)
+
+    # --- R-18 slice 14: S7 constraint engine ---
+    check("r18s14_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("modern_constraint_catalog",
+                 "apply_modern_constraint",
+                 "constraint_phase_prompt", "nearest_geo_ref",
+                 "nearest_center_ref", "line_center_point",
+                 "_S7_CENTER_TYPES", "CURVATURE_UNAVAILABLE"):
+        check("r18s14_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s14_all_moved_names_identity",
+          len(MOVED_S14) == 23
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S14),
+          "moved=%d" % len(MOVED_S14))
+
+    _defined_s14 = [n for n in MOVED_S14
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s14_moved_defs_live_in_sketchcore",
+          len(_defined_s14) == 18,
+          "defined=%d" % len(_defined_s14))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s14_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S14 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S14
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s14_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s14(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s14_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s14(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    # Sketch-first legitimately pulls SketchCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s14_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s14_helpers_resolve_in_sketchcore_globals",
+          SCore.apply_modern_constraint.__globals__[
+              "_s7_build_constraints"]
+          is SCore._s7_build_constraints
+          and SCore.apply_modern_constraint.__globals__[
+              "_s7_rollback"] is SCore._s7_rollback
+          and SCore.apply_modern_constraint.__globals__[
+              "_s7_note"] is SCore._s7_note
+          and SCore._s7_build_constraints.__globals__[
+              "_s7_catalog_entry"] is SCore._s7_catalog_entry
+          and SCore._s7_build_constraints.__globals__[
+              "CURVATURE_UNAVAILABLE"]
+          == SCore.CURVATURE_UNAVAILABLE
+          and SCore._s7_build_constraints.__globals__[
+              "_S7_LINE_TYPE"] == "Part::GeomLineSegment"
+          and SCore._s7_build_constraints.__globals__[
+              "Sketcher"] is SCore.Sketcher
+          and SCore.nearest_geo_ref.__globals__["Part"]
+          is SCore.Part
+          and SCore._s7_line_angle_deg.__globals__["_math"]
+          is SCore._math
+          and SCore.nearest_geo_ref.__defaults__ == (2.0,)
+          and SCore.nearest_center_ref.__defaults__ == (1.0,)
+          and SCore.nearest_line_center.__defaults__ == (2.0,)
+          and SCore._s7_pick_geo.__defaults__ == (None,))
+
+    check("r18s14_staying_code_stayed_in_sketch",
+          Sketch.snap_candidates.__module__
+          == "ModernDisplaySketch"
+          and Sketch.tangent_points_from_point.__module__
+          == "ModernDisplaySketch"
+          and Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and Sketch._s14b_constraint_icon.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "snap_candidates")
+          and not hasattr(SCore, "_s14b_constraint_icon"))
+
+    check("r18s14_constants_agree",
+          SCore._S7_CENTER_TYPES
+          == ("Part::GeomCircle", "Part::GeomArcOfCircle",
+              "Part::GeomEllipse")
+          and Sketch._S7_LINE_TYPE == "Part::GeomLineSegment"
+          and SCore._S7_RC_TEXT[-3] == "conflicting"
+          and SCore._S7_PICK_WHAT["point"] == "a point"
+          and SCore.CURVATURE_UNAVAILABLE.startswith(
+              "Curvature is not available yet"))
+
+    # Constraint engine on a real sketch, both paths.
+    _doc14 = App.newDocument("R18S14")
+    try:
+        def _err14(_fn):
+            try:
+                _fn()
+            except ValueError as _exc:
+                return str(_exc)
+            return None
+
+        _cat14 = SCore.modern_constraint_catalog()
+        _cat14[0]["key"] = "mutated"
+        check("r18s14_catalog_agrees",
+              len(_cat14) == 12
+              and [e["key"] for e in
+                   Sketch.modern_constraint_catalog()]
+              == ["horver", "coincident", "tangent", "equal",
+                  "perpendicular", "parallel", "fixed",
+                  "midpoint", "concentric", "colinear",
+                  "symmetric", "curvature"]
+              and Sketch.modern_constraint_catalog()[-1][
+                  "unavailable"]
+              == SCore.CURVATURE_UNAVAILABLE
+              and _err14(lambda: SCore._s7_catalog_entry(
+                  "bogus"))
+              == "unknown Modern constraint 'bogus'")
+
+        check("r18s14_prompt_rc_agree",
+              SCore.constraint_phase_prompt("coincident", [])
+              == Sketch.constraint_phase_prompt(
+                  "coincident", [])
+              and SCore.constraint_phase_prompt(
+                  "coincident", [("point", (0, 1))])
+              == "Picked 1 of 2 \u2014 now pick a point, "
+                 "or a line."
+              and SCore._s7_rc_message("parallel", -3)
+              == "parallel \u2014 conflicting; nothing added"
+              and Sketch._s7_rc_message("parallel", 99)
+              == "parallel \u2014 solver rc 99; nothing added")
+
+        _sk14 = _doc14.addObject("Sketcher::SketchObject",
+                                 "SketchConstraints")
+        _sk14.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(40.0, 0.0, 0.0)),
+            False)
+        _sk14.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 10.0, 0.0),
+                              App.Vector(40.0, 10.0, 0.0)),
+            False)
+        _sk14.addGeometry(
+            _Part.Circle(App.Vector(60.0, 0.0, 0.0),
+                         App.Vector(0.0, 0.0, 1.0), 10.0),
+            False)
+        _sk14.addGeometry(
+            _Part.Circle(App.Vector(60.0, 0.0, 0.0),
+                         App.Vector(0.0, 0.0, 1.0), 5.0),
+            False)
+
+        check("r18s14_geo_point_angle_agree",
+              SCore._s7_geo_type(_sk14, 0)
+              == "Part::GeomLineSegment"
+              and Sketch._s7_geo_type(_sk14, 2)
+              == "Part::GeomCircle"
+              and SCore._s7_point_ok(_sk14, 0, 1) is True
+              and SCore._s7_point_ok(_sk14, 0, 3) is False
+              and Sketch._s7_point_ok(_sk14, 2, 3) is True
+              and SCore._s7_point_ok(_sk14, -1, 1) is True
+              and SCore._s7_line_angle_deg(_sk14, 0) == 0.0
+              and SCore._s7_pick_point(
+                  _sk14, ("point", (0, 1))) == (0, 1)
+              and Sketch._s7_pick_geo(
+                  _sk14, ("geo", 1),
+                  (SCore._S7_LINE_TYPE,)) == 1
+              and _err14(lambda: SCore._s7_geo(_sk14, 99))
+              == "no geometry 99")
+
+        check("r18s14_nearest_agrees",
+              SCore.nearest_geo_ref(
+                  _sk14, App.Vector(20.0, 0.5, 0.0))
+              == (0, 0.5)
+              and Sketch.nearest_center_ref(
+                  _sk14, App.Vector(60.4, 0.0, 0.0)) == (2, 3)
+              and SCore.line_center_point(_sk14, 0)
+              == App.Vector(20.0, 0.0, 0.0)
+              and SCore.line_center_point(_sk14, 2) is None
+              and Sketch.nearest_line_center(
+                  _sk14, App.Vector(20.0, 0.5, 0.0))
+              == (0, 0.5))
+
+        _build14 = SCore._s7_build_constraints(
+            _sk14, "colinear", [("geo", 0), ("geo", 1)])
+        check("r18s14_build_agrees",
+              [c.Type for c in _build14]
+              == ["Parallel", "PointOnObject"]
+              and [c.Type for c in
+                   Sketch._s7_build_constraints(
+                       _sk14, "horver", [("geo", 0)])]
+              == ["Horizontal"]
+              and SCore._s7_note("colinear", _build14)
+              == "Colinear applied"
+              and len(_sk14.Constraints) == 0)
+
+        check("r18s14_apply_agrees",
+              Sketch.apply_modern_constraint(
+                  _sk14, "parallel",
+                  [("geo", 0), ("geo", 1)])
+              == {"indices": [0], "rc": 0,
+                  "note": "Parallel applied"}
+              and SCore.apply_modern_constraint(
+                  _sk14, "concentric",
+                  [("geo", 2), ("geo", 3)])
+              == {"indices": [1], "rc": 0,
+                  "note": "Concentric applied"}
+              and [c.Type for c in _sk14.Constraints]
+              == ["Parallel", "Coincident"])
+
+        check("r18s14_refusals_agree",
+              _err14(lambda: SCore.apply_modern_constraint(
+                  _sk14, "curvature", []))
+              == SCore.CURVATURE_UNAVAILABLE
+              and _err14(lambda: Sketch.apply_modern_constraint(
+                  _sk14, "equal", [("geo", 0), ("geo", 0)]))
+              == "equal needs two different geometries"
+              and _err14(lambda: SCore.apply_modern_constraint(
+                  _sk14, "perpendicular",
+                  [("geo", 0), ("geo", 2)]))
+              == "geometry 2 is Part::GeomCircle, not "
+                 "Part::GeomLineSegment"
+              and len(_sk14.Constraints) == 2)
+    finally:
+        App.closeDocument(_doc14.Name)
 
 except Exception as exc:
     import traceback

@@ -3574,10 +3574,35 @@
     "r18s13_rectangular_pattern_agrees",
     "r18s13_circular_pattern_agrees",
     "r18s13_move_copy_agree",
-    "r18s13_scale_agrees"
+    "r18s13_scale_agrees",
+    "r18s14_sketchcore_module_imports",
+    "r18s14_identity_modern_constraint_catalog",
+    "r18s14_identity_apply_modern_constraint",
+    "r18s14_identity_constraint_phase_prompt",
+    "r18s14_identity_nearest_geo_ref",
+    "r18s14_identity_nearest_center_ref",
+    "r18s14_identity_line_center_point",
+    "r18s14_identity__S7_CENTER_TYPES",
+    "r18s14_identity_CURVATURE_UNAVAILABLE",
+    "r18s14_all_moved_names_identity",
+    "r18s14_moved_defs_live_in_sketchcore",
+    "r18s14_sketch_source_has_no_moved_defs",
+    "r18s14_sketchcore_never_imports_sketch",
+    "r18s14_fresh_sketchcore_first_no_cycle",
+    "r18s14_fresh_sketch_first_identity",
+    "r18s14_helpers_resolve_in_sketchcore_globals",
+    "r18s14_staying_code_stayed_in_sketch",
+    "r18s14_constants_agree",
+    "r18s14_catalog_agrees",
+    "r18s14_prompt_rc_agree",
+    "r18s14_geo_point_angle_agree",
+    "r18s14_nearest_agrees",
+    "r18s14_build_agrees",
+    "r18s14_apply_agrees",
+    "r18s14_refusals_agree"
    ]
   },
-  "total": 287
+  "total": 312
  },
  "r19_gui": {
   "gates": {

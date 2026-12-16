@@ -78,8 +78,8 @@ they differ, this package wins and the mirror is re-synced
   dimension parse/spec cluster, the dimension
   apply/edit/driving engine, the S10 modify cluster
   (Trim / Extend / Break), the S11 offset / fillet /
-  chamfer cluster and the S12 mirror / patterns / move /
-  scale / copy cluster in
+  chamfer cluster, the S12 mirror / patterns / move /
+  scale / copy cluster and the S7 constraint engine in
   `ModernDisplaySketchCore.py` behind the
   `ModernDisplaySketch` shim (identity, live rebound-state
   delegation, no cycle either import order, pack apply/revert
