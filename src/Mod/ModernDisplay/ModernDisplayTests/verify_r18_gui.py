@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-14.
+# verify_r18_gui.py -- R-18 file splits, slices 1-15.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -43,7 +43,7 @@
 # Slice 11: the S10 modify cluster (Trim / Extend / Break,
 # pick tolerances, endpoint helpers, extend-target search)
 # plus _s8_closest_point_on_shape, the closest-point helper
-# Trim/Break share with the staying S8 snap code, moved
+# Trim/Break share with the S8 snap code, moved
 # from ModernDisplaySketch.py into the same SketchCore
 # behind the same shim.  Slice 12: the S11 offset /
 # fillet / chamfer cluster (chain walk, offset helpers,
@@ -58,17 +58,27 @@
 # copy, scale) moved from ModernDisplaySketch.py into
 # the same SketchCore behind the same shim; the
 # slice-11/12 staying-code witnesses and the slice-12
-# fresh-import probe now name tangent_points_from_point
-# (still in Sketch) instead of mirror_geometries, which
-# moved.  Slice 14: the S7 constraint engine (catalogue,
-# pick validation, constraint building + apply with
-# rollback, phase prompts, nearest picks) moved from
-# ModernDisplaySketch.py into the same SketchCore behind
-# the same shim; the S14b palette icon helpers stay in
-# Sketch (they read the Gui global), and the S8 snap
-# engine stays too (it still reads staying helpers).
+# fresh-import probe named tangent_points_from_point
+# (then still in Sketch) instead of mirror_geometries,
+# which moved.  Slice 14: the S7 constraint engine
+# (catalogue, pick validation, constraint building +
+# apply with rollback, phase prompts, nearest picks)
+# moved from ModernDisplaySketch.py into the same
+# SketchCore behind the same shim; the S14b palette
+# icon helpers stay in Sketch (they read the Gui
+# global).  Slice 15: the S8 snap / inference engine
+# (candidates, ranking, create-point, target/hint text,
+# inference apply, plus its origin snap tolerance and
+# nearest-point / line-intersection /
+# constraint-signature helpers) moved from
+# ModernDisplaySketch.py into the same SketchCore
+# behind the same shim; the S8b assumption log stays in
+# Sketch, and the slice-11/12/13/14 staying-code
+# witnesses and fresh-import probes now name
+# find_constraint_by_signature / snap_to_origin (still
+# in Sketch) instead of the snap engine that moved.
 # This gate pins the split contract
-# for all fourteen: every old
+# for all fifteen: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -317,6 +327,18 @@ _s7_build_constraints _s7_note apply_modern_constraint
 constraint_phase_prompt nearest_geo_ref
 nearest_center_ref line_center_point
 nearest_line_center""".split()
+
+
+# Every name R-18 slice 15 moved (14 snap/inference
+# functions + 5 tolerance/table constants).
+MOVED_S15 = """ORIGIN_SNAP_MM nearest_point_ref
+_line_intersection _constraint_signature
+_constraint_signatures SNAP_TOL_MM _S8_SNAP_PRIORITY
+_S8_SNAP_RULE _S8_GEO_LABEL _s8_geo_label
+tangent_points_from_point perpendicular_foot
+snap_to_grid snap_candidates best_snap
+snap_create_point _s8_snap_target_text
+_s8_snap_hint_text apply_snap_inference""".split()
 
 
 def _top_level_defs(path):
@@ -856,9 +878,10 @@ def _fresh_import_order_s11(first, second):
         " is SCore._s8_closest_point_on_shape"
         " and Sketch.trim_edge.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.snap_candidates.__module__"
+        " and Sketch.find_constraint_by_signature.__module__"
         " == 'ModernDisplaySketch'"
-        " and not hasattr(SCore, 'snap_candidates'))\n"
+        " and not hasattr(SCore,"
+        " 'find_constraint_by_signature'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s11-fresh-home-")
     env = dict(_os.environ)
@@ -912,9 +935,10 @@ def _fresh_import_order_s12(first, second):
         " and Sketch.chamfer_corner is SCore.chamfer_corner"
         " and Sketch.chain_walk.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.tangent_points_from_point.__module__"
+        " and Sketch.find_constraint_by_signature.__module__"
         " == 'ModernDisplaySketch'"
-        " and not hasattr(SCore, 'tangent_points_from_point'))\n"
+        " and not hasattr(SCore,"
+        " 'find_constraint_by_signature'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s12-fresh-home-")
     env = dict(_os.environ)
@@ -970,9 +994,10 @@ def _fresh_import_order_s13(first, second):
         " and Sketch.scale_geometries is SCore.scale_geometries"
         " and Sketch.mirror_geometries.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.tangent_points_from_point.__module__"
+        " and Sketch.find_constraint_by_signature.__module__"
         " == 'ModernDisplaySketch'"
-        " and not hasattr(SCore, 'tangent_points_from_point'))\n"
+        " and not hasattr(SCore,"
+        " 'find_constraint_by_signature'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s13-fresh-home-")
     env = dict(_os.environ)
@@ -1029,9 +1054,10 @@ def _fresh_import_order_s14(first, second):
         " is SCore._S7_CENTER_TYPES"
         " and Sketch.apply_modern_constraint.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.snap_candidates.__module__"
+        " and Sketch.find_constraint_by_signature.__module__"
         " == 'ModernDisplaySketch'"
-        " and not hasattr(SCore, 'snap_candidates')"
+        " and not hasattr(SCore,"
+        " 'find_constraint_by_signature')"
         " and Sketch._s14b_constraint_icon.__module__"
         " == 'ModernDisplaySketch'"
         " and not hasattr(SCore, '_s14b_constraint_icon'))\n"
@@ -1052,6 +1078,67 @@ def _fresh_import_order_s14(first, second):
     second_loaded = "R18S14_SECOND_LOADED True" in out
     guided_loaded = "R18S14_GUIDED_LOADED True" in out
     identity = "R18S14_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s15(first, second):
+    """Slice-15 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S8 snap / inference engine.
+    SketchCore-first must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S15_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S15_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S15_IDENTITY',"
+        " Sketch.snap_candidates is SCore.snap_candidates"
+        " and Sketch.apply_snap_inference"
+        " is SCore.apply_snap_inference"
+        " and Sketch.nearest_point_ref"
+        " is SCore.nearest_point_ref"
+        " and Sketch._S8_SNAP_RULE is SCore._S8_SNAP_RULE"
+        " and Sketch.snap_candidates.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.find_constraint_by_signature.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore,"
+        " 'find_constraint_by_signature')"
+        " and Sketch.snap_to_origin.__defaults__"
+        " == (SCore.ORIGIN_SNAP_MM,))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s15-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s15_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S15_SECOND_LOADED True" in out
+    guided_loaded = "R18S15_GUIDED_LOADED True" in out
+    identity = "R18S15_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -2930,14 +3017,15 @@ try:
           == 2.0)
 
     check("r18s11_staying_code_stayed_in_sketch",
-          Sketch.snap_candidates.__module__
+          Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.tangent_points_from_point.__module__
+          and Sketch.snap_to_origin.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
-          and not hasattr(SCore, "snap_candidates")
-          and not hasattr(SCore, "tangent_points_from_point"))
+          and not hasattr(SCore,
+                          "find_constraint_by_signature")
+          and not hasattr(SCore, "snap_to_origin"))
 
     check("r18s11_constants_agree",
           (SCore.S10_PICK_TOL_MM,
@@ -3146,14 +3234,15 @@ try:
           and SCore.find_corner.__defaults__ == (2.0,))
 
     check("r18s12_staying_code_stayed_in_sketch",
-          Sketch.snap_candidates.__module__
+          Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.tangent_points_from_point.__module__
+          and Sketch.snap_to_origin.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
-          and not hasattr(SCore, "snap_candidates")
-          and not hasattr(SCore, "tangent_points_from_point"))
+          and not hasattr(SCore,
+                          "find_constraint_by_signature")
+          and not hasattr(SCore, "snap_to_origin"))
 
     check("r18s12_constants_agree",
           (SCore.S11_PICK_TOL_MM, SCore.S11_CHAIN_TOL_MM,
@@ -3388,14 +3477,15 @@ try:
           and SCore.copy_geometries.__defaults__ == (False,))
 
     check("r18s13_staying_code_stayed_in_sketch",
-          Sketch.snap_candidates.__module__
+          Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.tangent_points_from_point.__module__
+          and Sketch.snap_to_origin.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
-          and not hasattr(SCore, "snap_candidates")
-          and not hasattr(SCore, "tangent_points_from_point"))
+          and not hasattr(SCore,
+                          "find_constraint_by_signature")
+          and not hasattr(SCore, "snap_to_origin"))
 
     check("r18s13_constants_agree",
           SCore.S12_PICK_TOL_MM == 2.0
@@ -3654,15 +3744,16 @@ try:
           and SCore._s7_pick_geo.__defaults__ == (None,))
 
     check("r18s14_staying_code_stayed_in_sketch",
-          Sketch.snap_candidates.__module__
+          Sketch.find_constraint_by_signature.__module__
           == "ModernDisplaySketch"
-          and Sketch.tangent_points_from_point.__module__
+          and Sketch.snap_to_origin.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and Sketch._s14b_constraint_icon.__module__
           == "ModernDisplaySketch"
-          and not hasattr(SCore, "snap_candidates")
+          and not hasattr(SCore,
+                          "find_constraint_by_signature")
           and not hasattr(SCore, "_s14b_constraint_icon"))
 
     check("r18s14_constants_agree",
@@ -3807,6 +3898,331 @@ try:
               and len(_sk14.Constraints) == 2)
     finally:
         App.closeDocument(_doc14.Name)
+
+    # --- R-18 slice 15: S8 snap / inference engine ---
+    check("r18s15_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("snap_candidates", "best_snap",
+                 "apply_snap_inference", "nearest_point_ref",
+                 "_constraint_signatures",
+                 "tangent_points_from_point", "SNAP_TOL_MM",
+                 "_S8_SNAP_RULE"):
+        check("r18s15_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s15_all_moved_names_identity",
+          len(MOVED_S15) == 19
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S15),
+          "moved=%d" % len(MOVED_S15))
+
+    _defined_s15 = [n for n in MOVED_S15
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s15_moved_defs_live_in_sketchcore",
+          len(_defined_s15) == 14,
+          "defined=%d" % len(_defined_s15))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s15_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S15 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S15
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s15_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s15(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s15_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s15(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    # Sketch-first legitimately pulls SketchCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s15_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s15_helpers_resolve_in_sketchcore_globals",
+          SCore.snap_candidates.__globals__[
+              "nearest_point_ref"]
+          is SCore.nearest_point_ref
+          and SCore.snap_candidates.__globals__[
+              "_line_intersection"]
+          is SCore._line_intersection
+          and SCore.snap_candidates.__globals__[
+              "ORIGIN_SNAP_MM"] == 2.0
+          and SCore.snap_candidates.__globals__[
+              "_S7_LINE_TYPE"] == "Part::GeomLineSegment"
+          and SCore.snap_candidates.__globals__[
+              "_s8_closest_point_on_shape"]
+          is SCore._s8_closest_point_on_shape
+          and SCore.snap_candidates.__globals__[
+              "nearest_line_center"]
+          is SCore.nearest_line_center
+          and SCore.apply_snap_inference.__globals__[
+              "apply_modern_constraint"]
+          is SCore.apply_modern_constraint
+          and SCore.apply_snap_inference.__globals__[
+              "_s7_rollback"] is SCore._s7_rollback
+          and SCore.apply_snap_inference.__globals__[
+              "_constraint_signatures"]
+          is SCore._constraint_signatures
+          and SCore.tangent_points_from_point.__globals__[
+              "_math"] is SCore._math
+          and SCore.snap_candidates.__defaults__
+          == (None, None, 2.0, None, 2.0)
+          and SCore.nearest_point_ref.__defaults__ == (1.0,)
+          and SCore._s8_snap_hint_text.__defaults__
+          == (False,))
+
+    check("r18s15_staying_code_stayed_in_sketch",
+          Sketch.find_constraint_by_signature.__module__
+          == "ModernDisplaySketch"
+          and Sketch.snap_to_origin.__module__
+          == "ModernDisplaySketch"
+          and Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and Sketch._s14b_constraint_icon.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore,
+                          "find_constraint_by_signature")
+          and not hasattr(SCore, "snap_to_origin")
+          and Sketch.snap_to_origin.__defaults__
+          == (SCore.ORIGIN_SNAP_MM,))
+
+    check("r18s15_constants_agree",
+          SCore.ORIGIN_SNAP_MM == 2.0
+          and Sketch.SNAP_TOL_MM == 2.0
+          and SCore._S8_SNAP_PRIORITY
+          == ("endpoint", "midpoint", "center",
+              "intersection", "tangent", "perpendicular",
+              "oncurve", "origin", "grid")
+          and SCore._S8_SNAP_RULE["endpoint"]
+          == "snap-endpoint"
+          and Sketch._S8_SNAP_RULE["grid"] == "snap-grid"
+          and SCore._S8_GEO_LABEL["Part::GeomCircle"]
+          == "Circle")
+
+    # Snap engine on a real sketch, both paths.
+    _doc15 = App.newDocument("R18S15")
+    try:
+        _sk15 = _doc15.addObject("Sketcher::SketchObject",
+                                 "SketchSnap")
+        _sk15.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(40.0, 0.0, 0.0)),
+            False)
+        _sk15.addGeometry(
+            _Part.LineSegment(App.Vector(20.0, -20.0, 0.0),
+                              App.Vector(20.0, 20.0, 0.0)),
+            False)
+        _sk15.addGeometry(
+            _Part.Circle(App.Vector(60.0, 0.0, 0.0),
+                         App.Vector(0.0, 0.0, 1.0), 10.0),
+            False)
+
+        _tp15 = SCore.tangent_points_from_point(
+            App.Vector(0.0, 0.0, 0.0), 10.0,
+            App.Vector(20.0, 0.0, 0.0))
+        check("r18s15_pure_helpers_agree",
+              len(_tp15) == 2
+              and abs(_tp15[0].x - 5.0) < 1e-9
+              and abs(abs(_tp15[0].y) - 8.6602540378) < 1e-9
+              and Sketch.tangent_points_from_point(
+                  App.Vector(0.0, 0.0, 0.0), 10.0,
+                  App.Vector(5.0, 0.0, 0.0)) == []
+              and SCore.perpendicular_foot(
+                  App.Vector(20.0, 10.0, 0.0),
+                  App.Vector(0.0, 0.0, 0.0),
+                  App.Vector(40.0, 0.0, 0.0))
+              == App.Vector(20.0, 0.0, 0.0)
+              and Sketch.perpendicular_foot(
+                  App.Vector(50.0, 10.0, 0.0),
+                  App.Vector(0.0, 0.0, 0.0),
+                  App.Vector(40.0, 0.0, 0.0)) is None
+              and SCore.snap_to_grid(
+                  App.Vector(13.2, 7.6, 0.0), 5.0)
+              == App.Vector(15.0, 10.0, 0.0)
+              and Sketch.snap_to_grid(
+                  App.Vector(1.0, 1.0, 0.0), 0) is None
+              and SCore._line_intersection(
+                  App.Vector(0.0, 0.0, 0.0),
+                  App.Vector(1.0, 0.0, 0.0),
+                  App.Vector(10.0, -10.0, 0.0),
+                  App.Vector(0.0, 1.0, 0.0))
+              == App.Vector(10.0, 0.0, 0.0)
+              and Sketch._line_intersection(
+                  App.Vector(0.0, 0.0, 0.0),
+                  App.Vector(1.0, 0.0, 0.0),
+                  App.Vector(0.0, 10.0, 0.0),
+                  App.Vector(1.0, 0.0, 0.0)) is None)
+
+        check("r18s15_nearest_and_label_agree",
+              SCore.nearest_point_ref(
+                  _sk15, App.Vector(39.5, 0.4, 0.0),
+                  tolerance=2.0) == (0, 2)
+              and Sketch.nearest_point_ref(
+                  _sk15, App.Vector(0.5, 0.5, 0.0))
+              == (-1, 1)
+              and SCore.nearest_point_ref(
+                  _sk15, App.Vector(100.0, 100.0, 0.0))
+              is None
+              and SCore._s8_geo_label(_sk15, 0) == "Line 1"
+              and Sketch._s8_geo_label(_sk15, 2)
+              == "Circle 3"
+              and SCore._s8_geo_label(_sk15, 99)
+              == "Geometry 100")
+
+        _cands15 = SCore.snap_candidates(
+            _sk15, App.Vector(39.5, 0.4, 0.0))
+        check("r18s15_candidates_agree",
+              [c["kind"] for c in _cands15]
+              == ["endpoint", "oncurve"]
+              and _cands15[0]["rule"] == "snap-endpoint"
+              and _cands15[0]["point"]
+              == App.Vector(40.0, 0.0, 0.0)
+              and _cands15[0]["refs"] == {"point": (0, 2)}
+              and [c["kind"] for c in
+                   Sketch.snap_candidates(
+                       _sk15, App.Vector(60.4, 0.4, 0.0))]
+              == ["center"]
+              and [c["kind"] for c in
+                   SCore.snap_candidates(
+                       _sk15, App.Vector(20.4, 0.4, 0.0))]
+              == ["midpoint", "intersection", "oncurve"]
+              and Sketch.snap_candidates(
+                  _sk15, App.Vector(100.0, 100.0, 0.0))
+              == [])
+
+        _create15 = SCore.snap_create_point(
+            _sk15, App.Vector(39.5, 0.4, 0.0))
+        _grid15 = Sketch.best_snap(
+            _sk15, App.Vector(14.6, 9.7, 0.0), grid_size=5.0)
+        check("r18s15_best_and_create_agree",
+              SCore.best_snap(
+                  _sk15, App.Vector(39.5, 0.4, 0.0))["kind"]
+              == "endpoint"
+              and Sketch.best_snap(
+                  _sk15, App.Vector(20.4, 0.4, 0.0))["kind"]
+              == "midpoint"
+              and _create15[0] == App.Vector(40.0, 0.0, 0.0)
+              and _create15[1]["kind"] == "endpoint"
+              and Sketch.snap_create_point(
+                  _sk15, App.Vector(100.0, 100.0, 0.0))
+              == (App.Vector(100.0, 100.0, 0.0), None)
+              and _grid15 is not None
+              and _grid15["kind"] == "grid"
+              and _grid15["point"]
+              == App.Vector(15.0, 10.0, 0.0))
+
+        check("r18s15_text_agree",
+              SCore._s8_snap_target_text(
+                  _sk15, {"kind": "endpoint",
+                          "refs": {"point": (0, 2)}})
+              == "endpoint of Line 1"
+              and Sketch._s8_snap_target_text(
+                  _sk15, {"kind": "intersection",
+                          "refs": {"lines": (0, 1)}})
+              == "intersection of Line 1 + Line 2"
+              and SCore._s8_snap_hint_text(
+                  _sk15, {"kind": "midpoint",
+                          "refs": {"line": 0}})
+              == "Snap: midpoint of Line 1 \u2014 "
+                 "Midpoint inferred"
+              and Sketch._s8_snap_hint_text(
+                  _sk15, {"kind": "center",
+                          "refs": {"point": (2, 3)}},
+                  suppressed=True)
+              == "Snap: centre of Circle 3 \u2014 "
+                 "Coincident suppressed (see Assumptions)"
+              and SCore._s8_snap_hint_text(
+                  _sk15, {"kind": "grid", "refs": {}})
+              == "Snap: grid point")
+
+        _sk15b = _doc15.addObject("Sketcher::SketchObject",
+                                  "SketchApply")
+        _sk15b.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(40.0, 0.0, 0.0)),
+            False)
+        _sk15b.addGeometry(
+            _Part.LineSegment(App.Vector(40.0, 0.0, 0.0),
+                              App.Vector(40.0, 30.0, 0.0)),
+            False)
+        _snap15 = {"kind": "endpoint",
+                   "rule": "snap-endpoint",
+                   "refs": {"point": (0, 2)}}
+        _applied15 = SCore.apply_snap_inference(
+            _sk15b, _snap15, 1, 1)
+        check("r18s15_apply_agrees",
+              _applied15["snap_rule"] == "snap-endpoint"
+              and _applied15["kind"] == "endpoint"
+              and _applied15["suppressed"] is False
+              and len(_applied15["applied"]) == 1
+              and _applied15["applied"][0]["rule"]
+              == "infer-coincident"
+              and _applied15["applied"][0]["indices"] == [0]
+              and _applied15["applied"][0]["signatures"]
+              == [("Coincident", 1, 1, 0, 2, -2000, 0)]
+              and _applied15["note"]
+              == "Endpoint of line 1 \u2014 "
+                 "Coincident applied"
+              and Sketch._constraint_signatures(_sk15b, [0])
+              == [("Coincident", 1, 1, 0, 2, -2000, 0)]
+              and Sketch.find_constraint_by_signature(
+                  _sk15b,
+                  SCore._constraint_signature(
+                      _sk15b.Constraints[0])) == 0)
+
+        def _err15(_fn):
+            try:
+                _fn()
+            except ValueError as _exc:
+                return str(_exc)
+            return None
+
+        check("r18s15_grid_suppressed_refusal_agree",
+              Sketch.apply_snap_inference(
+                  _sk15b,
+                  {"kind": "grid", "rule": "snap-grid",
+                   "refs": {}}, 1, 2)
+              == {"snap_rule": "snap-grid", "kind": "grid",
+                  "applied": [], "suppressed": False,
+                  "note": "Snapped to grid point"}
+              and SCore.apply_snap_inference(
+                  _sk15b, _snap15, 1, 2,
+                  is_suppressed=lambda rule: True)
+              == {"snap_rule": "snap-endpoint",
+                  "kind": "endpoint", "applied": [],
+                  "suppressed": True,
+                  "note": "Snap: endpoint of Line 1 "
+                          "\u2014 suppressed, no "
+                          "constraint added"}
+              and _err15(lambda: SCore.apply_snap_inference(
+                  _sk15b,
+                  {"kind": "bogus", "rule": "snap-bogus",
+                   "refs": {}}, 1, 2))
+              == "unknown snap kind 'bogus'"
+              and len(_sk15b.Constraints) == 1)
+    finally:
+        App.closeDocument(_doc15.Name)
 
 except Exception as exc:
     import traceback

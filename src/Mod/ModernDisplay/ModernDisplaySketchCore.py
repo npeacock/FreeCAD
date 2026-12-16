@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Headless sketch helpers: spline, contrast, status, dimension,
-modify, offset, mirror/patterns, constraints.
+modify, offset, mirror/patterns, constraints, snap.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-14 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-15 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -32,8 +32,8 @@ driving/driven toggle (with the solver-status constants).
 Slice 11 is the S10 modify cluster: Trim / Extend / Break
 (pick tolerances, endpoint helpers, extend-target search),
 plus ``_s8_closest_point_on_shape``, the closest-point
-helper Trim/Break share with the S8 snap code that stays
-in ModernDisplaySketch and resolves it through the shim.
+helper Trim/Break share with the S8 snap code (which
+joined this module in slice 15).
 Slice 12 is the S11 offset / fillet / chamfer cluster:
 chain walk, offset wire/edges/single-line helpers, offset
 and distance-to-chain, corner find/geometry/ref-points,
@@ -47,6 +47,12 @@ validation, constraint building + apply with rollback,
 phase prompts, and the nearest geometry / centre /
 line-centre picks.  The S14b palette icon helpers stay
 in ModernDisplaySketch: they read the Gui global.
+Slice 15 is the S8 snap / inference engine: snap
+candidates, ranking, create-point, target/hint text
+and inference apply, plus its origin snap tolerance
+and nearest-point / line-intersection /
+constraint-signature helpers.  The S8b assumption log
+stays in ModernDisplaySketch.
 No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
@@ -1715,7 +1721,7 @@ def toggle_dimension_driving(sketch, index):
 # S10 modify cluster (headless-safe): Trim / Extend / Break,
 # moved verbatim from ModernDisplaySketch in R-18 slice 11,
 # together with _s8_closest_point_on_shape, the closest-point
-# helper Trim/Break share with the staying S8 snap code
+# helper Trim/Break share with the S8 snap code
 # (which resolves it through the Sketch shim).  The GUI
 # modify click path calls these through the shim; nothing
 # here touches Qt or the view.
@@ -3239,7 +3245,7 @@ def scale_geometries(sketch, geo_ids, center, factor):
 # ---------------------------------------------------------------------------
 # S7 constraint engine cluster (headless-safe), moved
 # verbatim from ModernDisplaySketch in R-18 slice 14.
-# The staying snap code, the constraint grey-out code
+# The snap code, the constraint grey-out code
 # and the GUI constraint click paths call these through
 # the Sketch shim; nothing here touches Qt or the view.
 # The S14b palette icon helpers that sat between the
@@ -3772,3 +3778,690 @@ def nearest_line_center(sketch, target, tolerance=2.0):
     return best
 
 
+# ---------------------------------------------------------------------------
+# S8 snap / inference cluster (headless-safe), moved
+# verbatim from ModernDisplaySketch in R-18 slice 15.
+# First the helpers the engine reads that used to sit in
+# other sections (origin snap tolerance, nearest point,
+# line intersection, constraint signatures), then the
+# S8 engine itself.  The S8b assumption log, the snap
+# legend / hover code and the GUI create-tool click
+# paths call these through the Sketch shim; nothing
+# here touches Qt or the view.
+# ---------------------------------------------------------------------------
+
+ORIGIN_SNAP_MM = 2.0
+
+
+def nearest_point_ref(sketch, target, tolerance=1.0):
+    """(geo_id, pos_id) of the sketch point nearest ``target`` (mm).
+
+    Searches every geometry endpoint (and the origin, (-1, 1)).
+    Returns None beyond ``tolerance``.
+    """
+    best = None
+    best_d = None
+    try:
+        target = App.Vector(target)
+    except Exception:
+        return None
+    try:
+        if target.Length < tolerance:
+            return (-1, 1)
+    except Exception:
+        pass
+    try:
+        for geo_id, geo in enumerate(sketch.Geometry):
+            for pos_id in (1, 2):
+                try:
+                    pt = sketch.getPoint(geo_id, pos_id)
+                except Exception:
+                    continue
+                try:
+                    d = (pt.sub(target)).Length
+                except Exception:
+                    continue
+                if best_d is None or d < best_d:
+                    best_d = d
+                    best = (geo_id, pos_id)
+    except Exception:
+        return None
+    if best is not None and best_d is not None and best_d <= tolerance:
+        return best
+    return None
+
+
+def _line_intersection(p1, u1, p2, u2):
+    """Intersection of two infinite lines (point + unit dir), or None
+    when parallel."""
+    try:
+        cross = u1.x * u2.y - u1.y * u2.x
+        if abs(cross) < 1e-12:
+            return None
+        d = p2.sub(p1)
+        t = (d.x * u2.y - d.y * u2.x) / cross
+        return p1.add(u1 * t)
+    except Exception:
+        return None
+
+
+def _constraint_signature(con):
+    """(Type, First, FirstPos, Second, SecondPos, Third, ThirdPos)
+    — the identity of one sketch constraint. Unused refs report
+    GeoUndef (-2000) / 0, so the tuple is total for every type;
+    it never changes when the solver moves geometry, only when the
+    constraint itself is deleted."""
+
+    def _get(name, default):
+        try:
+            return con.__getattribute__(name)
+        except Exception:
+            return default
+
+    return (str(_get("Type", "")),
+            int(_get("First", -2000)), int(_get("FirstPos", 0)),
+            int(_get("Second", -2000)), int(_get("SecondPos", 0)),
+            int(_get("Third", -2000)), int(_get("ThirdPos", 0)))
+
+
+def _constraint_signatures(sketch, indices):
+    """[_constraint_signature for each index] — best effort: an
+    index that no longer exists contributes nothing."""
+    out = []
+    try:
+        cons = sketch.Constraints
+    except Exception:
+        return out
+    for idx in (indices or []):
+        try:
+            out.append(_constraint_signature(cons[int(idx)]))
+        except Exception:
+            continue
+    return out
+
+
+# ---------------------------------------------------------------------------
+# S8: snap / inference engine (headless-safe)
+# ---------------------------------------------------------------------------
+# Neal's stickiness (S0): stock never snaps — every snap target costs a
+# manual constraint afterwards (1 op each, 2 for intersection; grid has
+# no manual equivalent at App level). This engine closes that gap: given
+# a cursor point (and the line start, when one exists) it finds the snap
+# target Modern would snap to, and the inference that follows from it.
+# Every candidate carries a rule id ("snap-endpoint", ...) and every
+# applied inference carries one ("infer-coincident", ...) so S8b's
+# assumption log can list them. Nothing here touches the GUI.
+#
+# Snap targets (S0 ST-1..ST-8): endpoint, midpoint, center,
+# intersection, tangent, perpendicular, on-curve, grid (+ origin, the
+# S3 snap). best_snap ranks by tier — point snaps beat on-curve,
+# which beats grid; within a tier the nearest wins and the order
+# below breaks ties. Tangent / perpendicular need a from-point (the
+# line start): the tangent points from it to a circle, resp. the foot
+# of the perpendicular from it onto a line. Grid needs a grid size
+# (GUI: the sketch ViewObject's GridSize; headless callers pass it in).
+
+SNAP_TOL_MM = 2.0
+_S8_SNAP_PRIORITY = ("endpoint", "midpoint", "center", "intersection",
+                     "tangent", "perpendicular", "oncurve", "origin",
+                     "grid")
+_S8_SNAP_RULE = {kind: "snap-%s" % kind
+                 for kind in _S8_SNAP_PRIORITY}
+_S8_GEO_LABEL = {"Part::GeomLineSegment": "Line",
+                 "Part::GeomCircle": "Circle",
+                 "Part::GeomArcOfCircle": "Arc",
+                 "Part::GeomEllipse": "Ellipse",
+                 "Part::GeomBSpline": "Spline",
+                 "Part::GeomPoint": "Point"}
+
+
+def _s8_geo_label(sketch, geo_id):
+    """Friendly name for a geometry: "Line 2", "Circle 1"."""
+    try:
+        t = _s7_geo_type(sketch, geo_id)
+    except Exception:
+        return "Geometry %d" % (geo_id + 1)
+    return "%s %d" % (_S8_GEO_LABEL.get(t, "Geometry"), geo_id + 1)
+
+
+def tangent_points_from_point(center, radius, from_pt):
+    """The 0 or 2 tangent points on a circle (center, radius) seen
+    from ``from_pt`` — or [] when the point is inside / on the circle
+    (no tangent exists). Pure geometry."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(from_pt)
+        r = float(radius)
+    except Exception:
+        return []
+    if r < 1e-9:
+        return []
+    d = p.sub(c)
+    dist = d.Length
+    if dist <= r:
+        return []
+    theta = _math.atan2(d.y, d.x)
+    phi = _math.acos(r / dist)
+    out = []
+    for sgn in (1.0, -1.0):
+        a = theta + sgn * phi
+        out.append(App.Vector(c.x + r * _math.cos(a),
+                              c.y + r * _math.sin(a), 0.0))
+    return out
+
+
+def perpendicular_foot(point, line_start, line_end):
+    """Foot of the perpendicular from ``point`` onto the segment
+    line_start -> line_end — or None when the foot falls outside the
+    segment (a perpendicular snap only exists on the segment)."""
+    try:
+        p = App.Vector(point)
+        a = App.Vector(line_start)
+        b = App.Vector(line_end)
+    except Exception:
+        return None
+    ab = b.sub(a)
+    length = ab.Length
+    if length < 1e-9:
+        return None
+    u = ab * (1.0 / length)
+    t = (p.sub(a)).dot(u)
+    if t < 0.0 or t > length:
+        return None
+    return a.add(u * t)
+
+
+def snap_to_grid(pt, grid_size):
+    """``pt`` snapped to the nearest grid intersection (grid_size mm
+    spacing, grid lines through the origin)."""
+    try:
+        p = App.Vector(pt)
+        gs = float(grid_size)
+    except Exception:
+        return None
+    if gs < 1e-9:
+        return None
+    return App.Vector(round(p.x / gs) * gs, round(p.y / gs) * gs, 0.0)
+
+
+# _s8_closest_point_on_shape lives above in this module
+# (R-18 slice 11, with the S10 modify cluster that shares
+# it); the snap code below calls it directly.
+
+
+def snap_candidates(sketch, target, from_pt=None, exclude_geo=None,
+                    tolerance=2.0, grid_size=None, grid_tolerance=2.0):
+    """All snap candidates for ``target`` (sketch-plane point).
+
+    ``from_pt`` is the line start when one exists (enables the
+    tangent / perpendicular candidates); ``exclude_geo`` is the
+    geometry being drawn into (its own points are not snap targets).
+    ``grid_size`` (mm) enables the grid candidate. Returns a list of
+    {"kind", "rule", "point", "distance", "refs"} — "refs" is
+    kind-specific and is what the inference consumes:
+    endpoint {"point": (geo, pos)}, midpoint {"line": geo},
+    center {"point": (geo, 3)}, intersection {"lines": (g1, g2)},
+    tangent {"circle": geo}, perpendicular {"line": geo},
+    oncurve {"geo": geo}, origin {"point": (-1, 1)}, grid {}.
+    """
+    try:
+        t = App.Vector(target)
+        tol = float(tolerance)
+    except Exception:
+        return []
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return []
+    from_vec = None
+    if from_pt is not None:
+        try:
+            from_vec = App.Vector(from_pt)
+        except Exception:
+            from_vec = None
+    out = []
+
+    def _excluded(gid):
+        return exclude_geo is not None and gid == exclude_geo
+
+    # Endpoint: the nearest geometry endpoint within tolerance.
+    # nearest_point_ref returns the origin (-1, 1) first when the
+    # target is near it — the origin is NOT an endpoint, it has its
+    # own candidate below. When the origin wins, fall back to the
+    # nearest real geometry endpoint (a line starting at the origin
+    # is both: the endpoint label wins on priority); when there is
+    # none, the origin candidate below covers the snap.
+    try:
+        ref = nearest_point_ref(sketch, t, tolerance=tol)
+    except Exception:
+        ref = None
+    if ref == (-1, 1):
+        ref = None
+        try:
+            best_ep = None
+            best_d = None
+            for geo_id, geo in enumerate(sketch.Geometry):
+                if _excluded(geo_id):
+                    continue
+                for pos_id in (1, 2):
+                    try:
+                        pt = sketch.getPoint(geo_id, pos_id)
+                    except Exception:
+                        continue
+                    try:
+                        d = (pt.sub(t)).Length
+                    except Exception:
+                        continue
+                    if d <= tol and (best_d is None or d < best_d):
+                        best_d = d
+                        best_ep = (geo_id, pos_id)
+            ref = best_ep
+        except Exception:
+            ref = None
+    if ref is not None and not _excluded(ref[0]):
+        try:
+            pt = App.Vector(sketch.getPoint(ref[0], ref[1]))
+            out.append({"kind": "endpoint",
+                        "rule": _S8_SNAP_RULE["endpoint"],
+                        "point": pt,
+                        "distance": (pt.sub(t)).Length,
+                        "refs": {"point": ref}})
+        except Exception:
+            pass
+    # Midpoint: the nearest line centre.
+    try:
+        mid = nearest_line_center(sketch, t, tolerance=tol)
+    except Exception:
+        mid = None
+    if mid is not None and not _excluded(mid[0]):
+        try:
+            pt = line_center_point(sketch, mid[0])
+            if pt is not None:
+                out.append({"kind": "midpoint",
+                            "rule": _S8_SNAP_RULE["midpoint"],
+                            "point": App.Vector(pt),
+                            "distance": (App.Vector(pt).sub(t)).Length,
+                            "refs": {"line": mid[0]}})
+        except Exception:
+            pass
+    # Center: the nearest circle/arc/ellipse centre.
+    try:
+        cref = nearest_center_ref(sketch, t, tolerance=tol)
+    except Exception:
+        cref = None
+    if cref is not None and not _excluded(cref[0]):
+        try:
+            pt = App.Vector(sketch.getPoint(cref[0], cref[1]))
+            out.append({"kind": "center",
+                        "rule": _S8_SNAP_RULE["center"],
+                        "point": pt,
+                        "distance": (pt.sub(t)).Length,
+                        "refs": {"point": cref}})
+        except Exception:
+            pass
+    # Intersection: crossings of two line segments (not pairs that
+    # share an endpoint — the endpoint candidate covers those).
+    try:
+        lines = [(gid, g) for gid, g in enumerate(geos)
+                 if g.TypeId == _S7_LINE_TYPE and not _excluded(gid)]
+        for i in range(len(lines)):
+            for j in range(i + 1, len(lines)):
+                g1, a = lines[i]
+                g2, b = lines[j]
+                try:
+                    a1 = App.Vector(a.StartPoint)
+                    a2 = App.Vector(a.EndPoint)
+                    b1 = App.Vector(b.StartPoint)
+                    b2 = App.Vector(b.EndPoint)
+                except Exception:
+                    continue
+                shared = False
+                for pa in (a1, a2):
+                    for pb in (b1, b2):
+                        if (pa.sub(pb)).Length < 1e-9:
+                            shared = True
+                if shared:
+                    continue
+                try:
+                    d1 = a2.sub(a1)
+                    d2 = b2.sub(b1)
+                    u1 = d1 * (1.0 / d1.Length)
+                    u2 = d2 * (1.0 / d2.Length)
+                    x = _line_intersection(a1, u1, b1, u2)
+                except Exception:
+                    continue
+                if x is None:
+                    continue
+                # The crossing must lie on both segments.
+                try:
+                    t1 = (x.sub(a1)).dot(u1)
+                    t2 = (x.sub(b1)).dot(u2)
+                    if t1 < 0.0 or t1 > d1.Length:
+                        continue
+                    if t2 < 0.0 or t2 > d2.Length:
+                        continue
+                except Exception:
+                    continue
+                dist = (x.sub(t)).Length
+                if dist <= tol:
+                    out.append({"kind": "intersection",
+                                "rule": _S8_SNAP_RULE["intersection"],
+                                "point": App.Vector(x),
+                                "distance": dist,
+                                "refs": {"lines": (g1, g2)}})
+    except Exception:
+        pass
+    # Tangent / perpendicular: need a from-point (the line start).
+    if from_vec is not None:
+        # Tangent: the tangent points from from_pt to each circle/arc.
+        try:
+            for gid, g in enumerate(geos):
+                if g.TypeId not in _S7_CENTER_TYPES:
+                    continue
+                if _excluded(gid):
+                    continue
+                try:
+                    c = App.Vector(g.Center)
+                    r = float(g.Radius)
+                except Exception:
+                    continue
+                for tp in tangent_points_from_point(c, r, from_vec):
+                    dist = (tp.sub(t)).Length
+                    if dist <= tol:
+                        out.append({"kind": "tangent",
+                                    "rule": _S8_SNAP_RULE["tangent"],
+                                    "point": App.Vector(tp),
+                                    "distance": dist,
+                                    "refs": {"circle": gid}})
+        except Exception:
+            pass
+        # Perpendicular: the foot from from_pt onto each line.
+        try:
+            for gid, g in enumerate(geos):
+                if g.TypeId != _S7_LINE_TYPE:
+                    continue
+                if _excluded(gid):
+                    continue
+                try:
+                    foot = perpendicular_foot(
+                        from_vec, App.Vector(g.StartPoint),
+                        App.Vector(g.EndPoint))
+                except Exception:
+                    foot = None
+                if foot is None:
+                    continue
+                dist = (foot.sub(t)).Length
+                if dist <= tol:
+                    out.append({"kind": "perpendicular",
+                                "rule": _S8_SNAP_RULE["perpendicular"],
+                                "point": App.Vector(foot),
+                                "distance": dist,
+                                "refs": {"line": gid}})
+        except Exception:
+            pass
+    # On-curve: the closest point on any geometry.
+    try:
+        best = None
+        for gid, g in enumerate(geos):
+            if _excluded(gid):
+                continue
+            try:
+                sh = g.toShape()
+            except Exception:
+                continue
+            try:
+                if sh is None or sh.isNull() or not sh.Edges:
+                    continue
+            except Exception:
+                continue
+            dist, pt = _s8_closest_point_on_shape(sh, t)
+            if dist is None or pt is None:
+                continue
+            if dist <= tol and (best is None or dist < best[0]):
+                best = (dist, pt, gid)
+        if best is not None:
+            out.append({"kind": "oncurve",
+                        "rule": _S8_SNAP_RULE["oncurve"],
+                        "point": App.Vector(best[1]),
+                        "distance": best[0],
+                        "refs": {"geo": best[2]}})
+    except Exception:
+        pass
+    # Origin.
+    try:
+        if t.Length <= ORIGIN_SNAP_MM:
+            out.append({"kind": "origin",
+                        "rule": _S8_SNAP_RULE["origin"],
+                        "point": App.Vector(0.0, 0.0, 0.0),
+                        "distance": t.Length,
+                        "refs": {"point": (-1, 1)}})
+    except Exception:
+        pass
+    # Grid.
+    if grid_size is not None:
+        try:
+            gp = snap_to_grid(t, grid_size)
+            if gp is not None:
+                dist = (gp.sub(t)).Length
+                if dist <= float(grid_tolerance):
+                    out.append({"kind": "grid",
+                                "rule": _S8_SNAP_RULE["grid"],
+                                "point": App.Vector(gp),
+                                "distance": dist,
+                                "refs": {}})
+        except Exception:
+            pass
+    return out
+
+
+def best_snap(sketch, target, from_pt=None, exclude_geo=None,
+              tolerance=2.0, grid_size=None, grid_tolerance=2.0):
+    """The winning snap candidate for ``target`` — or None when
+    nothing is within tolerance.
+
+    Tiers, Modern-style: point snaps (endpoint / midpoint / centre /
+    intersection / tangent / perpendicular / origin) beat on-curve,
+    which beats grid. Within a tier the nearest wins, ties broken by
+    the snap priority (endpoint first, grid last). The tiers matter:
+    a cursor near a line's middle is also near the line itself, so
+    a pure nearest-wins would offer the on-curve point where Modern
+    offers the midpoint."""
+    cands = snap_candidates(sketch, target, from_pt=from_pt,
+                            exclude_geo=exclude_geo,
+                            tolerance=tolerance, grid_size=grid_size,
+                            grid_tolerance=grid_tolerance)
+    if not cands:
+        return None
+    _tier = {"endpoint": 0, "midpoint": 0, "center": 0,
+             "intersection": 0, "tangent": 0, "perpendicular": 0,
+             "origin": 0, "oncurve": 1, "grid": 2}
+
+    def _rank(cand):
+        try:
+            prio = _S8_SNAP_PRIORITY.index(cand["kind"])
+        except Exception:
+            prio = len(_S8_SNAP_PRIORITY)
+        return (_tier.get(cand["kind"], 2), cand["distance"], prio)
+
+    return sorted(cands, key=_rank)[0]
+
+
+def snap_create_point(sketch, pt, from_pt=None, exclude_geo=None,
+                      tolerance=2.0, grid_size=None, grid_tolerance=2.0):
+    """(snapped_point, candidate_or_None) for a create-tool click:
+    the click point moved onto the winning snap target, or the raw
+    point when nothing is within tolerance."""
+    try:
+        raw = App.Vector(pt)
+    except Exception:
+        return None, None
+    snap = best_snap(sketch, raw, from_pt=from_pt,
+                     exclude_geo=exclude_geo, tolerance=tolerance,
+                     grid_size=grid_size, grid_tolerance=grid_tolerance)
+    if snap is None:
+        return raw, None
+    return App.Vector(snap["point"]), snap
+
+
+def _s8_snap_target_text(sketch, snap):
+    """Human text for a snap target: "midpoint of Line 2",
+    "endpoint of Circle 1", "intersection of Line 1 + Line 3",
+    "origin", "grid point"."""
+    kind = snap["kind"]
+    refs = snap.get("refs") or {}
+    try:
+        if kind == "endpoint":
+            geo, pos = refs["point"]
+            if (geo, pos) == (-1, 1):
+                return "origin"
+            return "endpoint of %s" % _s8_geo_label(sketch, geo)
+        if kind == "midpoint":
+            return "midpoint of %s" % _s8_geo_label(sketch, refs["line"])
+        if kind == "center":
+            geo, _pos = refs["point"]
+            return "centre of %s" % _s8_geo_label(sketch, geo)
+        if kind == "intersection":
+            g1, g2 = refs["lines"]
+            return "intersection of %s + %s" % (
+                _s8_geo_label(sketch, g1), _s8_geo_label(sketch, g2))
+        if kind == "tangent":
+            return "tangent point on %s" % _s8_geo_label(
+                sketch, refs["circle"])
+        if kind == "perpendicular":
+            return "perpendicular foot on %s" % _s8_geo_label(
+                sketch, refs["line"])
+        if kind == "oncurve":
+            return "point on %s" % _s8_geo_label(sketch, refs["geo"])
+        if kind == "origin":
+            return "origin"
+        if kind == "grid":
+            return "grid point"
+    except Exception:
+        pass
+    return kind
+
+
+def _s8_snap_hint_text(sketch, snap, suppressed=False):
+    """Prompt text for a snap: what it is and what it infers, e.g.
+    "Snap: midpoint of Line 2 — Midpoint inferred". With
+    ``suppressed`` (S8b) the inference is named but marked as not
+    happening, so the prompt never promises a constraint the log
+    will not add."""
+    kind = snap["kind"]
+    infer = {"endpoint": "Coincident",
+             "midpoint": "Midpoint",
+             "center": "Coincident",
+             "intersection": "Coincident",
+             "tangent": "Tangent",
+             "perpendicular": "Perpendicular",
+             "oncurve": "Point on object",
+             "origin": "Coincident",
+             "grid": None}.get(kind)
+    text = "Snap: %s" % _s8_snap_target_text(sketch, snap)
+    if infer is not None:
+        if suppressed:
+            text += " — %s suppressed (see Assumptions)" % infer
+        else:
+            text += " — %s inferred" % infer
+    return text
+
+
+def apply_snap_inference(sketch, snap, new_geo, new_pos,
+                         is_suppressed=None):
+    """Apply the constraint(s) a snap infers for a newly placed
+    point (``new_geo``, ``new_pos``) — via apply_modern_constraint,
+    so each step is validated before it is built and the sketch is
+    unchanged on any failure (earlier steps are rolled back too).
+    Returns {"snap_rule", "kind", "applied", "note"}; "applied" is
+    one dict per constraint: {"rule", "key", "refs", "indices",
+    "signatures", "note"} — "signatures" are the constraint
+    identities (see _constraint_signature) recorded at apply time,
+    so S8b's Undo can find them after later additions shift the
+    indices. Raises ValueError with the reason when nothing could
+    be applied (the sketch is unchanged). Grid snaps carry no
+    inference. ``is_suppressed`` (S8b) is an optional callable
+    taking a rule id; when it says the snap rule is suppressed the
+    inference is skipped entirely — the sketch is untouched and
+    the result carries "suppressed": True with an empty "applied"
+    (the positional snap already happened at click time; only the
+    constraint is gated, never the point's landing)."""
+    kind = snap["kind"]
+    refs = snap.get("refs") or {}
+    if is_suppressed is not None:
+        try:
+            if is_suppressed(snap["rule"]):
+                return {"snap_rule": snap["rule"], "kind": kind,
+                        "applied": [], "suppressed": True,
+                        "note": "Snap: %s — suppressed, no "
+                                "constraint added"
+                                % _s8_snap_target_text(sketch, snap)}
+        except Exception:
+            pass
+    new_ref = ("point", (new_geo, new_pos))
+    steps = []
+    if kind == "endpoint":
+        steps = [("infer-coincident", "coincident",
+                  [new_ref, ("point", refs["point"])])]
+    elif kind == "midpoint":
+        steps = [("infer-midpoint", "midpoint",
+                  [new_ref, ("geo", refs["line"])])]
+    elif kind == "center":
+        steps = [("infer-coincident", "coincident",
+                  [new_ref, ("point", refs["point"])])]
+    elif kind == "intersection":
+        g1, g2 = refs["lines"]
+        steps = [("infer-intersection", "coincident",
+                  [new_ref, ("geo", g1)]),
+                 ("infer-intersection", "coincident",
+                  [new_ref, ("geo", g2)])]
+    elif kind == "tangent":
+        # Tangent ALONE — probed 2026-12-07: PointOnObject(end,
+        # circle) + Tangent(line, circle) is redundant in EITHER
+        # order (rc -2 on the second), because this solver's
+        # line-circle tangency already anchors the tangency at the
+        # endpoint when it lies on the circle. Tangent alone keeps
+        # the placed end at the tangent point (verified: end stays
+        # within 0.002 mm of it when the start is driven elsewhere)
+        # and keeps the line tangent; the end can still slide along
+        # the tangent line, which is the same freedom Modern leaves.
+        steps = [("infer-tangent", "tangent",
+                  [("geo", new_geo), ("geo", refs["circle"])])]
+    elif kind == "perpendicular":
+        steps = [("infer-point-on-object", "coincident",
+                  [new_ref, ("geo", refs["line"])]),
+                 ("infer-perpendicular", "perpendicular",
+                  [("geo", new_geo), ("geo", refs["line"])])]
+    elif kind == "oncurve":
+        steps = [("infer-point-on-object", "coincident",
+                  [new_ref, ("geo", refs["geo"])])]
+    elif kind == "origin":
+        steps = [("infer-coincident", "coincident",
+                  [new_ref, ("point", (-1, 1))])]
+    elif kind == "grid":
+        steps = []
+    else:
+        raise ValueError("unknown snap kind %r" % (kind,))
+    applied = []
+    for rule, key, step_refs in steps:
+        try:
+            res = apply_modern_constraint(sketch, key, step_refs)
+        except Exception:
+            _s7_rollback(
+                sketch,
+                [i for a in applied for i in a["indices"]])
+            raise
+        applied.append({"rule": rule, "key": key, "refs": step_refs,
+                        "indices": res["indices"],
+                        "signatures": _constraint_signatures(
+                            sketch, res["indices"]),
+                        "note": res["note"]})
+    if kind == "grid":
+        note = "Snapped to grid point"
+    elif applied:
+        note = "%s — %s" % (
+            _s8_snap_target_text(sketch, snap).capitalize(),
+            "; ".join(a["note"] for a in applied))
+    else:
+        note = "Snapped to %s" % _s8_snap_target_text(sketch, snap)
+    return {"snap_rule": snap["rule"], "kind": kind,
+            "applied": applied, "suppressed": False, "note": note}

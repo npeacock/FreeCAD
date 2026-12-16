@@ -3599,10 +3599,35 @@
     "r18s14_nearest_agrees",
     "r18s14_build_agrees",
     "r18s14_apply_agrees",
-    "r18s14_refusals_agree"
+    "r18s14_refusals_agree",
+    "r18s15_sketchcore_module_imports",
+    "r18s15_identity_snap_candidates",
+    "r18s15_identity_best_snap",
+    "r18s15_identity_apply_snap_inference",
+    "r18s15_identity_nearest_point_ref",
+    "r18s15_identity__constraint_signatures",
+    "r18s15_identity_tangent_points_from_point",
+    "r18s15_identity_SNAP_TOL_MM",
+    "r18s15_identity__S8_SNAP_RULE",
+    "r18s15_all_moved_names_identity",
+    "r18s15_moved_defs_live_in_sketchcore",
+    "r18s15_sketch_source_has_no_moved_defs",
+    "r18s15_sketchcore_never_imports_sketch",
+    "r18s15_fresh_sketchcore_first_no_cycle",
+    "r18s15_fresh_sketch_first_identity",
+    "r18s15_helpers_resolve_in_sketchcore_globals",
+    "r18s15_staying_code_stayed_in_sketch",
+    "r18s15_constants_agree",
+    "r18s15_pure_helpers_agree",
+    "r18s15_nearest_and_label_agree",
+    "r18s15_candidates_agree",
+    "r18s15_best_and_create_agree",
+    "r18s15_text_agree",
+    "r18s15_apply_agrees",
+    "r18s15_grid_suppressed_refusal_agree"
    ]
   },
-  "total": 312
+  "total": 337
  },
  "r19_gui": {
   "gates": {
