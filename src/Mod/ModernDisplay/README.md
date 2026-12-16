@@ -418,8 +418,9 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   S3 live-box values cluster (3-point / centre
   rectangle and Midpoint Line helpers), the
   constraint grey-out cluster, the tangent-arc
-  helpers and the S3 create cluster; split
-  out of `ModernDisplaySketch.py` in R-18 slices 6-20;
+  helpers, the S3 create cluster and the S4
+  circles/arcs cluster; split
+  out of `ModernDisplaySketch.py` in R-18 slices 6-21;
   Sketch re-exports every name, so old paths still
   work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature

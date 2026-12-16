@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-20.
+# verify_r18_gui.py -- R-18 file splits, slices 1-21.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -111,9 +111,18 @@
 # unchanged, and the earlier staying-code witnesses
 # that named snap_to_origin / add_rectangle /
 # add_tangent_arc now name cleanup_sketch /
-# drag_live_values (still in Sketch).
+# drag_live_values (still in Sketch).  Slice 21: the
+# S4 circles/arcs create cluster (circle parameters +
+# builders, tangent-circle helpers, nearest-line pick,
+# arc parameters + builders, arc end/apex/sweep
+# helpers) moved from ModernDisplaySketch.py into the
+# same SketchCore behind the same shim; SketchCore's
+# exact-import set is unchanged, the S4 live-box
+# values stay in Sketch, and the earlier staying-code
+# witnesses that named arc_center_sweep now name
+# circle_center_fields (still in Sketch).
 # This gate pins the split contract
-# for all twenty: every old
+# for all twenty-one: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -418,6 +427,20 @@ add_chain_segment add_tangent_arc restore_chain_tail
 rect_corners_2point rect_corners_3point
 rect_corners_center add_rectangle add_point
 midpoint_line_endpoints add_midpoint_line""".split()
+
+
+# Every name R-18 slice 21 moved (the S4 circles/arcs
+# cluster: 21 functions).
+MOVED_S21 = """_add_circle_geo circle_center_diameter_params
+add_circle_center_diameter circle_2point_params
+add_circle_2point circle_3point_params
+add_circle_3point line_point_dir
+tangent_circle_candidates tangent_circle_center
+tangent_circle_preview add_circle_2tangent
+nearest_line_ref arc_3point_params add_arc_3point
+arc_3point_end arc_apex_from_radius
+arc_center_params add_arc_centerpoint arc_center_end
+arc_center_sweep""".split()
 
 
 def _top_level_defs(path):
@@ -1501,6 +1524,66 @@ def _fresh_import_order_s20(first, second):
     second_loaded = "R18S20_SECOND_LOADED True" in out
     guided_loaded = "R18S20_GUIDED_LOADED True" in out
     identity = "R18S20_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s21(first, second):
+    """Slice-21 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S4 circles/arcs cluster.  SketchCore-
+    first must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S21_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S21_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S21_IDENTITY',"
+        " Sketch.add_circle_center_diameter"
+        " is SCore.add_circle_center_diameter"
+        " and Sketch.add_arc_3point is SCore.add_arc_3point"
+        " and Sketch.arc_center_sweep"
+        " is SCore.arc_center_sweep"
+        " and Sketch.add_circle_2tangent.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.circle_center_fields.__module__"
+        " == 'ModernDisplaySketch'"
+        " and Sketch.arc_tangent_fields.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'circle_center_fields')"
+        " and not hasattr(SCore, 'arc_tangent_fields'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s21-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s21_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S21_SECOND_LOADED True" in out
+    guided_loaded = "R18S21_GUIDED_LOADED True" in out
+    identity = "R18S21_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -5460,14 +5543,14 @@ try:
     check("r18s19_staying_code_stayed_in_sketch",
           Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
-          and Sketch.arc_center_sweep.__module__
+          and Sketch.circle_center_fields.__module__
           == "ModernDisplaySketch"
           and Sketch.arc_tangent_fields.__module__
           == "ModernDisplaySketch"
           and Sketch.drag_live_values.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "cleanup_sketch")
-          and not hasattr(SCore, "arc_center_sweep")
+          and not hasattr(SCore, "circle_center_fields")
           and not hasattr(SCore, "arc_tangent_fields"))
 
     def _vec19(v):
@@ -5723,7 +5806,7 @@ try:
           and SCore.add_rectangle.__defaults__ == (None, False))
 
     check("r18s20_staying_code_stayed_in_sketch",
-          Sketch.arc_center_sweep.__module__
+          Sketch.circle_center_fields.__module__
           == "ModernDisplaySketch"
           and Sketch.arc_tangent_fields.__module__
           == "ModernDisplaySketch"
@@ -5731,7 +5814,7 @@ try:
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
-          and not hasattr(SCore, "arc_center_sweep")
+          and not hasattr(SCore, "circle_center_fields")
           and not hasattr(SCore, "arc_tangent_fields")
           and not hasattr(SCore, "drag_live_values")
           and not hasattr(SCore, "cleanup_sketch")
@@ -6009,6 +6092,507 @@ try:
               and len(_mid20b.Geometry) == 1)
     finally:
         App.closeDocument(_doc20.Name)
+
+
+    # --- R-18 slice 21: S4 circles/arcs cluster ---
+    check("r18s21_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in MOVED_S21:
+        check("r18s21_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s21_all_moved_names_identity",
+          len(MOVED_S21) == 21
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S21),
+          "moved=%d" % len(MOVED_S21))
+
+    _defined_s21 = [n for n in MOVED_S21
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s21_moved_defs_live_in_sketchcore",
+          len(_defined_s21) == 21,
+          "defined=%d" % len(_defined_s21))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s21_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S21 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S21
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s21_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s21(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s21_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s21(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    check("r18s21_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s21_helpers_resolve_in_sketchcore_globals",
+          SCore.add_circle_center_diameter.__globals__[
+              "_add_circle_geo"] is SCore._add_circle_geo
+          and SCore.add_circle_center_diameter.__globals__[
+              "circle_center_diameter_params"]
+          is SCore.circle_center_diameter_params
+          and SCore.tangent_circle_candidates.__globals__[
+              "_line_intersection"] is SCore._line_intersection
+          and SCore.tangent_circle_center.__globals__[
+              "tangent_circle_candidates"]
+          is SCore.tangent_circle_candidates
+          and SCore.arc_3point_params.__globals__[
+              "circle_3point_params"]
+          is SCore.circle_3point_params
+          and SCore.add_arc_centerpoint.__globals__[
+              "arc_center_params"] is SCore.arc_center_params
+          and SCore._add_circle_geo.__globals__[
+              "ORIGIN_SNAP_MM"] == SCore.ORIGIN_SNAP_MM
+          and SCore.arc_center_sweep.__globals__[
+              "_math"].__name__ == "math"
+          and SCore.add_arc_3point.__globals__[
+              "Part"].__name__ == "Part"
+          and SCore.add_circle_2tangent.__globals__[
+              "Sketcher"].__name__ == "Sketcher"
+          and SCore._add_circle_geo.__defaults__ == (True,)
+          and SCore.add_circle_center_diameter.__defaults__
+          == (None,)
+          and SCore.add_circle_2point.__defaults__ == (None,)
+          and SCore.nearest_line_ref.__defaults__ == (2.0,)
+          and SCore.add_arc_3point.__defaults__ == (None,)
+          and SCore.arc_center_sweep.__defaults__ == (1.0,))
+
+    check("r18s21_staying_code_stayed_in_sketch",
+          Sketch.circle_center_fields.__module__
+          == "ModernDisplaySketch"
+          and Sketch.arc_tangent_fields.__module__
+          == "ModernDisplaySketch"
+          and Sketch.drag_live_values.__module__
+          == "ModernDisplaySketch"
+          and Sketch.cleanup_sketch.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "circle_center_fields")
+          and not hasattr(SCore, "arc_tangent_fields")
+          and not hasattr(SCore, "drag_live_values")
+          and not hasattr(SCore, "cleanup_sketch")
+          and Sketch.Part.__name__ == "Part"
+          and Sketch.Sketcher.__name__ == "Sketcher")
+
+    def _vec21(v):
+        if v is None:
+            return None
+        return (round(v.x, 9), round(v.y, 9), round(v.z, 9))
+
+    def _pair21(got):
+        if got is None:
+            return None
+        return (_vec21(got[0]), round(got[1], 9))
+
+    def _cons21(sk):
+        return [(c.Type, c.First, c.FirstPos, c.Second,
+                 c.SecondPos, c.Third, c.ThirdPos,
+                 round(c.Value, 9)) for c in sk.Constraints]
+
+    def _geos21(sk):
+        out = []
+        for g in sk.Geometry:
+            if hasattr(g, "StartPoint") and hasattr(g, "Center"):
+                out.append((g.TypeId, _vec21(g.Center),
+                            round(g.Radius, 9),
+                            _vec21(g.StartPoint),
+                            _vec21(g.EndPoint)))
+            elif hasattr(g, "StartPoint"):
+                out.append((g.TypeId, _vec21(g.StartPoint),
+                            _vec21(g.EndPoint)))
+            elif hasattr(g, "Center"):
+                out.append((g.TypeId, _vec21(g.Center),
+                            round(g.Radius, 9)))
+            elif hasattr(g, "X"):
+                out.append((g.TypeId, round(g.X, 9),
+                            round(g.Y, 9)))
+            else:
+                out.append((g.TypeId,))
+        return out
+
+    def _rec21(rec):
+        if rec is None:
+            return None
+        return tuple((k, _vec21(rec[k])
+                      if hasattr(rec[k], "x")
+                      else round(rec[k], 9)
+                      if isinstance(rec[k], float)
+                      else rec[k]) for k in sorted(rec))
+
+    _pi21 = SCore._math.pi
+    _l1_21 = (App.Vector(0, 0, 0), App.Vector(1, 0, 0))
+    _l2_21 = (App.Vector(0, 0, 0), App.Vector(0, 1, 0))
+    _lp_21 = (App.Vector(0, 20, 0), App.Vector(1, 0, 0))
+
+    check("r18s21_circle_params_agree",
+          _pair21(SCore.circle_center_diameter_params(
+              (10, 10, 0), (40, 50, 0)))
+          == ((10.0, 10.0, 0.0), 50.0)
+          and _pair21(Sketch.circle_2point_params(
+              (0, 0, 0), (40, 30, 0)))
+          == ((20.0, 15.0, 0.0), 25.0)
+          and _pair21(SCore.circle_3point_params(
+              App.Vector(0, 0, 0), App.Vector(40, 0, 0),
+              App.Vector(20, 20, 0)))
+          == ((20.0, 0.0, 0.0), 20.0)
+          and Sketch.circle_center_diameter_params(
+              (10, 10, 0), (10, 10, 0)) is None
+          and SCore.circle_2point_params(
+              (5, 5, 0), (5, 5, 0)) is None
+          and Sketch.circle_3point_params(
+              App.Vector(0, 0, 0), App.Vector(20, 0, 0),
+              App.Vector(40, 0, 0)) is None
+          and SCore.circle_3point_params(
+              (0, 0, 0), (40, 0, 0), (20, 20, 0)) is None)
+
+    check("r18s21_tangent_candidates_agree",
+          [_vec21(c) for c in
+           SCore.tangent_circle_candidates(
+               _l1_21, _l2_21, 10.0)]
+          == [(-10.0, 10.0, 0.0), (10.0, 10.0, 0.0),
+              (-10.0, -10.0, 0.0), (10.0, -10.0, 0.0)]
+          and Sketch.tangent_circle_candidates(
+              _l1_21, _l2_21, 0.0) == []
+          and SCore.tangent_circle_candidates(
+              "junk", _l2_21, 10.0) == []
+          and Sketch.tangent_circle_candidates(
+              _l1_21, _lp_21, 10.0) == [])
+
+    check("r18s21_tangent_center_agree",
+          _vec21(SCore.tangent_circle_center(
+              _l1_21, _l2_21, 10.0, (30, 25, 0)))
+          == (10.0, 10.0, 0.0)
+          and _vec21(Sketch.tangent_circle_center(
+              _l1_21, _l2_21, 10.0, (-30, 25, 0)))
+          == (-10.0, 10.0, 0.0)
+          and _vec21(SCore.tangent_circle_center(
+              _l1_21, _lp_21, 10.0, (35, 3, 0)))
+          == (35.0, 10.0, 0.0)
+          and Sketch.tangent_circle_center(
+              _l1_21, _lp_21, 9.0, (35, 3, 0)) is None
+          and SCore.tangent_circle_center(
+              _l1_21, _l2_21, "junk", (0, 0, 0)) is None)
+
+    check("r18s21_tangent_preview_agree",
+          _pair21(SCore.tangent_circle_preview(
+              _l1_21, _l2_21, (30, 10, 0)))
+          == ((20.0, 20.0, 0.0), 20.0)
+          and _pair21(Sketch.tangent_circle_preview(
+              _l1_21, _lp_21, (35, 3, 0)))
+          == ((35.0, 10.0, 0.0), 10.0)
+          and SCore.tangent_circle_preview(
+              _l1_21, _l1_21, (10, 10, 0)) is None
+          and Sketch.tangent_circle_preview(
+              "junk", _l2_21, (0, 0, 0)) is None)
+
+    _arc3_21 = SCore.arc_3point_params(
+        (0, 0, 0), (40, 0, 0), (20, 20, 0))
+    _arc3b_21 = Sketch.arc_3point_params(
+        (0, 0, 0), (40, 0, 0), (20, -5, 0))
+    check("r18s21_arc3_params_agree",
+          _vec21(_arc3_21[0]) == (20.0, 0.0, 0.0)
+          and round(_arc3_21[1], 9) == 20.0
+          and round(_arc3_21[2], 9) == 0.0
+          and round(_arc3_21[3], 9) == round(_pi21, 9)
+          and _vec21(_arc3_21[4]) == (40.0, 0.0, 0.0)
+          and _vec21(_arc3_21[5]) == (0.0, 0.0, 0.0)
+          and _vec21(_arc3b_21[0]) == (20.0, 37.5, 0.0)
+          and round(_arc3b_21[1], 9) == 42.5
+          and round(_arc3b_21[2], 9) == -2.060753653
+          and round(_arc3b_21[3], 9) == -1.080839001
+          and SCore.arc_3point_params(
+              (0, 0, 0), (40, 0, 0), (20, 0, 0)) is None
+          and Sketch.arc_3point_params(
+              "junk", (40, 0, 0), (20, 20, 0)) is None)
+
+    check("r18s21_arc_end_apex_agree",
+          _vec21(SCore.arc_3point_end(
+              (0, 0, 0), {"chord": 30.0}, (40, 30, 0)))
+          == (24.0, 18.0, 0.0)
+          and _vec21(Sketch.arc_3point_end(
+              (0, 0, 0), None, (40, 30, 0)))
+          == (40.0, 30.0, 0.0)
+          and SCore.arc_3point_end(
+              (5, 5, 0), None, (5, 5, 0)) is None
+          and _vec21(Sketch.arc_apex_from_radius(
+              (0, 0, 0), (40, 0, 0), 25.0, (20, 10, 0)))
+          == (20.0, 10.0, 0.0)
+          and _vec21(SCore.arc_apex_from_radius(
+              (0, 0, 0), (40, 0, 0), 25.0, (20, -10, 0)))
+          == (20.0, -10.0, 0.0)
+          and _vec21(Sketch.arc_apex_from_radius(
+              (0, 0, 0), (40, 0, 0), 20.0, (20, 10, 0)))
+          == (20.0, 20.0, 0.0)
+          and SCore.arc_apex_from_radius(
+              (0, 0, 0), (40, 0, 0), 19.0, (20, 10, 0))
+          is None)
+
+    _acp_21 = SCore.arc_center_params(
+        (10, 10, 0), (40, 10, 0), _pi21 / 2)
+    _acp2_21 = Sketch.arc_center_params(
+        (10, 10, 0), (40, 10, 0), -_pi21 / 2)
+    check("r18s21_arc_center_params_end_sweep_agree",
+          _vec21(_acp_21[0]) == (10.0, 10.0, 0.0)
+          and round(_acp_21[1], 9) == 30.0
+          and round(_acp_21[2], 9) == 0.0
+          and round(_acp_21[3], 9) == 1.570796327
+          and round(_acp2_21[2], 9) == -1.570796327
+          and round(_acp2_21[3], 9) == 0.0
+          and SCore.arc_center_params(
+              (10, 10, 0), (40, 10, 0), 0.0) is None
+          and Sketch.arc_center_params(
+              (10, 10, 0), (40, 10, 0), 2 * _pi21) is None
+          and _vec21(SCore.arc_center_end(
+              (10, 10, 0), (40, 10, 0), _pi21 / 2))
+          == (10.0, 40.0, 0.0)
+          and _vec21(Sketch.arc_center_end(
+              (10, 10, 0), (40, 10, 0), -_pi21 / 2))
+          == (40.0, 10.0, 0.0)
+          and round(SCore.arc_center_sweep(
+              (0, 0, 0), (40, 0, 0), (0, 40, 0)), 9)
+          == 1.570796327
+          and round(Sketch.arc_center_sweep(
+              (0, 0, 0), (40, 0, 0), (0, 40, 0),
+              direction=-1.0), 9) == -4.71238898
+          and SCore.arc_center_sweep(
+              (0, 0, 0), (40, 0, 0), (50, 0, 0)) is None)
+
+    _doc21 = App.newDocument("R18S21")
+    try:
+        def _sk21(name):
+            sk = _doc21.addObject(
+                "Sketcher::SketchObject", name)
+            _doc21.recompute()
+            return sk
+
+        _raw21 = _sk21("RawGeo")
+        _raw21a = SCore._add_circle_geo(
+            _raw21, (1.0, 1.0, 0.0), 15.0)
+        _raw21b = Sketch._add_circle_geo(
+            _raw21, (50.0, 40.0, 0.0), 10.0)
+        _raw21c = SCore._add_circle_geo(
+            _raw21, (1.0, 0.0, 0.0), 5.0, origin_snap=False)
+        check("r18s21_raw_circle_geo_agree",
+              (_raw21a, _raw21b, _raw21c) == (0, 1, 2)
+              and _geos21(_raw21)
+              == [("Part::GeomCircle", (0.0, 0.0, 0.0), 15.0),
+                  ("Part::GeomCircle", (50.0, 40.0, 0.0), 10.0),
+                  ("Part::GeomCircle", (1.0, 0.0, 0.0), 5.0)]
+              and _cons21(_raw21)
+              == [("Coincident", 0, 3, -1, 1, -2000, 0, 0.0)]
+              and Sketch._add_circle_geo(
+                  _raw21, (0, 0, 0), 0.0) is None
+              and SCore._add_circle_geo(
+                  _raw21, "junk", 5.0) is None
+              and len(_raw21.Geometry) == 3)
+
+        _ccd21 = _sk21("CenterDia")
+        _ccd21a = SCore.add_circle_center_diameter(
+            _ccd21, (20, 20, 0), (50, 20, 0))
+        check("r18s21_circle_center_diameter_click_agree",
+              _rec21(_ccd21a)
+              == (("center", (20.0, 20.0, 0.0)),
+                  ("diameter", 60.0), ("geo", 0),
+                  ("kind", "circle"), ("origin", False),
+                  ("radius", 30.0))
+              and _cons21(_ccd21) == [])
+
+        _ccd21b = Sketch.add_circle_center_diameter(
+            _ccd21, (80, 20, 0), (90, 20, 0), diameter=50.0)
+        _ccd21c = _sk21("CenterDiaOrigin")
+        _ccd21d = SCore.add_circle_center_diameter(
+            _ccd21c, (1, 1, 0), (31, 1, 0))
+        check("r18s21_circle_center_diameter_typed_origin_agree",
+              _rec21(_ccd21b)
+              == (("center", (80.0, 20.0, 0.0)),
+                  ("diameter", 50.0), ("geo", 1),
+                  ("kind", "circle"), ("origin", False),
+                  ("radius", 25.0))
+              and _cons21(_ccd21)
+              == [("Diameter", 1, 0, -2000, 0, -2000, 0, 50.0)]
+              and _ccd21d["origin"] is True
+              and _vec21(_ccd21d["center"]) == (0.0, 0.0, 0.0)
+              and _cons21(_ccd21c)
+              == [("Coincident", 0, 3, -1, 1, -2000, 0, 0.0)]
+              and Sketch.add_circle_center_diameter(
+                  _ccd21c, (20, 20, 0), (20, 20, 0)) is None
+              and SCore.add_circle_center_diameter(
+                  _ccd21c, (20, 20, 0), (50, 20, 0),
+                  diameter=0.0) is None)
+
+        _c2_21 = _sk21("TwoPoint")
+        _c2_21a = Sketch.add_circle_2point(
+            _c2_21, (0, 0, 0), (40, 30, 0))
+        _c2_21b = SCore.add_circle_2point(
+            _c2_21, (60, 0, 0), (100, 0, 0), diameter=40.0)
+        check("r18s21_circle_2point_agree",
+              _rec21(_c2_21a)
+              == (("center", (20.0, 15.0, 0.0)),
+                  ("diameter", 50.0), ("geo", 0),
+                  ("kind", "circle"), ("origin", False),
+                  ("radius", 25.0))
+              and _c2_21b["geo"] == 1
+              and _cons21(_c2_21)
+              == [("Diameter", 1, 0, -2000, 0, -2000, 0, 40.0)]
+              and Sketch.add_circle_2point(
+                  _c2_21, (0, 60, 0), (40, 60, 0),
+                  diameter=41.0) is None
+              and SCore.add_circle_2point(
+                  _c2_21, (5, 5, 0), (5, 5, 0)) is None
+              and len(_c2_21.Geometry) == 2)
+
+        _c3_21 = _sk21("ThreePoint")
+        _c3_21a = SCore.add_circle_3point(
+            _c3_21, App.Vector(0, 0, 0),
+            App.Vector(40, 0, 0), App.Vector(20, 20, 0))
+        check("r18s21_circle_3point_agree",
+              _rec21(_c3_21a)
+              == (("center", (20.0, 0.0, 0.0)),
+                  ("diameter", 40.0), ("geo", 0),
+                  ("kind", "circle"), ("origin", False),
+                  ("radius", 20.0))
+              and Sketch.add_circle_3point(
+                  _c3_21, App.Vector(0, 0, 0),
+                  App.Vector(20, 0, 0),
+                  App.Vector(40, 0, 0)) is None
+              and len(_c3_21.Geometry) == 1)
+
+        _lines21 = _sk21("Lines")
+        _g21a = _lines21.addGeometry(
+            Sketch.Part.LineSegment(
+                App.Vector(0, 0, 0), App.Vector(80, 0, 0)),
+            False)
+        _g21b = _lines21.addGeometry(
+            Sketch.Part.LineSegment(
+                App.Vector(0, 0, 0), App.Vector(0, 80, 0)),
+            False)
+        _g21c = _lines21.addGeometry(
+            Sketch.Part.Circle(
+                App.Vector(50, 50, 0), App.Vector(0, 0, 1),
+                10.0), False)
+        _doc21.recompute()
+        _ld21 = SCore.line_point_dir(_lines21, _g21a)
+        _ld21b = Sketch.line_point_dir(_lines21, _g21b)
+        check("r18s21_line_dir_nearest_agree",
+              (_vec21(_ld21[0]), _vec21(_ld21[1]))
+              == ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
+              and (_vec21(_ld21b[0]), _vec21(_ld21b[1]))
+              == ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+              and SCore.line_point_dir(_lines21, _g21c) is None
+              and Sketch.line_point_dir(_lines21, 99) is None
+              and SCore.nearest_line_ref(
+                  _lines21, (30, 1, 0)) == (0, 1.0)
+              and Sketch.nearest_line_ref(
+                  _lines21, (1, 50, 0)) == (1, 1.0)
+              and SCore.nearest_line_ref(
+                  _lines21, (30, 10, 0)) is None
+              and Sketch.nearest_line_ref(
+                  _lines21, (30, 10, 0), tolerance=15.0)
+              == (0, 10.0)
+              and SCore.nearest_line_ref(
+                  _lines21, "junk") is None)
+
+        _ct21 = Sketch.add_circle_2tangent(
+            _lines21, _g21a, _g21b, (10, 10, 0), 10.0)
+        check("r18s21_circle_2tangent_agree",
+              _rec21(_ct21)
+              == (("center", (10.0, 10.0, 0.0)),
+                  ("diameter", 20.0), ("geo", 3),
+                  ("kind", "circle"), ("origin", False),
+                  ("radius", 10.0), ("tangent_to", [0, 1]))
+              and _cons21(_lines21)
+              == [("Tangent", 3, 0, 0, 0, -2000, 0, 0.0),
+                  ("Tangent", 3, 0, 1, 0, -2000, 0, 0.0)]
+              and SCore.add_circle_2tangent(
+                  _lines21, _g21a, _g21c, (10, 10, 0), 10.0)
+              is None
+              and Sketch.add_circle_2tangent(
+                  _lines21, _g21a, _g21b, (10, 10, 0), 0.0)
+              is None
+              and len(_lines21.Geometry) == 4)
+
+        _arc21 = _sk21("Arc3")
+        _arc21a = SCore.add_arc_3point(
+            _arc21, (0, 0, 0), (40, 0, 0), (20, 20, 0))
+        check("r18s21_arc_3point_add_agree",
+              _rec21(_arc21a)
+              == (("a1", 0.0), ("a2", round(_pi21, 9)),
+                  ("center", (20.0, 0.0, 0.0)),
+                  ("end", (0.0, 0.0, 0.0)), ("geo", 0),
+                  ("kind", "arc"), ("radius", 20.0),
+                  ("snap", None), ("start", (40.0, 0.0, 0.0)))
+              and _geos21(_arc21)
+              == [("Part::GeomArcOfCircle", (20.0, 0.0, 0.0),
+                   20.0, (40.0, 0.0, 0.0), (0.0, 0.0, 0.0))]
+              and Sketch.add_arc_3point(
+                  _arc21, (0, 0, 0), (40, 0, 0), (20, 0, 0))
+              is None
+              and len(_arc21.Geometry) == 1)
+
+        _arc21b = _sk21("Arc3Snap")
+        _pt21 = _arc21b.addGeometry(
+            Sketch.Part.Point(App.Vector(20, 20, 0)), False)
+        _doc21.recompute()
+        _arc21c = Sketch.add_arc_3point(
+            _arc21b, (0, 0, 0), (40, 0, 0), (20, 20, 0),
+            snap_ref=(_pt21, 1))
+        check("r18s21_arc_3point_snap_agree",
+              _arc21c["geo"] == 1
+              and _arc21c["snap"] == (0, 1)
+              and _cons21(_arc21b)
+              == [("PointOnObject", 0, 1, 1, 0, -2000, 0, 0.0)])
+
+        _ac21 = _sk21("ArcCenter")
+        _ac21a = SCore.add_arc_centerpoint(
+            _ac21, (10, 10, 0), (40, 10, 0), _pi21 / 2)
+        check("r18s21_arc_centerpoint_pos_agree",
+              _rec21(_ac21a)
+              == (("a1", 0.0), ("a2", 1.570796327),
+                  ("center", (10.0, 10.0, 0.0)),
+                  ("end", (10.0, 40.0, 0.0)), ("geo", 0),
+                  ("kind", "arc"), ("radius", 30.0),
+                  ("start", (40.0, 10.0, 0.0)))
+              and _geos21(_ac21)
+              == [("Part::GeomArcOfCircle", (10.0, 10.0, 0.0),
+                   30.0, (40.0, 10.0, 0.0), (10.0, 40.0, 0.0))])
+
+        _ac21b = Sketch.add_arc_centerpoint(
+            _ac21, (80, 10, 0), (110, 10, 0), -_pi21 / 2)
+        check("r18s21_arc_centerpoint_neg_degen_agree",
+              _rec21(_ac21b)
+              == (("a1", -1.570796327), ("a2", 0.0),
+                  ("center", (80.0, 10.0, 0.0)),
+                  ("end", (110.0, 10.0, 0.0)), ("geo", 1),
+                  ("kind", "arc"), ("radius", 30.0),
+                  ("start", (80.0, -20.0, 0.0)))
+              and SCore.add_arc_centerpoint(
+                  _ac21, (10, 10, 0), (40, 10, 0), 0.0) is None
+              and len(_ac21.Geometry) == 2)
+    finally:
+        App.closeDocument(_doc21.Name)
 
 
 except Exception as exc:
