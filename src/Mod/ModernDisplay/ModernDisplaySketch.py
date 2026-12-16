@@ -86,7 +86,7 @@ import ModernDisplayAssumptions as _Assumptions
 import ModernDisplayParameters as _Parameters
 import ModernDisplayRegistry as _Registry
 
-# R-18 slices 6-16 shim: re-export the S6 spline headless
+# R-18 slices 6-17 shim: re-export the S6 spline headless
 # core, the HX-1 sketch-contrast cluster, the core
 # status / plane / grid+snap cluster, the dimension
 # parse/spec cluster, the dimension apply/edit/driving
@@ -100,12 +100,22 @@ import ModernDisplayRegistry as _Registry
 # inference engine (candidates, ranking, create-point,
 # target/hint text, inference apply, plus its origin
 # snap tolerance and nearest-point / line-intersection /
-# constraint-signature helpers) and the S5 ellipse /
+# constraint-signature helpers), the S5 ellipse /
 # slot / polygon / text create cluster (headless
-# builders + live-box value helpers) from their new
-# home.  These are the same objects, not copies; no
-# rebound state is involved.
+# builders + live-box value helpers) and the S3
+# live-box values cluster (3-point / centre rectangle
+# and Midpoint Line field + typed-point helpers) from
+# their new home.  These are the same objects, not
+# copies; no rebound state is involved.
 from ModernDisplaySketchCore import (  # noqa: F401
+    rect_3point_phase1_fields,
+    rect_3point_phase1_point,
+    rect_3point_phase2_fields,
+    rect_3point_phase2_point,
+    rect_center_fields,
+    rect_center_corner,
+    midline_fields,
+    midline_end,
     ellipse_minor_radius,
     _ellipse_raw_params,
     ellipse_params,
@@ -2361,137 +2371,14 @@ def add_midpoint_line(sketch, mid_pt, end_pt):
 
 
 # --- S3 live-box values for the clone create tools --------------------------
-# The manager's drag overlay reuses drag_live_values() for Line (length +
-# angle) and Rectangle 2-point (W/H); the helpers below cover the cases
-# drag_live_values does not: 3-point rectangle phases, centre rectangle
-# (full W/H), and Midpoint Line (full length).
-
-def rect_3point_phase1_fields(p1, cursor_pt):
-    """[(key, label, value, unit, editable)] while the width edge is
-    being placed: its length + angle."""
-    try:
-        a = App.Vector(p1)
-        c = App.Vector(cursor_pt)
-    except Exception:
-        return []
-    d = c.sub(a)
-    return [("length", "Length", d.Length, "mm", True),
-            ("angle", "Angle",
-             _math.degrees(_math.atan2(d.y, d.x)) % 360.0, "deg", True)]
-
-
-def rect_3point_phase1_point(p1, typed, cursor_pt):
-    """The width-edge end from typed length/angle (untyped fields
-    follow the cursor)."""
-    try:
-        a = App.Vector(p1)
-        c = App.Vector(cursor_pt)
-    except Exception:
-        return None
-    typed = typed or {}
-    d = c.sub(a)
-    angle = _math.radians(float(typed.get(
-        "angle", _math.degrees(_math.atan2(d.y, d.x)))))
-    length = float(typed.get("length", d.Length))
-    return App.Vector(a.x + length * _math.cos(angle),
-                      a.y + length * _math.sin(angle), 0.0)
-
-
-def rect_3point_phase2_fields(p1, p2, cursor_pt):
-    """[(key, label, value, unit, editable)] while the height is being
-    placed: the perpendicular distance of the cursor from the p1-p2
-    edge."""
-    try:
-        a = App.Vector(p1)
-        b = App.Vector(p2)
-        c = App.Vector(cursor_pt)
-    except Exception:
-        return []
-    edge = b.sub(a)
-    el = edge.Length
-    if el < 1e-12:
-        return []
-    n = App.Vector(-edge.y / el, edge.x / el, 0.0)
-    return [("height", "Height", abs((c.sub(a)).dot(n)), "mm", True)]
-
-
-def rect_3point_phase2_point(p1, p2, typed, cursor_pt):
-    """The height point from a typed height: the cursor projected onto
-    the width edge, offset by the typed height on the cursor's side."""
-    try:
-        a = App.Vector(p1)
-        b = App.Vector(p2)
-        c = App.Vector(cursor_pt)
-    except Exception:
-        return None
-    typed = typed or {}
-    edge = b.sub(a)
-    el = edge.Length
-    if el < 1e-12:
-        return None
-    u = edge.multiply(1.0 / el)
-    n = App.Vector(-u.y, u.x, 0.0)
-    side = 1.0 if (c.sub(a)).dot(n) >= 0.0 else -1.0
-    h = float(typed.get("height", abs((c.sub(a)).dot(n))))
-    foot = a.add(u.multiply((c.sub(a)).dot(u)))
-    return foot.add(n.multiply(side * h))
-
-
-def rect_center_fields(center, cursor_pt):
-    """[(key, label, value, unit, editable)] for the centre rectangle:
-    the FULL width/height (twice the centre-to-corner extents)."""
-    try:
-        c = App.Vector(center)
-        p = App.Vector(cursor_pt)
-    except Exception:
-        return []
-    return [("width", "W", 2.0 * abs(p.x - c.x), "mm", True),
-            ("height", "H", 2.0 * abs(p.y - c.y), "mm", True)]
-
-
-def rect_center_corner(center, typed, cursor_pt):
-    """The corner from typed full W/H, keeping the drag quadrant."""
-    try:
-        c = App.Vector(center)
-        p = App.Vector(cursor_pt)
-    except Exception:
-        return None
-    typed = typed or {}
-    sx = 1.0 if p.x >= c.x else -1.0
-    sy = 1.0 if p.y >= c.y else -1.0
-    w = float(typed.get("width", 2.0 * abs(p.x - c.x)))
-    h = float(typed.get("height", 2.0 * abs(p.y - c.y)))
-    return App.Vector(c.x + sx * w / 2.0, c.y + sy * h / 2.0, 0.0)
-
-
-def midline_fields(mid_pt, cursor_pt):
-    """[(key, label, value, unit, editable)] for the Midpoint Line:
-    the FULL length (twice the midpoint-to-cursor distance)."""
-    try:
-        m = App.Vector(mid_pt)
-        c = App.Vector(cursor_pt)
-    except Exception:
-        return []
-    return [("length", "Length", 2.0 * (c.sub(m)).Length, "mm", True)]
-
-
-def midline_end(mid_pt, typed, cursor_pt):
-    """The endpoint from a typed full length, along the drag
-    direction from the midpoint."""
-    try:
-        m = App.Vector(mid_pt)
-        c = App.Vector(cursor_pt)
-    except Exception:
-        return None
-    typed = typed or {}
-    d = c.sub(m)
-    dl = d.Length
-    if dl < 1e-12:
-        return None
-    length = float(typed.get("length", 2.0 * dl))
-    u = d.multiply(1.0 / dl)
-    return m.add(u.multiply(length / 2.0))
-
+# The live-box value helpers (3-point rectangle phases,
+# centre rectangle full W/H, Midpoint Line full length:
+# field lists + typed-point reconstruction) moved
+# verbatim to ModernDisplaySketchCore in R-18 slice 17
+# and are re-exported above.  The GUI state machine
+# (SketchDimensionManager) resolves the moved names
+# through the shim; drag_live_values() stays in
+# Sketch with the drag code.
 
 # ---------------------------------------------------------------------------
 # S4 create tools (headless-safe): Circles + Arcs. The GUI (manager +

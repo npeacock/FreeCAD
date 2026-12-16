@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Headless sketch helpers: spline, contrast, status, dimension,
-modify, offset, mirror/patterns, constraints, snap, S5 create.
+modify, offset, mirror/patterns, constraints, snap, S5 create,
+S3 live-box values.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-16 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-17 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -55,6 +56,9 @@ constraint-signature helpers.  The S8b assumption log
 stays in ModernDisplaySketch.  Slice 16 is the S5
 ellipse / slot / polygon / text create cluster:
 headless builders plus their live-box value helpers.
+Slice 17 is the S3 live-box values cluster: the
+3-point rectangle phase, centre rectangle and
+Midpoint Line field lists and typed-point helpers.
 No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
@@ -5265,5 +5269,146 @@ def add_text(sketch, anchor, text, height=10.0, font=None):
     return {"kind": "text", "handle": handle, "constraint": ci,
             "text": txt, "height": h, "font": font,
             "origin": origin}
+
+
+# ---------------------------------------------------------------------------
+# S3 live-box values cluster (headless-safe), moved
+# verbatim from ModernDisplaySketch in R-18 slice 17.
+# The GUI state machine (SketchDimensionManager) calls
+# these through the Sketch shim; nothing here touches
+# Qt or the view.
+# ---------------------------------------------------------------------------
+
+# --- S3 live-box values for the clone create tools --------------------------
+# The manager's drag overlay reuses drag_live_values() for Line (length +
+# angle) and Rectangle 2-point (W/H); the helpers below cover the cases
+# drag_live_values does not: 3-point rectangle phases, centre rectangle
+# (full W/H), and Midpoint Line (full length).
+
+def rect_3point_phase1_fields(p1, cursor_pt):
+    """[(key, label, value, unit, editable)] while the width edge is
+    being placed: its length + angle."""
+    try:
+        a = App.Vector(p1)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    d = c.sub(a)
+    return [("length", "Length", d.Length, "mm", True),
+            ("angle", "Angle",
+             _math.degrees(_math.atan2(d.y, d.x)) % 360.0, "deg", True)]
+
+
+def rect_3point_phase1_point(p1, typed, cursor_pt):
+    """The width-edge end from typed length/angle (untyped fields
+    follow the cursor)."""
+    try:
+        a = App.Vector(p1)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = c.sub(a)
+    angle = _math.radians(float(typed.get(
+        "angle", _math.degrees(_math.atan2(d.y, d.x)))))
+    length = float(typed.get("length", d.Length))
+    return App.Vector(a.x + length * _math.cos(angle),
+                      a.y + length * _math.sin(angle), 0.0)
+
+
+def rect_3point_phase2_fields(p1, p2, cursor_pt):
+    """[(key, label, value, unit, editable)] while the height is being
+    placed: the perpendicular distance of the cursor from the p1-p2
+    edge."""
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    edge = b.sub(a)
+    el = edge.Length
+    if el < 1e-12:
+        return []
+    n = App.Vector(-edge.y / el, edge.x / el, 0.0)
+    return [("height", "Height", abs((c.sub(a)).dot(n)), "mm", True)]
+
+
+def rect_3point_phase2_point(p1, p2, typed, cursor_pt):
+    """The height point from a typed height: the cursor projected onto
+    the width edge, offset by the typed height on the cursor's side."""
+    try:
+        a = App.Vector(p1)
+        b = App.Vector(p2)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    edge = b.sub(a)
+    el = edge.Length
+    if el < 1e-12:
+        return None
+    u = edge.multiply(1.0 / el)
+    n = App.Vector(-u.y, u.x, 0.0)
+    side = 1.0 if (c.sub(a)).dot(n) >= 0.0 else -1.0
+    h = float(typed.get("height", abs((c.sub(a)).dot(n))))
+    foot = a.add(u.multiply((c.sub(a)).dot(u)))
+    return foot.add(n.multiply(side * h))
+
+
+def rect_center_fields(center, cursor_pt):
+    """[(key, label, value, unit, editable)] for the centre rectangle:
+    the FULL width/height (twice the centre-to-corner extents)."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    return [("width", "W", 2.0 * abs(p.x - c.x), "mm", True),
+            ("height", "H", 2.0 * abs(p.y - c.y), "mm", True)]
+
+
+def rect_center_corner(center, typed, cursor_pt):
+    """The corner from typed full W/H, keeping the drag quadrant."""
+    try:
+        c = App.Vector(center)
+        p = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    sx = 1.0 if p.x >= c.x else -1.0
+    sy = 1.0 if p.y >= c.y else -1.0
+    w = float(typed.get("width", 2.0 * abs(p.x - c.x)))
+    h = float(typed.get("height", 2.0 * abs(p.y - c.y)))
+    return App.Vector(c.x + sx * w / 2.0, c.y + sy * h / 2.0, 0.0)
+
+
+def midline_fields(mid_pt, cursor_pt):
+    """[(key, label, value, unit, editable)] for the Midpoint Line:
+    the FULL length (twice the midpoint-to-cursor distance)."""
+    try:
+        m = App.Vector(mid_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    return [("length", "Length", 2.0 * (c.sub(m)).Length, "mm", True)]
+
+
+def midline_end(mid_pt, typed, cursor_pt):
+    """The endpoint from a typed full length, along the drag
+    direction from the midpoint."""
+    try:
+        m = App.Vector(mid_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    typed = typed or {}
+    d = c.sub(m)
+    dl = d.Length
+    if dl < 1e-12:
+        return None
+    length = float(typed.get("length", 2.0 * dl))
+    u = d.multiply(1.0 / dl)
+    return m.add(u.multiply(length / 2.0))
 
 

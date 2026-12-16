@@ -68,7 +68,7 @@ SUITES = {
     "r16": [("verify_r16_gui", "verify_r16_gui.py", "r16_gui")],
     # R-17 seam tidy.
     "r17": [("verify_r17_gui", "verify_r17_gui.py", "r17_gui")],
-    # R-18 file splits, slices 1-16 (packs, delete guard +
+    # R-18 file splits, slices 1-17 (packs, delete guard +
     # toggles, then selection, out of Cmd behind shims; then
     # the Guided F12/F8/F7 headless cluster and the Piece 2
     # revolve core out of Guided; then the S6 spline headless
@@ -78,9 +78,9 @@ SUITES = {
     # apply/edit/driving engine, the S10 modify cluster,
     # the S11 offset/fillet/chamfer cluster and the S12
     # mirror/patterns/move/scale/copy cluster, the S7
-    # constraint engine, the S8 snap/inference engine and
-    # the S5 ellipse/slot/polygon/text create cluster
-    # out of Sketch).
+    # constraint engine, the S8 snap/inference engine,
+    # the S5 ellipse/slot/polygon/text create cluster and
+    # the S3 live-box values cluster out of Sketch).
     "r18": [("verify_r18_gui", "verify_r18_gui.py", "r18_gui")],
     # R-19 panel option parity.
     "r19": [("verify_r19_gui", "verify_r19_gui.py", "r19_gui")],

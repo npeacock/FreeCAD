@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-16.
+# verify_r18_gui.py -- R-18 file splits, slices 1-17.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -83,9 +83,14 @@
 # same SketchCore behind the same shim; its default-font
 # search imports the standard-library glob locally, so
 # the slice-6..15 exact-import checks now pin glob
-# alongside math/FreeCAD/Part/Sketcher.
+# alongside math/FreeCAD/Part/Sketcher.  Slice 17: the
+# S3 live-box values cluster (3-point / centre
+# rectangle and Midpoint Line field + typed-point
+# helpers) moved from ModernDisplaySketch.py into the
+# same SketchCore behind the same shim; SketchCore's
+# exact-import set is unchanged.
 # This gate pins the split contract
-# for all sixteen: every old
+# for all seventeen: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -359,6 +364,14 @@ add_slot slot_phase2_fields slot_phase2_point
 slot_phase3_radius slot_phase3_fields
 polygon_points add_polygon polygon_fields
 polygon_point default_text_font add_text""".split()
+
+
+# Every name R-18 slice 17 moved (8 S3 live-box value
+# functions: 3-point / centre rectangle, Midpoint Line).
+MOVED_S17 = """rect_3point_phase1_fields
+rect_3point_phase1_point rect_3point_phase2_fields
+rect_3point_phase2_point rect_center_fields
+rect_center_corner midline_fields midline_end""".split()
 
 
 def _top_level_defs(path):
@@ -1216,6 +1229,62 @@ def _fresh_import_order_s16(first, second):
     second_loaded = "R18S16_SECOND_LOADED True" in out
     guided_loaded = "R18S16_GUIDED_LOADED True" in out
     identity = "R18S16_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s17(first, second):
+    """Slice-17 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S3 live-box values cluster.
+    SketchCore-first must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S17_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S17_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S17_IDENTITY',"
+        " Sketch.rect_3point_phase1_fields"
+        " is SCore.rect_3point_phase1_fields"
+        " and Sketch.rect_center_corner"
+        " is SCore.rect_center_corner"
+        " and Sketch.midline_end is SCore.midline_end"
+        " and Sketch.midline_end.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.drag_live_values.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'drag_live_values'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s17-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s17_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S17_SECOND_LOADED True" in out
+    guided_loaded = "R18S17_GUIDED_LOADED True" in out
+    identity = "R18S17_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -4628,6 +4697,229 @@ try:
                                  "Hi", height=0.0) is None)
     finally:
         App.closeDocument(_doc16.Name)
+
+    # --- R-18 slice 17: S3 live-box values ---
+    check("r18s17_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("rect_3point_phase1_fields",
+                 "rect_3point_phase1_point",
+                 "rect_3point_phase2_fields",
+                 "rect_3point_phase2_point",
+                 "rect_center_fields", "rect_center_corner",
+                 "midline_fields", "midline_end"):
+        check("r18s17_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s17_all_moved_names_identity",
+          len(MOVED_S17) == 8
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S17),
+          "moved=%d" % len(MOVED_S17))
+
+    _defined_s17 = [n for n in MOVED_S17
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s17_moved_defs_live_in_sketchcore",
+          len(_defined_s17) == 8,
+          "defined=%d" % len(_defined_s17))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s17_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S17 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S17
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s17_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s17(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s17_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s17(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    check("r18s17_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s17_helpers_resolve_in_sketchcore_globals",
+          SCore.rect_3point_phase1_fields.__globals__[
+              "_math"] is SCore._math
+          and SCore.rect_center_corner.__globals__[
+              "App"] is SCore.App
+          and SCore.midline_end.__globals__[
+              "_math"] is SCore._math
+          and all(getattr(SCore, n).__defaults__ is None
+                  for n in MOVED_S17))
+
+    check("r18s17_staying_code_stayed_in_sketch",
+          Sketch.find_constraint_by_signature.__module__
+          == "ModernDisplaySketch"
+          and Sketch.snap_to_origin.__module__
+          == "ModernDisplaySketch"
+          and Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and Sketch._s14b_constraint_icon.__module__
+          == "ModernDisplaySketch"
+          and Sketch.drag_live_values.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore,
+                          "find_constraint_by_signature")
+          and not hasattr(SCore, "snap_to_origin")
+          and not hasattr(SCore, "drag_live_values"))
+
+    _v17 = App.Vector
+    check("r18s17_rect_3point_phase1_agree",
+          SCore.rect_3point_phase1_fields(
+              _v17(0.0, 0.0, 0.0), _v17(40.0, 0.0, 0.0))
+          == [("length", "Length", 40.0, "mm", True),
+              ("angle", "Angle", 0.0, "deg", True)]
+          and Sketch.rect_3point_phase1_fields(
+              _v17(0.0, 0.0, 0.0), _v17(0.0, 30.0, 0.0))
+          == [("length", "Length", 30.0, "mm", True),
+              ("angle", "Angle", 90.0, "deg", True)]
+          and SCore.rect_3point_phase1_point(
+              _v17(0.0, 0.0, 0.0),
+              {"length": 50.0, "angle": 0.0},
+              _v17(40.0, 0.0, 0.0)) == _v17(50.0, 0.0, 0.0)
+          and abs(Sketch.rect_3point_phase1_point(
+              _v17(0.0, 0.0, 0.0), {},
+              _v17(30.0, 40.0, 0.0)).x - 30.0) < 1e-9)
+
+    check("r18s17_rect_3point_phase2_agree",
+          SCore.rect_3point_phase2_fields(
+              _v17(0.0, 0.0, 0.0), _v17(40.0, 0.0, 0.0),
+              _v17(10.0, 15.0, 0.0))
+          == [("height", "Height", 15.0, "mm", True)]
+          and Sketch.rect_3point_phase2_fields(
+              _v17(0.0, 0.0, 0.0), _v17(40.0, 0.0, 0.0),
+              _v17(10.0, -15.0, 0.0))
+          == [("height", "Height", 15.0, "mm", True)]
+          and SCore.rect_3point_phase2_point(
+              _v17(0.0, 0.0, 0.0), _v17(40.0, 0.0, 0.0),
+              {"height": 20.0}, _v17(10.0, 15.0, 0.0))
+          == _v17(10.0, 20.0, 0.0)
+          and Sketch.rect_3point_phase2_point(
+              _v17(0.0, 0.0, 0.0), _v17(40.0, 0.0, 0.0),
+              {}, _v17(10.0, 15.0, 0.0))
+          == _v17(10.0, 15.0, 0.0))
+
+    check("r18s17_rect_center_agree",
+          SCore.rect_center_fields(
+              _v17(10.0, 10.0, 0.0), _v17(30.0, 25.0, 0.0))
+          == [("width", "W", 40.0, "mm", True),
+              ("height", "H", 30.0, "mm", True)]
+          and Sketch.rect_center_fields(
+              _v17(10.0, 10.0, 0.0), _v17(-10.0, -5.0, 0.0))
+          == [("width", "W", 40.0, "mm", True),
+              ("height", "H", 30.0, "mm", True)]
+          and SCore.rect_center_corner(
+              _v17(10.0, 10.0, 0.0),
+              {"width": 50.0, "height": 20.0},
+              _v17(30.0, 25.0, 0.0)) == _v17(35.0, 20.0, 0.0)
+          and Sketch.rect_center_corner(
+              _v17(10.0, 10.0, 0.0), {},
+              _v17(30.0, 25.0, 0.0)) == _v17(30.0, 25.0, 0.0))
+
+    check("r18s17_midline_agree",
+          SCore.midline_fields(
+              _v17(10.0, 0.0, 0.0), _v17(30.0, 0.0, 0.0))
+          == [("length", "Length", 40.0, "mm", True)]
+          and Sketch.midline_fields(
+              _v17(10.0, 0.0, 0.0), _v17(10.0, 15.0, 0.0))
+          == [("length", "Length", 30.0, "mm", True)]
+          and SCore.midline_end(
+              _v17(10.0, 0.0, 0.0), {"length": 60.0},
+              _v17(30.0, 0.0, 0.0)) == _v17(40.0, 0.0, 0.0)
+          and Sketch.midline_end(
+              _v17(10.0, 0.0, 0.0), {},
+              _v17(30.0, 0.0, 0.0)) == _v17(30.0, 0.0, 0.0))
+
+    check("r18s17_rect_3point_refusals_agree",
+          SCore.rect_3point_phase2_fields(
+              _v17(0.0, 0.0, 0.0), _v17(0.0, 0.0, 0.0),
+              _v17(10.0, 15.0, 0.0)) == []
+          and Sketch.rect_3point_phase2_point(
+              _v17(0.0, 0.0, 0.0), _v17(0.0, 0.0, 0.0),
+              {}, _v17(10.0, 15.0, 0.0)) is None
+          and SCore.midline_end(
+              _v17(10.0, 0.0, 0.0), {},
+              _v17(10.0, 0.0, 0.0)) is None)
+
+    _f17 = SCore.rect_3point_phase1_fields(
+        _v17(0.0, 0.0, 0.0), _v17(30.0, 40.0, 0.0))
+    _typed17 = {k: v for k, _l, v, _u, _e in _f17}
+    _rt17 = Sketch.rect_3point_phase1_point(
+        _v17(0.0, 0.0, 0.0), _typed17, _v17(30.0, 40.0, 0.0))
+    _cf17 = Sketch.rect_center_fields(
+        _v17(10.0, 10.0, 0.0), _v17(30.0, 25.0, 0.0))
+    _ctyped17 = {k: v for k, _l, v, _u, _e in _cf17}
+    check("r18s17_typed_roundtrip_agree",
+          _f17[0][2] == 50.0
+          and abs(_rt17.x - 30.0) < 1e-9
+          and abs(_rt17.y - 40.0) < 1e-9
+          and SCore.rect_center_corner(
+              _v17(10.0, 10.0, 0.0), _ctyped17,
+              _v17(30.0, 25.0, 0.0)) == _v17(30.0, 25.0, 0.0)
+          and Sketch.midline_end(
+              _v17(10.0, 0.0, 0.0),
+              {"length": SCore.midline_fields(
+                  _v17(10.0, 0.0, 0.0),
+                  _v17(30.0, 0.0, 0.0))[0][2]},
+              _v17(30.0, 0.0, 0.0)) == _v17(30.0, 0.0, 0.0))
+
+    check("r18s17_quadrant_and_side_agree",
+          SCore.rect_center_corner(
+              _v17(10.0, 10.0, 0.0),
+              {"width": 50.0, "height": 20.0},
+              _v17(-10.0, -5.0, 0.0)) == _v17(-15.0, 0.0, 0.0)
+          and Sketch.rect_3point_phase2_point(
+              _v17(0.0, 0.0, 0.0), _v17(40.0, 0.0, 0.0),
+              {"height": 20.0}, _v17(10.0, -15.0, 0.0))
+          == _v17(10.0, -20.0, 0.0)
+          and SCore.midline_end(
+              _v17(10.0, 0.0, 0.0), {"length": 60.0},
+              _v17(-10.0, 0.0, 0.0)) == _v17(-20.0, 0.0, 0.0))
+
+    check("r18s17_bad_input_agree",
+          SCore.rect_3point_phase1_fields(
+              None, _v17(1.0, 1.0, 0.0)) == []
+          and Sketch.rect_3point_phase1_point(
+              None, {}, _v17(1.0, 1.0, 0.0)) is None
+          and SCore.rect_3point_phase2_fields(
+              None, _v17(1.0, 0.0, 0.0),
+              _v17(1.0, 1.0, 0.0)) == []
+          and Sketch.rect_3point_phase2_point(
+              None, _v17(1.0, 0.0, 0.0), {},
+              _v17(1.0, 1.0, 0.0)) is None
+          and SCore.rect_center_fields(
+              None, _v17(1.0, 1.0, 0.0)) == []
+          and Sketch.rect_center_corner(
+              None, {}, _v17(1.0, 1.0, 0.0)) is None
+          and SCore.midline_fields(
+              None, _v17(1.0, 1.0, 0.0)) == []
+          and Sketch.midline_end(
+              None, {}, _v17(1.0, 1.0, 0.0)) is None
+          and SCore.rect_center_fields(
+              (10.0, 10.0, 0.0), (30.0, 25.0, 0.0))
+          == [("width", "W", 40.0, "mm", True),
+              ("height", "H", 30.0, "mm", True)])
+
 
 except Exception as exc:
     import traceback

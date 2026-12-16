@@ -412,10 +412,12 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   create-point, target/hint text, inference apply, plus
   its origin snap tolerance and nearest-point /
   line-intersection / constraint-signature helpers; the
-  S8b assumption log stays in Sketch) and the S5
+  S8b assumption log stays in Sketch), the S5
   ellipse / slot / polygon / text create cluster
-  (headless builders + live-box value helpers; split
-  out of `ModernDisplaySketch.py` in R-18 slices 6-16;
+  (headless builders + live-box value helpers) and
+  the S3 live-box values cluster (3-point / centre
+  rectangle and Midpoint Line helpers; split
+  out of `ModernDisplaySketch.py` in R-18 slices 6-17;
   Sketch re-exports every name, so old paths still
   work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature
