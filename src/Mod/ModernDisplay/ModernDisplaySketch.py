@@ -86,7 +86,7 @@ import ModernDisplayAssumptions as _Assumptions
 import ModernDisplayParameters as _Parameters
 import ModernDisplayRegistry as _Registry
 
-# R-18 slices 6-17 shim: re-export the S6 spline headless
+# R-18 slices 6-18 shim: re-export the S6 spline headless
 # core, the HX-1 sketch-contrast cluster, the core
 # status / plane / grid+snap cluster, the dimension
 # parse/spec cluster, the dimension apply/edit/driving
@@ -102,12 +102,16 @@ import ModernDisplayRegistry as _Registry
 # snap tolerance and nearest-point / line-intersection /
 # constraint-signature helpers), the S5 ellipse /
 # slot / polygon / text create cluster (headless
-# builders + live-box value helpers) and the S3
+# builders + live-box value helpers), the S3
 # live-box values cluster (3-point / centre rectangle
-# and Midpoint Line field + typed-point helpers) from
-# their new home.  These are the same objects, not
-# copies; no rebound state is involved.
+# and Midpoint Line field + typed-point helpers) and
+# the constraint applicability / grey-out cluster
+# from their new home.  These are the same objects,
+# not copies; no rebound state is involved.
 from ModernDisplaySketchCore import (  # noqa: F401
+    constraint_applicable,
+    selection_refs_from_subelements,
+    constraint_greyout,
     rect_3point_phase1_fields,
     rect_3point_phase1_point,
     rect_3point_phase2_fields,
@@ -3586,93 +3590,12 @@ def is_rule_suppressed(rule, doc=None, session_suppressed=None):
 
 
 # --- constraint applicability / grey-out (I5, headless) -------------------
-def constraint_applicable(sketch, key, refs):
-    """Whether Modern constraint ``key`` can be applied to ``refs``
-    (a list of ("point", (geo, pos)) | ("geo", geo_id) picks, in any
-    order — permutations are tried). Pure: it builds the
-    Sketcher.Constraint objects (validated in Python first, the S7
-    rule) without adding anything. Curvature is never applicable
-    (C-SK1)."""
-    try:
-        entry = _s7_catalog_entry(key)
-    except Exception:
-        return False
-    if entry.get("unavailable"):
-        return False
-    plan = entry.get("picks") or ()
-    if len(refs) != len(plan):
-        return False
-    import itertools
-    for perm in itertools.permutations(refs):
-        try:
-            _s7_build_constraints(sketch, key, list(perm))
-            return True
-        except Exception:
-            continue
-    return False
-
-
-def selection_refs_from_subelements(sketch, subelements):
-    """Gui selection subelement names -> pick refs: "EdgeN" is
-    geometry N-1; "VertexN" is the point getGeoVertexIndex(N-1)
-    maps to (invalid -> GeoUndef, skipped); "RootPoint" is the
-    origin (-1, 1). ConstraintN / ExternalEdgeN / axis names are
-    not geometry picks and are ignored."""
-    refs = []
-    for sub in (subelements or []):
-        try:
-            name = str(sub)
-        except Exception:
-            continue
-        if name.startswith("Edge") and name[4:].isdigit():
-            gid = int(name[4:]) - 1
-            try:
-                _s7_geo(sketch, gid)
-            except Exception:
-                continue
-            refs.append(("geo", gid))
-        elif name.startswith("Vertex") and name[6:].isdigit():
-            try:
-                geo_id, pos_id = sketch.getGeoVertexIndex(
-                    int(name[6:]) - 1)
-            except Exception:
-                continue
-            if geo_id is None or geo_id < 0:
-                continue
-            if not _s7_point_ok(sketch, geo_id, pos_id):
-                continue
-            refs.append(("point", (geo_id, pos_id)))
-        elif name == "RootPoint":
-            refs.append(("point", (-1, 1)))
-    return refs
-
-
-def constraint_greyout(sketch, subelements):
-    """{constraint key: enabled} for the current selection (I5).
-    No selection: every constraint is available (arm-then-pick) —
-    only Curvature is ever off. With a selection, a constraint is
-    enabled exactly when the selection can satisfy its pick plan.
-    A selection that satisfies NOTHING (the origin alone, three
-    edges, ...) falls back to arm-then-pick instead of disabling
-    the whole section: drawing near the origin leaves RootPoint
-    selected, and a fully greyed palette with no hint is a dead
-    end the user can only escape by guessing to clear it."""
-    refs = selection_refs_from_subelements(sketch, subelements)
-    out = {}
-    for entry in modern_constraint_catalog():
-        key = entry["key"]
-        if entry.get("unavailable"):
-            out[key] = False
-            continue
-        if not refs:
-            out[key] = True
-            continue
-        out[key] = constraint_applicable(sketch, key, refs)
-    if refs and not any(out.values()):
-        return {entry["key"]: not entry.get("unavailable")
-                for entry in modern_constraint_catalog()}
-    return out
-
+# The grey-out cluster (constraint applicability,
+# selection subelements -> pick refs, and the
+# {constraint key: enabled} map) moved verbatim to
+# ModernDisplaySketchCore in R-18 slice 18 and is
+# re-exported above.  The GUI constraint palette
+# resolves constraint_greyout through the shim.
 
 # ---------------------------------------------------------------------------
 # GUI-only helpers: sketch in edit, active tool, view, finish

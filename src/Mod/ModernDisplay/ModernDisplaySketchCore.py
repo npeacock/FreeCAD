@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Headless sketch helpers: spline, contrast, status, dimension,
 modify, offset, mirror/patterns, constraints, snap, S5 create,
-S3 live-box values.
+S3 live-box values, constraint grey-out.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-17 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-18 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -59,12 +59,18 @@ headless builders plus their live-box value helpers.
 Slice 17 is the S3 live-box values cluster: the
 3-point rectangle phase, centre rectangle and
 Midpoint Line field lists and typed-point helpers.
+Slice 18 is the constraint applicability / grey-out
+cluster: whether a constraint fits a selection, the
+selection-subelement to pick-ref mapping, and the
+per-constraint enabled map for the palette.
 No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
 objects on both paths.  Headless by construction: the only
 imports are the standard-library ``math`` (plus ``glob``,
-imported inside the S5 default-font search) plus FreeCAD
+imported inside the S5 default-font search, and
+``itertools``, imported inside the constraint
+applicability check) plus FreeCAD
 (App), Part and Sketcher (App-level), so this module imports
 cleanly from FreeCADCmd and does not pull Sketch in.
 """
@@ -5410,5 +5416,102 @@ def midline_end(mid_pt, typed, cursor_pt):
     length = float(typed.get("length", 2.0 * dl))
     u = d.multiply(1.0 / dl)
     return m.add(u.multiply(length / 2.0))
+
+
+# ---------------------------------------------------------------------------
+# Constraint applicability / grey-out cluster
+# (headless-safe), moved verbatim from
+# ModernDisplaySketch in R-18 slice 18.  The GUI
+# constraint palette calls constraint_greyout through
+# the Sketch shim; nothing here touches Qt or the view.
+# ---------------------------------------------------------------------------
+
+# --- constraint applicability / grey-out (I5, headless) -------------------
+def constraint_applicable(sketch, key, refs):
+    """Whether Modern constraint ``key`` can be applied to ``refs``
+    (a list of ("point", (geo, pos)) | ("geo", geo_id) picks, in any
+    order — permutations are tried). Pure: it builds the
+    Sketcher.Constraint objects (validated in Python first, the S7
+    rule) without adding anything. Curvature is never applicable
+    (C-SK1)."""
+    try:
+        entry = _s7_catalog_entry(key)
+    except Exception:
+        return False
+    if entry.get("unavailable"):
+        return False
+    plan = entry.get("picks") or ()
+    if len(refs) != len(plan):
+        return False
+    import itertools
+    for perm in itertools.permutations(refs):
+        try:
+            _s7_build_constraints(sketch, key, list(perm))
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def selection_refs_from_subelements(sketch, subelements):
+    """Gui selection subelement names -> pick refs: "EdgeN" is
+    geometry N-1; "VertexN" is the point getGeoVertexIndex(N-1)
+    maps to (invalid -> GeoUndef, skipped); "RootPoint" is the
+    origin (-1, 1). ConstraintN / ExternalEdgeN / axis names are
+    not geometry picks and are ignored."""
+    refs = []
+    for sub in (subelements or []):
+        try:
+            name = str(sub)
+        except Exception:
+            continue
+        if name.startswith("Edge") and name[4:].isdigit():
+            gid = int(name[4:]) - 1
+            try:
+                _s7_geo(sketch, gid)
+            except Exception:
+                continue
+            refs.append(("geo", gid))
+        elif name.startswith("Vertex") and name[6:].isdigit():
+            try:
+                geo_id, pos_id = sketch.getGeoVertexIndex(
+                    int(name[6:]) - 1)
+            except Exception:
+                continue
+            if geo_id is None or geo_id < 0:
+                continue
+            if not _s7_point_ok(sketch, geo_id, pos_id):
+                continue
+            refs.append(("point", (geo_id, pos_id)))
+        elif name == "RootPoint":
+            refs.append(("point", (-1, 1)))
+    return refs
+
+
+def constraint_greyout(sketch, subelements):
+    """{constraint key: enabled} for the current selection (I5).
+    No selection: every constraint is available (arm-then-pick) —
+    only Curvature is ever off. With a selection, a constraint is
+    enabled exactly when the selection can satisfy its pick plan.
+    A selection that satisfies NOTHING (the origin alone, three
+    edges, ...) falls back to arm-then-pick instead of disabling
+    the whole section: drawing near the origin leaves RootPoint
+    selected, and a fully greyed palette with no hint is a dead
+    end the user can only escape by guessing to clear it."""
+    refs = selection_refs_from_subelements(sketch, subelements)
+    out = {}
+    for entry in modern_constraint_catalog():
+        key = entry["key"]
+        if entry.get("unavailable"):
+            out[key] = False
+            continue
+        if not refs:
+            out[key] = True
+            continue
+        out[key] = constraint_applicable(sketch, key, refs)
+    if refs and not any(out.values()):
+        return {entry["key"]: not entry.get("unavailable")
+                for entry in modern_constraint_catalog()}
+    return out
 
 

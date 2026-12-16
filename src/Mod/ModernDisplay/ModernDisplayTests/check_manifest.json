@@ -3674,10 +3674,34 @@
     "r18s17_rect_3point_refusals_agree",
     "r18s17_typed_roundtrip_agree",
     "r18s17_quadrant_and_side_agree",
-    "r18s17_bad_input_agree"
+    "r18s17_bad_input_agree",
+    "r18s18_sketchcore_module_imports",
+    "r18s18_identity_constraint_applicable",
+    "r18s18_identity_selection_refs_from_subelements",
+    "r18s18_identity_constraint_greyout",
+    "r18s18_all_moved_names_identity",
+    "r18s18_moved_defs_live_in_sketchcore",
+    "r18s18_sketch_source_has_no_moved_defs",
+    "r18s18_sketchcore_never_imports_sketch",
+    "r18s18_fresh_sketchcore_first_no_cycle",
+    "r18s18_fresh_sketch_first_identity",
+    "r18s18_helpers_resolve_in_sketchcore_globals",
+    "r18s18_staying_code_stayed_in_sketch",
+    "r18s18_refs_from_subelements_agree",
+    "r18s18_refs_junk_ignored_agree",
+    "r18s18_applicable_single_edge_agree",
+    "r18s18_applicable_two_edges_agree",
+    "r18s18_applicable_points_agree",
+    "r18s18_applicable_permutation_refusals_agree",
+    "r18s18_greyout_no_selection_agree",
+    "r18s18_greyout_one_edge_agree",
+    "r18s18_greyout_two_edges_agree",
+    "r18s18_greyout_fallback_agree",
+    "r18s18_greyout_two_vertices_agree",
+    "r18s18_greyout_junk_selection_agree"
    ]
   },
-  "total": 387
+  "total": 411
  },
  "r19_gui": {
   "gates": {

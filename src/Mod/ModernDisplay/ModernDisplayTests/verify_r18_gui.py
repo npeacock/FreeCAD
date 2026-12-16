@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-17.
+# verify_r18_gui.py -- R-18 file splits, slices 1-18.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -88,9 +88,15 @@
 # rectangle and Midpoint Line field + typed-point
 # helpers) moved from ModernDisplaySketch.py into the
 # same SketchCore behind the same shim; SketchCore's
-# exact-import set is unchanged.
+# exact-import set is unchanged.  Slice 18: the
+# constraint applicability / grey-out cluster moved
+# from ModernDisplaySketch.py into the same SketchCore
+# behind the same shim; its applicability check imports
+# the standard-library itertools locally, so the
+# slice-6..17 exact-import checks now pin itertools
+# alongside math/glob/FreeCAD/Part/Sketcher.
 # This gate pins the split contract
-# for all seventeen: every old
+# for all eighteen: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -372,6 +378,13 @@ MOVED_S17 = """rect_3point_phase1_fields
 rect_3point_phase1_point rect_3point_phase2_fields
 rect_3point_phase2_point rect_center_fields
 rect_center_corner midline_fields midline_end""".split()
+
+
+# Every name R-18 slice 18 moved (3 constraint
+# applicability / grey-out functions).
+MOVED_S18 = """constraint_applicable
+selection_refs_from_subelements
+constraint_greyout""".split()
 
 
 def _top_level_defs(path):
@@ -1294,6 +1307,63 @@ def _fresh_import_order_s17(first, second):
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
+def _fresh_import_order_s18(first, second):
+    """Slice-18 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the constraint grey-out cluster.
+    SketchCore-first must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S18_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S18_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S18_IDENTITY',"
+        " Sketch.constraint_applicable"
+        " is SCore.constraint_applicable"
+        " and Sketch.selection_refs_from_subelements"
+        " is SCore.selection_refs_from_subelements"
+        " and Sketch.constraint_greyout"
+        " is SCore.constraint_greyout"
+        " and Sketch.constraint_greyout.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.drag_live_values.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'drag_live_values'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s18-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s18_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S18_SECOND_LOADED True" in out
+    guided_loaded = "R18S18_GUIDED_LOADED True" in out
+    identity = "R18S18_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
 try:
     import ModernDisplayCmd as Cmd
     import ModernDisplayPacks as Packs
@@ -2089,7 +2159,8 @@ try:
     check("r18s6_sketchcore_never_imports_sketch",
           "ModernDisplaySketch" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s6(
@@ -2239,7 +2310,8 @@ try:
     check("r18s7_sketchcore_never_imports_sketch",
           "ModernDisplaySketch" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s7(
@@ -2452,7 +2524,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s8(
@@ -2753,7 +2826,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s9(
@@ -2944,7 +3018,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s10(
@@ -3131,7 +3206,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s11(
@@ -3349,7 +3425,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s12(
@@ -3585,7 +3662,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s13(
@@ -3850,7 +3928,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s14(
@@ -4092,7 +4171,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s15(
@@ -4415,7 +4495,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s16(
@@ -4746,7 +4827,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "Part", "Sketcher", "glob", "math"],
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s17(
@@ -4919,6 +5001,242 @@ try:
               (10.0, 10.0, 0.0), (30.0, 25.0, 0.0))
           == [("width", "W", 40.0, "mm", True),
               ("height", "H", 30.0, "mm", True)])
+
+
+    # --- R-18 slice 18: constraint grey-out ---
+    check("r18s18_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("constraint_applicable",
+                 "selection_refs_from_subelements",
+                 "constraint_greyout"):
+        check("r18s18_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s18_all_moved_names_identity",
+          len(MOVED_S18) == 3
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S18),
+          "moved=%d" % len(MOVED_S18))
+
+    _defined_s18 = [n for n in MOVED_S18
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s18_moved_defs_live_in_sketchcore",
+          len(_defined_s18) == 3,
+          "defined=%d" % len(_defined_s18))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s18_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S18 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S18
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s18_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "glob",
+               "itertools", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s18(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s18_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s18(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    check("r18s18_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s18_helpers_resolve_in_sketchcore_globals",
+          SCore.constraint_applicable.__globals__[
+              "_s7_catalog_entry"] is SCore._s7_catalog_entry
+          and SCore.constraint_applicable.__globals__[
+              "_s7_build_constraints"]
+          is SCore._s7_build_constraints
+          and SCore.selection_refs_from_subelements.__globals__[
+              "_s7_geo"] is SCore._s7_geo
+          and SCore.constraint_greyout.__globals__[
+              "modern_constraint_catalog"]
+          is SCore.modern_constraint_catalog
+          and all(getattr(SCore, n).__defaults__ is None
+                  for n in MOVED_S18))
+
+    check("r18s18_staying_code_stayed_in_sketch",
+          Sketch.find_constraint_by_signature.__module__
+          == "ModernDisplaySketch"
+          and Sketch.snap_to_origin.__module__
+          == "ModernDisplaySketch"
+          and Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and Sketch._s14b_constraint_icon.__module__
+          == "ModernDisplaySketch"
+          and Sketch.drag_live_values.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore,
+                          "find_constraint_by_signature")
+          and not hasattr(SCore, "snap_to_origin")
+          and not hasattr(SCore, "drag_live_values"))
+
+    _doc18 = App.newDocument("R18S18")
+    try:
+        _sk18 = _doc18.addObject("Sketcher::SketchObject",
+                                 "Sketch")
+        _sk18.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(40.0, 0.0, 0.0)),
+            False)
+        _sk18.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 10.0, 0.0),
+                              App.Vector(40.0, 10.0, 0.0)),
+            False)
+        _sk18.addGeometry(
+            _Part.Circle(App.Vector(20.0, 30.0, 0.0),
+                         App.Vector(0.0, 0.0, 1.0), 5.0),
+            False)
+        _doc18.recompute()
+
+        check("r18s18_refs_from_subelements_agree",
+              SCore.selection_refs_from_subelements(
+                  _sk18, ["Edge1", "Edge2"])
+              == [("geo", 0), ("geo", 1)]
+              and Sketch.selection_refs_from_subelements(
+                  _sk18, ["Vertex1", "Vertex2", "Vertex3"])
+              == [("point", (0, 1)), ("point", (0, 2)),
+                  ("point", (1, 1))]
+              and SCore.selection_refs_from_subelements(
+                  _sk18, ["RootPoint"]) == [("point", (-1, 1))])
+
+        check("r18s18_refs_junk_ignored_agree",
+              SCore.selection_refs_from_subelements(
+                  _sk18, ["Constraint1", "ExternalEdge1",
+                          "H_Axis", "Edge99", "Vertex99",
+                          None, 42, ""]) == []
+              and Sketch.selection_refs_from_subelements(
+                  _sk18, None) == []
+              and Sketch.selection_refs_from_subelements(
+                  _sk18, []) == [])
+
+        check("r18s18_applicable_single_edge_agree",
+              SCore.constraint_applicable(
+                  _sk18, "horver", [("geo", 0)]) is True
+              and Sketch.constraint_applicable(
+                  _sk18, "fixed", [("geo", 0)]) is True
+              and SCore.constraint_applicable(
+                  _sk18, "perpendicular", [("geo", 0)])
+              is False
+              and Sketch.constraint_applicable(
+                  _sk18, "coincident", [("geo", 0)]) is False)
+
+        check("r18s18_applicable_two_edges_agree",
+              all(SCore.constraint_applicable(
+                      _sk18, k, [("geo", 0), ("geo", 1)])
+                  for k in ("tangent", "equal",
+                            "perpendicular", "parallel",
+                            "colinear"))
+              and not any(Sketch.constraint_applicable(
+                      _sk18, k, [("geo", 0), ("geo", 1)])
+                  for k in ("horver", "fixed", "coincident",
+                            "midpoint", "concentric",
+                            "symmetric")))
+
+        check("r18s18_applicable_points_agree",
+              SCore.constraint_applicable(
+                  _sk18, "coincident",
+                  [("point", (0, 1)), ("point", (1, 1))])
+              is True
+              and Sketch.constraint_applicable(
+                  _sk18, "tangent",
+                  [("point", (0, 1)), ("point", (1, 1))])
+              is True
+              and SCore.constraint_applicable(
+                  _sk18, "equal",
+                  [("point", (0, 1)), ("point", (1, 1))])
+              is False)
+
+        check("r18s18_applicable_permutation_refusals_agree",
+              SCore.constraint_applicable(
+                  _sk18, "perpendicular",
+                  [("geo", 1), ("geo", 0)]) is True
+              and Sketch.constraint_applicable(
+                  _sk18, "curvature", []) is False
+              and SCore.constraint_applicable(
+                  _sk18, "nope", [("geo", 0)]) is False
+              and Sketch.constraint_applicable(
+                  _sk18, "horver",
+                  [("geo", 0), ("geo", 1)]) is False)
+
+        _all_on18 = {"horver": True, "coincident": True,
+                     "tangent": True, "equal": True,
+                     "perpendicular": True, "parallel": True,
+                     "fixed": True, "midpoint": True,
+                     "concentric": True, "colinear": True,
+                     "symmetric": True, "curvature": False}
+        check("r18s18_greyout_no_selection_agree",
+              SCore.constraint_greyout(_sk18, []) == _all_on18
+              and Sketch.constraint_greyout(_sk18, None)
+              == _all_on18)
+
+        check("r18s18_greyout_one_edge_agree",
+              SCore.constraint_greyout(_sk18, ["Edge1"])
+              == {"horver": True, "coincident": False,
+                  "tangent": False, "equal": False,
+                  "perpendicular": False, "parallel": False,
+                  "fixed": True, "midpoint": False,
+                  "concentric": False, "colinear": False,
+                  "symmetric": False, "curvature": False}
+              and Sketch.constraint_greyout(_sk18, ["Edge1"])
+              == SCore.constraint_greyout(_sk18, ["Edge1"]))
+
+        check("r18s18_greyout_two_edges_agree",
+              Sketch.constraint_greyout(
+                  _sk18, ["Edge1", "Edge2"])
+              == {"horver": False, "coincident": False,
+                  "tangent": True, "equal": True,
+                  "perpendicular": True, "parallel": True,
+                  "fixed": False, "midpoint": False,
+                  "concentric": False, "colinear": True,
+                  "symmetric": False, "curvature": False})
+
+        check("r18s18_greyout_fallback_agree",
+              SCore.constraint_greyout(_sk18, ["RootPoint"])
+              == _all_on18
+              and Sketch.constraint_greyout(
+                  _sk18, ["Edge1", "Edge2", "Edge3"])
+              == _all_on18
+              and SCore.constraint_greyout(_sk18, ["Vertex1"])
+              == _all_on18)
+
+        check("r18s18_greyout_two_vertices_agree",
+              Sketch.constraint_greyout(
+                  _sk18, ["Vertex1", "Vertex3"])
+              == {"horver": False, "coincident": True,
+                  "tangent": True, "equal": False,
+                  "perpendicular": False, "parallel": False,
+                  "fixed": False, "midpoint": False,
+                  "concentric": False, "colinear": False,
+                  "symmetric": False, "curvature": False})
+
+        check("r18s18_greyout_junk_selection_agree",
+              SCore.constraint_greyout(
+                  _sk18, ["Constraint1", "Edge99"])
+              == _all_on18
+              and Sketch.constraint_greyout(_sk18, [""])
+              == _all_on18)
+    finally:
+        App.closeDocument(_doc18.Name)
 
 
 except Exception as exc:
