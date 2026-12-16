@@ -76,8 +76,9 @@ they differ, this package wins and the mirror is re-synced
   core, the HX-1 sketch-contrast cluster, the core
   status / plane-pick / grid+snap cluster, the S2
   dimension parse/spec cluster, the dimension
-  apply/edit/driving engine and the S10 modify cluster
-  (Trim / Extend / Break) in
+  apply/edit/driving engine, the S10 modify cluster
+  (Trim / Extend / Break) and the S11 offset / fillet /
+  chamfer cluster in
   `ModernDisplaySketchCore.py` behind the
   `ModernDisplaySketch` shim (identity, live rebound-state
   delegation, no cycle either import order, pack apply/revert

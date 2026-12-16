@@ -3524,10 +3524,35 @@
     "r18s11_extend_line_agrees",
     "r18s11_extend_arc_and_refusals_agree",
     "r18s11_break_agrees",
-    "r18s11_trim_agrees"
+    "r18s11_trim_agrees",
+    "r18s12_sketchcore_module_imports",
+    "r18s12_identity_chain_walk",
+    "r18s12_identity_offset_chain",
+    "r18s12_identity_offset_distance_to_chain",
+    "r18s12_identity_find_corner",
+    "r18s12_identity_fillet_corner",
+    "r18s12_identity_chamfer_corner",
+    "r18s12_identity_S11_PICK_TOL_MM",
+    "r18s12_identity_S11_OFFSET_TYPES",
+    "r18s12_all_moved_names_identity",
+    "r18s12_moved_defs_live_in_sketchcore",
+    "r18s12_sketch_source_has_no_moved_defs",
+    "r18s12_sketchcore_never_imports_sketch",
+    "r18s12_fresh_sketchcore_first_no_cycle",
+    "r18s12_fresh_sketch_first_identity",
+    "r18s12_helpers_resolve_in_sketchcore_globals",
+    "r18s12_staying_code_stayed_in_sketch",
+    "r18s12_constants_agree",
+    "r18s12_chain_walk_agrees",
+    "r18s12_offset_distance_agrees",
+    "r18s12_offset_single_line_agrees",
+    "r18s12_offset_wire_agrees",
+    "r18s12_find_corner_agrees",
+    "r18s12_fillet_agrees",
+    "r18s12_chamfer_agrees"
    ]
   },
-  "total": 237
+  "total": 262
  },
  "r19_gui": {
   "gates": {

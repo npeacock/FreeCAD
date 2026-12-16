@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-11.
+# verify_r18_gui.py -- R-18 file splits, slices 1-12.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -45,9 +45,15 @@
 # plus _s8_closest_point_on_shape, the closest-point helper
 # Trim/Break share with the staying S8 snap code, moved
 # from ModernDisplaySketch.py into the same SketchCore
-# behind the same shim.
+# behind the same shim.  Slice 12: the S11 offset /
+# fillet / chamfer cluster (chain walk, offset helpers,
+# corner find/geometry/ref-points, fillet and chamfer)
+# moved from ModernDisplaySketch.py into the same
+# SketchCore behind the same shim; the slice-11
+# staying-code witness now names mirror_geometries
+# (still in Sketch) instead of chain_walk, which moved.
 # This gate pins the split contract
-# for all eleven: every old
+# for all twelve: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -260,6 +266,18 @@ S10_BREAK_ENDPOINT_TOL_MM S10_EXTEND_TARGET_EPS_MM
 S10_EXTEND_TYPES _s10_geo_endpoints _s10_nearest_end
 trim_edge extend_target _s10_extend_target_line
 _s10_extend_target_arc extend_edge break_edge""".split()
+
+
+# Every name R-18 slice 12 moved (13 offset/fillet/chamfer
+# functions + 6 pick/chain/corner/offset constants).
+MOVED_S12 = """S11_PICK_TOL_MM S11_CHAIN_TOL_MM
+S11_CORNER_TOL_MM S11_OFFSET_TYPES S11_OFFSET_JOIN
+S11_OFFSET_MIN_MM chain_walk _s11_chain_wire
+_s11_offset_edges_to_geometry _s11_add_offset_geos
+_s11_offset_single_line offset_chain
+offset_distance_to_chain find_corner _s11_corner_geometry
+_s11_ensure_coincident _s11_corner_ref_points
+fillet_corner chamfer_corner""".split()
 
 
 def _top_level_defs(path):
@@ -819,6 +837,62 @@ def _fresh_import_order_s11(first, second):
     second_loaded = "R18S11_SECOND_LOADED True" in out
     guided_loaded = "R18S11_GUIDED_LOADED True" in out
     identity = "R18S11_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s12(first, second):
+    """Slice-12 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the S11 offset/fillet/chamfer cluster.
+    SketchCore-first must not pull Sketch (or Guided) in."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S12_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S12_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S12_IDENTITY',"
+        " Sketch.chain_walk is SCore.chain_walk"
+        " and Sketch.offset_chain is SCore.offset_chain"
+        " and Sketch.fillet_corner is SCore.fillet_corner"
+        " and Sketch.chamfer_corner is SCore.chamfer_corner"
+        " and Sketch.chain_walk.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.mirror_geometries.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'mirror_geometries'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s12-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s12_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S12_SECOND_LOADED True" in out
+    guided_loaded = "R18S12_GUIDED_LOADED True" in out
+    identity = "R18S12_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -2699,12 +2773,12 @@ try:
     check("r18s11_staying_code_stayed_in_sketch",
           Sketch.snap_candidates.__module__
           == "ModernDisplaySketch"
-          and Sketch.chain_walk.__module__
+          and Sketch.mirror_geometries.__module__
           == "ModernDisplaySketch"
           and Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "snap_candidates")
-          and not hasattr(SCore, "chain_walk"))
+          and not hasattr(SCore, "mirror_geometries"))
 
     check("r18s11_constants_agree",
           (SCore.S10_PICK_TOL_MM,
@@ -2835,6 +2909,241 @@ try:
                   App.Vector(20.0, 0.0, 0.0)))
     finally:
         App.closeDocument(_doc11.Name)
+
+    # --- R-18 slice 12: S11 offset/fillet/chamfer in SketchCore ---
+    check("r18s12_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in ("chain_walk", "offset_chain",
+                 "offset_distance_to_chain", "find_corner",
+                 "fillet_corner", "chamfer_corner",
+                 "S11_PICK_TOL_MM", "S11_OFFSET_TYPES"):
+        check("r18s12_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s12_all_moved_names_identity",
+          len(MOVED_S12) == 19
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S12),
+          "moved=%d" % len(MOVED_S12))
+
+    _defined_s12 = [n for n in MOVED_S12
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    check("r18s12_moved_defs_live_in_sketchcore",
+          len(_defined_s12) == 13,
+          "defined=%d" % len(_defined_s12))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s12_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S12 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S12
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s12_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "Part", "Sketcher", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s12(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s12_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s12(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    # Sketch-first legitimately pulls SketchCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s12_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s12_helpers_resolve_in_sketchcore_globals",
+          SCore.chain_walk.__globals__["_s10_geo_endpoints"]
+          is SCore._s10_geo_endpoints
+          and SCore.offset_chain.__globals__["_s11_chain_wire"]
+          is SCore._s11_chain_wire
+          and SCore.offset_chain.__globals__[
+              "_s11_offset_single_line"]
+          is SCore._s11_offset_single_line
+          and SCore.offset_chain.__globals__["S11_OFFSET_JOIN"]
+          == 2
+          and SCore.fillet_corner.__globals__[
+              "_s11_corner_geometry"]
+          is SCore._s11_corner_geometry
+          and SCore.fillet_corner.__globals__["_math"]
+          is SCore._math
+          and SCore.find_corner.__defaults__ == (2.0,))
+
+    check("r18s12_staying_code_stayed_in_sketch",
+          Sketch.snap_candidates.__module__
+          == "ModernDisplaySketch"
+          and Sketch.mirror_geometries.__module__
+          == "ModernDisplaySketch"
+          and Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "snap_candidates")
+          and not hasattr(SCore, "mirror_geometries"))
+
+    check("r18s12_constants_agree",
+          (SCore.S11_PICK_TOL_MM, SCore.S11_CHAIN_TOL_MM,
+           SCore.S11_CORNER_TOL_MM, SCore.S11_OFFSET_JOIN,
+           SCore.S11_OFFSET_MIN_MM)
+          == (2.0, 1e-3, 0.01, 2, 0.01)
+          and Sketch.S11_PICK_TOL_MM == 2.0
+          and SCore.S11_OFFSET_TYPES
+          == ("Part::GeomLineSegment",
+              "Part::GeomArcOfCircle", "Part::GeomCircle"))
+
+    # Offset / fillet / chamfer on real sketches, both paths.
+    _doc12 = App.newDocument("R18S12")
+    try:
+        def _l_sketch12(name):
+            _sk = _doc12.addObject("Sketcher::SketchObject",
+                                   name)
+            _sk.addGeometry(
+                _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                                  App.Vector(40.0, 0.0, 0.0)),
+                False)
+            _sk.addGeometry(
+                _Part.LineSegment(App.Vector(40.0, 0.0, 0.0),
+                                  App.Vector(40.0, 30.0, 0.0)),
+                False)
+            return _sk
+
+        _sk12 = _l_sketch12("Sketch")
+        _chain12, _why12 = SCore.chain_walk(_sk12, 0)
+        _sk12c = _doc12.addObject("Sketcher::SketchObject",
+                                  "SketchCircle")
+        _sk12c.addGeometry(
+            _Part.Circle(App.Vector(0.0, 0.0, 0.0),
+                         App.Vector(0.0, 0.0, 1.0), 10.0),
+            False)
+        check("r18s12_chain_walk_agrees",
+              _why12 is None
+              and _chain12["geos"] == [0, 1]
+              and _chain12["closed"] is False
+              and _chain12["legs"] == [
+                  (0, App.Vector(0.0, 0.0, 0.0),
+                   App.Vector(40.0, 0.0, 0.0)),
+                  (1, App.Vector(40.0, 0.0, 0.0),
+                   App.Vector(40.0, 30.0, 0.0))]
+              and Sketch.chain_walk(_sk12, 0) == (_chain12, None)
+              and SCore.chain_walk(_sk12, 99)
+              == (None, "no geometry 99")
+              and Sketch.chain_walk(_sk12c, 0)
+              == ({"geos": [0], "closed": True, "legs": []},
+                  None))
+
+        check("r18s12_offset_distance_agrees",
+              SCore.offset_distance_to_chain(
+                  _sk12, _chain12, App.Vector(20.0, 3.0, 0.0))
+              == 3.0
+              and Sketch.offset_distance_to_chain(
+                  _sk12, _chain12, App.Vector(45.0, 15.0, 0.0))
+              == 5.0
+              and SCore.offset_distance_to_chain(
+                  _sk12, _chain12, "bad") is None)
+
+        _sk12s = _doc12.addObject("Sketcher::SketchObject",
+                                  "SketchSingle")
+        _sk12s.addGeometry(
+            _Part.LineSegment(App.Vector(0.0, 0.0, 0.0),
+                              App.Vector(40.0, 0.0, 0.0)),
+            False)
+        _chain12s, _why12s = Sketch.chain_walk(_sk12s, 0)
+        _off12s = SCore.offset_chain(
+            _sk12s, _chain12s, 5.0, App.Vector(20.0, 10.0, 0.0))
+        check("r18s12_offset_single_line_agrees",
+              _why12s is None
+              and Sketch.offset_chain(
+                  _sk12s, _chain12s, 0.0,
+                  App.Vector(20.0, 10.0, 0.0))
+              == (False, "offset distance must be positive")
+              and _off12s == (True, {"geos": [1],
+                                     "warnings": []})
+              and SCore._s10_geo_endpoints(_sk12s, 1)
+              == (App.Vector(0.0, 5.0, 0.0),
+                  App.Vector(40.0, 5.0, 0.0)))
+
+        _sk12w = _l_sketch12("SketchWire")
+        _chain12w, _why12w = Sketch.chain_walk(_sk12w, 0)
+        _off12w = SCore.offset_chain(
+            _sk12w, _chain12w, 5.0, App.Vector(20.0, 10.0, 0.0))
+        check("r18s12_offset_wire_agrees",
+              _why12w is None
+              and _off12w == (True, {"geos": [2, 3],
+                                     "warnings": []})
+              and Sketch._s10_geo_endpoints(_sk12w, 2)
+              == (App.Vector(0.0, 5.0, 0.0),
+                  App.Vector(35.0, 5.0, 0.0))
+              and SCore._s10_geo_endpoints(_sk12w, 3)
+              == (App.Vector(35.0, 5.0, 0.0),
+                  App.Vector(35.0, 30.0, 0.0)))
+
+        _corner12, _cwhy12 = Sketch.find_corner(
+            _sk12, App.Vector(40.5, 0.5, 0.0))
+        _geom12 = SCore._s11_corner_geometry(_sk12, _corner12)
+        _refs12 = Sketch._s11_corner_ref_points(_sk12, _corner12)
+        check("r18s12_find_corner_agrees",
+              _cwhy12 is None
+              and _corner12["g1"] == 0
+              and _corner12["g2"] == 1
+              and _corner12["corner"]
+              == App.Vector(40.0, 0.0, 0.0)
+              and (_corner12["pos1"], _corner12["pos2"]) == (2, 1)
+              and SCore.find_corner(
+                  _sk12, App.Vector(0.0, 20.0, 0.0))
+              == (None, "no line corner near the click")
+              and abs(_geom12[0] - 1.5707963267948966) < 1e-12
+              and _geom12[1:] == (40.0, 30.0)
+              and _refs12 == (App.Vector(39.0, 0.0, 0.0),
+                              App.Vector(40.0, 1.0, 0.0)))
+
+        _fil12big = SCore.fillet_corner(_sk12, _corner12, 100.0)
+        _fil12 = Sketch.fillet_corner(_sk12, _corner12, 5.0)
+        check("r18s12_fillet_agrees",
+              _fil12big == (False, "radius too large for this "
+                            "corner (max 29.99 mm)")
+              and _fil12[0] is True
+              and _fil12[1]["arc"] == 2
+              and (_fil12[1]["tangent_points"][0]
+                   - App.Vector(35.0, 0.0, 0.0)).Length < 1e-6
+              and (_fil12[1]["tangent_points"][1]
+                   - App.Vector(40.0, 5.0, 0.0)).Length < 1e-6
+              and len(_sk12.Geometry) == 3)
+
+        _sk12h = _l_sketch12("SketchChamfer")
+        _corner12h, _cwhy12h = SCore.find_corner(
+            _sk12h, App.Vector(40.0, 0.0, 0.0))
+        _ch12big = Sketch.chamfer_corner(_sk12h, _corner12h,
+                                         100.0)
+        _ch12 = SCore.chamfer_corner(_sk12h, _corner12h, 5.0)
+        check("r18s12_chamfer_agrees",
+              _cwhy12h is None
+              and _ch12big == (False, "distance too large for "
+                               "this corner (max 29.99 mm)")
+              and _ch12[0] is True
+              and _ch12[1]["line"] == 3
+              and _ch12[1]["arc"] == 2
+              and (_ch12[1]["tangent_points"][0]
+                   - App.Vector(35.0, 0.0, 0.0)).Length < 1e-6
+              and (_ch12[1]["tangent_points"][1]
+                   - App.Vector(40.0, 5.0, 0.0)).Length < 1e-6
+              and len(_sk12h.Geometry) == 4)
+    finally:
+        App.closeDocument(_doc12.Name)
 
 except Exception as exc:
     import traceback

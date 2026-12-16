@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Headless sketch helpers: spline, contrast, status, dimension,
-modify.
+modify, offset.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-11 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-12 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -34,6 +34,10 @@ Slice 11 is the S10 modify cluster: Trim / Extend / Break
 plus ``_s8_closest_point_on_shape``, the closest-point
 helper Trim/Break share with the S8 snap code that stays
 in ModernDisplaySketch and resolves it through the shim.
+Slice 12 is the S11 offset / fillet / chamfer cluster:
+chain walk, offset wire/edges/single-line helpers, offset
+and distance-to-chain, corner find/geometry/ref-points,
+and the fillet/chamfer corner tools.
 No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
@@ -2036,3 +2040,636 @@ def break_edge(sketch, geo_id, point):
     except Exception as exc:  # noqa: BLE001 - report, stay live
         return False, "break failed (%s)" % exc
     return True, closest
+
+
+# ---------------------------------------------------------------------------
+# S11 offset / fillet / chamfer cluster (headless-safe),
+# moved verbatim from ModernDisplaySketch in R-18 slice 12.
+# The GUI offset/fillet/chamfer click paths call these
+# through the Sketch shim; nothing here touches Qt or the
+# view.
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# S11: Offset / Sketch Fillet / Sketch Chamfer (headless-safe)
+# ---------------------------------------------------------------------------
+# Stock App API facts measured 2026-12-07 (26.3 binary, FreeCADCmd):
+# - SketchObject has NO offset method and NO chamfer method. The
+#   stock offset is DrawSketchHandlerOffset (Gui C++): it groups the
+#   selection into connected wires and runs BRepOffsetAPI_MakeOffset
+#   (join Arc or Intersection), then converts the result edges back
+#   to sketch geometry (line/circle/arc/ellipse; B-spline TODO —
+#   dropped). The clone mirrors that in Gui Python via
+#   Shape.makeOffset2D(offset, join, openResult). Probed: closed
+#   rect +5 -> 8 edges (join 0, Arc) / 4 lines (join 1 or 2);
+#   open L-wire +5 openResult=True -> the single-sided offset
+#   (3 edges join 0, 2 lines join 1/2); openResult=False -> a
+#   7-edge ribbon (both sides). A single line does NOT offset via
+#   makeOffset2D (BRepLib_FindSurface finds no plane for one line
+#   — the same reason stock passes an explicit working plane) —
+#   the clone offsets a lone line analytically. A lone arc/circle
+#   DOES offset via makeOffset2D. makeOffset2D's sign is
+#   wire-orientation dependent, so the clone offsets BOTH ways and
+#   keeps the result nearer the cursor point. Join 2
+#   (Intersection) is the Modern behaviour (sharp corners); 0
+#   (Arc) is stock's default — the toggle is a follow-up, not v1.
+# - sketch.fillet(g1, g2, p1, p2, radius, trim, create_corner,
+#   chamfer) takes NO keyword arguments (positional only). It
+#   REQUIRES a directly coincident point between the two
+#   geometries (probed: two lines touching geometrically but with
+#   no Coincident constraint raise ValueError) — the clone adds
+#   the missing Coincident first (the fillet's own trim then
+#   deletes the endpoint constraint, so the added one is
+#   transient). chamfer=True keeps the fillet arc as CONSTRUCTION
+#   geometry and adds the chamfer line between the tangent points
+#   (probed: the arc and the line share endpoints; the arc is
+#   construction, not a duplicate). For a chamfer distance d at a
+#   corner of angle theta the fillet radius is d*tan(theta/2)
+#   (tangent distance = radius/tan(theta/2)). An oversized fillet
+#   radius does NOT fail in App — it EXTENDS the lines past the
+#   corner (probed: r=30 on a 40x20 rect extended a line to
+#   y=30) — so the clone validates the radius against the
+#   available edge length first and refuses with the max.
+# - Part.Wire reorients edges as needed (probed: a reversed
+#   second edge still builds the right wire); Part.Line takes TWO
+#   POINTS, not (point, direction) (the S10 lesson, again).
+
+S11_PICK_TOL_MM = 2.0
+S11_CHAIN_TOL_MM = 1e-3
+S11_CORNER_TOL_MM = 0.01
+S11_OFFSET_TYPES = ("Part::GeomLineSegment", "Part::GeomArcOfCircle",
+                    "Part::GeomCircle")
+S11_OFFSET_JOIN = 2
+S11_OFFSET_MIN_MM = 0.01
+
+
+def chain_walk(sketch, geo_id):
+    """Walk the connected chain containing geo_id. Returns
+    ({"geos": [ids in walk order], "closed": bool,
+      "legs": [(geo, entry, exit), ...]}, None) or (None, reason).
+    Legs are in walk order; entry/exit are App.Vectors in the walk
+    direction. Lines and arcs only; a lone circle is its own closed
+    chain. Endpoints meet within S11_CHAIN_TOL_MM. At a branching
+    junction the nearest endpoint wins."""
+    try:
+        seed = sketch.Geometry[geo_id]
+    except Exception:
+        return None, "no geometry %r" % (geo_id,)
+    if seed.TypeId not in S11_OFFSET_TYPES:
+        return None, "Offset works on lines, arcs and circles"
+    if seed.TypeId == "Part::GeomCircle":
+        return ({"geos": [geo_id], "closed": True, "legs": []}, None)
+    ends = _s10_geo_endpoints(sketch, geo_id)
+    if ends is None:
+        return None, "no endpoints on geometry %d" % geo_id
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None, "no geometry"
+
+    def _nearest_at(junction, visited):
+        """(geo, entry, exit) of the unvisited line/arc with an
+        endpoint nearest junction, or None."""
+        best = None
+        for gid, g in enumerate(geos):
+            if gid in visited:
+                continue
+            if g.TypeId not in ("Part::GeomLineSegment",
+                                "Part::GeomArcOfCircle"):
+                continue
+            e = _s10_geo_endpoints(sketch, gid)
+            if e is None:
+                continue
+            for k in (0, 1):
+                d = (App.Vector(e[k]).sub(junction)).Length
+                if d <= S11_CHAIN_TOL_MM \
+                        and (best is None or d < best[0]):
+                    other = App.Vector(e[1 - k])
+                    best = (d, gid, App.Vector(e[k]), other)
+        if best is None:
+            return None
+        return (best[1], best[2], best[3])
+
+    visited = {geo_id}
+    legs_f = [(geo_id, App.Vector(ends[0]), App.Vector(ends[1]))]
+    junction = App.Vector(ends[1])
+    while True:
+        nxt = _nearest_at(junction, visited)
+        if nxt is None:
+            break
+        visited.add(nxt[0])
+        legs_f.append(nxt)
+        junction = App.Vector(nxt[2])
+    back = []
+    junction = App.Vector(ends[0])
+    while True:
+        nxt = _nearest_at(junction, visited)
+        if nxt is None:
+            break
+        visited.add(nxt[0])
+        # Walk order runs from the far end toward the seed: the
+        # leg's entry is the far endpoint, its exit the junction.
+        back.append((nxt[0], App.Vector(nxt[2]), App.Vector(nxt[1])))
+        junction = App.Vector(nxt[2])
+    legs = back[::-1] + legs_f
+    closed = False
+    if len(legs) > 1:
+        if (App.Vector(legs[-1][2]).sub(
+                App.Vector(legs[0][1]))).Length <= S11_CHAIN_TOL_MM:
+            closed = True
+    return ({"geos": [leg[0] for leg in legs], "closed": closed,
+             "legs": legs}, None)
+
+
+def _s11_chain_wire(sketch, chain):
+    """Part.Wire for the chain, or (None, reason). The legs are
+    already in walk order; Part.Wire reorients edges as needed.
+    Joints must be exactly connected (constrained coincidences
+    are); hand-drawn joints ~1e-4 mm apart fail here with a
+    message naming the fix — the same failure stock's MakeWire
+    hits."""
+    legs = chain.get("legs") or []
+    geos = chain.get("geos") or []
+    if not legs:
+        if len(geos) != 1:
+            return None, "empty chain"
+        try:
+            g = sketch.Geometry[geos[0]]
+            sh = g.toShape()
+        except Exception as exc:  # noqa: BLE001 - report, stay live
+            return None, "no shape for the circle (%s)" % exc
+        if not sh.Edges:
+            return None, "no shape for the circle"
+        try:
+            return Part.Wire([sh.Edges[0]]), None
+        except Exception as exc:  # noqa: BLE001 - report, stay live
+            return None, "no wire for the circle (%s)" % exc
+    edges = []
+    for gid, _entry, _exit in legs:
+        try:
+            g = sketch.Geometry[gid]
+            sh = g.toShape()
+        except Exception as exc:  # noqa: BLE001 - report, stay live
+            return None, "no shape for geometry %d (%s)" % (gid, exc)
+        if not sh.Edges:
+            return None, "no shape for geometry %d" % gid
+        edges.append(sh.Edges[0])
+    try:
+        return Part.Wire(edges), None
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return None, ("the chain's joints are not exactly connected "
+                      "— add coincident constraints at the joints "
+                      "(%s)" % exc)
+
+
+def _s11_offset_edges_to_geometry(shape):
+    """[Part.Geometry] for the edges of an offset wire, or raise
+    ValueError for an unconvertible edge (ellipse / spline /
+    offset-curve — stock drops those too, its B-spline TODO)."""
+    try:
+        edges = shape.Edges
+    except Exception:
+        raise ValueError("the offset has no edges")
+    geos = []
+    for e in edges:
+        try:
+            curve = e.Curve
+        except Exception:
+            raise ValueError("an offset edge has no curve")
+        if isinstance(curve, Part.Line):
+            geos.append(Part.LineSegment(
+                App.Vector(e.Vertexes[0].Point),
+                App.Vector(e.Vertexes[-1].Point)))
+        elif isinstance(curve, Part.Circle):
+            try:
+                c = Part.Circle(App.Vector(curve.Center),
+                                App.Vector(curve.Axis),
+                                float(curve.Radius))
+                if (App.Vector(e.Vertexes[0].Point).sub(
+                        App.Vector(e.Vertexes[-1].Point))).Length \
+                        < 1e-7:
+                    geos.append(c)
+                else:
+                    geos.append(Part.ArcOfCircle(
+                        c, float(e.FirstParameter),
+                        float(e.LastParameter)))
+            except Exception as exc:  # noqa: BLE001 - report
+                raise ValueError(
+                    "a circular offset edge could not be converted "
+                    "(%s)" % exc)
+        else:
+            raise ValueError(
+                "offset of %s is not supported"
+                % type(curve).__name__)
+    return geos
+
+
+def _s11_add_offset_geos(sketch, new_geos):
+    """Add the offset geometry + joint constraints. Returns (True,
+    {"geos": [ids], "warnings": [...]}) or (False, reason). Joints:
+    coincident endpoints between new geos; Tangent where an arc is
+    involved (stock's jointOffsetCurves rule)."""
+    if not new_geos:
+        return False, "the offset produced no geometry"
+    try:
+        ids = []
+        for g in new_geos:
+            ids.append(sketch.addGeometry(g, False))
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "offset geometry could not be added (%s)" % exc
+    warnings = []
+    for i in range(len(ids)):
+        for j in range(i + 1, len(ids)):
+            try:
+                gi = sketch.Geometry[ids[i]]
+                gj = sketch.Geometry[ids[j]]
+            except Exception:
+                continue
+            ei = _s10_geo_endpoints(sketch, ids[i])
+            ej = _s10_geo_endpoints(sketch, ids[j])
+            if ei is None or ej is None:
+                continue
+            match = None
+            for pi, p in ((1, ei[0]), (2, ei[1])):
+                for pj, q in ((1, ej[0]), (2, ej[1])):
+                    if (App.Vector(p).sub(App.Vector(q))).Length \
+                            <= 1e-4:
+                        match = (pi, pj)
+                        break
+                if match is not None:
+                    break
+            if match is None:
+                continue
+            arc_involved = (gi.TypeId == "Part::GeomArcOfCircle"
+                            or gj.TypeId == "Part::GeomArcOfCircle")
+            ctype = "Tangent" if arc_involved else "Coincident"
+            try:
+                sketch.addConstraint(Sketcher.Constraint(
+                    ctype, ids[i], match[0], ids[j], match[1]))
+            except Exception as exc:  # noqa: BLE001 - report
+                warnings.append("joint %s-%s: %s"
+                                % (ids[i], ids[j], exc))
+    return True, {"geos": ids, "warnings": warnings}
+
+
+def _s11_offset_single_line(sketch, geo_id, distance, side_point):
+    """Analytic offset of one line: both normals, keep the side
+    nearer side_point. makeOffset2D finds no plane for one line,
+    so there is no OCC route here. Returns (True, {...}) /
+    (False, reason)."""
+    ends = _s10_geo_endpoints(sketch, geo_id)
+    if ends is None:
+        return False, "no endpoints on geometry %d" % geo_id
+    start, end = App.Vector(ends[0]), App.Vector(ends[1])
+    direction = end.sub(start)
+    length = direction.Length
+    if length < 1e-12:
+        return False, "zero-length edge"
+    direction = direction * (1.0 / length)
+    normal = App.Vector(-direction.y, direction.x, 0)
+    best = None
+    for sign in (1.0, -1.0):
+        off = normal * (sign * distance)
+        p0 = start + off
+        p1 = end + off
+        try:
+            dist = Part.Vertex(side_point).distToShape(
+                Part.LineSegment(p0, p1).toShape())[0]
+        except Exception:
+            continue
+        if best is None or dist < best[0]:
+            best = (dist, p0, p1)
+    if best is None:
+        return False, "offset failed"
+    return _s11_add_offset_geos(
+        sketch, [Part.LineSegment(best[1], best[2])])
+
+
+def offset_chain(sketch, chain, distance, side_point):
+    """Offset the chain by distance (> 0) to the side of
+    side_point. Returns (True, {"geos": [new ids], "warnings":
+    [...]}) or (False, reason). Caller owns the transaction. The
+    offset is computed BOTH ways and the result nearer the side
+    point is kept (makeOffset2D's sign is wire-orientation
+    dependent). The originals are kept (copy semantics,
+    Modern-like)."""
+    try:
+        d = float(distance)
+    except Exception:
+        return False, "bad offset distance %r" % (distance,)
+    if d <= S11_OFFSET_MIN_MM:
+        return False, "offset distance must be positive"
+    try:
+        side = App.Vector(side_point)
+    except Exception:
+        return False, "bad side point"
+    geos = chain.get("geos") or []
+    if not geos:
+        return False, "empty chain"
+    if len(geos) == 1:
+        try:
+            g = sketch.Geometry[geos[0]]
+        except Exception:
+            return False, "no geometry %r" % (geos[0],)
+        if g.TypeId == "Part::GeomLineSegment":
+            return _s11_offset_single_line(sketch, geos[0], d, side)
+    wire, reason = _s11_chain_wire(sketch, chain)
+    if wire is None:
+        return False, reason
+    best = None
+    errs = []
+    for sign in (1.0, -1.0):
+        try:
+            res = wire.makeOffset2D(
+                sign * d, join=S11_OFFSET_JOIN,
+                openResult=not chain.get("closed"))
+        except Exception as exc:  # noqa: BLE001 - report, stay live
+            errs.append(str(exc))
+            continue
+        try:
+            dist = Part.Vertex(side).distToShape(res)[0]
+        except Exception:
+            continue
+        if best is None or dist < best[0]:
+            best = (dist, res)
+    if best is None:
+        return False, "offset failed (%s)" % ("; ".join(errs)
+                                              or "unknown error")
+    try:
+        new_geos = _s11_offset_edges_to_geometry(best[1])
+    except ValueError as exc:
+        return False, str(exc)
+    return _s11_add_offset_geos(sketch, new_geos)
+
+
+def offset_distance_to_chain(sketch, chain, point):
+    """Shortest distance from point to the chain (mm), or None.
+    The live Distance the box shows while dragging (stock's
+    findOffsetLength: distance to the nearest wire point)."""
+    try:
+        t = App.Vector(point)
+    except Exception:
+        return None
+    best = None
+    for gid in chain.get("geos") or []:
+        try:
+            sh = sketch.Geometry[gid].toShape()
+        except Exception:
+            continue
+        try:
+            dist = Part.Vertex(t).distToShape(sh)[0]
+        except Exception:
+            continue
+        if best is None or dist < best:
+            best = dist
+    return best
+
+
+def find_corner(sketch, point, tolerance=S11_PICK_TOL_MM):
+    """The line corner nearest point: {"g1", "g2", "corner",
+    "pos1", "pos2"} or (None, reason). Lines only (v1); the two
+    lines must share an endpoint within S11_CORNER_TOL_MM. The
+    corner must be within tolerance of the click."""
+    try:
+        t = App.Vector(point)
+    except Exception:
+        return None, "bad point"
+    try:
+        geos = sketch.Geometry
+    except Exception:
+        return None, "no geometry"
+    best = None
+    for i, gi in enumerate(geos):
+        if gi.TypeId != "Part::GeomLineSegment":
+            continue
+        ei = _s10_geo_endpoints(sketch, i)
+        if ei is None:
+            continue
+        for j in range(i + 1, len(geos)):
+            gj = geos[j]
+            if gj.TypeId != "Part::GeomLineSegment":
+                continue
+            ej = _s10_geo_endpoints(sketch, j)
+            if ej is None:
+                continue
+            for pi, p in ((1, ei[0]), (2, ei[1])):
+                for pj, q in ((1, ej[0]), (2, ej[1])):
+                    if (App.Vector(p).sub(App.Vector(q))).Length \
+                            <= S11_CORNER_TOL_MM:
+                        corner = (App.Vector(p)
+                                  + App.Vector(q)) * 0.5
+                        dist = (App.Vector(t).sub(corner)).Length
+                        if dist <= tolerance \
+                                and (best is None or dist < best[0]):
+                            best = (dist, {"g1": i, "g2": j,
+                                           "corner": corner,
+                                           "pos1": pi, "pos2": pj})
+    if best is None:
+        return None, "no line corner near the click"
+    return best[1], None
+
+
+def _s11_corner_geometry(sketch, corner):
+    """(angle, len1, len2) for a corner dict: angle between the two
+    lines' directions away from the corner (radians), and the
+    available length along each line from the corner to its far
+    end. None when degenerate (collinear)."""
+    try:
+        c = App.Vector(corner["corner"])
+        e1 = _s10_geo_endpoints(sketch, corner["g1"])
+        e2 = _s10_geo_endpoints(sketch, corner["g2"])
+        if e1 is None or e2 is None:
+            return None
+        # The corner must actually be the pos endpoint of both
+        # lines — find_corner guarantees it; a hand-built dict
+        # must not be trusted (a parallel pair with a fake corner
+        # would otherwise fillet garbage).
+        if (App.Vector(c).sub(App.Vector(
+                e1[0] if corner["pos1"] == 1 else e1[1]))).Length \
+                > S11_CORNER_TOL_MM:
+            return None
+        if (App.Vector(c).sub(App.Vector(
+                e2[0] if corner["pos2"] == 1 else e2[1]))).Length \
+                > S11_CORNER_TOL_MM:
+            return None
+        far1 = App.Vector(e1[1] if corner["pos1"] == 1 else e1[0])
+        far2 = App.Vector(e2[1] if corner["pos2"] == 1 else e2[0])
+        d1 = far1.sub(c)
+        d2 = far2.sub(c)
+        l1 = d1.Length
+        l2 = d2.Length
+        if l1 < 1e-9 or l2 < 1e-9:
+            return None
+        d1 = d1 * (1.0 / l1)
+        d2 = d2 * (1.0 / l2)
+        dot = max(-1.0, min(1.0, d1.dot(d2)))
+        angle = _math.acos(dot)
+        if angle < 1e-6 or _math.pi - angle < 1e-6:
+            return None
+        return angle, l1, l2
+    except Exception:
+        return None
+
+
+def _s11_ensure_coincident(sketch, g1, pos1, g2, pos2):
+    """True when a Coincident already joins (g1,pos1)-(g2,pos2),
+    or one was just added. False when the add failed (the caller
+    reports it; the fillet would raise anyway)."""
+    try:
+        for c in sketch.Constraints:
+            if c.Type != "Coincident":
+                continue
+            try:
+                a = (int(c.First), int(c.FirstPos))
+                b = (int(c.Second), int(c.SecondPos))
+            except Exception:
+                continue
+            if (a == (g1, pos1) and b == (g2, pos2)) or \
+                    (a == (g2, pos2) and b == (g1, pos1)):
+                return True
+    except Exception:
+        pass
+    try:
+        sketch.addConstraint(Sketcher.Constraint(
+            "Coincident", g1, pos1, g2, pos2))
+        return True
+    except Exception:
+        return False
+
+
+def _s11_corner_ref_points(sketch, corner):
+    """(ref1, ref2): points on each line 1 mm from the corner
+    toward the far end — the fillet's disambiguation points."""
+    try:
+        c = App.Vector(corner["corner"])
+        geom = _s11_corner_geometry(sketch, corner)
+        if geom is None:
+            return None
+        _angle, l1, l2 = geom
+        e1 = _s10_geo_endpoints(sketch, corner["g1"])
+        e2 = _s10_geo_endpoints(sketch, corner["g2"])
+        far1 = App.Vector(e1[1] if corner["pos1"] == 1 else e1[0])
+        far2 = App.Vector(e2[1] if corner["pos2"] == 1 else e2[0])
+        d1 = far1.sub(c)
+        d2 = far2.sub(c)
+        s1 = min(1.0, 0.25 * l1) / d1.Length
+        s2 = min(1.0, 0.25 * l2) / d2.Length
+        return (c + d1 * s1, c + d2 * s2)
+    except Exception:
+        return None
+
+
+def fillet_corner(sketch, corner, radius):
+    """Fillet the corner with radius. Returns (True, {"arc": id,
+    "tangent_points": (p1, p2)}) or (False, reason). Caller owns
+    the transaction."""
+    try:
+        r = float(radius)
+    except Exception:
+        return False, "bad radius %r" % (radius,)
+    if r <= 0:
+        return False, "radius must be positive"
+    geom = _s11_corner_geometry(sketch, corner)
+    if geom is None:
+        return False, "the lines do not form a filletable corner"
+    angle, l1, l2 = geom
+    t = r / _math.tan(angle / 2.0)
+    t_max = min(l1, l2) - 0.01
+    if t > t_max:
+        max_r = t_max * _math.tan(angle / 2.0)
+        return False, ("radius too large for this corner "
+                       "(max %.2f mm)" % max(0.0, max_r))
+    refs = _s11_corner_ref_points(sketch, corner)
+    if refs is None:
+        return False, "no reference points for the corner"
+    if not _s11_ensure_coincident(sketch, corner["g1"],
+                                  corner["pos1"], corner["g2"],
+                                  corner["pos2"]):
+        return False, ("the corner's lines need a coincident "
+                       "constraint")
+    before = len(sketch.Geometry)
+    try:
+        sketch.fillet(corner["g1"], corner["g2"], refs[0], refs[1],
+                      r, True, False, False)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "fillet failed (%s)" % exc
+    try:
+        new = sketch.Geometry[before:]
+    except Exception:
+        return False, "fillet left no geometry"
+    arc_id = None
+    for k, g in enumerate(new):
+        if g.TypeId == "Part::GeomArcOfCircle" \
+                and abs(float(g.Radius) - r) < 1e-6:
+            arc_id = before + k
+            break
+    if arc_id is None:
+        return False, "fillet produced no arc"
+    try:
+        if sketch.solve() != 0 or "Invalid" in str(sketch.State):
+            return False, "fillet left the sketch unsolved"
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "fillet solve failed (%s)" % exc
+    arc = sketch.Geometry[arc_id]
+    return True, {"arc": arc_id,
+                  "tangent_points": (App.Vector(arc.StartPoint),
+                                     App.Vector(arc.EndPoint))}
+
+
+def chamfer_corner(sketch, corner, distance):
+    """Chamfer the corner with edge distance. Returns (True,
+    {"line": id, "arc": id, "tangent_points": (p1, p2)}) or
+    (False, reason). Caller owns the transaction. The fillet arc
+    stays as construction geometry (stock behaviour); the chamfer
+    line is the real geometry."""
+    try:
+        d = float(distance)
+    except Exception:
+        return False, "bad distance %r" % (distance,)
+    if d <= 0:
+        return False, "distance must be positive"
+    geom = _s11_corner_geometry(sketch, corner)
+    if geom is None:
+        return False, "the lines do not form a chamferable corner"
+    angle, l1, l2 = geom
+    t_max = min(l1, l2) - 0.01
+    if d > t_max:
+        return False, ("distance too large for this corner "
+                       "(max %.2f mm)" % max(0.0, t_max))
+    r = d * _math.tan(angle / 2.0)
+    refs = _s11_corner_ref_points(sketch, corner)
+    if refs is None:
+        return False, "no reference points for the corner"
+    if not _s11_ensure_coincident(sketch, corner["g1"],
+                                  corner["pos1"], corner["g2"],
+                                  corner["pos2"]):
+        return False, ("the corner's lines need a coincident "
+                       "constraint")
+    before = len(sketch.Geometry)
+    try:
+        sketch.fillet(corner["g1"], corner["g2"], refs[0], refs[1],
+                      r, True, False, True)
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "chamfer failed (%s)" % exc
+    try:
+        new = sketch.Geometry[before:]
+    except Exception:
+        return False, "chamfer left no geometry"
+    line_id = None
+    arc_id = None
+    for k, g in enumerate(new):
+        if g.TypeId == "Part::GeomLineSegment" and line_id is None:
+            line_id = before + k
+        elif g.TypeId == "Part::GeomArcOfCircle" and arc_id is None:
+            arc_id = before + k
+    if line_id is None or arc_id is None:
+        return False, "chamfer produced unexpected geometry"
+    try:
+        if sketch.solve() != 0 or "Invalid" in str(sketch.State):
+            return False, "chamfer left the sketch unsolved"
+    except Exception as exc:  # noqa: BLE001 - report, stay live
+        return False, "chamfer solve failed (%s)" % exc
+    line = sketch.Geometry[line_id]
+    return True, {"line": line_id, "arc": arc_id,
+                  "tangent_points": (App.Vector(line.StartPoint),
+                                     App.Vector(line.EndPoint))}
