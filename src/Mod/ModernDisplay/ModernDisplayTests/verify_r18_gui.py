@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-25.
+# verify_r18_gui.py -- R-18 file splits, slices 1-26.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -188,8 +188,23 @@
 # monkeypatch now targets the defining module
 # (SketchCore._constraint_args_from_record), not the
 # Sketch shim name.
+# Slice 26: the Guided sketch helpers (sketch discovery /
+# closure / open-gap records, the mark-open-lines-
+# construction fix, the origin-plane / planar-face picks)
+# moved from ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided shim.  The
+# cluster references no module global at all, so
+# GuidedCore's exact-import set is unchanged
+# (FreeCAD / ModernDisplayParameters / Part) and the
+# slice-4/5 exact-import checks stand as written; its
+# neighbours close_gaps_by_coincidence (reads the
+# Sketcher global) and create_sketch (locally imports
+# ModernDisplaySketch) stayed in Guided, as did the S14
+# visibility cluster in Sketch (slice_active / set_slice
+# read the Gui global, so that cluster was deferred
+# rather than forced into SketchCore).
 # This gate pins the split contract
-# for all twenty-five: every old
+# for all twenty-six: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -563,6 +578,15 @@ _GEOMETRY_FREE_DOF _describe_geometry
 _constraint_gloss _geometry_free_dof
 _unconstrained_geometries health_readout
 health_readout_for_state dimension_anchor""".split()
+
+
+# Every name R-18 slice 26 moved (the Guided sketch
+# helpers: 13 functions, no constants).
+MOVED_S26 = """find_sketches sketch_is_closed
+sketch_fully_closed _open_end_records open_endpoints
+open_gap_points open_gap_endpoints open_gap_geometries
+nearest_gap_distance mark_open_geometry_construction
+origin_planes _plane_base_feature planar_faces""".split()
 
 
 def _top_level_defs(path):
@@ -1973,6 +1997,67 @@ def _fresh_import_order_s25(first, second):
            identity,
            out.strip().splitlines()[-3:] if out.strip() else []))
 
+
+
+
+def _fresh_import_order_s26(first, second):
+    """Slice-26 twin of _fresh_import_order_s4: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    sketch helpers.  GuidedCore-first must pull in
+    neither Guided nor Sketch."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S26_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S26_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S26_IDENTITY',"
+        " Guided.find_sketches is Core.find_sketches"
+        " and Guided.open_gap_geometries"
+        " is Core.open_gap_geometries"
+        " and Guided.origin_planes is Core.origin_planes"
+        " and Guided.planar_faces is Core.planar_faces"
+        " and Guided.find_sketches.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.close_gaps_by_coincidence.__module__"
+        " == 'ModernDisplayGuided'"
+        " and Guided.create_sketch.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'close_gaps_by_coincidence')"
+        " and not hasattr(Core, 'create_sketch'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s26-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s26_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S26_SECOND_LOADED True" in out
+    sketch_loaded = "R18S26_SKETCH_LOADED True" in out
+    identity = "R18S26_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
 
 
 try:
@@ -8079,7 +8164,198 @@ try:
     finally:
         App.closeDocument(_doc25.Name)
 
+    # --- R-18 slice 26: Guided sketch helpers in GuidedCore --
+    check("r18s26_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
 
+    for name in MOVED_S26:
+        check("r18s26_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s26_all_moved_names_identity",
+          len(MOVED_S26) == 13
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S26),
+          "moved=%d" % len(MOVED_S26))
+
+    _defined_s26 = [n for n in MOVED_S26
+                    if callable(getattr(Core, n))]
+    check("r18s26_moved_defs_live_in_guidedcore",
+          len(_defined_s26) == 13
+          and all(getattr(Core, n).__module__
+                  == "ModernDisplayGuidedCore"
+                  for n in _defined_s26),
+          "defined=%d" % len(_defined_s26))
+
+    guided_defs26 = _top_level_defs(Guided.__file__)
+    check("r18s26_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S26 if n in guided_defs26],
+          "leaked=%s" % [n for n in MOVED_S26
+                         if n in guided_defs26])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree26 = _ast.parse(fh.read(), Core.__file__)
+    core_imports26 = []
+    for node in _ast.walk(core_tree26):
+        if isinstance(node, _ast.Import):
+            core_imports26 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports26.append(node.module)
+    check("r18s26_guidedcore_never_imports_guided",
+          "ModernDisplayGuided" not in core_imports26
+          and "ModernDisplaySketch" not in core_imports26
+          and "SketcherGui" not in core_imports26
+          and "FreeCADGui" not in core_imports26
+          and sorted(set(core_imports26))
+          == ["FreeCAD", "ModernDisplayParameters", "Part"],
+          "imports=%s" % sorted(set(core_imports26)))
+
+    ok, detail = _fresh_import_order_s26(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s26_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s26(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s26_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s26_helpers_resolve_in_guidedcore_globals",
+          Core.open_endpoints.__globals__["_open_end_records"]
+          is Core._open_end_records
+          and Core.nearest_gap_distance.__globals__[
+              "open_gap_points"] is Core.open_gap_points
+          and Core.mark_open_geometry_construction.__globals__[
+              "open_gap_geometries"]
+          is Core.open_gap_geometries
+          and Core.planar_faces.__globals__[
+              "_plane_base_feature"]
+          is Core._plane_base_feature
+          and Core.find_sketches.__defaults__ == (None,)
+          and Core.planar_faces.__defaults__ == (None,))
+
+    check("r18s26_staying_code_stayed_in_guided",
+          Guided.close_gaps_by_coincidence.__module__
+          == "ModernDisplayGuided"
+          and Guided.create_sketch.__module__
+          == "ModernDisplayGuided"
+          and Guided.ensure_document.__module__
+          == "ModernDisplayGuided"
+          and Guided.active_body.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "close_gaps_by_coincidence")
+          and not hasattr(Core, "create_sketch")
+          and not hasattr(Core, "ensure_document")
+          and not hasattr(Core, "active_body"))
+
+    _doc26 = App.newDocument("r18s26")
+    try:
+        _body26 = _doc26.addObject("PartDesign::Body", "Body")
+        _doc26.recompute()
+        check("r18s26_origin_planes_agree",
+              [label for label, _o
+               in Guided.origin_planes(_body26)]
+              == ["XY plane", "XZ plane", "YZ plane"]
+              and [label for label, _o
+                   in Core.origin_planes(_body26)]
+              == ["XY plane", "XZ plane", "YZ plane"]
+              and Core.origin_planes(None) == []
+              and Core.planar_faces(_body26) == []
+              and Core._plane_base_feature(_body26, None)
+              is _body26.Tip)
+
+        _sk26 = _doc26.addObject(
+            "Sketcher::SketchObject", "Sketch")
+        _body26.addObject(_sk26)
+        for _a, _b in (((0, 0), (10, 0)), ((10, 0), (10, 10)),
+                       ((10, 10), (0, 10)), ((0, 10), (0, 0))):
+            _sk26.addGeometry(
+                _Part.LineSegment(
+                    App.Vector(_a[0], _a[1], 0),
+                    App.Vector(_b[0], _b[1], 0)), False)
+        _sk26b = _doc26.addObject(
+            "Sketcher::SketchObject", "Sketch2")
+        _body26.addObject(_sk26b)
+        for _a, _b in (((0, 0), (10, 0)), ((10, 0), (10, 10)),
+                       ((0, 0), (0, 10)), ((20, 20), (30, 20))):
+            _sk26b.addGeometry(
+                _Part.LineSegment(
+                    App.Vector(_a[0], _a[1], 0),
+                    App.Vector(_b[0], _b[1], 0)), False)
+        _sk26b.addGeometry(
+            _Part.LineSegment(App.Vector(50, 50, 0),
+                              App.Vector(60, 50, 0)), True)
+        _doc26.recompute()
+        check("r18s26_find_and_closure_agree",
+              [o.Name for o in Guided.find_sketches(_doc26)]
+              == ["Sketch", "Sketch2"]
+              and [o.Name for o in Core.find_sketches(
+                  _doc26, _body26)] == ["Sketch", "Sketch2"]
+              and Guided.sketch_is_closed(_sk26) is True
+              and Core.sketch_fully_closed(_sk26) is True
+              and Guided.sketch_is_closed(_sk26b) is False
+              and Core.sketch_fully_closed(_sk26b) is False
+              and Core.open_endpoints(_sk26) == []
+              and Core.nearest_gap_distance(_sk26) is None)
+
+        check("r18s26_open_gap_agree",
+              Guided.open_endpoints(_sk26b)
+              == [(10.0, 10.0), (0.0, 10.0),
+                  (20.0, 20.0), (30.0, 20.0)]
+              and Core.open_gap_endpoints(_sk26b)
+              == [(1, 2), (2, 2), (3, 1), (3, 2)]
+              and Guided.open_gap_geometries(_sk26b)
+              == [1, 2, 3]
+              and [(round(pt.x, 3), round(pt.y, 3))
+                   for pt in Core.open_gap_points(_sk26b)]
+              == [(10.0, 10.0), (0.0, 10.0),
+                  (20.0, 20.0), (30.0, 20.0)]
+              and abs(Core.nearest_gap_distance(_sk26b)
+                      - 10.0) < 1e-9
+              and [(g, pos) for g, pos, _l, _gl
+                   in Core._open_end_records(_sk26b)]
+              == [(1, 2), (2, 2), (3, 1), (3, 2)])
+
+        check("r18s26_mark_construction_agree",
+              Core.mark_open_geometry_construction(_sk26) == []
+              and Guided.mark_open_geometry_construction(
+                  _sk26b) == [1, 2, 3]
+              and [bool(_sk26b.getConstruction(i))
+                   for i in range(len(_sk26b.Geometry))]
+              == [False, True, True, True, True]
+              and Core.open_endpoints(_sk26b)
+              == [(0.0, 0.0), (10.0, 0.0)])
+
+        _pad26 = _doc26.addObject("PartDesign::Pad", "Pad")
+        _body26.addObject(_pad26)
+        _pad26.Profile = _sk26
+        _pad26.Length = 5.0
+        _doc26.recompute()
+        check("r18s26_planar_faces_agree",
+              abs(_pad26.Shape.Volume - 500.0) < 1e-6
+              and [label for label, _r
+                   in Guided.planar_faces(_body26)]
+              == ["Face %d of Pad" % i for i in range(1, 7)]
+              and [label for label, _r
+                   in Core.planar_faces(_body26, _pad26)]
+              == ["Face %d of Pad" % i for i in range(1, 7)]
+              and Core._plane_base_feature(_body26, _pad26)
+              is _pad26)
+
+        check("r18s26_junk_agree",
+              Core.sketch_is_closed(None) is False
+              and Guided.sketch_fully_closed(None) is False
+              and Core._open_end_records(None) == []
+              and Guided.open_endpoints(None) == []
+              and Core.nearest_gap_distance(None) is None
+              and Guided.mark_open_geometry_construction(
+                  None) == []
+              and Core.planar_faces(None) == [])
+    finally:
+        App.closeDocument(_doc26.Name)
 
 except Exception as exc:
     import traceback

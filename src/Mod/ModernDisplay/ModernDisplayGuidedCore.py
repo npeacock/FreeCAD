@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Headless guided-feature helpers: F12 / F8 / F7 / revolve.
+"""Headless guided-feature helpers: F12 / F8 / F7 / revolve /
+sketch.
 
-Split out of ModernDisplayGuided.py in R-18 slices 4-5 (file
+Split out of ModernDisplayGuided.py in R-18 slices 4-5 and 26 (file
 splits, sliced as touched).  ModernDisplayGuided re-exports
 every name defined here, so existing ModernDisplayGuided.<name>
 paths keep resolving to the same objects; new code may import
@@ -27,6 +28,22 @@ plus two more shared helpers both sides call: _base_shape
 and _detect_from_tool (the revolve detectors and the staying
 extrude detectors / removed-volume helpers share the
 three-way operation rule through them).
+
+Slice 26 added the sketch helpers: sketch discovery
+(find_sketches), closure checks, the open-gap record
+helpers (true open ends, gap points / endpoints /
+geometries, nearest gap distance), the mark-open-lines-
+construction fix, and the origin-plane / planar-face
+picks (origin_planes, _plane_base_feature, planar_faces).
+The cluster references only segment-local names and
+builtins -- no module global at all -- so GuidedCore's
+exact-import set is unchanged and no new import is
+needed.  Its two neighbours stayed in Guided on
+purpose: close_gaps_by_coincidence reads the Sketcher
+global and create_sketch locally imports
+ModernDisplaySketch; neither belongs in this headless
+core.  Sketch's plane_entries keeps resolving
+origin_planes / planar_faces through the Guided shim.
 
 No rebound state: the seven refusal strings are never
 rebound, _invalid_object_names / _feature_path_value /
@@ -1087,3 +1104,287 @@ def create_guided_revolution(doc, body, sketch, axis_ref, angle=360.0):
     rev.Angle = float(angle)
     doc.recompute()
     return rev
+
+
+# ---------------------------------------------------------------------------
+# Sketch helpers (headless-safe), moved verbatim from
+# ModernDisplayGuided in R-18 slice 26: sketch discovery,
+# closure checks, open-gap records, the construction fix
+# and the origin-plane / planar-face picks.  The guided
+# panels (and Sketch's plane_entries, through the Guided
+# shim) resolve these through the Guided re-export shim;
+# nothing here touches Qt or the view, and the cluster
+# references no module global, so no import joins this
+# module.  close_gaps_by_coincidence (Sketcher global)
+# and create_sketch (local ModernDisplaySketch import)
+# stayed in Guided.
+# ---------------------------------------------------------------------------
+
+def find_sketches(doc, body=None):
+    """Sketches usable as a profile, preferring the Body's own."""
+    sketches = [o for o in doc.Objects
+                if o.isDerivedFrom("Sketcher::SketchObject")]
+    if body is not None:
+        in_body = [s for s in sketches if body.hasObject(s)]
+        if in_body:
+            return in_body
+    return sketches
+
+
+def sketch_is_closed(sketch):
+    """True if the sketch has at least one closed wire (whole-sketch Pad
+    needs this; Dec 5 rule: only closure matters, fully constrained
+    is NOT required)."""
+    try:
+        shape = sketch.Shape
+    except Exception:
+        return False
+    if shape.isNull():
+        return False
+    wires = shape.Wires
+    return any(w.isClosed() for w in wires)
+
+
+def sketch_fully_closed(sketch):
+    """True if the sketch has at least one wire and EVERY wire is closed.
+
+    A whole-sketch Pad needs this: one open regular line anywhere
+    breaks it ("Wire is not closed").  Construction geometry is not in
+    the Shape, so it never counts here.  (Architect SF-2 / note 6:
+    ``sketch_is_closed`` is true when ANY wire is closed, which lets a
+    mixed sketch past validation and fail only at accept().)
+    """
+    try:
+        shape = sketch.Shape
+    except Exception:
+        return False
+    if shape.isNull():
+        return False
+    wires = shape.Wires
+    return bool(wires) and all(w.isClosed() for w in wires)
+
+
+def _open_end_records(sketch):
+    """[(geoId, posId, local_point, global_point)] for the sketch's
+    true open ends.
+
+    Counts endpoint occurrences over the REGULAR (non-construction)
+    geometry in sketch-local coordinates: an endpoint occurring
+    exactly once is an open end.  Construction geometry is not in
+    the Shape, so it never counts; external geometry is not in
+    ``sketch.Geometry``, so it never counts either.  Coincident
+    endpoints count once per geometry sharing them, so a closed
+    rectangle corner (two lines) is not an open end, a line dangling
+    from a corner is (its free end counts once), and a near-miss
+    (endpoints a few 1e-5 mm apart) counts as two open ends — the
+    case the Validate fix snaps shut.  Endpoints are keyed at 1e-6
+    mm, so only sub-nanometre noise merges.  ``posId`` is the
+    Sketcher convention: 1 = start, 2 = end.
+    """
+    records = []
+    if sketch is None:
+        return records
+    try:
+        geometry = sketch.Geometry
+    except Exception:
+        return records
+    try:
+        placement = sketch.Placement
+    except Exception:
+        placement = None
+    ends = []  # (geoId, posId, local Vector)
+    counts = {}
+    for geo_id, geo in enumerate(geometry):
+        try:
+            if sketch.getConstruction(geo_id):
+                continue
+        except Exception:
+            pass
+        for pos_id, attr in ((1, "StartPoint"), (2, "EndPoint")):
+            try:
+                point = getattr(geo, attr)
+            except Exception:
+                continue
+            if point is None:
+                continue
+            key = (round(point.x, 6), round(point.y, 6))
+            counts[key] = counts.get(key, 0) + 1
+            ends.append((geo_id, pos_id, point))
+    for geo_id, pos_id, point in ends:
+        key = (round(point.x, 6), round(point.y, 6))
+        if counts.get(key, 0) != 1:
+            continue
+        if placement is not None:
+            try:
+                global_point = placement.multVec(point)
+            except Exception:
+                global_point = point
+        else:
+            global_point = point
+        records.append((geo_id, pos_id, point, global_point))
+    return records
+
+
+def open_endpoints(sketch):
+    """Open ends of the sketch, as (x, y) sketch-plane pairs.
+
+    P4 semantics (corrected from P1): only TRUE open ends — an
+    endpoint occurring exactly once over the regular geometry —
+    in sketch-local coordinates.  P1 returned every vertex of
+    every open wire, closed corners included, which named the gap
+    wrong (a U-shape reported four points for a two-end gap).
+    """
+    return [(round(p.x, 3), round(p.y, 3))
+            for _gid, _pos, p, _g in _open_end_records(sketch)]
+
+
+def open_gap_points(sketch):
+    """Global positions of the sketch's open ends, as [App.Vector].
+
+    The 3D-view gap highlight (Piece 4) marks exactly these points.
+    """
+    return [g for _gid, _pos, _p, g in _open_end_records(sketch)]
+
+
+def open_gap_endpoints(sketch):
+    """(geoId, posId) of every open endpoint — the addresses the
+    Validate fix constrains and the construction fix marks."""
+    return [(gid, pos) for gid, pos, _p, _g in _open_end_records(sketch)]
+
+
+def open_gap_geometries(sketch):
+    """GeoIds of the regular geometries with an open endpoint — the
+    "open lines" the construction fix marks.  A geometry whose
+    endpoints all coincide with others (e.g. the bottom of a
+    U-shape, or every side of a closed rectangle next to a stray
+    line) is NOT open, so it survives the fix and the closed wire
+    it belongs to stays a valid profile."""
+    return sorted({gid for gid, _pos, _p, _g in _open_end_records(sketch)})
+
+
+def nearest_gap_distance(sketch):
+    """Distance in mm between the two closest open ends, or None
+    when fewer than two open ends exist.  Names how wide the gap
+    is — and whether the Validate fix can snap it (its tolerance
+    is 1e-4 mm)."""
+    points = open_gap_points(sketch)
+    if len(points) < 2:
+        return None
+    best = None
+    for i in range(len(points)):
+        for j in range(i + 1, len(points)):
+            try:
+                d = points[i].distanceToPoint(points[j])
+            except Exception:
+                continue
+            if best is None or d < best:
+                best = d
+    return best
+
+
+def mark_open_geometry_construction(sketch):
+    """Turn every regular geometry with an open endpoint into
+    construction geometry, so the profile closes on the closed wire
+    that is left (a stray line next to a closed rectangle leaves
+    the rectangle; a U-shape's sides go construction and the
+    bottom line is left open, honestly reported — there is no
+    closed wire to fall back on).  Returns [geoId] marked, and
+    recomputes when non-empty."""
+    if sketch is None:
+        return []
+    marked = []
+    try:
+        for geo_id in open_gap_geometries(sketch):
+            try:
+                if sketch.getConstruction(geo_id):
+                    continue
+            except Exception:
+                pass
+            try:
+                sketch.setConstruction(geo_id, True)
+                marked.append(geo_id)
+            except Exception:
+                pass
+        if marked:
+            try:
+                sketch.Document.recompute()
+            except Exception:
+                pass
+    except Exception:
+        return []
+    return marked
+
+
+def origin_planes(body):
+    """(name, object) pairs for the Body origin planes, XY/XZ/YZ order."""
+    planes = []
+    try:
+        origin = body.Origin
+        feats = origin.OriginFeatures if origin else []
+    except Exception:
+        return planes
+    wanted = {"XY_Plane": "XY plane", "XZ_Plane": "XZ plane",
+              "YZ_Plane": "YZ plane"}
+    by_role = {}
+    for feat in feats:
+        role = getattr(feat, "Role", "")
+        if role in wanted:
+            by_role[role] = feat
+    for role in ("XY_Plane", "XZ_Plane", "YZ_Plane"):
+        if role in by_role:
+            planes.append((wanted[role], by_role[role]))
+    return planes
+
+
+def _plane_base_feature(body, feature):
+    """The feature owning the solid before the feature under edit.
+
+    On the create path the Body Tip is the new, still-empty feature,
+    so the Tip is not the base solid; on the edit path the feature
+    is mid-chain and the Tip already contains its effect. The base
+    is ``feature.BaseFeature`` when the feature has one, else the
+    Tip — the same rule as ``_base_shape``, but returning the
+    feature (the sketch attach needs the owner, not just its shape).
+    Returns None when there is no prior solid.
+    """
+    base = None
+    if feature is not None:
+        try:
+            base = feature.BaseFeature
+        except Exception:
+            base = None
+    if base is None:
+        try:
+            base = body.Tip
+        except Exception:
+            base = None
+    return base
+
+
+def planar_faces(body, feature=None):
+    """(label, (feature, subname)) pairs for planar faces of the
+    Body's base solid.
+
+    Lets a new sketch attach to an existing planar face, not only to
+    an origin plane. The faces belong to the base solid (see
+    ``_plane_base_feature``): reading the Body Tip lists no faces at
+    all on the create path, because the Tip is the new empty feature
+    (F3 probe: the plane combo showed only origin planes with a
+    1000 mm^3 block present). Empty until the Body has a solid.
+    """
+    faces = []
+    try:
+        base = _plane_base_feature(body, feature)
+        if base is None:
+            return faces
+        shape = base.Shape
+        if shape is None or shape.isNull():
+            return faces
+        for i, face in enumerate(shape.Faces):
+            surf = face.Surface
+            if surf.TypeId == "Part::GeomPlane":
+                faces.append(("Face %d of %s" % (i + 1, base.Label),
+                              (base, "Face%d" % (i + 1))))
+    except Exception:
+        pass
+    return faces

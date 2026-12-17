@@ -3951,10 +3951,38 @@
     "r18s25_health_state_readout_agree",
     "r18s25_anchor_describe_agree",
     "r18s25_cleanup_agree",
-    "r18s25_conflict_refusal_agree"
+    "r18s25_conflict_refusal_agree",
+    "r18s26_guidedcore_module_imports",
+    "r18s26_identity_find_sketches",
+    "r18s26_identity_sketch_is_closed",
+    "r18s26_identity_sketch_fully_closed",
+    "r18s26_identity__open_end_records",
+    "r18s26_identity_open_endpoints",
+    "r18s26_identity_open_gap_points",
+    "r18s26_identity_open_gap_endpoints",
+    "r18s26_identity_open_gap_geometries",
+    "r18s26_identity_nearest_gap_distance",
+    "r18s26_identity_mark_open_geometry_construction",
+    "r18s26_identity_origin_planes",
+    "r18s26_identity__plane_base_feature",
+    "r18s26_identity_planar_faces",
+    "r18s26_all_moved_names_identity",
+    "r18s26_moved_defs_live_in_guidedcore",
+    "r18s26_guided_source_has_no_moved_defs",
+    "r18s26_guidedcore_never_imports_guided",
+    "r18s26_fresh_guidedcore_first_no_cycle",
+    "r18s26_fresh_guided_first_identity",
+    "r18s26_helpers_resolve_in_guidedcore_globals",
+    "r18s26_staying_code_stayed_in_guided",
+    "r18s26_origin_planes_agree",
+    "r18s26_find_and_closure_agree",
+    "r18s26_open_gap_agree",
+    "r18s26_mark_construction_agree",
+    "r18s26_planar_faces_agree",
+    "r18s26_junk_agree"
    ]
   },
-  "total": 664
+  "total": 692
  },
  "r19_gui": {
   "gates": {

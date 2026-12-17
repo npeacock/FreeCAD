@@ -72,7 +72,9 @@ they differ, this package wins and the mirror is re-synced
   `ModernDisplayCmd` re-export shim, plus the Guided F12/F8/F7
   headless cluster and the Piece 2 revolve core in
   `ModernDisplayGuidedCore.py` behind the
-  `ModernDisplayGuided` shim, plus the S6 spline headless
+  `ModernDisplayGuided` shim, plus the Guided sketch
+  helpers in the same GuidedCore (slice 26), plus the S6
+  spline headless
   core, the HX-1 sketch-contrast cluster, the core
   status / plane-pick / grid+snap cluster, the S2
   dimension parse/spec cluster, the dimension
