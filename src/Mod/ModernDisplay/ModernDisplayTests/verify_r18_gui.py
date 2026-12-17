@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-33.
+# verify_r18_gui.py -- R-18 file splits, slices 1-34.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -339,9 +339,27 @@
 # (no cycle either import order, gate-proven both
 # orders).  The slice-32 staying-code witness named
 # split_tool_plane, so it was repointed to
-# sweep_profile_reason.
+# sweep_profile_reason.  Slice 34: the hole thread
+# table (_HOLE_THREAD_TABLE, _HOLE_THREAD_CLASS_G,
+# _hole_thread_class_clearance,
+# hole_thread_cut_diameter) moved from
+# ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided shim
+# (the Hole core helpers and panel stay in Guided).
+# Import-home decision (deliberate): the cluster
+# references only segment-local names and builtins
+# -- no module global at all -- so no new import
+# was needed in GuidedCore and its exact-import
+# set is unchanged; GuidedCore still never imports
+# Guided, Sketch or SketchCore (no cycle either
+# import order, gate-proven both orders).  The two
+# tables are mutable containers, but nothing
+# rebinds or mutates them (writer audit), so the
+# plain re-export identity pinned below is exact.
+# No earlier staying-code witness named a moved
+# name, so none was repointed.
 # This gate pins the split contract
-# for all thirty-three: every old
+# for all thirty-four: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -777,6 +795,13 @@ _plane_frame split_tool_shape split_preview_pieces
 split_preview_volumes _add_profile_rectangle
 create_split_profile split_extend_reason
 split_misses_reason create_guided_split""".split()
+
+
+# Every name R-18 slice 34 moved (the hole thread
+# table: 2 functions, 2 tables).
+MOVED_S34 = """_HOLE_THREAD_TABLE _HOLE_THREAD_CLASS_G
+_hole_thread_class_clearance
+hole_thread_cut_diameter""".split()
 
 
 def _top_level_defs(path):
@@ -2672,6 +2697,61 @@ def _fresh_import_order_s33(first, second):
     second_loaded = "R18S33_SECOND_LOADED True" in out
     sketch_loaded = "R18S33_SKETCH_LOADED True" in out
     identity = "R18S33_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s34(first, second):
+    """Slice-34 twin of _fresh_import_order_s33: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    hole thread table.  GuidedCore-first must pull
+    in neither Guided nor Sketch (the thread-table
+    cluster added no import at all)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S34_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S34_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S34_IDENTITY',"
+        " all(getattr(Guided, n) is getattr(Core, n)"
+        " for n in %r)"
+        " and Core.hole_thread_cut_diameter.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.hole_points.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'hole_points'))\n"
+        % (first, second, second, MOVED_S34))
+    home = _tempfile.mkdtemp(prefix="r18s34-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s34_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S34_SECOND_LOADED True" in out
+    sketch_loaded = "R18S34_SKETCH_LOADED True" in out
+    identity = "R18S34_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not sketch_loaded), (
         "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
@@ -10503,6 +10583,228 @@ try:
     finally:
         App.closeDocument(_doc33j.Name)
     check("r18s33_junk_agree", _junk33)
+
+    # --- R-18 slice 34: hole thread table ---
+    # Import-home decision (deliberate): segment-local
+    # names and builtins only, no new import, exact-
+    # import set unchanged; no Guided / Sketch /
+    # SketchCore import, no cycle either order.  The
+    # tables are mutable but never rebound or mutated
+    # (writer audit), so identity below is exact.
+    check("r18s34_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S34:
+        check("r18s34_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s34_all_moved_names_identity",
+          len(MOVED_S34) == 4
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S34),
+          "moved=%d" % len(MOVED_S34))
+
+    _defined_s34 = [n for n in MOVED_S34
+                    if callable(getattr(Core, n))]
+    check("r18s34_moved_defs_live_in_guidedcore",
+          len(_defined_s34) == 2
+          and all(getattr(Core, n).__module__
+                  == "ModernDisplayGuidedCore"
+                  for n in _defined_s34),
+          "defined=%d" % len(_defined_s34))
+
+    guided_defs34 = _top_level_defs(Guided.__file__)
+    check("r18s34_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S34 if n in guided_defs34],
+          "leaked=%s" % [n for n in MOVED_S34
+                         if n in guided_defs34])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree34 = _ast.parse(fh.read(), Core.__file__)
+    core_imports34 = []
+    for node in _ast.walk(core_tree34):
+        if isinstance(node, _ast.Import):
+            core_imports34 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports34.append(node.module)
+    check("r18s34_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports34
+          and "ModernDisplaySketch" not in core_imports34
+          and "ModernDisplaySketchCore" not in core_imports34
+          and "SketcherGui" not in core_imports34
+          and "FreeCADGui" not in core_imports34
+          and sorted(set(core_imports34))
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
+              "Sketcher"],
+          "imports=%s" % sorted(set(core_imports34)))
+
+    ok, detail = _fresh_import_order_s34(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s34_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s34(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s34_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    # The cluster reads only segment-local names and
+    # builtins, so the pin is: both moved functions'
+    # globals are GuidedCore's namespace, plus the
+    # defaults (threadclass "", modeled False).
+    check("r18s34_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in _defined_s34)
+          and Core.hole_thread_cut_diameter.__defaults__
+          == ("", False)
+          and Core._hole_thread_class_clearance.__defaults__
+          is None)
+
+    check("r18s34_staying_code_stayed_in_guided",
+          Guided.hole_points.__module__
+          == "ModernDisplayGuided"
+          and Guided.hole_tool_shape.__module__
+          == "ModernDisplayGuided"
+          and Guided.enclosed_hollow_volume.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "hole_points")
+          and not hasattr(Core, "hole_tool_shape")
+          and not hasattr(Core, "enclosed_hollow_volume"))
+
+    check("r18s34_table_shape",
+          sorted(Core._HOLE_THREAD_TABLE)
+          == ["BSF", "BSP", "BSW", "ISOMetricFineProfile",
+              "ISOMetricProfile", "ISOTyre", "NPT", "UNC",
+              "UNEF", "UNF"]
+          and {k: len(Core._HOLE_THREAD_TABLE[k])
+               for k in Core._HOLE_THREAD_TABLE}
+          == {"BSF": 30, "BSP": 24, "BSW": 30,
+              "ISOMetricFineProfile": 172,
+              "ISOMetricProfile": 40, "ISOTyre": 19,
+              "NPT": 19, "UNC": 33, "UNEF": 24, "UNF": 25}
+          and sum(len(v) for v in
+                  Core._HOLE_THREAD_TABLE.values()) == 416
+          and len(Core._HOLE_THREAD_CLASS_G) == 25
+          and Core._HOLE_THREAD_CLASS_G[0] == (0.2, 0.017)
+          and Core._HOLE_THREAD_CLASS_G[-1] == (8.0, 0.1))
+
+    # Exhaustive pin: every designation's raw row plus
+    # plain / modeled-6G / modeled-6H / modeled-2B cut
+    # diameters, hashed (value first pinned pre-move
+    # through the Guided path, slice-34 probe).
+    import hashlib as _hashlib34
+    _rows34 = []
+    for _fam34 in sorted(Core._HOLE_THREAD_TABLE):
+        for _size34 in sorted(Core._HOLE_THREAD_TABLE[_fam34]):
+            _rows34.append(
+                (_fam34, _size34,
+                 Core._HOLE_THREAD_TABLE[_fam34][_size34],
+                 Core.hole_thread_cut_diameter(_fam34, _size34),
+                 Core.hole_thread_cut_diameter(
+                     _fam34, _size34, "6G", True),
+                 Core.hole_thread_cut_diameter(
+                     _fam34, _size34, "6H", True),
+                 Core.hole_thread_cut_diameter(
+                     _fam34, _size34, "2B", True)))
+    check("r18s34_exhaustive_table_agree",
+          len(_rows34) == 416
+          and _hashlib34.sha256(
+              repr(_rows34).encode()).hexdigest()
+          == "a75122add236d48ac882c6ed0a94125ea8667217"
+             "05511395c3b45ddaecd71ce3")
+
+    def _close34(a, b):
+        return a is not None and abs(a - b) < 1e-9
+
+    check("r18s34_cut_diameters_agree",
+          _close34(Guided.hole_thread_cut_diameter(
+              "ISOMetricProfile", "M6x1.0"), 5.0)
+          and _close34(Core.hole_thread_cut_diameter(
+              "ISOMetricProfile", "M6x1.0", "6G", True), 5.026)
+          and _close34(Guided.hole_thread_cut_diameter(
+              "ISOMetricProfile", "M6x1.0", "6H", True), 5.0)
+          and _close34(Core.hole_thread_cut_diameter(
+              "ISOMetricProfile", "M10x1.5"), 8.5)
+          and _close34(Guided.hole_thread_cut_diameter(
+              "ISOMetricFineProfile", "M6x0.75"), 5.25)
+          and _close34(Core.hole_thread_cut_diameter(
+              "UNC", "1/4"), 5.1)
+          and _close34(Guided.hole_thread_cut_diameter(
+              "UNF", "1/4"), 5.5)
+          and _close34(Core.hole_thread_cut_diameter(
+              "UNEF", "1/4"), 5.7)
+          and _close34(Guided.hole_thread_cut_diameter(
+              "BSW", "1/4"), 5.1)
+          and _close34(Core.hole_thread_cut_diameter(
+              "BSF", "1/4"), 5.3)
+          and _close34(Guided.hole_thread_cut_diameter(
+              "BSP", "1/8"), 8.8))
+
+    check("r18s34_family_formulas_agree",
+          _close34(Guided.hole_thread_cut_diameter(
+              "NPT", "1/4"), 12.0228)
+          and _close34(Core.hole_thread_cut_diameter(
+              "NPT", "1/4", "6G", True), 12.0548)
+          and _close34(Guided.hole_thread_cut_diameter(
+              "BSP", "1 1/8"), 35.679227435499996)
+          and _close34(Core.hole_thread_cut_diameter(
+              "BSP", "1 1/8", "6G", True), 35.7212274355)
+          and _close34(Guided.hole_thread_cut_diameter(
+              "ISOTyre", "8v1"), 7.004)
+          and _close34(Core.hole_thread_cut_diameter(
+              "ISOTyre", "8v1", "6G", True), 7.028))
+
+    check("r18s34_clearance_bands_agree",
+          Guided._hole_thread_class_clearance("6G", 0.1)
+          == 0.017
+          and Core._hole_thread_class_clearance("6G", 0.2)
+          == 0.017
+          and Guided._hole_thread_class_clearance("6G", 0.21)
+          == 0.018
+          and Core._hole_thread_class_clearance("6G", 1.0)
+          == 0.026
+          and Guided._hole_thread_class_clearance("6G", 1.01)
+          == 0.028
+          and Core._hole_thread_class_clearance("6G", 8.0)
+          == 0.1
+          and Guided._hole_thread_class_clearance("6G", 8.01)
+          == 0.0
+          and Core._hole_thread_class_clearance("6H", 1.0)
+          == 0.0
+          and Guided._hole_thread_class_clearance("2B", 1.27)
+          == 0.0)
+
+    check("r18s34_junk_agree",
+          Guided.hole_thread_cut_diameter(None, "M6x1.0")
+          is None
+          and Core.hole_thread_cut_diameter("", "M6x1.0")
+          is None
+          and Guided.hole_thread_cut_diameter(
+              "None", "M6x1.0") is None
+          and Core.hole_thread_cut_diameter(
+              "ISOMetricProfile", "") is None
+          and Guided.hole_thread_cut_diameter(
+              "ISOMetricProfile", None) is None
+          and Core.hole_thread_cut_diameter("UNC", "1/4-20")
+          is None
+          and Guided.hole_thread_cut_diameter(
+              "Nope", "M6x1.0") is None
+          and Core.hole_thread_cut_diameter(
+              "ISOMetricProfile", "M6") is None
+          and Guided._hole_thread_class_clearance("", 1.0)
+          == 0.0
+          and Core._hole_thread_class_clearance("G", 1.0)
+          == 0.0
+          and Guided._hole_thread_class_clearance(None, 1.0)
+          == 0.0
+          and Core._hole_thread_class_clearance(6, 1.0)
+          == 0.0
+          and Guided._hole_thread_class_clearance("6g", 1.0)
+          == 0.0)
 
 except Exception as exc:
     import traceback

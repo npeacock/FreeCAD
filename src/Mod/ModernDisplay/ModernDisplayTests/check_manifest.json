@@ -4113,10 +4113,29 @@
     "r18s33_tool_reason_agree",
     "r18s33_preview_volumes_agree",
     "r18s33_create_split_agree",
-    "r18s33_junk_agree"
+    "r18s33_junk_agree",
+    "r18s34_guidedcore_module_imports",
+    "r18s34_identity__HOLE_THREAD_TABLE",
+    "r18s34_identity__HOLE_THREAD_CLASS_G",
+    "r18s34_identity__hole_thread_class_clearance",
+    "r18s34_identity_hole_thread_cut_diameter",
+    "r18s34_all_moved_names_identity",
+    "r18s34_moved_defs_live_in_guidedcore",
+    "r18s34_guided_source_has_no_moved_defs",
+    "r18s34_guidedcore_exact_imports",
+    "r18s34_fresh_guidedcore_first_no_cycle",
+    "r18s34_fresh_guided_first_identity",
+    "r18s34_globals_and_defaults",
+    "r18s34_staying_code_stayed_in_guided",
+    "r18s34_table_shape",
+    "r18s34_exhaustive_table_agree",
+    "r18s34_cut_diameters_agree",
+    "r18s34_family_formulas_agree",
+    "r18s34_clearance_bands_agree",
+    "r18s34_junk_agree"
    ]
   },
-  "total": 826
+  "total": 845
  },
  "r19_gui": {
   "gates": {

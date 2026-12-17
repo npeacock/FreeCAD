@@ -396,12 +396,15 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   cluster (slice 33: `SPLIT_PROFILE_MARGIN`,
   `split_tool_reason` / `split_tool_plane` /
   `split_preview_volumes` / `create_split_profile` /
-  `create_guided_split` and helpers),
+  `create_guided_split` and helpers) and the hole
+  thread table (slice 34: `_HOLE_THREAD_TABLE` /
+  `_HOLE_THREAD_CLASS_G` /
+  `hole_thread_cut_diameter`),
   plus the `profile_faces` /
   `tool_interval` / `tool_shape_from_faces` /
   `_base_shape` / `_detect_from_tool` helpers both sides
   call (split out of `ModernDisplayGuided.py` in R-18
-  slices 4-5, 26, 27, 29, 30, 31, 32 and 33; Guided re-exports every name, so
+  slices 4-5, 26, 27, 29, 30, 31, 32, 33 and 34; Guided re-exports every name, so
   old paths still work).
 - `ModernDisplaySketchCore.py` — the headless S6 spline core
   (fit-point / control-point curve builders, natural tangents,
