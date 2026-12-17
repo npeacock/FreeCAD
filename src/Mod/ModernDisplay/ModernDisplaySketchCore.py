@@ -4,9 +4,10 @@ modify, offset, mirror/patterns, constraints, snap, S5 create,
 S3 live-box values, constraint grey-out, tangent-arc helpers,
 S3 create, S4 circles/arcs,
 S4 live-box values, S8b assumption log,
-parameters / drag values, SK-H1 sketch-health cleanup.
+parameters / drag values, SK-H1 sketch-health cleanup,
+plane entries.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-25 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-25 and 28 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -23,9 +24,9 @@ ensure.  Slice 8 is the headless core status / plane-pick /
 grid+snap cluster (status + summary, origin-plane and planar-
 face picks, the canvas plane hit-test, sketcher snap params,
 grid visibility, and the session defaults apply/restore);
-``plane_entries`` stays in ModernDisplaySketch because it
-locally imports ModernDisplayGuided, which this leaf module
-must not depend on.  Slice 9 is the S2 dimension parse/spec
+``plane_entries`` stayed in ModernDisplaySketch then
+because it locally imported ModernDisplayGuided; it joined
+this module in slice 28 (below).  Slice 9 is the S2 dimension parse/spec
 cluster: typed-value parsing (dimension / signed / angle),
 display formatting, dimension specs for edge / point / pair
 picks, the spec measured value, and the Sketcher constraint
@@ -131,6 +132,20 @@ the Sketch path.  The cluster's inner Sketcher / Part
 imports move verbatim (both already top-level imports
 here, so the exact-import set gains only the registry
 leaf).
+Slice 28 is the plane-entries helper: the pick dialog's
+origin-plane / planar-face list.  It reads origin_planes /
+planar_faces, which live in the headless
+ModernDisplayGuidedCore since slice 26, so this module now
+imports GuidedCore directly instead of Sketch locally
+importing Guided -- deliberate: GuidedCore imports only
+FreeCAD (App), Part and the Parameters leaf, and never
+Sketch, SketchCore or Guided, so SketchCore -> GuidedCore
+cannot cycle back, and SketchCore-first pulls in GuidedCore
+but neither Sketch nor Guided (gate-proven both orders).
+The pick dialog in Sketch resolves plane_entries through
+the shim; the S14 visibility cluster stays in Sketch
+(slice_active / set_slice read the Gui global, the layer
+move locally imports SketcherGui).
 No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
@@ -142,8 +157,10 @@ applicability check) plus FreeCAD
 (App), Part and Sketcher (App-level) and the leaves
 ModernDisplayAssumptions (slice 23; imports nothing),
 ModernDisplayParameters (slice 24; FreeCAD +
-standard library only) and ModernDisplayRegistry
-(slice 25; imports nothing), so this module imports
+standard library only), ModernDisplayRegistry
+(slice 25; imports nothing) and ModernDisplayGuidedCore
+(slice 28; FreeCAD / Part / Parameters leaf only, never
+Sketch / SketchCore / Guided), so this module imports
 cleanly from FreeCADCmd and does not pull Sketch in.
 """
 
@@ -156,6 +173,7 @@ import Sketcher
 import ModernDisplayAssumptions as _Assumptions
 import ModernDisplayParameters as _Parameters
 import ModernDisplayRegistry as _Registry
+import ModernDisplayGuidedCore as _GuidedCore
 
 
 # ---------------------------------------------------------------------------
@@ -8437,3 +8455,41 @@ def dimension_anchor(sketch, index):
     except Exception:
         return None
     return None
+
+
+# ---------------------------------------------------------------------------
+# Plane entries for the pick dialog (headless-safe), moved
+# from ModernDisplaySketch in R-18 slice 28.  The rest of
+# the status / plane / grid+snap cluster joined this module
+# in slice 8; plane_entries stayed in Sketch then because
+# it locally imported ModernDisplayGuided.  origin_planes /
+# planar_faces live in ModernDisplayGuidedCore since slice
+# 26, so the function now resolves them through this
+# module's deliberate top-level GuidedCore import (the only
+# change from the Sketch text: the local-import try/except
+# is gone and the two call sites name _GuidedCore).
+# GuidedCore imports only FreeCAD / Part / the Parameters
+# leaf and never Sketch, SketchCore or Guided, so there is
+# no cycle either import order.  The pick dialog in Sketch
+# resolves plane_entries through the shim; the S14
+# visibility cluster (Gui global / SketcherGui) stayed.
+# ---------------------------------------------------------------------------
+
+def plane_entries(doc, body):
+    """[(label, support)] for the pick dialog's list fallback.
+
+    Origin planes first, then the Tip's planar faces — the same
+    sources the guided panels' plane combo uses (``origin_planes``
+    + ``planar_faces``), wrapped as ``create_sketch`` supports.
+    """
+    entries = []
+    try:
+        for label, obj in _GuidedCore.origin_planes(body):
+            entries.append((label, (obj, "")))
+    except Exception:
+        pass
+    try:
+        entries.extend(_GuidedCore.planar_faces(body))
+    except Exception:
+        pass
+    return entries

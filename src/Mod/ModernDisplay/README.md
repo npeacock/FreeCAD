@@ -394,8 +394,9 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   contrast ensure), the core status / plane-pick /
   grid+snap cluster (status readout, origin-plane and
   planar-face picks, canvas plane hit-test, snap params,
-  session defaults apply/restore; `plane_entries` stays in
-  Sketch because it locally imports Guided), the S2
+  session defaults apply/restore; `plane_entries` joined
+  in slice 28, resolving origin planes / planar faces
+  through SketchCore's deliberate GuidedCore import), the S2
   dimension parse/spec cluster (typed-value parsing,
   display formatting, dimension specs, measured values,
   constraint-for-spec) and the S2/S9 dimension
@@ -426,8 +427,9 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   circles/arcs cluster, the S4 live-box values
   cluster, the S8b assumption-log cluster, the
   parameters / drag cluster and the SK-H1
-  sketch-health cleanup cluster; split
-  out of `ModernDisplaySketch.py` in R-18 slices 6-25;
+  sketch-health cleanup cluster and the plane-entries
+  helper; split out of `ModernDisplaySketch.py` in R-18
+  slices 6-25 and 28;
   Sketch re-exports every name, so old paths still
   work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature

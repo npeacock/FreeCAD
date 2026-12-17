@@ -3999,10 +3999,24 @@
     "r18s27_snapshot_agree",
     "r18s27_junk_agree",
     "r18s27_stale_snapshot_agree",
-    "r18s27_reopened_name_not_stale_doc"
+    "r18s27_reopened_name_not_stale_doc",
+    "r18s28_sketchcore_module_imports",
+    "r18s28_identity_plane_entries",
+    "r18s28_all_moved_names_identity",
+    "r18s28_moved_defs_live_in_sketchcore",
+    "r18s28_sketch_source_has_no_moved_defs",
+    "r18s28_sketchcore_exact_imports",
+    "r18s28_guidedcore_never_imports_sketch",
+    "r18s28_fresh_sketchcore_first_no_cycle",
+    "r18s28_fresh_sketch_first_identity",
+    "r18s28_helpers_resolve_in_sketchcore_globals",
+    "r18s28_staying_code_stayed_in_sketch",
+    "r18s28_plane_entries_no_tip_agree",
+    "r18s28_plane_entries_agree",
+    "r18s28_junk_agree"
    ]
   },
-  "total": 712
+  "total": 726
  },
  "r19_gui": {
   "gates": {

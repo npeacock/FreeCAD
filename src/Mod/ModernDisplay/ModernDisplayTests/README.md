@@ -90,7 +90,8 @@ they differ, this package wins and the mirror is re-synced
   S3 create cluster, the S4 circles/arcs cluster, the
   S4 live-box values cluster, the S8b assumption-log
   cluster, the parameters / drag cluster and the
-  SK-H1 sketch-health cleanup cluster in
+  SK-H1 sketch-health cleanup cluster and the
+  plane-entries helper (slice 28) in
   `ModernDisplaySketchCore.py` behind the
   `ModernDisplaySketch` shim (identity, live rebound-state
   delegation, no cycle either import order, pack apply/revert

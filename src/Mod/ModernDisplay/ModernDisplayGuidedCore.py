@@ -42,8 +42,13 @@ needed.  Its two neighbours stayed in Guided on
 purpose: close_gaps_by_coincidence reads the Sketcher
 global and create_sketch locally imports
 ModernDisplaySketch; neither belongs in this headless
-core.  Sketch's plane_entries keeps resolving
-origin_planes / planar_faces through the Guided shim.
+core.  Sketch's plane_entries resolved origin_planes /
+planar_faces through the Guided shim until slice 28,
+when it moved to ModernDisplaySketchCore, which now
+imports this module directly (deliberate: this module
+imports only FreeCAD / Part / the Parameters leaf and
+never Sketch, SketchCore or Guided, so SketchCore ->
+GuidedCore cannot cycle).
 
 Slice 27 added the document/Body helpers:
 ensure_document, doc_is_live, snapshot_live_doc,
@@ -1125,8 +1130,9 @@ def create_guided_revolution(doc, body, sketch, axis_ref, angle=360.0):
 # ModernDisplayGuided in R-18 slice 26: sketch discovery,
 # closure checks, open-gap records, the construction fix
 # and the origin-plane / planar-face picks.  The guided
-# panels (and Sketch's plane_entries, through the Guided
-# shim) resolve these through the Guided re-export shim;
+# panels resolve these through the Guided re-export shim
+# (SketchCore's plane_entries imports this module
+# directly since slice 28);
 # nothing here touches Qt or the view, and the cluster
 # references no module global, so no import joins this
 # module.  close_gaps_by_coincidence (Sketcher global)
