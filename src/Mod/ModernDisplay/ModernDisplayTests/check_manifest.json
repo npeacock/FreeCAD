@@ -4026,10 +4026,34 @@
     "r18s29_staying_code_stayed_in_guided",
     "r18s29_near_gap_close_agree",
     "r18s29_far_gap_agree",
-    "r18s29_closed_and_junk_agree"
+    "r18s29_closed_and_junk_agree",
+    "r18s30_guidedcore_module_imports",
+    "r18s30_identity_pocket_params_for_interval",
+    "r18s30_identity_TWO_DIMENSIONS_UNAVAILABLE",
+    "r18s30_identity_two_lengths_refusal",
+    "r18s30_identity_pocket_cut_interval",
+    "r18s30_identity_pocket_tool_shape_faces",
+    "r18s30_identity_pocket_tool_shape",
+    "r18s30_identity_pocket_removed_volume",
+    "r18s30_identity_pocket_removed_volume_faces",
+    "r18s30_identity_create_guided_pocket",
+    "r18s30_all_moved_names_identity",
+    "r18s30_moved_defs_live_in_guidedcore",
+    "r18s30_guided_source_has_no_moved_defs",
+    "r18s30_guidedcore_exact_imports",
+    "r18s30_fresh_guidedcore_first_no_cycle",
+    "r18s30_fresh_guided_first_identity",
+    "r18s30_helpers_resolve_in_guidedcore_globals",
+    "r18s30_staying_code_stayed_in_guided",
+    "r18s30_params_and_refusal_agree",
+    "r18s30_cut_interval_agree",
+    "r18s30_tool_shape_faces_agree",
+    "r18s30_removed_volume_agree",
+    "r18s30_create_guided_pocket_agree",
+    "r18s30_junk_agree"
    ]
   },
-  "total": 739
+  "total": 763
  },
  "r19_gui": {
   "gates": {

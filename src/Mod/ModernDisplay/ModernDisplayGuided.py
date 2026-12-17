@@ -557,7 +557,7 @@ import ModernDisplayParameters as _Parameters
 import ModernDisplayPanelBase as _PanelBase
 from ModernDisplayPanelBase import GuidedTaskPanelBase
 
-# R-18 slices 4-5 + 26-27 + 29 shim: re-export the F12/F8/F7
+# R-18 slices 4-5 + 26-27 + 29-30 shim: re-export the F12/F8/F7
 # headless cluster, the Piece 2 revolve core (plus the
 # profile_faces / tool_interval / tool_shape_from_faces /
 # _base_shape / _detect_from_tool helpers both sides call),
@@ -568,7 +568,12 @@ from ModernDisplayPanelBase import GuidedTaskPanelBase
 # snapshot_live_doc / get_bodies / feature_parent_body) and
 # the close-gaps helper (close_gaps_by_coincidence, slice
 # 29; GuidedCore now imports Sketcher directly, guarded
-# exactly as below, since Sketcher is App-level)
+# exactly as below, since Sketcher is App-level) and the
+# guided Pocket core helpers (slice 30: the interval /
+# tool-shape / removed-volume helpers, the two-lengths
+# refusal and create_guided_pocket -- the bounded
+# helpers-first subset of the Pocket core; the Pocket
+# panel itself stays below)
 # from their new home.  These are the same objects, not
 # copies; no rebound state is involved.
 # create_sketch (locally imports ModernDisplaySketch) and
@@ -638,6 +643,15 @@ from ModernDisplayGuidedCore import (  # noqa: F401
     snapshot_live_doc,
     get_bodies,
     feature_parent_body,
+    pocket_params_for_interval,
+    TWO_DIMENSIONS_UNAVAILABLE,
+    two_lengths_refusal,
+    pocket_cut_interval,
+    pocket_tool_shape_faces,
+    pocket_tool_shape,
+    pocket_removed_volume,
+    pocket_removed_volume_faces,
+    create_guided_pocket,
 )
 
 try:
@@ -2315,277 +2329,22 @@ def detect_operation_faces(body, faces, normal, length, length2=0.0,
     return _detect_from_tool(body, tool, feature)
 
 
-def pocket_params_for_interval(lo, hi):
-    """Pocket (Type, Length, Length2, Reversed, Midplane) whose cut
-    volume is exactly the tool interval [lo, hi] along the sketch
-    normal.  Pocket cuts -normal by default (Dec 5 finding), so the
-    mapping mirrors the Pad tool interval (see tool_interval)."""
-    lo = float(lo)
-    hi = float(hi)
-    if lo < 0.0 and hi > 0.0 and abs(lo + hi) < 1e-9:
-        return ("Length", hi - lo, 0.0, False, True)
-    if lo == 0.0:
-        return ("Length", hi, 0.0, True, False)
-    if hi == 0.0:
-        return ("Length", -lo, 0.0, False, False)
-    return ("TwoLengths", -lo, hi, False, False)
-
-
-# F4 (D6): the stock two-sided extent with different lengths cannot
-# be built on this version — the feature comes out invalid — so the
-# guided panels never write "TwoLengths" to a feature: the option is
-# disabled-with-reason and the commit path refuses it loudly instead.
-# The underlying repair is C-SH1. Defined at module level (outside
-# the Gui-only block below) so the SH-5 corpus case can assert the
-# refusal headlessly.
-TWO_DIMENSIONS_UNAVAILABLE = (
-    "\u201cTwo dimensions\u201d is not available yet: two-sided "
-    "with different lengths cannot be built in this version. "
-    "Use Direction \u201cTwo sides\u201d, or two one-sided "
-    "features, instead.")
-
-
-def two_lengths_refusal(type_):
-    """The F4 (D6) refusal for a two-sided extent with different
-    lengths: the user-facing reason, or None when the type is
-    buildable. Shared by the panels' validation and commit paths so
-    the reason cannot drift — and by the SH-5 corpus case, which
-    asserts the refusal headlessly."""
-    if type_ == "TwoLengths":
-        return TWO_DIMENSIONS_UNAVAILABLE
-    return None
-
-
-# ---------------------------------------------------------------------------
-# Piece 6a core: guided Pocket — cut interval / removed volume (GUI-optional)
-# ---------------------------------------------------------------------------
-
-def pocket_cut_interval(length, length2, type_, reversed_, midplane,
-                        side=None):
-    """(lo, hi) along the sketch normal that a Pocket with these
-    params actually removes, or None for an unbounded / unbuildable
-    type.
-
-    Pocket cuts -normal by default (Dec 5 finding — the trap this
-    piece surfaces): Length extends -normal, Reversed flips it to
-    +normal; Midplane splits Length either side.  This is the inverse
-    of ``pocket_params_for_interval`` (which maps a Pad interval to
-    Pocket params); the two agree on every case the panel offers.
-    "ThroughAll" is unbounded, so it returns None — use
-    ``pocket_tool_shape`` with a base shape for that case.
-    "?TwoLengths" returns None too: stock 26.3 cannot build such a
-    Pocket at all ("Resulting fused extrusion is null", measured
-    Dec 5 in every SideType combination), so there is no interval a
-    panel could honestly show for it.
-    """
-    length = float(length)
-    if type_ == "ThroughAll":
-        return None
-    if type_ != "Length":
-        return None
-    if side == "Two sides":
-        # R-19 (probed): Length goes the Reversed way, Length2
-        # the other way.
-        if reversed_:
-            return (-float(length2), length)
-        return (-length, float(length2))
-    if side == "Symmetric" or midplane:
-        return (-length / 2.0, length / 2.0)
-    if reversed_:
-        return (0.0, length)
-    return (-length, 0.0)
-
-
-def pocket_tool_shape_faces(faces, normal, origin, length, length2=0.0,
-                            type_="Length", reversed_=False, midplane=False,
-                            base_shape=None, side=None):
-    """The tool solid a Pocket with these params would remove, for
-    given faces + normal + origin (F2: a solid-face profile has no
-    sketch placement to take the normal and origin from — the face
-    supplies both). "ThroughAll" extrudes the profile through the
-    base solid's whole extent along the normal in the cut direction.
-    Returns None when there is no tool (no profile faces, no base
-    for ThroughAll, empty interval).
-    """
-    if type_ == "ThroughAll":
-        if not faces or base_shape is None:
-            return None
-        try:
-            bbox = base_shape.BoundBox
-            corners = [
-                App.Vector(x, y, z)
-                for x in (bbox.XMin, bbox.XMax)
-                for y in (bbox.YMin, bbox.YMax)
-                for z in (bbox.ZMin, bbox.ZMax)
-            ]
-            dots = [(c - origin).dot(normal) for c in corners]
-            lo = min(dots) - 1.0
-            hi = max(dots) + 1.0
-        except Exception:
-            return None
-        if side == "Symmetric" or midplane:
-            span_lo, span_hi = lo, hi
-        elif side == "Two sides":
-            # R-19 (probed): through-all on the Reversed side,
-            # Length2 on the other.
-            if reversed_:
-                span_lo, span_hi = -float(length2), hi
-            else:
-                span_lo, span_hi = lo, float(length2)
-        elif reversed_:
-            span_lo, span_hi = 0.0, hi
-        else:
-            span_lo, span_hi = lo, 0.0
-        if span_hi - span_lo <= 0.0:
-            return None
-        solids = []
-        for face in faces:
-            try:
-                solid = face.extrude(normal * (span_hi - span_lo))
-            except Exception:
-                continue
-            if abs(span_lo) > 1e-9:
-                try:
-                    solid.translate(normal * span_lo)
-                except Exception:
-                    pass
-            solids.append(solid)
-        if not solids:
-            return None
-        tool = solids[0]
-        for extra in solids[1:]:
-            try:
-                tool = tool.fuse(extra)
-            except Exception:
-                pass
-        return tool
-    interval = pocket_cut_interval(length, length2, type_, reversed_,
-                                   midplane, side=side)
-    if interval is None:
-        return None
-    lo, hi = interval
-    if hi - lo <= 0.0:
-        return None
-    tool = tool_shape_from_faces(faces, normal, hi - lo, 0.0, "Length",
-                                 False, False)
-    if tool is None:
-        return None
-    if abs(lo) > 1e-9:
-        try:
-            tool.translate(normal * lo)
-        except Exception:
-            pass
-    return tool
-
-
-def pocket_tool_shape(sketch, subs, length, length2=0.0, type_="Length",
-                      reversed_=False, midplane=False, base_shape=None,
-                      side=None):
-    """The tool solid a Pocket with these params would remove.
-
-    Bounded types use the cut interval (see pocket_cut_interval)
-    via the shared ``tool_shape`` builder, translated to the
-    interval.  "ThroughAll" extrudes the profile through the base
-    solid's whole extent along the sketch normal in the cut
-    direction (Reversed False cuts -normal, True +normal — measured
-    Dec 5), so the removed volume is computable even though the
-    extent is unbounded.  Returns None when there is no tool (no
-    profile faces, no base for ThroughAll, empty interval).
-    """
-    faces = profile_faces(sketch, subs)
-    if not faces:
-        return None
-    try:
-        normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
-    except Exception:
-        normal = App.Vector(0, 0, 1)
-    try:
-        origin = sketch.Placement.Base
-    except Exception:
-        origin = App.Vector(0, 0, 0)
-    return pocket_tool_shape_faces(faces, normal, origin, length,
-                                   length2, type_, reversed_, midplane,
-                                   base_shape, side=side)
-
-
-def pocket_removed_volume(body, sketch, subs, length, length2=0.0,
-                          type_="Length", reversed_=False, midplane=False,
-                          feature=None, side=None):
-    """Volume in mm^3 the Pocket params would remove from the Body's
-    existing solid, 0.0 when the tool misses it entirely, None when
-    there is no solid to cut or no tool to cut with.
-
-    This is the panel's headline check (Piece 6a): a Pocket whose
-    tool misses the solid removes NOTHING yet stays valid in stock
-    PartDesign (measured Dec 5: Length 5, Reversed False on the
-    corpus solid leaves 1000 mm^3, feature valid) — the panel must
-    say so instead of silently succeeding.  Computed geometrically
-    (tool ∩ base), so it does not depend on the feature's recompute
-    state or the live-preview flag.
-    """
-    base_shape = _base_shape(body, feature)
-    if base_shape is None:
-        return None
-    tool = pocket_tool_shape(sketch, subs, length, length2, type_,
-                             reversed_, midplane, base_shape, side=side)
-    if tool is None:
-        return None
-    try:
-        common = tool.common(base_shape)
-        if common is None or common.isNull():
-            return 0.0
-        return float(common.Volume)
-    except Exception:
-        return None
-
-
-def pocket_removed_volume_faces(body, faces, normal, origin, length,
-                                length2=0.0, type_="Length",
-                                reversed_=False, midplane=False,
-                                feature=None, side=None):
-    """Volume in mm^3 the Pocket params would remove, for a solid-face
-    profile (F2): the same geometric (tool ∩ base) rule as
-    ``pocket_removed_volume``, with the tool built from the picked
-    face along its normal. ``origin`` is the face's centre of mass
-    (the ThroughAll extent reference).
-    """
-    base_shape = _base_shape(body, feature)
-    if base_shape is None:
-        return None
-    tool = pocket_tool_shape_faces(faces, normal, origin, length,
-                                   length2, type_, reversed_, midplane,
-                                   base_shape, side=side)
-    if tool is None:
-        return None
-    try:
-        common = tool.common(base_shape)
-        if common is None or common.isNull():
-            return 0.0
-        return float(common.Volume)
-    except Exception:
-        return None
-
-
-def create_guided_pocket(doc, body, sketch, depth=5.0, reversed_=True):
-    """Create a Pocket on ``sketch`` in ``body`` and recompute.
-
-    The headless mirror of what the guided Pocket panel commits:
-    stock ``PartDesign::Pocket``, ``Profile = sketch``, Type Length,
-    Length ``depth``, Reversed ``reversed_`` (default True — the
-    panel default, cutting +normal into the corpus solid; stock
-    Reversed False cuts -normal, away from it).  No transaction is
-    opened here — the GUI panel owns the transaction; the headless
-    corpus calls this directly.
-    """
-    pocket = doc.addObject("PartDesign::Pocket", "Pocket")
-    body.addObject(pocket)
-    if sketch is not None:
-        pocket.Profile = sketch
-    pocket.Type = "Length"
-    pocket.Length = float(depth)
-    pocket.Reversed = bool(reversed_)
-    doc.recompute()
-    return pocket
+# The guided Pocket core helpers (pocket_params_for_interval,
+# TWO_DIMENSIONS_UNAVAILABLE / two_lengths_refusal,
+# pocket_cut_interval, pocket_tool_shape_faces /
+# pocket_tool_shape, pocket_removed_volume /
+# pocket_removed_volume_faces and create_guided_pocket)
+# moved verbatim to ModernDisplayGuidedCore in R-18
+# slice 30 and are re-exported above; the panel code
+# below resolves them through the shim.  This is the
+# bounded helpers-first subset of the Pocket core: the
+# cluster reads only the App global (already imported in
+# GuidedCore under the same alias) and GuidedCore-resident
+# helpers (profile_faces / tool_shape_from_faces /
+# _base_shape), so no new import was needed and
+# GuidedCore still never imports Guided, Sketch or
+# SketchCore (no cycle either import order).  The Pocket
+# panel itself stays below in the Gui-only block.
 
 
 # ---------------------------------------------------------------------------

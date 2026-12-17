@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-29.
+# verify_r18_gui.py -- R-18 file splits, slices 1-30.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -261,11 +261,31 @@
 # create_guided_pad (still in Guided; create_sketch
 # already witnessed in those checks).  create_sketch
 # stayed in Guided: it locally imports
-# ModernDisplaySketch, and a GuidedCore -> Sketch edge
+# imports ModernDisplaySketch, and a GuidedCore -> Sketch edge
 # would cycle through the shim now that SketchCore
-# imports GuidedCore (slice 28).
+# imports GuidedCore (slice 28).  Slice 30: the guided
+# Pocket core helpers (pocket_params_for_interval,
+# TWO_DIMENSIONS_UNAVAILABLE / two_lengths_refusal,
+# pocket_cut_interval, pocket_tool_shape_faces /
+# pocket_tool_shape, pocket_removed_volume /
+# pocket_removed_volume_faces, create_guided_pocket)
+# moved from ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided shim --
+# the bounded helpers-first subset of the Pocket core
+# (the Pocket panel stays in Guided's Gui-only block).
+# The cluster reads only the App global (already
+# imported in GuidedCore under the same alias) and
+# GuidedCore-resident helpers (profile_faces,
+# tool_shape_from_faces, _base_shape), so GuidedCore's
+# exact-import set is unchanged and it still never
+# imports Guided, Sketch or SketchCore (no cycle either
+# import order, gate-proven both orders).  The slice-4
+# staying-code witness that named
+# pocket_params_for_interval now names hole_points
+# (still in Guided; tool_shape / ensure_body already
+# witness in that check).
 # This gate pins the split contract
-# for all twenty-nine: every old
+# for all thirty: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -666,6 +686,16 @@ MOVED_S28 = """plane_entries""".split()
 # Every name R-18 slice 29 moved (the Guided close-gaps
 # helper: 1 function, no constants).
 MOVED_S29 = """close_gaps_by_coincidence""".split()
+
+
+# Every name R-18 slice 30 moved (the guided Pocket core
+# helpers: 8 functions, 1 constant).
+MOVED_S30 = """pocket_params_for_interval
+TWO_DIMENSIONS_UNAVAILABLE two_lengths_refusal
+pocket_cut_interval pocket_tool_shape_faces
+pocket_tool_shape pocket_removed_volume
+pocket_removed_volume_faces
+create_guided_pocket""".split()
 
 
 def _top_level_defs(path):
@@ -2320,6 +2350,77 @@ def _fresh_import_order_s29(first, second):
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
+def _fresh_import_order_s30(first, second):
+    """Slice-30 twin of _fresh_import_order_s29: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    guided Pocket core helpers.  GuidedCore-first must
+    pull in neither Guided nor Sketch (the Pocket
+    cluster added no import)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S30_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S30_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S30_IDENTITY',"
+        " Guided.pocket_params_for_interval"
+        " is Core.pocket_params_for_interval"
+        " and Guided.TWO_DIMENSIONS_UNAVAILABLE"
+        " is Core.TWO_DIMENSIONS_UNAVAILABLE"
+        " and Guided.two_lengths_refusal"
+        " is Core.two_lengths_refusal"
+        " and Guided.pocket_cut_interval"
+        " is Core.pocket_cut_interval"
+        " and Guided.pocket_tool_shape_faces"
+        " is Core.pocket_tool_shape_faces"
+        " and Guided.pocket_tool_shape"
+        " is Core.pocket_tool_shape"
+        " and Guided.pocket_removed_volume"
+        " is Core.pocket_removed_volume"
+        " and Guided.pocket_removed_volume_faces"
+        " is Core.pocket_removed_volume_faces"
+        " and Guided.create_guided_pocket"
+        " is Core.create_guided_pocket"
+        " and Core.create_guided_pocket.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.hole_points.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'hole_points'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s30-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s30_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S30_SECOND_LOADED True" in out
+    sketch_loaded = "R18S30_SKETCH_LOADED True" in out
+    identity = "R18S30_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
 try:
     import ModernDisplayCmd as Cmd
     import ModernDisplayPacks as Packs
@@ -2823,7 +2924,7 @@ try:
 
     check("r18s4_staying_code_stayed_in_guided",
           Guided.tool_shape.__module__ == "ModernDisplayGuided"
-          and Guided.pocket_params_for_interval.__module__
+          and Guided.hole_points.__module__
           == "ModernDisplayGuided"
           and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
@@ -9088,6 +9189,240 @@ try:
               == (0, 0))
     finally:
         App.closeDocument(_doc29.Name)
+
+    # --- R-18 slice 30: guided Pocket core helpers ---
+    check("r18s30_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S30:
+        check("r18s30_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s30_all_moved_names_identity",
+          len(MOVED_S30) == 9
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S30),
+          "moved=%d" % len(MOVED_S30))
+
+    _defined_s30 = [n for n in MOVED_S30
+                    if callable(getattr(Core, n))]
+    check("r18s30_moved_defs_live_in_guidedcore",
+          len(_defined_s30) == 8
+          and all(getattr(Core, n).__module__
+                  == "ModernDisplayGuidedCore"
+                  for n in _defined_s30),
+          "defined=%d" % len(_defined_s30))
+
+    guided_defs30 = _top_level_defs(Guided.__file__)
+    check("r18s30_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S30 if n in guided_defs30],
+          "leaked=%s" % [n for n in MOVED_S30
+                         if n in guided_defs30])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree30 = _ast.parse(fh.read(), Core.__file__)
+    core_imports30 = []
+    for node in _ast.walk(core_tree30):
+        if isinstance(node, _ast.Import):
+            core_imports30 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports30.append(node.module)
+    check("r18s30_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports30
+          and "ModernDisplaySketch" not in core_imports30
+          and "ModernDisplaySketchCore" not in core_imports30
+          and "SketcherGui" not in core_imports30
+          and "FreeCADGui" not in core_imports30
+          and sorted(set(core_imports30))
+          == ["FreeCAD", "ModernDisplayParameters", "Part",
+              "Sketcher"],
+          "imports=%s" % sorted(set(core_imports30)))
+
+    ok, detail = _fresh_import_order_s30(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s30_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s30(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s30_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s30_helpers_resolve_in_guidedcore_globals",
+          Core.pocket_tool_shape_faces.__globals__[
+              "pocket_cut_interval"] is Core.pocket_cut_interval
+          and Core.pocket_tool_shape_faces.__globals__[
+              "tool_shape_from_faces"]
+          is Core.tool_shape_from_faces
+          and Core.pocket_tool_shape_faces.__globals__[
+              "App"] is Core.App
+          and Core.pocket_tool_shape.__globals__[
+              "profile_faces"] is Core.profile_faces
+          and Core.pocket_tool_shape.__globals__[
+              "pocket_tool_shape_faces"]
+          is Core.pocket_tool_shape_faces
+          and Core.pocket_removed_volume.__globals__[
+              "_base_shape"] is Core._base_shape
+          and Core.pocket_removed_volume.__globals__[
+              "pocket_tool_shape"] is Core.pocket_tool_shape
+          and Core.pocket_removed_volume_faces.__globals__[
+              "pocket_tool_shape_faces"]
+          is Core.pocket_tool_shape_faces
+          and Core.two_lengths_refusal.__globals__[
+              "TWO_DIMENSIONS_UNAVAILABLE"]
+          is Core.TWO_DIMENSIONS_UNAVAILABLE
+          and Core.pocket_cut_interval.__defaults__ == (None,)
+          and Core.create_guided_pocket.__defaults__
+          == (5.0, True))
+
+    check("r18s30_staying_code_stayed_in_guided",
+          Guided.hole_points.__module__
+          == "ModernDisplayGuided"
+          and Guided.create_guided_hole.__module__
+          == "ModernDisplayGuided"
+          and Guided.tool_shape.__module__
+          == "ModernDisplayGuided"
+          and Guided.detect_operation.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "hole_points")
+          and not hasattr(Core, "create_guided_hole")
+          and not hasattr(Core, "tool_shape")
+          and not hasattr(Core, "detect_operation"))
+
+    check("r18s30_params_and_refusal_agree",
+          Guided.pocket_params_for_interval(-5.0, 5.0)
+          == ("Length", 10.0, 0.0, False, True)
+          and Core.pocket_params_for_interval(0.0, 5.0)
+          == ("Length", 5.0, 0.0, True, False)
+          and Guided.pocket_params_for_interval(-5.0, 0.0)
+          == ("Length", 5.0, 0.0, False, False)
+          and Core.pocket_params_for_interval(-3.0, 5.0)
+          == ("TwoLengths", 3.0, 5.0, False, False)
+          and Guided.two_lengths_refusal("TwoLengths")
+          is Guided.TWO_DIMENSIONS_UNAVAILABLE
+          and Core.two_lengths_refusal("TwoLengths")
+          is Core.TWO_DIMENSIONS_UNAVAILABLE
+          and Guided.two_lengths_refusal("Length") is None
+          and Core.two_lengths_refusal(None) is None)
+
+    check("r18s30_cut_interval_agree",
+          Guided.pocket_cut_interval(
+              5.0, 0.0, "Length", False, False) == (-5.0, 0.0)
+          and Core.pocket_cut_interval(
+              5.0, 0.0, "Length", True, False) == (0.0, 5.0)
+          and Guided.pocket_cut_interval(
+              5.0, 0.0, "Length", False, True) == (-2.5, 2.5)
+          and Core.pocket_cut_interval(
+              5.0, 3.0, "Length", False, False,
+              side="Two sides") == (-5.0, 3.0)
+          and Guided.pocket_cut_interval(
+              5.0, 3.0, "Length", True, False,
+              side="Two sides") == (-3.0, 5.0)
+          and Core.pocket_cut_interval(
+              5.0, 0.0, "ThroughAll", True, False) is None
+          and Guided.pocket_cut_interval(
+              5.0, 3.0, "TwoLengths", False, False) is None)
+
+    _face30 = _Part.Face(_Part.makePolygon([
+        App.Vector(0, 0, 0), App.Vector(10, 0, 0),
+        App.Vector(10, 10, 0), App.Vector(0, 10, 0),
+        App.Vector(0, 0, 0)]))
+    _normal30 = App.Vector(0, 0, 1)
+    _origin30 = App.Vector(0, 0, 0)
+    _box30 = _Part.makeBox(10.0, 10.0, 10.0)
+    _tool_g30 = Guided.pocket_tool_shape_faces(
+        [_face30], _normal30, _origin30, 5.0, reversed_=True)
+    _tool_c30 = Core.pocket_tool_shape_faces(
+        [_face30], _normal30, _origin30, 5.0, reversed_=False)
+    _tool_t30 = Core.pocket_tool_shape_faces(
+        [_face30], _normal30, _origin30, 5.0,
+        type_="ThroughAll", reversed_=True, base_shape=_box30)
+    check("r18s30_tool_shape_faces_agree",
+          abs(_tool_g30.Volume - 500.0) < 1e-6
+          and abs(_tool_g30.BoundBox.ZMin - 0.0) < 1e-6
+          and abs(_tool_g30.BoundBox.ZMax - 5.0) < 1e-6
+          and abs(_tool_c30.Volume - 500.0) < 1e-6
+          and abs(_tool_c30.BoundBox.ZMin + 5.0) < 1e-6
+          and abs(_tool_c30.BoundBox.ZMax - 0.0) < 1e-6
+          and abs(_tool_t30.Volume - 1100.0) < 1e-6
+          and abs(_tool_t30.BoundBox.ZMax - 11.0) < 1e-6)
+
+    def _make30(doc_name, create):
+        _doc = App.newDocument(doc_name)
+        _body = _doc.addObject("PartDesign::Body", "Body")
+        _sk = _doc.addObject("Sketcher::SketchObject", "Sketch")
+        _body.addObject(_sk)
+        _pts = [(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)]
+        for _p1, _p2 in zip(_pts, _pts[1:]):
+            _sk.addGeometry(
+                _Part.LineSegment(
+                    App.Vector(_p1[0], _p1[1], 0),
+                    App.Vector(_p2[0], _p2[1], 0)), False)
+        _doc.recompute()
+        _pad = Guided.create_guided_pad(_doc, _body, _sk, 10.0)
+        return _doc, _body, _sk, _pad
+
+    _doc30g, _body30g, _sk30g, _pad30g = _make30("r18s30g", None)
+    _doc30c, _body30c, _sk30c, _pad30c = _make30("r18s30c", None)
+    try:
+        check("r18s30_removed_volume_agree",
+              abs(_pad30g.Shape.Volume - 1000.0) < 1e-6
+              and abs(Guided.pocket_removed_volume(
+                  _body30g, _sk30g, None, 5.0,
+                  reversed_=True) - 500.0) < 1e-6
+              and abs(Core.pocket_removed_volume(
+                  _body30c, _sk30c, None, 5.0,
+                  reversed_=True) - 500.0) < 1e-6
+              and abs(Guided.pocket_removed_volume(
+                  _body30g, _sk30g, None, 5.0,
+                  reversed_=False) - 0.0) < 1e-6
+              and abs(Core.pocket_removed_volume(
+                  _body30c, _sk30c, None, 5.0,
+                  type_="ThroughAll",
+                  reversed_=True) - 1000.0) < 1e-6
+              and abs(Guided.pocket_tool_shape(
+                  _sk30g, None, 5.0,
+                  reversed_=True).Volume - 500.0) < 1e-6
+              and abs(Core.pocket_tool_shape(
+                  _sk30c, None, 5.0,
+                  reversed_=True).Volume - 500.0) < 1e-6)
+        _pocket_g30 = Guided.create_guided_pocket(
+            _doc30g, _body30g, _sk30g, depth=5.0)
+        _pocket_c30 = Core.create_guided_pocket(
+            _doc30c, _body30c, _sk30c, depth=5.0)
+        check("r18s30_create_guided_pocket_agree",
+              _pocket_g30.Type == "Length"
+              and _pocket_c30.Type == "Length"
+              and abs(float(_pocket_g30.Length) - 5.0) < 1e-9
+              and abs(float(_pocket_c30.Length) - 5.0) < 1e-9
+              and bool(_pocket_g30.Reversed) is True
+              and bool(_pocket_c30.Reversed) is True
+              and abs(_pocket_g30.Shape.Volume - 500.0) < 1e-6
+              and abs(_pocket_c30.Shape.Volume - 500.0) < 1e-6
+              and _body30g.Tip is _pocket_g30
+              and _body30c.Tip is _pocket_c30)
+    finally:
+        App.closeDocument(_doc30g.Name)
+        App.closeDocument(_doc30c.Name)
+
+    check("r18s30_junk_agree",
+          Guided.pocket_tool_shape_faces(
+              [], _normal30, _origin30, 5.0,
+              reversed_=True) is None
+          and Core.pocket_tool_shape_faces(
+              [_face30], _normal30, _origin30, 0.0,
+              reversed_=True) is None
+          and Guided.pocket_tool_shape_faces(
+              [_face30], _normal30, _origin30, 5.0,
+              type_="ThroughAll", reversed_=True) is None
+          and Core.pocket_removed_volume_faces(
+              None, [_face30], _normal30, _origin30, 5.0,
+              reversed_=True) is None
+          and Guided.pocket_removed_volume(
+              None, None, None, 5.0, reversed_=True) is None)
 
 except Exception as exc:
     import traceback
