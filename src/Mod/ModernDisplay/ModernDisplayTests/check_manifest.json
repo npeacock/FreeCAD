@@ -4085,10 +4085,38 @@
     "r18s32_offset_values_agree",
     "r18s32_face_reason_agree",
     "r18s32_create_plane_agree",
-    "r18s32_junk_agree"
+    "r18s32_junk_agree",
+    "r18s33_guidedcore_module_imports",
+    "r18s33_identity_SPLIT_PROFILE_MARGIN",
+    "r18s33_identity__same_obj",
+    "r18s33_identity_split_tool_reason",
+    "r18s33_identity_split_tool_plane",
+    "r18s33_identity_split_tool_label",
+    "r18s33_identity__plane_frame",
+    "r18s33_identity_split_tool_shape",
+    "r18s33_identity_split_preview_pieces",
+    "r18s33_identity_split_preview_volumes",
+    "r18s33_identity__add_profile_rectangle",
+    "r18s33_identity_create_split_profile",
+    "r18s33_identity_split_extend_reason",
+    "r18s33_identity_split_misses_reason",
+    "r18s33_identity_create_guided_split",
+    "r18s33_all_moved_names_identity",
+    "r18s33_moved_defs_live_in_guidedcore",
+    "r18s33_guided_source_has_no_moved_defs",
+    "r18s33_guidedcore_exact_imports",
+    "r18s33_fresh_guidedcore_first_no_cycle",
+    "r18s33_fresh_guided_first_identity",
+    "r18s33_globals_and_defaults",
+    "r18s33_staying_code_stayed_in_guided",
+    "r18s33_labels_and_reasons_agree",
+    "r18s33_tool_reason_agree",
+    "r18s33_preview_volumes_agree",
+    "r18s33_create_split_agree",
+    "r18s33_junk_agree"
    ]
   },
-  "total": 798
+  "total": 826
  },
  "r19_gui": {
   "gates": {

@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-32.
+# verify_r18_gui.py -- R-18 file splits, slices 1-33.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -312,9 +312,36 @@
 # still never imports Guided, Sketch or SketchCore
 # (no cycle either import order, gate-proven both
 # orders).  No earlier staying-code witness named a
-# moved name, so none was repointed.
+# moved name, so none was repointed.  Slice 33: the
+# guided split cluster (SPLIT_PROFILE_MARGIN,
+# _same_obj, split_tool_reason, split_tool_plane,
+# split_tool_label, _plane_frame, split_tool_shape,
+# split_preview_pieces, split_preview_volumes,
+# _add_profile_rectangle, create_split_profile,
+# split_extend_reason, split_misses_reason,
+# create_guided_split) moved from
+# ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided shim
+# (the Split Body panel stays in Guided's Gui-only
+# block).  Import-home decision (deliberate): the
+# cluster references only the App / Part / Sketcher
+# globals (already imported in GuidedCore, Sketcher
+# guarded exactly as in Guided), segment-local names
+# and builtins, plus a lazy inner BOPTools import
+# that moved verbatim inside split_preview_pieces
+# and joins GuidedCore's exact-import witness list
+# (the slice-4/5/26/27/28/29/30/31/32 exact-import
+# checks now pin
+# BOPTools alongside FreeCAD / ModernDisplayParameters
+# / Part / Sketcher); the cluster's local re-imports
+# of Part / Sketcher were not moved.  GuidedCore
+# still never imports Guided, Sketch or SketchCore
+# (no cycle either import order, gate-proven both
+# orders).  The slice-32 staying-code witness named
+# split_tool_plane, so it was repointed to
+# sweep_profile_reason.
 # This gate pins the split contract
-# for all thirty-two: every old
+# for all thirty-three: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -740,6 +767,16 @@ create_guided_mirror""".split()
 MOVED_S32 = """MM_PER_IN offset_plane_offset_mm
 offset_plane_face_reason
 create_guided_offset_plane""".split()
+
+
+# Every name R-18 slice 33 moved (the guided split
+# cluster: 13 functions, 1 constant).
+MOVED_S33 = """SPLIT_PROFILE_MARGIN _same_obj
+split_tool_reason split_tool_plane split_tool_label
+_plane_frame split_tool_shape split_preview_pieces
+split_preview_volumes _add_profile_rectangle
+create_split_profile split_extend_reason
+split_misses_reason create_guided_split""".split()
 
 
 def _top_level_defs(path):
@@ -2588,6 +2625,62 @@ def _fresh_import_order_s32(first, second):
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
+def _fresh_import_order_s33(first, second):
+    """Slice-33 twin of _fresh_import_order_s32: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    guided split cluster.  GuidedCore-first must pull
+    in neither Guided nor Sketch (the split cluster
+    added no top-level import; its BOPTools import is
+    lazy, inside split_preview_pieces)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S33_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S33_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S33_IDENTITY',"
+        " all(getattr(Guided, n) is getattr(Core, n)"
+        " for n in %r)"
+        " and Core.create_guided_split.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.loft_profile_reason.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'loft_profile_reason'))\n"
+        % (first, second, second, MOVED_S33))
+    home = _tempfile.mkdtemp(prefix="r18s33-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s33_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S33_SECOND_LOADED True" in out
+    sketch_loaded = "R18S33_SKETCH_LOADED True" in out
+    identity = "R18S33_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
 try:
     import ModernDisplayCmd as Cmd
     import ModernDisplayPacks as Packs
@@ -3056,7 +3149,8 @@ try:
     check("r18s4_guidedcore_never_imports_guided",
           "ModernDisplayGuided" not in core_imports
           and sorted(set(core_imports))
-          == ["FreeCAD", "ModernDisplayParameters", "Part",
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
               "Sketcher"],
           "imports=%s" % sorted(set(core_imports)))
 
@@ -3183,7 +3277,8 @@ try:
     check("r18s5_guidedcore_never_imports_guided",
           "ModernDisplayGuided" not in core_imports
           and sorted(set(core_imports))
-          == ["FreeCAD", "ModernDisplayParameters", "Part",
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
               "Sketcher"],
           "imports=%s" % sorted(set(core_imports)))
 
@@ -8762,7 +8857,8 @@ try:
           and "SketcherGui" not in core_imports26
           and "FreeCADGui" not in core_imports26
           and sorted(set(core_imports26))
-          == ["FreeCAD", "ModernDisplayParameters", "Part",
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
               "Sketcher"],
           "imports=%s" % sorted(set(core_imports26)))
 
@@ -8956,7 +9052,8 @@ try:
           and "SketcherGui" not in core_imports27
           and "FreeCADGui" not in core_imports27
           and sorted(set(core_imports27))
-          == ["FreeCAD", "ModernDisplayParameters", "Part",
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
               "Sketcher"],
           "imports=%s" % sorted(set(core_imports27)))
 
@@ -9125,7 +9222,8 @@ try:
           and "ModernDisplaySketchCore" not in core_imports28
           and "ModernDisplayGuided" not in core_imports28
           and sorted(set(core_imports28))
-          == ["FreeCAD", "ModernDisplayParameters", "Part",
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
               "Sketcher"],
           "imports=%s" % sorted(set(core_imports28)))
 
@@ -9264,7 +9362,8 @@ try:
           and "SketcherGui" not in core_imports29
           and "FreeCADGui" not in core_imports29
           and sorted(set(core_imports29))
-          == ["FreeCAD", "ModernDisplayParameters", "Part",
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
               "Sketcher"],
           "imports=%s" % sorted(set(core_imports29)))
 
@@ -9404,7 +9503,8 @@ try:
           and "SketcherGui" not in core_imports30
           and "FreeCADGui" not in core_imports30
           and sorted(set(core_imports30))
-          == ["FreeCAD", "ModernDisplayParameters", "Part",
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
               "Sketcher"],
           "imports=%s" % sorted(set(core_imports30)))
 
@@ -9638,7 +9738,8 @@ try:
           and "SketcherGui" not in core_imports31
           and "FreeCADGui" not in core_imports31
           and sorted(set(core_imports31))
-          == ["FreeCAD", "ModernDisplayParameters", "Part",
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
               "Sketcher"],
           "imports=%s" % sorted(set(core_imports31)))
 
@@ -9881,7 +9982,8 @@ try:
           and "SketcherGui" not in core_imports32
           and "FreeCADGui" not in core_imports32
           and sorted(set(core_imports32))
-          == ["FreeCAD", "ModernDisplayParameters", "Part",
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
               "Sketcher"],
           "imports=%s" % sorted(set(core_imports32)))
 
@@ -9911,13 +10013,13 @@ try:
           == (0.0, False))
 
     check("r18s32_staying_code_stayed_in_guided",
-          Guided.split_tool_plane.__module__
+          Guided.sweep_profile_reason.__module__
           == "ModernDisplayGuided"
           and Guided.loft_profile_reason.__module__
           == "ModernDisplayGuided"
           and Guided.hole_points.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "split_tool_plane")
+          and not hasattr(Core, "sweep_profile_reason")
           and not hasattr(Core, "loft_profile_reason")
           and not hasattr(Core, "hole_points"))
 
@@ -10079,6 +10181,328 @@ try:
     finally:
         App.closeDocument(_doc32j.Name)
     check("r18s32_junk_agree", _junk32)
+
+    # --- R-18 slice 33: guided split cluster ---
+    # Import-home decision (deliberate): App / Part /
+    # Sketcher already in GuidedCore (Sketcher guarded),
+    # lazy inner BOPTools moved verbatim and pinned in
+    # the exact-import list below; no Guided / Sketch /
+    # SketchCore import, no cycle either order.
+    check("r18s33_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S33:
+        check("r18s33_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s33_all_moved_names_identity",
+          len(MOVED_S33) == 14
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S33),
+          "moved=%d" % len(MOVED_S33))
+
+    _defined_s33 = [n for n in MOVED_S33
+                    if callable(getattr(Core, n))]
+    check("r18s33_moved_defs_live_in_guidedcore",
+          len(_defined_s33) == 13
+          and all(getattr(Core, n).__module__
+                  == "ModernDisplayGuidedCore"
+                  for n in _defined_s33),
+          "defined=%d" % len(_defined_s33))
+
+    guided_defs33 = _top_level_defs(Guided.__file__)
+    check("r18s33_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S33 if n in guided_defs33],
+          "leaked=%s" % [n for n in MOVED_S33
+                         if n in guided_defs33])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree33 = _ast.parse(fh.read(), Core.__file__)
+    core_imports33 = []
+    for node in _ast.walk(core_tree33):
+        if isinstance(node, _ast.Import):
+            core_imports33 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports33.append(node.module)
+    check("r18s33_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports33
+          and "ModernDisplaySketch" not in core_imports33
+          and "ModernDisplaySketchCore" not in core_imports33
+          and "SketcherGui" not in core_imports33
+          and "FreeCADGui" not in core_imports33
+          and sorted(set(core_imports33))
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
+              "Sketcher"],
+          "imports=%s" % sorted(set(core_imports33)))
+
+    ok, detail = _fresh_import_order_s33(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s33_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s33(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s33_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    # The cluster reads only the App / Part / Sketcher
+    # globals (already in GuidedCore), segment-local
+    # names and builtins, so the pin is: every moved
+    # function's globals are GuidedCore's namespace,
+    # plus SPLIT_PROFILE_MARGIN and the defaults
+    # (create_split_profile's margin default binds the
+    # segment-local constant, value 5.0).
+    check("r18s33_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in _defined_s33)
+          and Core.SPLIT_PROFILE_MARGIN == 5.0
+          and Core.create_split_profile.__defaults__
+          == (5.0,)
+          and Core.create_guided_split.__defaults__
+          == ("Split Body",)
+          and all(getattr(Core, n).__defaults__ is None
+                  for n in _defined_s33
+                  if n not in ("create_split_profile",
+                               "create_guided_split")))
+
+    check("r18s33_staying_code_stayed_in_guided",
+          Guided.loft_profile_reason.__module__
+          == "ModernDisplayGuided"
+          and Guided.sweep_profile_reason.__module__
+          == "ModernDisplayGuided"
+          and Guided.hole_points.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "loft_profile_reason")
+          and not hasattr(Core, "sweep_profile_reason")
+          and not hasattr(Core, "hole_points"))
+
+    def _vec33(v):
+        return tuple(round(float(c), 6)
+                     for c in (v.x, v.y, v.z))
+
+    _frame33 = Core._plane_frame(App.Vector(0, 0, 0),
+                                 App.Vector(1, 0, 0))
+    check("r18s33_labels_and_reasons_agree",
+          Guided.split_tool_label(None) == "\u2014"
+          and Core.split_tool_label(("plane", object()))
+          == "?"
+          and Guided.split_misses_reason()
+          == ("The plane misses the body \u2014 nothing "
+              "would be removed.")
+          and Core.split_extend_reason(None).startswith(
+              "Extend is a no-op for a datum plane")
+          and Guided.split_extend_reason(
+              ("plane", None)).startswith(
+              "Extend is a no-op for this datum plane")
+          and Core.split_extend_reason(
+              ("face", None)).startswith(
+              "Extend is available for this face")
+          and Guided._same_obj(None, None) is False
+          and Core._same_obj(object(), object()) is False
+          and _vec33(_frame33[1]) == (0.0, 0.0, -1.0)
+          and _vec33(_frame33[2]) == (0.0, 1.0, 0.0)
+          and _vec33(_frame33[3]) == (1.0, 0.0, 0.0))
+
+    def _rect33(doc, body, name, x0, y0, x1, y1):
+        _sk = doc.addObject("Sketcher::SketchObject", name)
+        body.addObject(_sk)
+        _pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1),
+                (x0, y0)]
+        for _p1, _p2 in zip(_pts, _pts[1:]):
+            _sk.addGeometry(
+                _Part.LineSegment(
+                    App.Vector(_p1[0], _p1[1], 0),
+                    App.Vector(_p2[0], _p2[1], 0)), False)
+        doc.recompute()
+        return _sk
+
+    def _face33(obj, axis, value):
+        for _i, _f in enumerate(obj.Shape.Faces):
+            if _f.Surface.TypeId != "Part::GeomPlane":
+                continue
+            _c = _f.CenterOfMass
+            _got = {"x": _c.x, "y": _c.y, "z": _c.z}[axis]
+            if abs(_got - value) < 1e-6:
+                return "Face%d" % (_i + 1)
+        return None
+
+    def _block33(doc_name):
+        _doc = App.newDocument(doc_name)
+        _body = _doc.addObject("PartDesign::Body", "Body")
+        _sk = _rect33(_doc, _body, "Sketch", 0, 0, 20, 10)
+        _pad = Guided.create_guided_pad(_doc, _body, _sk, 10.0)
+        return _doc, _body, _sk, _pad
+
+    _doc33, _body33, _sk33, _pad33 = _block33("r18s33reason")
+    try:
+        _top33 = _face33(_pad33, "z", 10.0)
+        _plane33 = Guided.create_guided_offset_plane(
+            _doc33, _body33, (_pad33, _top33),
+            distance_in=5.0 / 25.4, flip=False)
+        _body33b = _doc33.addObject("PartDesign::Body", "BodyB")
+        _sk33b = _rect33(_doc33, _body33b, "SketchB",
+                         30, 0, 40, 10)
+        _pad33b = Guided.create_guided_pad(
+            _doc33, _body33b, _sk33b, 10.0)
+        _origin33 = [o for o in _body33.Origin.OriginFeatures
+                     if getattr(o, "Role", "")
+                     == "XY_Plane"][0]
+        check("r18s33_tool_reason_agree",
+              _top33 == "Face6"
+              and abs(_pad33.Shape.Volume - 2000.0) < 1e-6
+              and Guided.split_tool_reason(
+                  _body33, _pad33, _top33) is None
+              and Core.split_tool_reason(
+                  _body33, _plane33, "Face1") is None
+              and Guided.split_tool_reason(
+                  _body33, None, _top33)
+              == "Select a splitting tool in the canvas."
+              and Core.split_tool_reason(
+                  _body33, _sk33, "Face1")
+              == ("Pick a datum plane or a planar face "
+                  "\u2014 not a sketch.")
+              and Guided.split_tool_reason(
+                  _body33, _pad33, "Edge1")
+              == ("Click a datum plane or a flat face "
+                  "\u2014 not an edge, a vertex, or the "
+                  "whole object.")
+              and Core.split_tool_reason(
+                  _body33, _pad33, "Face999")
+              == "That face does not exist on Pad."
+              and Guided.split_tool_reason(
+                  _body33, _origin33, "Face1")
+              == ("Pick a datum plane or a planar face "
+                  "\u2014 not an origin plane or axis.")
+              and Core.split_tool_reason(
+                  _body33, _pad33b,
+                  _face33(_pad33b, "z", 10.0))
+              == ("That face belongs to another Body "
+                  "\u2014 pick a face in Body.")
+              and Guided.split_tool_reason(
+                  _body33b, _plane33, "Face1")
+              == ("That plane belongs to another Body "
+                  "\u2014 pick a datum plane in BodyB.")
+              and Guided.split_tool_label(
+                  ("face", (_pad33, _top33))) == "Pad Face6"
+              and Core.split_tool_label(
+                  ("plane", _plane33)) == "Plane"
+              and Guided._same_obj(
+                  _pad33, _doc33.getObject(_pad33.Name))
+              is True
+              and Core._same_obj(_pad33, _sk33) is False)
+        _pt33, _nrm33 = Core.split_tool_plane(
+            ("plane", _plane33))
+        _shape33 = Guided.split_tool_shape(
+            ("plane", _plane33), _pad33.Shape)
+        _keep33, _off33 = Core.split_preview_pieces(
+            _pad33.Shape, ("plane", _plane33))
+        check("r18s33_preview_volumes_agree",
+              _vec33(_pt33) == (0.0, 0.0, 5.0)
+              and _vec33(_nrm33) == (0.0, 0.0, 1.0)
+              and abs(_shape33.Area - 900.0) < 1e-6
+              and _vec33(_shape33.CenterOfMass)
+              == (10.0, 5.0, 5.0)
+              and abs(_keep33.Volume - 1000.0) < 1e-6
+              and abs(_off33.Volume - 1000.0) < 1e-6
+              and abs(_keep33.BoundBox.ZMax - 5.0) < 1e-6
+              and abs(_off33.BoundBox.ZMin - 5.0) < 1e-6
+              and abs(Guided.split_preview_volumes(
+                  _pad33.Shape, ("plane", _plane33))[0]
+                  - 1000.0) < 1e-6
+              and abs(Guided.split_preview_volumes(
+                  _pad33.Shape, ("plane", _plane33))[1]
+                  - 1000.0) < 1e-6
+              and Core.split_preview_volumes(
+                  _pad33.Shape, ("face", (_pad33, _top33)))
+              == (None, None)
+              and Guided.split_preview_volumes(
+                  None, ("plane", _plane33)) == (None, None)
+              and Core.split_preview_pieces(
+                  None, ("plane", _plane33)) == (None, None))
+    finally:
+        App.closeDocument(_doc33.Name)
+
+    _doc33g, _body33g, _sk33g, _pad33g = _block33("r18s33sg")
+    _doc33c, _body33c, _sk33c, _pad33c = _block33("r18s33sc")
+    try:
+        _plane33g = Guided.create_guided_offset_plane(
+            _doc33g, _body33g,
+            (_pad33g, _face33(_pad33g, "z", 10.0)),
+            distance_in=5.0 / 25.4, flip=False)
+        _poc33g, _prof33g = Guided.create_guided_split(
+            _doc33g, _body33g, ("plane", _plane33g))
+        _plane33c = Core.create_guided_offset_plane(
+            _doc33c, _body33c,
+            (_pad33c, _face33(_pad33c, "z", 10.0)),
+            distance_in=5.0 / 25.4, flip=False)
+        _poc33c, _prof33c = Core.create_guided_split(
+            _doc33c, _body33c, ("plane", _plane33c))
+        check("r18s33_create_split_agree",
+              _poc33g.TypeId == "PartDesign::Pocket"
+              and _poc33g.Label == "Split Body"
+              and str(_poc33g.Type) == "UpToFace"
+              and _poc33g.UpToFace[0].Name == "Plane"
+              and list(_poc33g.UpToFace[1]) == ["Face1"]
+              and _prof33g.Name == "SketchSplit"
+              and abs(_poc33g.Shape.Volume - 1000.0) < 1e-6
+              and abs(_poc33g.Shape.BoundBox.ZMax - 5.0)
+              < 1e-6
+              and _body33g.Tip.Name == "SplitPocket"
+              and _poc33c.TypeId == "PartDesign::Pocket"
+              and _poc33c.Label == "Split Body"
+              and abs(_poc33c.Shape.Volume - 1000.0) < 1e-6
+              and abs(_poc33c.Shape.BoundBox.ZMax - 5.0)
+              < 1e-6
+              and _body33c.Tip.Name == "SplitPocket"
+              and len(_prof33c.Geometry) == 4
+              and len(_prof33c.Constraints) == 4)
+    finally:
+        App.closeDocument(_doc33g.Name)
+        App.closeDocument(_doc33c.Name)
+
+    _doc33j, _body33j, _sk33j, _pad33j = _block33("r18s33junk")
+    try:
+        _plane33j = Guided.create_guided_offset_plane(
+            _doc33j, _body33j,
+            (_pad33j, _face33(_pad33j, "z", 10.0)),
+            distance_in=0.5, flip=True)
+        _junk33 = (
+          Guided.split_tool_reason(_body33j, _pad33j, 3)
+          == ("Click a datum plane or a flat face "
+              "\u2014 not an edge, a vertex, or the "
+              "whole object.")
+          and Core.split_tool_reason(
+              _body33j, _pad33j, "FaceX")
+          == ("Click a datum plane or a flat face "
+              "\u2014 not an edge, a vertex, or the "
+              "whole object.")
+          and Guided.split_preview_volumes(
+              _pad33j.Shape, ("plane", _plane33j))
+          == (None, None))
+        try:
+            Core.create_guided_split(
+                _doc33j, _body33j, ("plane", _plane33j))
+            _junk33 = False
+        except ValueError as _exc33:
+            _junk33 = _junk33 and str(_exc33) == (
+                "The plane misses the body \u2014 "
+                "nothing would be removed.")
+        _empty33 = _doc33j.addObject(
+            "PartDesign::Body", "BodyEmpty")
+        try:
+            Guided.create_guided_split(
+                _doc33j, _empty33, ("plane", _plane33j))
+            _junk33 = False
+        except ValueError as _exc33:
+            _junk33 = _junk33 and str(_exc33) == (
+                "The target Body has no solid to split.")
+    finally:
+        App.closeDocument(_doc33j.Name)
+    check("r18s33_junk_agree", _junk33)
 
 except Exception as exc:
     import traceback

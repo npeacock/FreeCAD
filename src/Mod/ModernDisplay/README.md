@@ -392,12 +392,16 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   and the guided offset-plane helpers (slice 32:
   `MM_PER_IN`, `offset_plane_offset_mm` /
   `offset_plane_face_reason` /
-  `create_guided_offset_plane`),
+  `create_guided_offset_plane`) and the guided split
+  cluster (slice 33: `SPLIT_PROFILE_MARGIN`,
+  `split_tool_reason` / `split_tool_plane` /
+  `split_preview_volumes` / `create_split_profile` /
+  `create_guided_split` and helpers),
   plus the `profile_faces` /
   `tool_interval` / `tool_shape_from_faces` /
   `_base_shape` / `_detect_from_tool` helpers both sides
   call (split out of `ModernDisplayGuided.py` in R-18
-  slices 4-5, 26, 27, 29, 30, 31 and 32; Guided re-exports every name, so
+  slices 4-5, 26, 27, 29, 30, 31, 32 and 33; Guided re-exports every name, so
   old paths still work).
 - `ModernDisplaySketchCore.py` — the headless S6 spline core
   (fit-point / control-point curve builders, natural tangents,

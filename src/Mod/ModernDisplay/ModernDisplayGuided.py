@@ -557,7 +557,7 @@ import ModernDisplayParameters as _Parameters
 import ModernDisplayPanelBase as _PanelBase
 from ModernDisplayPanelBase import GuidedTaskPanelBase
 
-# R-18 slices 4-5 + 26-27 + 29-32 shim: re-export the F12/F8/F7
+# R-18 slices 4-5 + 26-27 + 29-33 shim: re-export the F12/F8/F7
 # headless cluster, the Piece 2 revolve core (plus the
 # profile_faces / tool_interval / tool_shape_from_faces /
 # _base_shape / _detect_from_tool helpers both sides call),
@@ -581,7 +581,23 @@ from ModernDisplayPanelBase import GuidedTaskPanelBase
 # stay below) and the guided offset-plane helpers
 # (slice 32: MM_PER_IN / offset_plane_offset_mm /
 # offset_plane_face_reason / create_guided_offset_plane;
-# the Offset Plane panel stays below)
+# the Offset Plane panel stays below) and the guided
+# split cluster (slice 33: SPLIT_PROFILE_MARGIN /
+# _same_obj / split_tool_reason / split_tool_plane /
+# split_tool_label / _plane_frame / split_tool_shape /
+# split_preview_pieces / split_preview_volumes /
+# _add_profile_rectangle / create_split_profile /
+# split_extend_reason / split_misses_reason /
+# create_guided_split; the Split Body panel stays
+# below).  The split cluster references only the App /
+# Part / Sketcher globals (already imported in
+# GuidedCore -- Sketcher guarded exactly as below --
+# so its local re-imports were not moved), segment-
+# local names and builtins, plus a lazy inner
+# BOPTools import that moved verbatim inside
+# split_preview_pieces; GuidedCore still never imports
+# Guided, Sketch or SketchCore (no cycle either
+# import order)
 # from their new home.  These are the same objects, not
 # copies; no rebound state is involved.
 # create_sketch (locally imports ModernDisplaySketch) and
@@ -669,6 +685,20 @@ from ModernDisplayGuidedCore import (  # noqa: F401
     offset_plane_offset_mm,
     offset_plane_face_reason,
     create_guided_offset_plane,
+    SPLIT_PROFILE_MARGIN,
+    _same_obj,
+    split_tool_reason,
+    split_tool_plane,
+    split_tool_label,
+    _plane_frame,
+    split_tool_shape,
+    split_preview_pieces,
+    split_preview_volumes,
+    _add_profile_rectangle,
+    create_split_profile,
+    split_extend_reason,
+    split_misses_reason,
+    create_guided_split,
 )
 
 try:
@@ -4661,364 +4691,32 @@ def create_guided_sweep(doc, body, profile, spine):
 # Guided, Sketch or SketchCore (no cycle either import
 # order).  The Offset Plane panel stays below in the
 # Gui-only block.
-# The v1 App mechanism (scope §2.2, verified by execution on 26.3):
-# there is NO PartDesign::Split feature. The net effect of Modern's
-# Split Body — Body1 sliced flat at the plane, cap gone, other bodies
-# untouched — is a stock PartDesign::Pocket, Type = "UpToFace",
-# UpToFace = the splitting tool, with a profile covering the FULL
-# cross-section of the target Body. The committed feature carries
-# Label "Split Body" while its TypeId stays PartDesign::Pocket
-# (architect condition 1; Neal's option-(a) decision, Dec 5).
-#
-# Q-P12b (profile choice): the face profile the scope first assumed
-# is valid for block-like models only. On the P0 corpus model (Pad +
-# revolved cylinder) it removes only 500 mm^3 and leaves the
-# cylinder's wings above the plane (kept 2856.1945, zmax 10.0),
-# while a sketch profile covering the full cross-section achieves
-# the true flat split (kept 2549.1021, zmax 5.0 — cross-checked
-# against independent Part::Slice verification 2549.1021 /
-# 807.0924). The panel therefore ALWAYS builds a profile sketch
-# covering the full cross-section (a rectangle over the Body's
-# bounding box projected onto the tool plane, with margin), on a
-# plane parallel to the tool plane beyond the Body's extreme extent
-# on the cap side. The sketch is panel-internal scaffolding: it is
-# created by the panel, rebuilt when the tool changes, removed on
-# Cancel / Body change, and kept (as the Pocket's Profile) on OK.
-#
-# Cap side / keep side: the tool plane's normal points at the cap.
-# For a FlatFace datum plane the normal is the support face's
-# outward normal (the P11 sign rule); for a planar face it is the
-# face's outward normal. The Pocket removes the material on the
-# +normal side of the tool plane; the keep side is -normal.
-#
-# Preview (Q-P12a): transient BOPTools.SplitAPI.slice of the target
-# Body's Tip shape against a finite plane face spanning the Body
-# (built from the tool plane — the datum plane's own Shape is
-# infinite and a finite face tool would not span the cross-section).
-# Exactly two non-trivial solids = the plane cuts the Body; anything
-# else (0 solids: the plane misses entirely; 1 solid: tangent or
-# coincident with a boundary) means "the plane misses the body —
-# nothing would be removed". The same slice gives the keep / split-
-# off volumes for the status readout and the red-cap overlay.
-import Part
-import Sketcher
-
-SPLIT_PROFILE_MARGIN = 5.0
-
-
-def _same_obj(a, b):
-    """True when ``a`` and ``b`` are the same document object.
-    FreeCAD returns a fresh Python wrapper per fetch, so ``is`` /
-    ``==`` on the wrappers is False for the same object (P8) —
-    compare by Name."""
-    if a is None or b is None:
-        return False
-    try:
-        return a.Name == b.Name
-    except Exception:
-        return False
-
-
-def split_tool_reason(body, obj, sub):
-    """None when (obj, sub) is a usable splitting tool for ``body``
-    — a PartDesign::Plane in this Body, or a planar face of a solid
-    feature in this Body — else the inline refusal string the panel
-    shows. The tool is what the Pocket cuts UpToFace to, so it must
-    resolve inside the target Body; anything else is refused with
-    the reason, never a recompute error."""
-    if obj is None:
-        return "Select a splitting tool in the canvas."
-    if getattr(obj, "TypeId", "") == "PartDesign::Plane":
-        try:
-            in_body = any(o.Name == obj.Name for o in body.Group)
-        except Exception:
-            in_body = False
-        if not in_body:
-            return ("That plane belongs to another Body — pick a "
-                    "datum plane in %s." % body.Label)
-        return None
-    if obj.isDerivedFrom("Sketcher::SketchObject"):
-        return "Pick a datum plane or a planar face — not a sketch."
-    if obj.isDerivedFrom("App::Plane") or obj.isDerivedFrom("App::Line"):
-        return ("Pick a datum plane or a planar face — not an origin "
-                "plane or axis.")
-    if not isinstance(sub, str) or not sub.startswith("Face"):
-        return ("Click a datum plane or a flat face — not an edge, a "
-                "vertex, or the whole object.")
-    try:
-        shape = obj.Shape
-    except Exception:
-        return "That object has no shape to pick a face from."
-    if shape is None or shape.isNull():
-        return "That object has no shape to pick a face from."
-    try:
-        idx = int(sub[4:])
-    except Exception:
-        return ("Click a datum plane or a flat face — not an edge, a "
-                "vertex, or the whole object.")
-    if idx < 1 or idx > len(shape.Faces):
-        return "That face does not exist on %s." % obj.Label
-    try:
-        surf = shape.Faces[idx - 1].Surface
-    except Exception:
-        return "That face cannot be read — pick another flat face."
-    if surf.TypeId != "Part::GeomPlane":
-        return "That face is not flat — pick a planar face."
-    # Body membership last: a face that is not flat is unusable in
-    # any Body, so the planar reason outranks the cross-Body one
-    # (the P11 reason-order fix).
-    try:
-        in_body = any(o.Name == obj.Name for o in body.Group)
-    except Exception:
-        in_body = False
-    if not in_body:
-        return ("That face belongs to another Body — pick a face in "
-                "%s." % body.Label)
-    return None
-
-
-def split_tool_plane(tool):
-    """(point, normal) of the splitting plane for a tool tuple —
-    ("plane", obj) for a datum plane, ("face", (obj, sub)) for a
-    planar face. The normal points at the cap side (the side the
-    Pocket removes): the support face's outward normal for a
-    FlatFace datum plane, the face's outward normal for a face."""
-    kind, ref = tool
-    if kind == "plane":
-        pl = ref.Placement
-        return (pl.Base, pl.Rotation.multVec(App.Vector(0, 0, 1)))
-    obj, sub = ref
-    idx = int(sub[4:])
-    face = obj.Shape.Faces[idx - 1]
-    surf = face.Surface
-    return (surf.Position, surf.Axis)
-
-
-def split_tool_label(tool):
-    """Display string for a tool tuple, or "—" when None."""
-    if tool is None:
-        return "—"
-    kind, ref = tool
-    try:
-        if kind == "plane":
-            return "%s" % ref.Label
-        obj, sub = ref
-        return "%s %s" % (obj.Label, sub)
-    except Exception:
-        return "?"
-
-
-def _plane_frame(point, normal):
-    """(rotation, x-axis, y-axis, unit normal) for a plane through
-    ``point`` with ``normal``. The rotation maps local +Z to the
-    normal (shortest arc); local X/Y are then deterministic."""
-    n = App.Vector(normal.x, normal.y, normal.z)
-    n.normalize()
-    rot = App.Rotation(App.Vector(0, 0, 1), n)
-    return (rot, rot.multVec(App.Vector(1, 0, 0)),
-            rot.multVec(App.Vector(0, 1, 0)), n)
-
-
-def split_tool_shape(tool, base_shape):
-    """A finite plane face spanning ``base_shape``, on the tool
-    plane — the tool shape SplitAPI.slice cuts against. Centred on
-    the Body's bounding-box centre projected onto the tool plane
-    (the tool point itself can sit far from the Body along the
-    plane, e.g. a plane attached to a distant face), sized to the
-    projected bounding box plus margin, so the slice always spans
-    the full cross-section. A datum plane's own Shape is infinite
-    and a finite face tool would not span it — neither is usable
-    directly as the slice tool."""
-    point, normal = split_tool_plane(tool)
-    rot, xax, yax, n = _plane_frame(point, normal)
-    bb = base_shape.BoundBox
-    centre = App.Vector((bb.XMin + bb.XMax) / 2.0,
-                        (bb.YMin + bb.YMax) / 2.0,
-                        (bb.ZMin + bb.ZMax) / 2.0)
-    # NOTE: Vector.multiply() mutates IN PLACE (verified) — the
-    # operators (+, -, *) return new vectors and are used here, so
-    # ``n`` / ``xax`` / ``yax`` are never scaled by accident (a
-    # scaled ``n`` flips makePlane's local axes and shifts the face
-    # off the body — the first-version bug).
-    centre_on_plane = centre - n * (centre - point).dot(n)
-    corners = [App.Vector(x, y, z)
-               for x in (bb.XMin, bb.XMax)
-               for y in (bb.YMin, bb.YMax)
-               for z in (bb.ZMin, bb.ZMax)]
-    us = [(c - centre_on_plane).dot(xax) for c in corners]
-    vs = [(c - centre_on_plane).dot(yax) for c in corners]
-    half = max(max(us) - min(us), max(vs) - min(vs)) / 2.0 \
-        + SPLIT_PROFILE_MARGIN
-    origin = centre_on_plane - xax * half - yax * half
-    return Part.makePlane(2.0 * half, 2.0 * half, origin, n)
-
-
-def split_preview_pieces(base_shape, tool):
-    """(keep_solid, off_solid) from a transient SplitAPI.slice of
-    ``base_shape`` against the tool plane, or (None, None) when the
-    plane does not cut the Body. The keep solid is the piece on the
-    -normal side of the tool plane (centroid sign), the split-off
-    piece the one on the +normal (cap) side. Exactly two solids are
-    required: 0 solids = the plane misses the Body entirely, 1
-    solid = tangent / coincident with a boundary — in both cases
-    nothing would be removed. No document object is created."""
-    if base_shape is None or base_shape.isNull():
-        return (None, None)
-    try:
-        from BOPTools import SplitAPI
-        tool_shape = split_tool_shape(tool, base_shape)
-        res = SplitAPI.slice(base_shape, [tool_shape], "Split")
-        solids = list(res.Solids)
-    except Exception:
-        return (None, None)
-    if len(solids) != 2:
-        return (None, None)
-    point, normal = split_tool_plane(tool)
-    n = App.Vector(normal.x, normal.y, normal.z)
-    n.normalize()
-    try:
-        d0 = (solids[0].CenterOfMass - point).dot(n)
-        d1 = (solids[1].CenterOfMass - point).dot(n)
-    except Exception:
-        return (None, None)
-    # The slice splits along the plane, so one piece's centroid is
-    # on the keep (-normal) side and the other's on the cap side.
-    # The keep piece is the one with the smaller signed centroid
-    # distance (more negative = further on the keep side).
-    if d0 <= d1:
-        return (solids[0], solids[1])
-    return (solids[1], solids[0])
-
-
-def split_preview_volumes(base_shape, tool):
-    """(keep_mm3, off_mm3) for the preview, or (None, None) when the
-    plane does not cut the Body (see ``split_preview_pieces``)."""
-    keep, off = split_preview_pieces(base_shape, tool)
-    if keep is None or off is None:
-        return (None, None)
-    try:
-        return (float(keep.Volume), float(off.Volume))
-    except Exception:
-        return (None, None)
-
-
-def _add_profile_rectangle(sk, x0, y0, x1, y1):
-    """A closed rectangle in the sketch, with coincident corners
-    (the corpus add_rectangle)."""
-    i0 = sk.addGeometry(Part.LineSegment(App.Vector(x0, y0, 0),
-                                         App.Vector(x1, y0, 0)), False)
-    i1 = sk.addGeometry(Part.LineSegment(App.Vector(x1, y0, 0),
-                                         App.Vector(x1, y1, 0)), False)
-    i2 = sk.addGeometry(Part.LineSegment(App.Vector(x1, y1, 0),
-                                         App.Vector(x0, y1, 0)), False)
-    i3 = sk.addGeometry(Part.LineSegment(App.Vector(x0, y1, 0),
-                                         App.Vector(x0, y0, 0)), False)
-    sk.addConstraint(Sketcher.Constraint("Coincident", i0, 2, i1, 1))
-    sk.addConstraint(Sketcher.Constraint("Coincident", i1, 2, i2, 1))
-    sk.addConstraint(Sketcher.Constraint("Coincident", i2, 2, i3, 1))
-    sk.addConstraint(Sketcher.Constraint("Coincident", i3, 2, i0, 1))
-
-
-def create_split_profile(doc, body, tool, base_shape,
-                         margin=SPLIT_PROFILE_MARGIN):
-    """Create the panel-internal profile sketch for a split: a
-    rectangle covering the Body's full cross-section (Q-P12b), on a
-    plane parallel to the tool plane beyond the Body's extreme
-    extent on the cap (+normal) side by ``margin``. The Pocket cuts
-    from this sketch plane UpToFace to the tool plane, so every bit
-    of material on the cap side is removed — the face profile
-    (scope §2.2 first draft) is NOT used: on a non-block model it
-    leaves the wings above the plane (corpus SF-5: 500 mm^3
-    removed, kept 2856.1945, zmax 10.0). Returns (sketch, maxd)
-    where maxd is the Body's max signed distance from the tool
-    plane on the cap side (negative when the plane misses the
-    Body). Unattached + explicit Placement (the corpus step 05
-    pattern); the parametric drive is via the tool plane, not this
-    sketch."""
-    point, normal = split_tool_plane(tool)
-    rot, xax, yax, n = _plane_frame(point, normal)
-    bb = base_shape.BoundBox
-    corners = [App.Vector(x, y, z)
-               for x in (bb.XMin, bb.XMax)
-               for y in (bb.YMin, bb.YMax)
-               for z in (bb.ZMin, bb.ZMax)]
-    ds = [(c - point).dot(n) for c in corners]
-    maxd = max(ds)
-    origin = point + n * (maxd + margin)
-    us = [(c - origin).dot(xax) for c in corners]
-    vs = [(c - origin).dot(yax) for c in corners]
-    sk = doc.addObject("Sketcher::SketchObject", "SketchSplit")
-    body.addObject(sk)
-    sk.Placement = App.Placement(origin, rot)
-    _add_profile_rectangle(sk, min(us) - margin, min(vs) - margin,
-                           max(us) + margin, max(vs) + margin)
-    doc.recompute()
-    return sk, maxd
-
-
-def split_extend_reason(tool):
-    """Why the Extend Splitting Tool(s) checkbox is a no-op for a
-    datum-plane tool (architect condition 2): the checkbox is shown
-    for Modern parity but disabled, with this reason stated — never
-    shown as a working control when it is a no-op. F12: for a FACE
-    tool the checkbox is enabled — the split already uses the
-    face's plane as-is (the stock Pocket UpToFace stops at the
-    target face's PLANE, probe Q2), so checking Extend changes
-    nothing; the reason says so. For a datum plane it stays
-    disabled: a plane's shape is already infinite, so there is
-    nothing to extend."""
-    if tool is None:
-        return ("Extend is a no-op for a datum plane — its shape is "
-                "already infinite, so there is nothing to extend.")
-    if tool[0] == "plane":
-        return ("Extend is a no-op for this datum plane — its shape "
-                "is already infinite, so there is nothing to "
-                "extend.")
-    return ("Extend is available for this face — the split already "
-            "uses the face's plane, so checking it changes nothing.")
-
-
-def split_misses_reason():
-    """The inline warning when the tool plane does not intersect the
-    target Body (same rule as the P6 Pocket direction warning): a
-    Pocket that removes nothing must say so instead of silently
-    succeeding."""
-    return "The plane misses the body — nothing would be removed."
-
-
-def create_guided_split(doc, body, tool, label="Split Body"):
-    """Create the Split Body feature in ``body`` for ``tool`` — the
-    headless mirror of what the guided Split Body panel commits:
-    stock ``PartDesign::Pocket``, Type = "UpToFace", UpToFace = the
-    tool, Profile = a sketch covering the full cross-section
-    (``create_split_profile`` — Q-P12b), Label "Split Body" while
-    TypeId stays PartDesign::Pocket. Returns (pocket, sketch).
-    Raises ValueError when the tool plane does not cut the Body
-    (the panel refuses with the misses warning instead). No
-    transaction is opened here — the GUI panel owns the transaction.
-    """
-    base = None
-    try:
-        base = body.Tip.Shape
-    except Exception:
-        base = None
-    if base is None or base.isNull():
-        raise ValueError("The target Body has no solid to split.")
-    keep, off = split_preview_volumes(base, tool)
-    if keep is None or off is None:
-        raise ValueError(split_misses_reason())
-    poc = doc.addObject("PartDesign::Pocket", "SplitPocket")
-    body.addObject(poc)
-    sk, _maxd = create_split_profile(doc, body, tool, base)
-    poc.Profile = sk
-    poc.Type = "UpToFace"
-    if tool[0] == "plane":
-        poc.UpToFace = (tool[1], ["Face1"])
-    else:
-        poc.UpToFace = (tool[1][0], [tool[1][1]])
-    poc.Label = label
-    doc.recompute()
-    return poc, sk
+# The guided split cluster (SPLIT_PROFILE_MARGIN,
+# _same_obj, split_tool_reason, split_tool_plane,
+# split_tool_label, _plane_frame, split_tool_shape,
+# split_preview_pieces, split_preview_volumes,
+# _add_profile_rectangle, create_split_profile,
+# split_extend_reason, split_misses_reason and
+# create_guided_split, with its mechanism comment)
+# moved verbatim to ModernDisplayGuidedCore in R-18
+# slice 33 and is re-exported above; the Split Body
+# panel code below resolves the names through the
+# shim.  Import-home decision (deliberate): the
+# cluster references only the App / Part / Sketcher
+# globals, segment-local names and builtins, plus a
+# lazy inner ``from BOPTools import SplitAPI`` inside
+# split_preview_pieces, which moved verbatim and
+# joins GuidedCore's exact-import witness list.
+# App and Part are already imported at the top of
+# GuidedCore under the same names and Sketcher is
+# already imported there guarded exactly as at the
+# top of this file (slice 29), so the cluster's
+# local ``import Part`` / ``import Sketcher``
+# re-imports were not moved -- both names stay bound
+# at the top of both modules.  GuidedCore still
+# never imports Guided, Sketch or SketchCore (no
+# cycle either import order).  The Split Body panel
+# stays below in the Gui-only block.
 
 
 # ---------------------------------------------------------------------------
