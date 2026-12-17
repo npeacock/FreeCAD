@@ -4182,10 +4182,31 @@
     "r18s36_presets_load_and_get_agree",
     "r18s36_shown_toggle_agree",
     "r18s36_multi_toggle_agree",
-    "r18s36_save_load_roundtrip_agree"
+    "r18s36_save_load_roundtrip_agree",
+    "r18s37_guidedcore_module_imports",
+    "r18s37_identity_create_guided_pad",
+    "r18s37_identity_pad_volume",
+    "r18s37_identity_face_normal",
+    "r18s37_identity_sketch_regions",
+    "r18s37_identity_region_edges",
+    "r18s37_identity_create_shape_binder",
+    "r18s37_identity_tool_shape",
+    "r18s37_identity_detect_operation",
+    "r18s37_identity_detect_operation_faces",
+    "r18s37_all_moved_names_identity",
+    "r18s37_moved_defs_live_in_guidedcore",
+    "r18s37_guided_source_has_no_moved_defs",
+    "r18s37_guidedcore_exact_imports",
+    "r18s37_fresh_guidedcore_first_no_cycle",
+    "r18s37_fresh_guided_first_identity",
+    "r18s37_globals_and_defaults",
+    "r18s37_staying_code_stayed_in_guided",
+    "r18s37_regions_and_edges_agree",
+    "r18s37_binder_tool_detect_agree",
+    "r18s37_pad_volume_normal_detect_agree"
    ]
   },
-  "total": 895
+  "total": 916
  },
  "r19_gui": {
   "gates": {

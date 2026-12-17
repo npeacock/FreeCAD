@@ -2,10 +2,10 @@
 """Headless guided-feature helpers: F12 / F8 / F7 / revolve /
 sketch / document-Body / close-gaps / Pocket core /
 pattern / mirror core / offset-plane / split /
-hole thread-table / Hole core / hole-preset
-helpers.
+hole thread-table / Hole core / hole-preset /
+profile-tool helpers.
 
-Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35 and 36 (file
+Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36 and 37 (file
 splits, sliced as touched).  ModernDisplayGuided re-exports
 every name defined here, so existing ModernDisplayGuided.<name>
 paths keep resolving to the same objects; new code may import
@@ -19,7 +19,8 @@ leaf.  Three shared helpers moved with it because both it and
 staying Guided code call them (sweep_edge_meets_profile_reason
 reads the profile through profile_faces; first_face_distance
 extrudes its probe prism with tool_shape_from_faces; the
-staying tool_shape / detect_operation_faces call both), and
+tool_shape / detect_operation_faces call both --
+they joined this module in slice 37), and
 hosting them here keeps either side from importing the
 other: profile_faces, tool_interval and
 tool_shape_from_faces.
@@ -227,6 +228,33 @@ both orders).  Staying readers (the Hole panel's
 preset checks and the Shell panel's multi-thickness
 checks) resolve the names through the Guided shim.
 
+Slice 37 added the profile / tool core helpers:
+create_guided_pad, pad_volume, face_normal,
+sketch_regions, region_edges, create_shape_binder,
+tool_shape, detect_operation and
+detect_operation_faces (route_click_to_sketch_region
+and create_sketch stay in Guided: the first reads
+the Gui global, the second locally imports
+ModernDisplaySketch).  Import-home decision
+(deliberate): the cluster references only the App
+global (already imported here under the same
+alias), resident helpers (profile_faces,
+tool_shape_from_faces, _detect_from_tool),
+segment-local names and builtins; no new top-level
+import was needed and this module's exact-import
+set is unchanged.  This module still never imports
+Guided, Sketch or SketchCore, so there is no cycle
+either import order (gate-proven both orders).
+Moving sketch_regions / region_edges first is what
+unblocks the Loft / Sweep cores; the warn / scrub
+pair was audited and deferred, since the scrub
+helper delegates to ModernDisplayPanelBase, whose
+guarded Gui / Qt imports do not belong in this
+headless core.  Staying readers (the panels, the
+binder / profile-link helpers, the Loft / Sweep
+reason checks) resolve the names through the
+Guided shim.
+
 No rebound state: the eight refusal strings are never
 rebound, _invalid_object_names / _feature_path_value /
 _feature_set_path_value are aliases of the Parameters leaf's
@@ -238,7 +266,8 @@ is a mutable container that nothing rebinds or
 mutates (writer audit, slice 36), and the
 revolve, close-gaps, Pocket-core, pattern / mirror,
 offset-plane, split, thread-table, Hole-core and
-hole-preset clusters are otherwise functions only
+hole-preset and profile-tool clusters are otherwise
+functions only
 (Sketcher is bound once by the guarded import and
 never rebound), so the
 re-exported objects are the same objects on both paths.  Headless by construction: the only top-level imports
@@ -3658,3 +3687,264 @@ _HOLE_PRESET_BUILTINS = {
         "drillpoint": "Flat", "drillpointangle": 118.0,
     },
 }
+
+
+
+
+
+# ---------------------------------------------------------------------------
+# Profile / tool core helpers (headless-safe), moved
+# verbatim from ModernDisplayGuided in R-18 slice 37:
+# the guided Pad creator / volume, the planar-face
+# normal, sketch closed regions and their edges, the
+# ShapeBinder creator, the extruded tool shape and
+# the three-way operation detectors.
+# route_click_to_sketch_region and create_sketch stay
+# in Guided (Gui global / local Sketch import).
+# Import-home decision (deliberate): the cluster
+# references only the App global (already imported
+# here under the same alias), resident helpers
+# (profile_faces / tool_shape_from_faces /
+# _detect_from_tool), segment-local names and
+# builtins; no new top-level import was needed and
+# this module's exact-import set is unchanged.  This
+# module still never imports Guided, Sketch or
+# SketchCore, so there is no cycle either import
+# order.  The staying panel code in Guided resolves
+# the names through the shim.
+# ---------------------------------------------------------------------------
+
+def create_guided_pad(doc, body, sketch, length=10.0):
+    """Create a Pad on ``sketch`` in ``body`` and recompute.
+
+    The same App calls the stock flow makes (Command.cpp base_worker):
+    new ``PartDesign::Pad``, ``body.addObject``, ``Profile = sketch``,
+    ``Length``.  No transaction is opened here — the GUI panel owns
+    the transaction; the headless corpus calls this directly.
+    """
+    pad = doc.addObject("PartDesign::Pad", "Pad")
+    body.addObject(pad)
+    if sketch is not None:
+        pad.Profile = sketch
+    pad.Length = float(length)
+    doc.recompute()
+    return pad
+
+
+def pad_volume(pad):
+    """Volume in mm^3, or None if the Pad has no valid solid."""
+    try:
+        if pad is None or pad.Shape.isNull():
+            return None
+        if not pad.isValid():
+            return None
+        return pad.Shape.Volume
+    except Exception:
+        return None
+
+
+def face_normal(face):
+    """Outward normal of a planar face, at its parameter centre (F2).
+
+    A solid-face profile has no sketch placement to take the normal
+    from, so the tool builders take it from the face itself. Measured
+    on the corpus block: top face (0, 0, 1), side face (0, -1, 0).
+    Falls back to the plane's axis, then +Z, so a degenerate face
+    still yields a direction instead of raising.
+    """
+    if face is None:
+        return App.Vector(0, 0, 1)
+    try:
+        u0, u1, v0, v1 = face.ParameterRange
+        return face.normalAt((u0 + u1) / 2.0, (v0 + v1) / 2.0)
+    except Exception:
+        pass
+    try:
+        return face.Surface.Axis
+    except Exception:
+        return App.Vector(0, 0, 1)
+
+
+def sketch_regions(sketch):
+    """Closed regions of a sketch: [(subname, area), ...].
+
+    One entry per closed wire, named ``InternalFaceN`` in the order
+    of ``InternalShape.Faces`` (verified headless, P3: a 10x10 +
+    20x10 sketch reports areas [100, 200] both through
+    ``InternalShape.Faces`` and through
+    ``getSubObject("InternalFaceN")``). The name is resolved through
+    ``getSubObject``, never assumed from the face order alone, so the
+    returned names are exactly the ones a Pad/Revolution
+    ``Profile = (sketch, [names])`` accepts. Open geometry yields no
+    face and is ignored by construction; a regular line through a
+    region splits it, a construction line does not (recording §4.9 —
+    both verified headless, P3 core). Returns [] for a sketch with no
+    closed wire (``InternalShape`` null) or no sketch at all.
+    """
+    regions = []
+    if sketch is None:
+        return regions
+    try:
+        shape = sketch.InternalShape
+    except Exception:
+        return regions
+    if shape is None or shape.isNull():
+        return regions
+    try:
+        count = len(shape.Faces)
+    except Exception:
+        return regions
+    for i in range(1, count + 1):
+        name = "InternalFace%d" % i
+        try:
+            face = sketch.getSubObject(name)
+        except Exception:
+            face = None
+        if face is not None and hasattr(face, "Area"):
+            try:
+                regions.append((name, float(face.Area)))
+            except Exception:
+                pass
+    return regions
+
+
+
+def region_edges(sketch, subname):
+    """Edge subnames of the closed wire behind ``InternalFaceN``.
+
+    Piece 7 (ShapeBinder): a ``PartDesign::ShapeBinder`` resolves its
+    ``Support`` subs against the sketch's public ``Shape`` (wires /
+    edges only) — ``InternalFaceN`` is NOT a valid subname there
+    (\"Invalid shape name InternalFace2\", measured Dec 5, probe1), so
+    a region binder is built from the region's EDGES instead. The
+    match is geometric: a sketch edge belongs to the region when it
+    coincides with one of the face's edges (distance 0 and equal
+    length). Verified headless (probe3): region 1 -> Edge1..4,
+    region 2 -> Edge5..8 on a two-rectangle sketch. Returns [] for a
+    sketch with no such face or no sketch at all.
+    """
+    edges = []
+    if sketch is None:
+        return edges
+    try:
+        face = sketch.getSubObject(subname)
+    except Exception:
+        return edges
+    if face is None:
+        return edges
+    try:
+        face_edges = face.Edges
+        shape_edges = sketch.Shape.Edges
+    except Exception:
+        return edges
+    for i, edge in enumerate(shape_edges):
+        for fedge in face_edges:
+            try:
+                if (edge.distToShape(fedge)[0] <= 1e-7
+                        and abs(edge.Length - fedge.Length) <= 1e-7):
+                    edges.append("Edge%d" % (i + 1))
+                    break
+            except Exception:
+                pass
+    return edges
+
+
+def create_shape_binder(doc, body, sketch, subs=None):
+    """Create a ``PartDesign::ShapeBinder`` in ``body`` for ``sketch``.
+
+    Piece 7 (ShapeBinder): the clean cross-Body profile route (the
+    headless cross-Body Pad works with only an out-of-scope warning,
+    plan §1(b) — the binder is the route the flow offers). With
+    ``subs`` (region picks) the binder binds exactly those regions'
+    edges (``region_edges`` — ``InternalFaceN`` is not a valid binder
+    sub); without subs it binds the whole sketch. Verified headless
+    (probe2): a whole-sketch binder drives a Pad of 2000 mm^3 (both
+    regions), an edge-sub binder drives exactly 1000 mm^3, and a
+    binder of a point sketch drives a Hole of 901.8252 mm^3 — the
+    same volumes as the direct profiles. The binder follows sketch
+    edits through its ``Support`` link.
+    """
+    binder = doc.addObject("PartDesign::ShapeBinder", "ShapeBinder")
+    body.addObject(binder)
+    if subs:
+        edge_subs = []
+        for sub in subs:
+            for edge in region_edges(sketch, sub):
+                if edge not in edge_subs:
+                    edge_subs.append(edge)
+        binder.Support = [(sketch, edge_subs)]
+    else:
+        binder.Support = sketch
+    # Object-level recompute only: a whole-doc recompute here would
+    # also recompute the panel's profile-less feature and log a
+    # spurious "no profile" error (P1). The panel's normal sync
+    # recomputes the document right after.
+    try:
+        binder.recompute()
+    except Exception:
+        pass
+    return binder
+
+
+def tool_shape(sketch, subs, length, length2=0.0, type_="Length",
+               reversed_=False, midplane=False):
+    """The extruded tool solid for the profile, or None.
+
+    Built from the profile faces extruded along the sketch normal over
+    ``tool_interval``.  Used for the operation auto-detection (and for
+    nothing else — the feature itself is the real solid).
+    """
+    faces = profile_faces(sketch, subs)
+    if not faces:
+        return None
+    try:
+        normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
+    except Exception:
+        normal = App.Vector(0, 0, 1)
+    return tool_shape_from_faces(faces, normal, length, length2, type_,
+                                 reversed_, midplane)
+
+
+def detect_operation(body, sketch, subs, length, length2=0.0,
+                     type_="Length", reversed_=False, midplane=False,
+                     feature=None):
+    """Auto-detected operation (recording §4 C-4, three-way — QA SF-2):
+    "NewBody" when the new volume touches nothing, "Join" when it
+    touches the Body's existing solid without overlapping (zero-volume
+    contact: a shared face, edge or vertex — the common case is a boss
+    extruded from a sketch on an existing face), "Cut" when it
+    volumetrically intersects.  Returns "NewBody" when there is no
+    solid yet, when the tool cannot be built, or when the extent type
+    has no bounded tool (UpToLast and friends).
+
+    ``feature`` is the feature being edited (its own solid is excluded
+    from the intersection test — see _base_shape); pass None only when
+    no feature exists yet, in which case the Tip is used as-is.
+    """
+    if type_ not in ("Length", "TwoLengths"):
+        # Unbounded extent (UpToLast and friends): no tool to test, so
+        # no auto-Cut; the operation is New Body / Join by the override.
+        return "NewBody"
+    tool = tool_shape(sketch, subs, length, length2, type_,
+                      reversed_, midplane)
+    if tool is None:
+        return "NewBody"
+    return _detect_from_tool(body, tool, feature)
+
+
+def detect_operation_faces(body, faces, normal, length, length2=0.0,
+                           type_="Length", reversed_=False, midplane=False,
+                           feature=None):
+    """Auto-detected operation for a solid-face profile (F2): the same
+    three-way rule as ``detect_operation``, with the tool extruded
+    from the picked face along its normal instead of from a sketch
+    profile. Returns "NewBody" when there is no solid yet, when the
+    tool cannot be built, or when the extent type has no bounded tool.
+    """
+    if type_ not in ("Length", "TwoLengths"):
+        return "NewBody"
+    tool = tool_shape_from_faces(faces, normal, length, length2, type_,
+                                 reversed_, midplane)
+    if tool is None:
+        return "NewBody"
+    return _detect_from_tool(body, tool, feature)

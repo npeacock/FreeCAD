@@ -407,12 +407,16 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   visibility pair (slice 36: `hole_presets_load` /
   `hole_presets_save_all` / `hole_preset_get` /
   `hole_presets_shown` / `multi_thickness_shown`
-  and helpers),
+  and helpers) and the profile / tool core helpers
+  (slice 37: `create_guided_pad` / `pad_volume` /
+  `face_normal` / `sketch_regions` / `region_edges` /
+  `create_shape_binder` / `tool_shape` /
+  `detect_operation` / `detect_operation_faces`),
   plus the `profile_faces` /
   `tool_interval` / `tool_shape_from_faces` /
   `_base_shape` / `_detect_from_tool` helpers both sides
   call (split out of `ModernDisplayGuided.py` in R-18
-  slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35 and 36; Guided re-exports every name, so
+  slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36 and 37; Guided re-exports every name, so
   old paths still work).
 - `ModernDisplaySketchCore.py` — the headless S6 spline core
   (fit-point / control-point curve builders, natural tangents,

@@ -87,7 +87,8 @@ they differ, this package wins and the mirror is re-synced
   core helpers in the same GuidedCore (slice 35),
   plus the hole presets + multi-thickness
   visibility pair in the same GuidedCore
-  (slice 36), plus
+  (slice 36), plus the profile / tool core helpers
+  in the same GuidedCore (slice 37), plus
   the S6 spline headless
   core, the HX-1 sketch-contrast cluster, the core
   status / plane-pick / grid+snap cluster, the S2

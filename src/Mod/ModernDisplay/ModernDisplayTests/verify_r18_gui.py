@@ -421,9 +421,39 @@
 # The slice-4/30/31/32/33/34/35 staying-code
 # witnesses and the slice-30/34/35 fresh-interpreter
 # witnesses named hole_presets_load, so they now
-# name face_edges (still in Guided).
+# name face_edges (still in Guided).  Slice 37: the
+# profile / tool core helpers (create_guided_pad,
+# pad_volume, face_normal, sketch_regions,
+# region_edges, create_shape_binder, tool_shape,
+# detect_operation, detect_operation_faces) moved
+# from ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided shim
+# (route_click_to_sketch_region and create_sketch
+# stay in Guided).  Import-home decision
+# (deliberate): the cluster references only the App
+# global (already imported in GuidedCore under the
+# same alias), GuidedCore-resident helpers
+# (profile_faces / tool_shape_from_faces /
+# _detect_from_tool), segment-local names and
+# builtins; no new top-level import was needed and
+# GuidedCore's exact-import set is unchanged; it
+# still never imports Guided, Sketch or SketchCore
+# (no cycle either import order, gate-proven both
+# orders).  Functions only, no rebound state
+# (writer audit).  Moving sketch_regions /
+# region_edges first unblocks the Loft / Sweep
+# cores; the warn / scrub pair was audited and
+# deferred (the scrub helper delegates to
+# ModernDisplayPanelBase, whose guarded Gui / Qt
+# imports do not belong in the headless core).
+# Earlier staying-code / fresh-interpreter
+# witnesses named create_guided_pad / tool_shape /
+# detect_operation(_faces), so they now name
+# route_click_to_sketch_region /
+# enclosed_hollow_volume / full_round_for_face
+# (still in Guided).
 # This gate pins the split contract
-# for all thirty-six: every old
+# for all thirty-seven: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -887,6 +917,14 @@ hole_presets_shown set_hole_presets_shown
 _MULTI_THICKNESS_SHOW_KEY multi_thickness_shown
 set_multi_thickness_shown
 _HOLE_PRESET_BUILTINS""".split()
+
+
+# Every name R-18 slice 37 moved (the profile /
+# tool core helpers: 9 functions).
+MOVED_S37 = """create_guided_pad pad_volume face_normal
+sketch_regions region_edges create_shape_binder
+tool_shape detect_operation
+detect_operation_faces""".split()
 
 
 def _top_level_defs(path):
@@ -2328,11 +2366,11 @@ def _fresh_import_order_s26(first, second):
         " and Guided.planar_faces is Core.planar_faces"
         " and Guided.find_sketches.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.create_guided_pad.__module__"
+        " and Guided.route_click_to_sketch_region.__module__"
         " == 'ModernDisplayGuided'"
         " and Guided.create_sketch.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'create_guided_pad')"
+        " and not hasattr(Core, 'route_click_to_sketch_region')"
         " and not hasattr(Core, 'create_sketch'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s26-fresh-home-")
@@ -2511,10 +2549,10 @@ def _fresh_import_order_s29(first, second):
         " and Core.Sketcher is not None"
         " and Guided.create_sketch.__module__"
         " == 'ModernDisplayGuided'"
-        " and Guided.create_guided_pad.__module__"
+        " and Guided.route_click_to_sketch_region.__module__"
         " == 'ModernDisplayGuided'"
         " and not hasattr(Core, 'create_sketch')"
-        " and not hasattr(Core, 'create_guided_pad'))\n"
+        " and not hasattr(Core, 'route_click_to_sketch_region'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s29-fresh-home-")
     env = dict(_os.environ)
@@ -2951,6 +2989,63 @@ def _fresh_import_order_s36(first, second):
     second_loaded = "R18S36_SECOND_LOADED True" in out
     sketch_loaded = "R18S36_SKETCH_LOADED True" in out
     identity = "R18S36_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s37(first, second):
+    """Slice-37 twin of _fresh_import_order_s36: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    profile / tool core helpers.  GuidedCore-first
+    must pull in neither Guided nor Sketch (the
+    cluster added no import at all)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S37_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S37_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S37_IDENTITY',"
+        " all(getattr(Guided, n) is getattr(Core, n)"
+        " for n in %r)"
+        " and Core.sketch_regions.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.route_click_to_sketch_region.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core,"
+        " 'route_click_to_sketch_region'))\n"
+        % (first, second, second, MOVED_S37))
+    home = _tempfile.mkdtemp(prefix="r18s37-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s37_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S37_SECOND_LOADED True" in out
+    sketch_loaded = "R18S37_SKETCH_LOADED True" in out
+    identity = "R18S37_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not sketch_loaded), (
         "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
@@ -3463,12 +3558,13 @@ try:
           is Core.tool_shape_from_faces)
 
     check("r18s4_staying_code_stayed_in_guided",
-          Guided.tool_shape.__module__ == "ModernDisplayGuided"
+          Guided.enclosed_hollow_volume.__module__
+          == "ModernDisplayGuided"
           and Guided.face_edges.__module__
           == "ModernDisplayGuided"
           and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "tool_shape")
+          and not hasattr(Core, "enclosed_hollow_volume")
           and not hasattr(Core, "GuidedExtrudePanel"))
 
     check("r18s4_parameter_aliases_resolve_to_leaf",
@@ -3589,16 +3685,16 @@ try:
               "resolve_axis"] is Core.resolve_axis)
 
     check("r18s5_staying_code_stayed_in_guided",
-          Guided.detect_operation.__module__
+          Guided.enclosed_hollow_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.detect_operation_faces.__module__
+          and Guided.full_round_for_face.__module__
           == "ModernDisplayGuided"
-          and Guided.create_guided_pad.__module__
+          and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
           and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "detect_operation")
-          and not hasattr(Core, "create_guided_pad"))
+          and not hasattr(Core, "enclosed_hollow_volume")
+          and not hasattr(Core, "route_click_to_sketch_region"))
 
     # Pure helpers agree on both paths.
     check("r18s5_pure_helpers_agree",
@@ -9166,7 +9262,7 @@ try:
           and Core.planar_faces.__defaults__ == (None,))
 
     check("r18s26_staying_code_stayed_in_guided",
-          Guided.create_guided_pad.__module__
+          Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
           and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
@@ -9174,7 +9270,7 @@ try:
           == "ModernDisplayGuided"
           and Guided.active_body.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "create_guided_pad")
+          and not hasattr(Core, "route_click_to_sketch_region")
           and not hasattr(Core, "create_sketch")
           and not hasattr(Core, "ensure_body")
           and not hasattr(Core, "active_body"))
@@ -9669,14 +9765,14 @@ try:
     check("r18s29_staying_code_stayed_in_guided",
           Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and Guided.create_guided_pad.__module__
+          and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
           and Guided.active_body.__module__
           == "ModernDisplayGuided"
           and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "create_sketch")
-          and not hasattr(Core, "create_guided_pad")
+          and not hasattr(Core, "route_click_to_sketch_region")
           and not hasattr(Core, "active_body")
           and not hasattr(Core, "ensure_body"))
 
@@ -9829,14 +9925,14 @@ try:
           == "ModernDisplayGuided"
           and Guided.enclosed_hollow_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.tool_shape.__module__
+          and Guided.full_round_for_face.__module__
           == "ModernDisplayGuided"
-          and Guided.detect_operation.__module__
+          and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "face_edges")
           and not hasattr(Core, "enclosed_hollow_volume")
-          and not hasattr(Core, "tool_shape")
-          and not hasattr(Core, "detect_operation"))
+          and not hasattr(Core, "full_round_for_face")
+          and not hasattr(Core, "route_click_to_sketch_region"))
 
     check("r18s30_params_and_refusal_agree",
           Guided.pocket_params_for_interval(-5.0, 5.0)
@@ -11428,6 +11524,201 @@ try:
                 _group36.SetString(
                     Core._HOLE_PRESET_PARAM_KEY, _raw36)
                 App.saveParameter()
+        except Exception:
+            pass
+
+    # --- R-18 slice 37: profile / tool core ---
+    # Import-home decision (deliberate): App global
+    # already in GuidedCore, resident helpers
+    # (profile_faces / tool_shape_from_faces /
+    # _detect_from_tool), segment-local names and
+    # builtins; no new import, exact-import set
+    # unchanged, no Guided / Sketch / SketchCore
+    # import, no cycle either order.  Functions
+    # only, no rebound state (writer audit).
+    check("r18s37_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S37:
+        check("r18s37_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s37_all_moved_names_identity",
+          len(MOVED_S37) == 9
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S37),
+          "moved=%d" % len(MOVED_S37))
+
+    check("r18s37_moved_defs_live_in_guidedcore",
+          all(getattr(Core, n).__module__
+              == "ModernDisplayGuidedCore"
+              for n in MOVED_S37))
+
+    guided_defs37 = _top_level_defs(Guided.__file__)
+    check("r18s37_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S37 if n in guided_defs37],
+          "leaked=%s" % [n for n in MOVED_S37
+                         if n in guided_defs37])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree37 = _ast.parse(fh.read(), Core.__file__)
+    core_imports37 = []
+    for node in _ast.walk(core_tree37):
+        if isinstance(node, _ast.Import):
+            core_imports37 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports37.append(node.module)
+    check("r18s37_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports37
+          and "ModernDisplaySketch" not in core_imports37
+          and "ModernDisplaySketchCore" not in core_imports37
+          and "SketcherGui" not in core_imports37
+          and "FreeCADGui" not in core_imports37
+          and "ModernDisplayPanelBase" not in core_imports37
+          and sorted(set(core_imports37))
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
+              "Sketcher", "json", "math"],
+          "imports=%s" % sorted(set(core_imports37)))
+
+    ok, detail = _fresh_import_order_s37(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s37_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s37(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    check("r18s37_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s37_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in MOVED_S37)
+          and Core.face_normal.__globals__["App"] is Core.App
+          and Core.tool_shape.__globals__["profile_faces"]
+          is Core.profile_faces
+          and Core.tool_shape.__globals__[
+              "tool_shape_from_faces"]
+          is Core.tool_shape_from_faces
+          and Core.detect_operation.__globals__["tool_shape"]
+          is Core.tool_shape
+          and Core.detect_operation.__globals__[
+              "_detect_from_tool"] is Core._detect_from_tool
+          and Core.create_shape_binder.__globals__[
+              "region_edges"] is Core.region_edges
+          and Core.create_guided_pad.__defaults__ == (10.0,)
+          and Core.pad_volume.__defaults__ is None
+          and Core.face_normal.__defaults__ is None
+          and Core.sketch_regions.__defaults__ is None
+          and Core.region_edges.__defaults__ is None
+          and Core.create_shape_binder.__defaults__ == (None,)
+          and Core.tool_shape.__defaults__
+          == (0.0, "Length", False, False)
+          and Core.detect_operation.__defaults__
+          == (0.0, "Length", False, False, None)
+          and Core.detect_operation_faces.__defaults__
+          == (0.0, "Length", False, False, None))
+
+    check("r18s37_staying_code_stayed_in_guided",
+          Guided.route_click_to_sketch_region.__module__
+          == "ModernDisplayGuided"
+          and Guided.create_sketch.__module__
+          == "ModernDisplayGuided"
+          and Guided.enclosed_hollow_volume.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "route_click_to_sketch_region")
+          and not hasattr(Core, "create_sketch")
+          and not hasattr(Core, "enclosed_hollow_volume"))
+
+    # Behaviour agree on both paths (values first
+    # pinned pre-move through the Guided path,
+    # slice-37 probe, fresh HOME: regions
+    # InternalFace1/2 areas 100/200, edges
+    # Edge1..4 / Edge5..8, tool volume 1000,
+    # detect NewBody before the Pad and Cut after,
+    # Pad volume 3000).
+    _doc37 = App.newDocument("r18s37")
+    try:
+        import Part as _Part37
+        _body37 = _doc37.addObject("PartDesign::Body", "Body")
+        _sk37 = _doc37.addObject(
+            "Sketcher::SketchObject", "Sketch")
+        _body37.addObject(_sk37)
+        for _x0, _x1, _y1 in ((0, 10, 10), (20, 40, 10)):
+            _pts37 = [(_x0, 0), (_x1, 0),
+                      (_x1, _y1), (_x0, _y1)]
+            for _i37 in range(4):
+                _a37 = _pts37[_i37]
+                _b37 = _pts37[(_i37 + 1) % 4]
+                _sk37.addGeometry(
+                    _Part37.LineSegment(
+                        App.Vector(_a37[0], _a37[1], 0),
+                        App.Vector(_b37[0], _b37[1], 0)),
+                    False)
+        _doc37.recompute()
+        _regs37 = Guided.sketch_regions(_sk37)
+        check("r18s37_regions_and_edges_agree",
+              [(n, round(a, 6)) for n, a in _regs37]
+              == [("InternalFace1", 100.0),
+                  ("InternalFace2", 200.0)]
+              and Core.sketch_regions(_sk37) == _regs37
+              and Guided.region_edges(_sk37, "InternalFace1")
+              == ["Edge1", "Edge2", "Edge3", "Edge4"]
+              and Core.region_edges(_sk37, "InternalFace2")
+              == ["Edge5", "Edge6", "Edge7", "Edge8"]
+              and Core.region_edges(_sk37, "InternalFace99")
+              == []
+              and Guided.sketch_regions(None) == []
+              and Core.region_edges(None, "InternalFace1")
+              == [])
+        _binder37 = Core.create_shape_binder(
+            _doc37, _body37, _sk37, [_regs37[1][0]])
+        _tool37 = Guided.tool_shape(
+            _sk37, [_regs37[0][0]], 10.0)
+        check("r18s37_binder_tool_detect_agree",
+              _binder37.TypeId == "PartDesign::ShapeBinder"
+              and [(o.Name, list(subs))
+                   for o, subs in _binder37.Support]
+              == [("Sketch",
+                   ["Edge5", "Edge6", "Edge7", "Edge8"])]
+              and _tool37 is not None
+              and abs(_tool37.Volume - 1000.0) < 1e-6
+              and Core.detect_operation(
+                  _body37, _sk37, [_regs37[0][0]], 10.0)
+              == "NewBody"
+              and Guided.detect_operation(
+                  _body37, _sk37, [_regs37[0][0]], 10.0,
+                  type_="UpToLast") == "NewBody")
+        _pad37 = Guided.create_guided_pad(
+            _doc37, _body37, _sk37, 10.0)
+        _faces37 = Core.profile_faces(
+            _sk37, [_regs37[0][0]])
+        _tops37 = [f for f in _pad37.Shape.Faces
+                   if abs(f.CenterOfMass.z - 10.0) < 1e-6]
+        check("r18s37_pad_volume_normal_detect_agree",
+              _pad37.TypeId == "PartDesign::Pad"
+              and abs(float(_pad37.Length) - 10.0) < 1e-9
+              and abs(Guided.pad_volume(_pad37) - 3000.0)
+              < 1e-6
+              and abs(Core.pad_volume(_pad37) - 3000.0)
+              < 1e-6
+              and Guided.pad_volume(None) is None
+              and tuple(Core.face_normal(None))
+              == (0.0, 0.0, 1.0)
+              and bool(_tops37)
+              and tuple(round(v, 6) for v in
+                        Guided.face_normal(_tops37[0]))
+              == (0.0, 0.0, 1.0)
+              and Core.detect_operation(
+                  _body37, _sk37, [_regs37[0][0]], 10.0)
+              == "Cut"
+              and Guided.detect_operation_faces(
+                  _body37, _faces37, App.Vector(0, 0, 1),
+                  10.0) == "Cut")
+    finally:
+        try:
+            App.closeDocument(_doc37.Name)
         except Exception:
             pass
 
