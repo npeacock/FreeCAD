@@ -68,7 +68,7 @@ SUITES = {
     "r16": [("verify_r16_gui", "verify_r16_gui.py", "r16_gui")],
     # R-17 seam tidy.
     "r17": [("verify_r17_gui", "verify_r17_gui.py", "r17_gui")],
-    # R-18 file splits, slices 1-23 (packs, delete guard +
+    # R-18 file splits, slices 1-24 (packs, delete guard +
     # toggles, then selection, out of Cmd behind shims; then
     # the Guided F12/F8/F7 headless cluster and the Piece 2
     # revolve core out of Guided; then the S6 spline headless
@@ -83,8 +83,9 @@ SUITES = {
     # the S3 live-box values cluster, the constraint
     # grey-out cluster, the tangent-arc helpers, the
     # S3 create cluster, the S4 circles/arcs cluster, the
-    # S4 live-box values cluster and the S8b assumption-log
-    # cluster out of Sketch).
+    # S4 live-box values cluster, the S8b assumption-log
+    # cluster and the parameters / drag cluster out of
+    # Sketch).
     "r18": [("verify_r18_gui", "verify_r18_gui.py", "r18_gui")],
     # R-19 panel option parity.
     "r19": [("verify_r19_gui", "verify_r19_gui.py", "r19_gui")],

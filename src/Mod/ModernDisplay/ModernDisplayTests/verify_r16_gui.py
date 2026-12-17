@@ -118,7 +118,7 @@ try:
           S.add_parameter is P.add_parameter
           and S.normalize_expression is P.normalize_expression
           and S.bind_dimension_to_expression.__module__
-          == S.__name__
+          == "ModernDisplaySketchCore"
           and G._feature_path_value is P.property_path_value
           and Asm._Parameters is P
           and G._Parameters is P

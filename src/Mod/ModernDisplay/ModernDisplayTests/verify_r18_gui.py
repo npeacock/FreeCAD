@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-23.
+# verify_r18_gui.py -- R-18 file splits, slices 1-24.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -113,7 +113,8 @@
 # unchanged, and the earlier staying-code witnesses
 # that named snap_to_origin / add_rectangle /
 # add_tangent_arc now name cleanup_sketch /
-# drag_live_values (still in Sketch).  Slice 21: the
+# drag_live_values (still in Sketch then; the drag
+# cluster moved in slice 24).  Slice 21: the
 # S4 circles/arcs create cluster (circle parameters +
 # builders, tangent-circle helpers, nearest-line pick,
 # arc parameters + builders, arc end/apex/sweep
@@ -131,7 +132,7 @@
 # that named circle_center_fields / arc_tangent_fields
 # now name plane_entries / dimension_anchor (still in
 # Sketch; cleanup_sketch / drag_live_values already
-# witness in those checks).  Slice 23: the S8b
+# witnessed in those checks then).  Slice 23: the S8b
 # assumption-log cluster (decline-level constants,
 # find-by-signature, inference revert, suppression-
 # store wrappers) moved from ModernDisplaySketch.py
@@ -147,8 +148,25 @@
 # that named find_constraint_by_signature now name
 # dimension_anchor (still in Sketch; plane_entries /
 # cleanup_sketch already witness in those checks).
+# Slice 24: the parameters / drag cluster (parameter-
+# engine re-exports, sketch dimension binding wrappers,
+# drag live/apex/commit values, exact-dimension
+# appliers) moved from ModernDisplaySketch.py into the
+# same SketchCore behind the same shim.  Deliberate
+# leaf import: SketchCore now imports
+# ModernDisplayParameters directly (the leaf imports
+# only FreeCAD + standard library, so no cycle either
+# order; Sketch keeps its own _Parameters import for
+# the manager / palette), so the slice-6..23 exact-
+# import checks now pin ModernDisplayParameters
+# alongside ModernDisplayAssumptions / math / glob /
+# itertools / FreeCAD / Part / Sketcher, and the
+# earlier staying-code witnesses / fresh-import probes
+# that named drag_live_values now name slice_active
+# (still in Sketch; plane_entries / dimension_anchor /
+# cleanup_sketch already witness in those checks).
 # This gate pins the split contract
-# for all twenty-three: every old
+# for all twenty-four: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -488,6 +506,25 @@ doc_unsuppress_rule never_suppressed_rules
 never_suppress_rule never_unsuppress_rule
 suppression_scopes suppression_scope
 is_rule_suppressed""".split()
+
+
+# Every name R-18 slice 24 moved (the parameters / drag
+# cluster: 5 constants + 13 parameter-engine aliases +
+# 11 functions).
+MOVED_S24 = """PARAMETERS_OBJECT_NAME PARAMETERS_GROUP
+PARAMETER_UNITS expression_is_shaped
+get_parameters_object list_parameters
+is_valid_parameter_name normalize_expression
+display_expression add_parameter set_parameter_value
+set_parameter_expression rename_parameter
+find_parameter_references delete_parameter
+_invalid_object_names resolve_dimension_text
+dimension_expression _dimensional_constraint_type
+bind_dimension_to_expression unbind_dimension
+DRAG_TOOLS _S14_CREATE_TOOLS drag_live_values
+drag_arc_apex_values drag_commit_point
+apply_rect_exact_dims apply_line_exact_length
+apply_arc_exact_chord""".split()
 
 
 def _top_level_defs(path):
@@ -1381,9 +1418,9 @@ def _fresh_import_order_s17(first, second):
         " and Sketch.midline_end is SCore.midline_end"
         " and Sketch.midline_end.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.drag_live_values.__module__"
+        " and Sketch.slice_active.__module__"
         " == 'ModernDisplaySketch'"
-        " and not hasattr(SCore, 'drag_live_values'))\n"
+        " and not hasattr(SCore, 'slice_active'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s17-fresh-home-")
     env = dict(_os.environ)
@@ -1438,9 +1475,9 @@ def _fresh_import_order_s18(first, second):
         " is SCore.constraint_greyout"
         " and Sketch.constraint_greyout.__module__"
         " == 'ModernDisplaySketchCore'"
-        " and Sketch.drag_live_values.__module__"
+        " and Sketch.slice_active.__module__"
         " == 'ModernDisplaySketch'"
-        " and not hasattr(SCore, 'drag_live_values'))\n"
+        " and not hasattr(SCore, 'slice_active'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s18-fresh-home-")
     env = dict(_os.environ)
@@ -1757,6 +1794,72 @@ def _fresh_import_order_s23(first, second):
     second_loaded = "R18S23_SECOND_LOADED True" in out
     guided_loaded = "R18S23_GUIDED_LOADED True" in out
     identity = "R18S23_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s24(first, second):
+    """Slice-24 twin of _fresh_import_order: fresh FreeCADCmd
+    interpreter, import ``first``, report whether ``second``
+    was pulled in, then import ``second`` and report shim
+    identity for the parameters / drag cluster.
+    SketchCore-first must pull in the leaf parameters
+    module but not Sketch (or Guided)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S24_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S24_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "print('R18S24_LEAF_LOADED',"
+        " 'ModernDisplayParameters' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "import ModernDisplayParameters as Params\n"
+        "print('R18S24_IDENTITY',"
+        " Sketch.drag_live_values is SCore.drag_live_values"
+        " and Sketch.bind_dimension_to_expression"
+        " is SCore.bind_dimension_to_expression"
+        " and Sketch.add_parameter is Params.add_parameter"
+        " and SCore.add_parameter is Params.add_parameter"
+        " and Sketch.PARAMETER_UNITS is Params.PARAMETER_UNITS"
+        " and SCore._Parameters is Params"
+        " and Sketch.drag_live_values.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.plane_entries.__module__"
+        " == 'ModernDisplaySketch'"
+        " and Sketch.slice_active.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'plane_entries')"
+        " and not hasattr(SCore, 'slice_active'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s24-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s24_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S24_SECOND_LOADED True" in out
+    guided_loaded = "R18S24_GUIDED_LOADED True" in out
+    identity = "R18S24_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not guided_loaded), (
         "rc=%s second_loaded=%s guided_loaded=%s identity=%s "
@@ -2561,7 +2664,8 @@ try:
     check("r18s6_sketchcore_never_imports_sketch",
           "ModernDisplaySketch" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -2598,7 +2702,7 @@ try:
     check("r18s6_staying_code_stayed_in_sketch",
           Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
-          and Sketch.drag_live_values.__module__
+          and Sketch.slice_active.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
@@ -2713,7 +2817,8 @@ try:
     check("r18s7_sketchcore_never_imports_sketch",
           "ModernDisplaySketch" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -2928,7 +3033,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -2971,7 +3077,7 @@ try:
           Sketch.plane_entries.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "plane_entries")
-          and Sketch.drag_live_values.__module__
+          and Sketch.slice_active.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch")
@@ -3231,7 +3337,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -3424,7 +3531,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -3613,7 +3721,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -3833,7 +3942,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -4071,7 +4181,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -4338,7 +4449,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -4582,7 +4694,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -4907,7 +5020,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -5240,7 +5354,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -5272,12 +5387,12 @@ try:
           == "ModernDisplaySketch"
           and Sketch._s14b_constraint_icon.__module__
           == "ModernDisplaySketch"
-          and Sketch.drag_live_values.__module__
+          and Sketch.slice_active.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
                           "dimension_anchor")
           and not hasattr(SCore, "cleanup_sketch")
-          and not hasattr(SCore, "drag_live_values"))
+          and not hasattr(SCore, "slice_active"))
 
     _v17 = App.Vector
     check("r18s17_rect_3point_phase1_agree",
@@ -5462,7 +5577,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -5498,12 +5614,12 @@ try:
           == "ModernDisplaySketch"
           and Sketch._s14b_constraint_icon.__module__
           == "ModernDisplaySketch"
-          and Sketch.drag_live_values.__module__
+          and Sketch.slice_active.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore,
                           "dimension_anchor")
           and not hasattr(SCore, "cleanup_sketch")
-          and not hasattr(SCore, "drag_live_values"))
+          and not hasattr(SCore, "slice_active"))
 
     _doc18 = App.newDocument("R18S18")
     try:
@@ -5699,7 +5815,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -5734,7 +5851,7 @@ try:
           == "ModernDisplaySketch"
           and Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
-          and Sketch.drag_live_values.__module__
+          and Sketch.slice_active.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "cleanup_sketch")
           and not hasattr(SCore, "plane_entries")
@@ -5960,7 +6077,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -5998,13 +6116,13 @@ try:
           == "ModernDisplaySketch"
           and Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
-          and Sketch.drag_live_values.__module__
+          and Sketch.slice_active.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "plane_entries")
           and not hasattr(SCore, "dimension_anchor")
-          and not hasattr(SCore, "drag_live_values")
+          and not hasattr(SCore, "slice_active")
           and not hasattr(SCore, "cleanup_sketch")
           and Sketch.Part.__name__ == "Part"
           and Sketch.Sketcher.__name__ == "Sketcher")
@@ -6325,7 +6443,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -6375,13 +6494,13 @@ try:
           == "ModernDisplaySketch"
           and Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
-          and Sketch.drag_live_values.__module__
+          and Sketch.slice_active.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "plane_entries")
           and not hasattr(SCore, "dimension_anchor")
-          and not hasattr(SCore, "drag_live_values")
+          and not hasattr(SCore, "slice_active")
           and not hasattr(SCore, "cleanup_sketch")
           and Sketch.Part.__name__ == "Part"
           and Sketch.Sketcher.__name__ == "Sketcher")
@@ -6827,7 +6946,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
                "Sketcher", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
@@ -6861,13 +6981,13 @@ try:
           == "ModernDisplaySketch"
           and Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
-          and Sketch.drag_live_values.__module__
+          and Sketch.slice_active.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "plane_entries")
           and not hasattr(SCore, "dimension_anchor")
-          and not hasattr(SCore, "drag_live_values")
+          and not hasattr(SCore, "slice_active")
           and not hasattr(SCore, "cleanup_sketch")
           and Sketch.Part.__name__ == "Part"
           and Sketch.Sketcher.__name__ == "Sketcher")
@@ -7092,7 +7212,8 @@ try:
           "ModernDisplaySketch" not in score_imports
           and "ModernDisplayGuided" not in score_imports
           and sorted(set(score_imports))
-          == ["FreeCAD", "ModernDisplayAssumptions", "Part",
+          == ["FreeCAD", "ModernDisplayAssumptions",
+               "ModernDisplayParameters", "Part",
               "Sketcher", "glob", "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -7129,13 +7250,13 @@ try:
           == "ModernDisplaySketch"
           and Sketch.dimension_anchor.__module__
           == "ModernDisplaySketch"
-          and Sketch.drag_live_values.__module__
+          and Sketch.slice_active.__module__
           == "ModernDisplaySketch"
           and Sketch.cleanup_sketch.__module__
           == "ModernDisplaySketch"
           and not hasattr(SCore, "plane_entries")
           and not hasattr(SCore, "dimension_anchor")
-          and not hasattr(SCore, "drag_live_values")
+          and not hasattr(SCore, "slice_active")
           and not hasattr(SCore, "cleanup_sketch")
           and Sketch.Part.__name__ == "Part"
           and Sketch.Sketcher.__name__ == "Sketcher")
@@ -7258,6 +7379,336 @@ try:
               == {"removed": 0, "missing": 1})
     finally:
         App.closeDocument(_doc23.Name)
+
+
+    # --- R-18 slice 24: parameters / drag cluster ---
+    check("r18s24_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in MOVED_S24:
+        check("r18s24_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s24_all_moved_names_identity",
+          len(MOVED_S24) == 29
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S24),
+          "moved=%d" % len(MOVED_S24))
+
+    _defined_s24 = [n for n in MOVED_S24
+                    if callable(getattr(SCore, n))
+                    and getattr(SCore, n).__module__
+                    == "ModernDisplaySketchCore"]
+    _alias_s24 = [n for n in MOVED_S24
+                  if callable(getattr(SCore, n))
+                  and getattr(SCore, n).__module__
+                  == "ModernDisplayParameters"]
+    check("r18s24_moved_defs_live_in_sketchcore",
+          len(_defined_s24) == 11 and len(_alias_s24) == 13,
+          "defined=%d aliases=%d"
+          % (len(_defined_s24), len(_alias_s24)))
+
+    sketch_defs = _top_level_defs(Sketch.__file__)
+    check("r18s24_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S24 if n in sketch_defs],
+          "leaked=%s" % [n for n in MOVED_S24
+                         if n in sketch_defs])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree = _ast.parse(fh.read(), SCore.__file__)
+    score_imports = []
+    for node in _ast.walk(score_tree):
+        if isinstance(node, _ast.Import):
+            score_imports += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports.append(node.module)
+    check("r18s24_sketchcore_never_imports_sketch",
+          "ModernDisplaySketch" not in score_imports
+          and "ModernDisplayGuided" not in score_imports
+          and sorted(set(score_imports))
+          == ["FreeCAD", "ModernDisplayAssumptions",
+              "ModernDisplayParameters", "Part",
+              "Sketcher", "glob", "itertools", "math"],
+          "imports=%s" % sorted(set(score_imports)))
+
+    ok, detail = _fresh_import_order_s24(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s24_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s24(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    check("r18s24_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    import ModernDisplayParameters as _Params24
+    check("r18s24_helpers_resolve_in_sketchcore_globals",
+          SCore.resolve_dimension_text.__globals__[
+              "_Parameters"] is _Params24
+          and SCore._Parameters is _Params24
+          and Sketch._Parameters is _Params24
+          and SCore.resolve_dimension_text.__globals__[
+              "expression_is_shaped"]
+          is _Params24.expression_is_shaped
+          and SCore.resolve_dimension_text.__globals__[
+              "parse_dimension_value"]
+          is SCore.parse_dimension_value
+          and SCore.resolve_dimension_text.__globals__[
+              "parse_angle_value"] is SCore.parse_angle_value
+          and SCore.bind_dimension_to_expression.__globals__[
+              "dimension_is_driving"]
+          is SCore.dimension_is_driving
+          and SCore.bind_dimension_to_expression.__globals__[
+              "dimension_current_value"]
+          is SCore.dimension_current_value
+          and SCore.bind_dimension_to_expression.__globals__[
+              "edit_dimension"] is SCore.edit_dimension
+          and SCore.bind_dimension_to_expression.__globals__[
+              "_dimensional_constraint_type"]
+          is SCore._dimensional_constraint_type
+          and SCore.drag_live_values.__globals__[
+              "_math"].__name__ == "math"
+          and SCore.drag_live_values.__globals__[
+              "App"].__name__ == "FreeCAD"
+          and SCore.apply_rect_exact_dims.__globals__[
+              "nearest_point_ref"] is SCore.nearest_point_ref
+          and SCore.apply_line_exact_length.__globals__[
+              "apply_dimension"] is SCore.apply_dimension
+          and SCore.drag_live_values.__defaults__ is None
+          and SCore.bind_dimension_to_expression.__defaults__
+          is None)
+
+    check("r18s24_staying_code_stayed_in_sketch",
+          Sketch.plane_entries.__module__
+          == "ModernDisplaySketch"
+          and Sketch.dimension_anchor.__module__
+          == "ModernDisplaySketch"
+          and Sketch.slice_active.__module__
+          == "ModernDisplaySketch"
+          and Sketch.cleanup_sketch.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "plane_entries")
+          and not hasattr(SCore, "dimension_anchor")
+          and not hasattr(SCore, "slice_active")
+          and not hasattr(SCore, "cleanup_sketch")
+          and Sketch.Part.__name__ == "Part"
+          and Sketch.Sketcher.__name__ == "Sketcher")
+
+    check("r18s24_constants_agree",
+          SCore.PARAMETERS_OBJECT_NAME == "Parameters"
+          and SCore.PARAMETERS_GROUP == "Parameters"
+          and SCore.PARAMETER_UNITS == ("mm", "deg", "")
+          and SCore.PARAMETER_UNITS
+          is _Params24.PARAMETER_UNITS
+          and SCore.DRAG_TOOLS
+          == ("Rectangle", "Line", "Arc")
+          and Sketch._S14_CREATE_TOOLS
+          == ("Line", "Rectangle", "Point", "MidpointLine",
+              "Circle", "Arc", "Ellipse", "Slot", "Polygon",
+              "Text", "Spline", "Centreline")
+          and SCore.add_parameter is _Params24.add_parameter
+          and Sketch._invalid_object_names
+          is _Params24.invalid_object_names)
+
+    def _v24(p):
+        return None if p is None else (round(p.x, 6),
+                                       round(p.y, 6),
+                                       round(p.z, 6))
+
+    def _round24(rows):
+        return [(k, lab, round(val, 6), unit, ed)
+                for (k, lab, val, unit, ed) in rows]
+
+    check("r18s24_drag_values_agree",
+          SCore.drag_live_values(
+              "Rectangle", App.Vector(10, 20, 0),
+              App.Vector(4, 55, 0))
+          == [("width", "W", 6.0, "mm", True),
+              ("height", "H", 35.0, "mm", True)]
+          and _round24(Sketch.drag_live_values(
+              "Line", App.Vector(0, 0, 0), App.Vector(3, 4, 0)))
+          == [("length", "Length", 5.0, "mm", True),
+              ("angle", "Angle", 53.130102, "deg", True)]
+          and SCore.drag_live_values(
+              "Arc", App.Vector(1, 1, 0), App.Vector(4, 5, 0))
+          == [("chord", "Chord", 5.0, "mm", True)]
+          and Sketch.drag_live_values(
+              "Nope", App.Vector(0, 0, 0),
+              App.Vector(1, 1, 0)) == []
+          and SCore.drag_live_values("Line", "junk", None) == []
+          and _round24(Sketch.drag_arc_apex_values(
+              App.Vector(0, 0, 0), App.Vector(40, 0, 0),
+              App.Vector(20, 20, 0)))
+          == [("chord", "Chord", 40.0, "mm", False),
+              ("radius", "Radius", 20.0, "mm", False)]
+          and SCore.drag_arc_apex_values(
+              App.Vector(0, 0, 0), App.Vector(40, 0, 0),
+              App.Vector(20, 0, 0))
+          == [("chord", "Chord", 40.0, "mm", False)]
+          and Sketch.drag_arc_apex_values("junk", None, 3) == []
+          and _v24(SCore.drag_commit_point(
+              "Rectangle", App.Vector(10, 10, 0),
+              {"width": 30.0}, App.Vector(0, 40, 0)))
+          == (-20.0, 40.0, 0.0)
+          and _v24(Sketch.drag_commit_point(
+              "Line", App.Vector(0, 0, 0), {"length": 10.0},
+              App.Vector(3, 4, 0))) == (6.0, 8.0, 0.0)
+          and _v24(SCore.drag_commit_point(
+              "Line", App.Vector(0, 0, 0), {"angle": 90.0},
+              App.Vector(3, 4, 0))) == (0.0, 5.0, 0.0)
+          and _v24(Sketch.drag_commit_point(
+              "Arc", App.Vector(0, 0, 0), {"chord": 10.0},
+              App.Vector(3, 4, 0))) == (6.0, 8.0, 0.0)
+          and SCore.drag_commit_point(
+              "Nope", App.Vector(0, 0, 0), {},
+              App.Vector(1, 1, 0)) is None
+          and Sketch.drag_commit_point(
+              "Line", "junk", {}, None) is None)
+
+    _doc24 = App.newDocument("r18s24")
+    try:
+        check("r18s24_parameters_agree",
+              SCore.get_parameters_object(_doc24) is None
+              and Sketch.list_parameters(_doc24) == []
+              and SCore.add_parameter(
+                  _doc24, "width", 25.0, "mm")["value"] == 25.0
+              and Sketch.list_parameters(_doc24)[0]["name"]
+              == "width"
+              and SCore.is_valid_parameter_name("width") is True
+              and Sketch.is_valid_parameter_name("9bad") is False
+              and SCore.expression_is_shaped("=width * 2")
+              is True
+              and Sketch.expression_is_shaped("25 mm") is False
+              and SCore.normalize_expression(
+                  "=width * 2", _doc24)
+              == "Parameters.width * 2"
+              and Sketch.display_expression(
+                  "Parameters.width * 2", _doc24) == "width * 2"
+              and SCore.set_parameter_value(
+                  _doc24, "width", 30.0) == 30.0
+              and Sketch.get_parameters_object(_doc24) is not None
+              and sorted(SCore._invalid_object_names(_doc24))
+              == [])
+
+        _sk24 = _doc24.addObject(
+            "Sketcher::SketchObject", "Sketch24")
+        _sk24.addGeometry(
+            Sketch.Part.LineSegment(
+                App.Vector(0, 0, 0), App.Vector(50, 0, 0)),
+            False)
+        _idx24 = _sk24.addConstraint(
+            Sketch.Sketcher.Constraint("Distance", 0, 50.0))
+        _doc24.recompute()
+
+        def _raises24(fn, needle=None):
+            try:
+                fn()
+            except Exception as exc:
+                return needle is None or needle in str(exc)
+            return False
+
+        check("r18s24_dimension_bind_agree",
+              SCore._dimensional_constraint_type(_sk24, _idx24)
+              == "Distance"
+              and Sketch._dimensional_constraint_type(_sk24, 99)
+              is None
+              and SCore.dimension_expression(_sk24, _idx24)
+              is None
+              and Sketch.resolve_dimension_text(
+                  "42 mm", _sk24, "mm") == ("value", 42.0)
+              and SCore.resolve_dimension_text(
+                  "=width * 2", _sk24, "mm")
+              == ("expression", "Parameters.width * 2", 60.0)
+              and Sketch.resolve_dimension_text(
+                  "width", _sk24, "mm")
+              == ("expression", "Parameters.width", 30.0)
+              and _raises24(
+                  lambda: SCore.resolve_dimension_text(
+                      "=nosuch * 2", _sk24, "mm"), "nosuch")
+              and _raises24(
+                  lambda: Sketch.resolve_dimension_text(
+                      "junk!!", _sk24, "mm"))
+              and SCore.bind_dimension_to_expression(
+                  _sk24, _idx24, "=width * 2") == 60.0
+              and _sk24.Constraints[_idx24].Value == 60.0
+              and Sketch.dimension_expression(_sk24, _idx24)
+              == "Parameters.width * 2"
+              and SCore.find_parameter_references(
+                  _doc24, "width")
+              == [("Sketch24", "Constraints[0]")]
+              and Sketch.set_parameter_value(
+                  _doc24, "width", 20.0) == 20.0
+              and _doc24.recompute() is not None
+              and _sk24.Constraints[_idx24].Value == 40.0
+              and SCore.unbind_dimension(_sk24, _idx24) == 40.0
+              and Sketch.dimension_expression(_sk24, _idx24)
+              is None
+              and Sketch.rename_parameter(
+                  _doc24, "width", "w2")["name"] == "w2"
+              and SCore.set_parameter_expression(
+                  _doc24, "w2", "=10 mm + 5 mm")["value"] == 15.0
+              and Sketch.delete_parameter(_doc24, "w2") is True
+              and SCore.list_parameters(_doc24) == [])
+    finally:
+        App.closeDocument(_doc24.Name)
+
+    _doc24b = App.newDocument("r18s24exact")
+    try:
+        _rsk24 = _doc24b.addObject(
+            "Sketcher::SketchObject", "Rect24")
+        _pts24 = [(0, 0), (40, 0), (40, 30), (0, 30)]
+        for _i24 in range(4):
+            _a24 = _pts24[_i24]
+            _b24 = _pts24[(_i24 + 1) % 4]
+            _rsk24.addGeometry(
+                Sketch.Part.LineSegment(
+                    App.Vector(_a24[0], _a24[1], 0),
+                    App.Vector(_b24[0], _b24[1], 0)), False)
+        for _i24 in range(4):
+            _rsk24.addConstraint(
+                Sketch.Sketcher.Constraint(
+                    "Coincident", _i24, 2, (_i24 + 1) % 4, 1))
+        _doc24b.recompute()
+        _rect24 = SCore.apply_rect_exact_dims(
+            _rsk24, App.Vector(0, 0, 0), App.Vector(40, 30, 0),
+            44.0, 33.0)
+        _lsk24 = _doc24b.addObject(
+            "Sketcher::SketchObject", "Line24")
+        _lg24 = _lsk24.addGeometry(
+            Sketch.Part.LineSegment(
+                App.Vector(0, 0, 0), App.Vector(30, 40, 0)),
+            False)
+        _doc24b.recompute()
+        _li24 = Sketch.apply_line_exact_length(
+            _lsk24, _lg24, 60.0)
+        _ask24 = _doc24b.addObject(
+            "Sketcher::SketchObject", "Arc24")
+        _ag24 = _ask24.addGeometry(
+            Sketch.Part.ArcOfCircle(
+                Sketch.Part.Circle(
+                    App.Vector(0, 0, 0), App.Vector(0, 0, 1),
+                    25.0),
+                0.0, 1.5707963267948966), False)
+        _doc24b.recompute()
+        _ai24 = SCore.apply_arc_exact_chord(
+            _ask24, _ag24, 30.0)
+        check("r18s24_exact_dims_agree",
+              _rect24 == [4, 5]
+              and [(c.Type, c.Value)
+                   for c in _rsk24.Constraints
+                   if c.Type in ("DistanceX", "DistanceY")]
+              == [("DistanceX", 44.0), ("DistanceY", 33.0)]
+              and _li24 == 0
+              and _lsk24.Constraints[_li24].Type == "Distance"
+              and _lsk24.Constraints[_li24].Value == 60.0
+              and _ai24 == 0
+              and _ask24.Constraints[_ai24].Type == "Distance"
+              and _ask24.Constraints[_ai24].Value == 30.0
+              and Sketch.apply_arc_exact_chord(
+                  _ask24, 99, 30.0) is None)
+    finally:
+        App.closeDocument(_doc24b.Name)
 
 
 except Exception as exc:

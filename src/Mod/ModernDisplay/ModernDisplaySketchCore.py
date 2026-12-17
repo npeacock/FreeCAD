@@ -3,9 +3,10 @@
 modify, offset, mirror/patterns, constraints, snap, S5 create,
 S3 live-box values, constraint grey-out, tangent-arc helpers,
 S3 create, S4 circles/arcs,
-S4 live-box values, S8b assumption log.
+S4 live-box values, S8b assumption log,
+parameters / drag values.
 
-Split out of ModernDisplaySketch.py in R-18 slices 6-23 (file
+Split out of ModernDisplaySketch.py in R-18 slices 6-24 (file
 splits, sliced as touched).  ModernDisplaySketch re-exports
 every name defined here, so existing ModernDisplaySketch.<name>
 paths keep resolving to the same objects; new code may import
@@ -98,7 +99,21 @@ imports nothing at all, so SketchCore -> Assumptions
 cannot cycle back, and SketchCore-first still pulls
 in neither Sketch nor Guided (gate-proven both
 orders).  The manager's log widget/engine in Sketch
-resolves the moved names through the shim.
+resolves the moved names through the shim.  Slice 24
+is the parameters / drag cluster: the parameter-engine
+re-exports, the sketch dimension binding wrappers
+(resolve typed text, bind/unbind a dimension
+expression), the drag live/apex/commit values and the
+exact-dimension appliers.  It reads the leaf
+ModernDisplayParameters engine, so this module now
+imports that leaf directly -- deliberate: the leaf
+imports only FreeCAD (App layer) and the standard
+library, so SketchCore -> Parameters cannot cycle
+back, and SketchCore-first still pulls in neither
+Sketch nor Guided (gate-proven both orders).  The
+manager / palette code in Sketch resolves the moved
+names through the shim; the re-exported aliases are
+the leaf's own objects, exactly as before the move.
 No rebound
 state: the constants are never rebound and the rest is
 functions only, so the re-exported objects are the same
@@ -107,9 +122,10 @@ imports are the standard-library ``math`` (plus ``glob``,
 imported inside the S5 default-font search, and
 ``itertools``, imported inside the constraint
 applicability check) plus FreeCAD
-(App), Part and Sketcher (App-level) and the leaf
-ModernDisplayAssumptions (slice 23; imports nothing),
-so this module imports
+(App), Part and Sketcher (App-level) and the leaves
+ModernDisplayAssumptions (slice 23; imports nothing)
+and ModernDisplayParameters (slice 24; FreeCAD +
+standard library only), so this module imports
 cleanly from FreeCADCmd and does not pull Sketch in.
 """
 
@@ -120,6 +136,7 @@ import Part
 import Sketcher
 
 import ModernDisplayAssumptions as _Assumptions
+import ModernDisplayParameters as _Parameters
 
 
 # ---------------------------------------------------------------------------
@@ -7213,5 +7230,328 @@ def suppression_scope(rule, doc=None, session_suppressed=None):
 def is_rule_suppressed(rule, doc=None, session_suppressed=None):
     """Whether ``rule`` is suppressed at any scope."""
     return suppression_scope(rule, doc, session_suppressed) is not None
+
+
+# ---------------------------------------------------------------------------
+# Parameters / drag cluster (headless-safe), moved
+# verbatim from ModernDisplaySketch in R-18 slice 24.
+# The manager / palette code in Sketch resolves these
+# through the Sketch shim; nothing here touches Qt or
+# the view.  The parameter names delegate to the leaf
+# ModernDisplayParameters engine imported above
+# (deliberate leaf import: FreeCAD + standard library
+# only, so no cycle in either import order).
+# ---------------------------------------------------------------------------
+
+# --- parameters (S9b, headless-safe; one engine since R-16) -----------------
+#
+# The parameter engine itself lives in the leaf module
+# ModernDisplayParameters -- the single implementation the sketch
+# dimension tools, the guided feature panels and the assembly
+# joint panel share (R-16, closing the three diverged copies).
+# The names are re-exported here so existing callers and gates
+# keep working; only the sketch-specific dimension wrappers
+# (constraint type / driving check, datum read/write, typed-text
+# parsing) live in this module.
+
+PARAMETERS_OBJECT_NAME = _Parameters.PARAMETERS_OBJECT_NAME
+PARAMETERS_GROUP = _Parameters.PARAMETERS_GROUP
+PARAMETER_UNITS = _Parameters.PARAMETER_UNITS
+
+expression_is_shaped = _Parameters.expression_is_shaped
+get_parameters_object = _Parameters.get_parameters_object
+list_parameters = _Parameters.list_parameters
+is_valid_parameter_name = _Parameters.is_valid_parameter_name
+normalize_expression = _Parameters.normalize_expression
+display_expression = _Parameters.display_expression
+add_parameter = _Parameters.add_parameter
+set_parameter_value = _Parameters.set_parameter_value
+set_parameter_expression = _Parameters.set_parameter_expression
+rename_parameter = _Parameters.rename_parameter
+find_parameter_references = _Parameters.find_parameter_references
+delete_parameter = _Parameters.delete_parameter
+_invalid_object_names = _Parameters.invalid_object_names
+
+
+def resolve_dimension_text(text, sketch, unit):
+    """Typed dimension-box text -> ("value", float) or
+    ("expression", normalized, float).
+
+    A plain number parses as a value (mm, or degrees for an angle
+    datum). Expression-shaped text ("=width * 2", "width") is
+    normalized and validated by the parameter engine — a missing
+    parameter raises ValueError naming it — and its unit is checked
+    against the datum. Raises ValueError on anything unusable.
+    """
+    try:
+        txt = str(text).strip()
+    except Exception:
+        raise ValueError("empty dimension value")
+    if not txt:
+        raise ValueError("empty dimension value")
+    if not expression_is_shaped(txt):
+        if unit == "deg":
+            value = parse_angle_value(txt)
+        else:
+            value = parse_dimension_value(txt)
+        if value is None:
+            raise ValueError("could not read %r as a %s value"
+                             % (text, "degrees" if unit == "deg"
+                                else "millimetres"))
+        return ("value", float(value))
+    normalized, value = _Parameters.validate_expression(
+        sketch, txt, unit)
+    return ("expression", normalized, value)
+
+
+def dimension_expression(sketch, index):
+    """The expression bound to a dimensional constraint, or None."""
+    return _Parameters.bound_expression(
+        sketch, "Constraints[%d]" % int(index))
+
+
+def _dimensional_constraint_type(sketch, index):
+    """The constraint's Type when it is dimensional, else None."""
+    try:
+        ctype = sketch.Constraints[index].Type
+    except Exception:
+        return None
+    if ctype in ("Distance", "DistanceX", "DistanceY",
+                 "Diameter", "Radius", "Angle"):
+        return ctype
+    return None
+
+
+def bind_dimension_to_expression(sketch, index, expression):
+    """Bind a driving dimensional constraint to an expression.
+
+    ``expression`` is user text ("=width * 2") or the engine form.
+    The shared parameter engine validates before anything is
+    written and, on a recompute that leaves something newly
+    invalid, restores the old binding/value and raises ValueError
+    naming the expression. A driven (reference) dimension refuses
+    — expressions bind to driving dimensions only. Returns the
+    evaluated value. The caller owns the transaction.
+    """
+    ctype = _dimensional_constraint_type(sketch, index)
+    if ctype is None:
+        raise ValueError(
+            "constraint %d is not a dimensional constraint" % index)
+    if not dimension_is_driving(sketch, index):
+        raise ValueError(
+            "constraint %d is a driven (reference) dimension — "
+            "expressions bind to driving dimensions only" % index)
+    unit = "deg" if ctype == "Angle" else "mm"
+    return _Parameters.bind_to_expression(
+        sketch, "Constraints[%d]" % int(index), expression, unit,
+        read_value=lambda: dimension_current_value(sketch, index)[0],
+        write_value=lambda value: edit_dimension(
+            sketch, index, float(value)),
+        subject="constraint %d" % int(index))
+
+
+def unbind_dimension(sketch, index):
+    """Clear a dimension's expression binding, keeping its value.
+
+    The datum keeps its current value as a plain static value.
+    Returns the value, or the current value when there was no
+    binding. A clear that fails raises ValueError instead of
+    leaving the caller believing the datum is unbound.
+    The caller owns the transaction.
+    """
+    return _Parameters.unbind(
+        sketch, "Constraints[%d]" % int(index),
+        read_value=lambda: dimension_current_value(sketch, index)[0],
+        write_value=lambda value: edit_dimension(
+            sketch, index, float(value)),
+        subject="constraint %d" % int(index))
+
+
+# --- drag values (headless-safe geometry) ----------------------------------
+
+DRAG_TOOLS = ("Rectangle", "Line", "Arc")
+
+# S14 (N1): the create tools the X construction toggle applies to.
+# Modify tools (Trim / Offset / Mirror / Patterns / Move / Scale /
+# Copy) and the Dimension / constraint modes are NOT here — X while
+# one of those is active does nothing, and the toggle resets when a
+# create tool ends, so a tool switch never inherits it.
+_S14_CREATE_TOOLS = ("Line", "Rectangle", "Point", "MidpointLine",
+                     "Circle", "Arc", "Ellipse", "Slot", "Polygon",
+                     "Text", "Spline", "Centreline")
+
+
+def drag_live_values(tool, first_pt, cursor_pt):
+    """[(key, label, value, unit, editable)] for the live drag box.
+
+    ``first_pt`` / ``cursor_pt`` are sketch-plane App.Vectors (z = 0).
+    Rectangle: W/H from the corner extents. Line: length + angle.
+    Arc (rim phase, one point set): chord to the cursor; the apex
+    phase (two points set) is covered by drag_arc_apex_values().
+    """
+    try:
+        f = App.Vector(first_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    dx = c.x - f.x
+    dy = c.y - f.y
+    if tool == "Rectangle":
+        return [("width", "W", abs(dx), "mm", True),
+                ("height", "H", abs(dy), "mm", True)]
+    if tool == "Line":
+        length = _math.hypot(dx, dy)
+        angle = _math.degrees(_math.atan2(dy, dx)) % 360.0
+        return [("length", "Length", length, "mm", True),
+                ("angle", "Angle", angle, "deg", True)]
+    if tool == "Arc":
+        return [("chord", "Chord", _math.hypot(dx, dy), "mm", True)]
+    return []
+
+
+def drag_arc_apex_values(rim1, rim2, cursor_pt):
+    """[(key, label, value, unit, editable)] for the arc apex drag.
+
+    The chord is fixed by the two rim points (shown read-only); the
+    radius follows the cursor as the apex. Typing a radius in v1 is
+    NOT offered — a radius alone does not fix the apex point (two
+    mirror positions), so the field is display-only.
+    """
+    try:
+        a = App.Vector(rim1)
+        b = App.Vector(rim2)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return []
+    chord = (b.sub(a)).Length
+    try:
+        # Circumradius of the triangle rim1/rim2/cursor.
+        ab = (b.sub(a)).Length
+        bc = (c.sub(b)).Length
+        ca = (a.sub(c)).Length
+        area2 = abs((b.x - a.x) * (c.y - a.y)
+                    - (c.x - a.x) * (b.y - a.y))
+        # R = a*b*c / (4*Area); area2 above is 2*Area, so R = abc/(2*area2).
+        radius = (ab * bc * ca / (2.0 * area2)) if area2 > 1e-12 else None
+    except Exception:
+        radius = None
+    out = [("chord", "Chord", chord, "mm", False)]
+    if radius is not None:
+        out.append(("radius", "Radius", radius, "mm", False))
+    return out
+
+
+def drag_commit_point(tool, first_pt, typed, cursor_pt):
+    """Sketch-plane point the completing click should land on.
+
+    ``typed`` maps field key -> value (only the fields the user
+    typed); untyped fields follow the cursor. Rectangle: the typed
+    W/H from the first corner, keeping the drag's quadrant. Line:
+    the typed length along the drag angle (or the typed angle at
+    the drag length). Arc (rim phase): the typed chord along the
+    drag direction.
+    """
+    try:
+        f = App.Vector(first_pt)
+        c = App.Vector(cursor_pt)
+    except Exception:
+        return None
+    dx = c.x - f.x
+    dy = c.y - f.y
+    typed = typed or {}
+    if tool == "Rectangle":
+        sx = 1.0 if dx >= 0 else -1.0
+        sy = 1.0 if dy >= 0 else -1.0
+        w = float(typed.get("width", abs(dx)))
+        h = float(typed.get("height", abs(dy)))
+        return App.Vector(f.x + sx * w, f.y + sy * h, 0.0)
+    if tool == "Line":
+        angle = _math.radians(float(typed.get(
+            "angle", _math.degrees(_math.atan2(dy, dx)))))
+        length = float(typed.get("length", _math.hypot(dx, dy)))
+        return App.Vector(f.x + length * _math.cos(angle),
+                          f.y + length * _math.sin(angle), 0.0)
+    if tool == "Arc":
+        dist = _math.hypot(dx, dy)
+        if dist < 1e-12:
+            return App.Vector(c)
+        chord = float(typed.get("chord", dist))
+        return App.Vector(f.x + chord * dx / dist,
+                          f.y + chord * dy / dist, 0.0)
+    return None
+
+
+# nearest_point_ref moved verbatim to
+# ModernDisplaySketchCore in R-18 slice 15 (an S8 snap
+# prerequisite) and is re-exported above.
+
+
+def apply_rect_exact_dims(sketch, first_pt, second_pt, width, height):
+    """Pin a placed rectangle to the exact typed W/H.
+
+    Finds the corner points nearest the two drag corners and adds
+    driving DistanceX (width) + DistanceY (height) between them.
+    Returns the [x_index, y_index] constraint indices (either may
+    be None when that extent is already exact or unconstrainable).
+    """
+    out = [None, None]
+    # The placed corners can sit a few mm from the drag corners
+    # (snap, solver drift); a fixed 1 mm search silently gave up
+    # and left the typed size unpinned.  Scale the search with
+    # the typed size and say so when it still fails.
+    tol = max(2.0, 0.3 * max(abs(width), abs(height)))
+    try:
+        ref_a = nearest_point_ref(sketch, first_pt, tolerance=tol)
+        ref_b = nearest_point_ref(sketch, second_pt, tolerance=tol)
+    except Exception:
+        ref_a = ref_b = None
+    if ref_a is None or ref_b is None or ref_a == ref_b:
+        try:
+            App.Console.PrintWarning(
+                "Modern rect: could not pin exact size %sx%s "
+                "(corner search failed)" % (width, height))
+        except Exception:
+            pass
+        return out
+    # DistanceX/Y are signed (second-minus-first, per the S0 corpus
+    # note): keep the drag's quadrant, the typed W/H are magnitudes.
+    try:
+        sx = 1.0 if App.Vector(second_pt).x >= App.Vector(first_pt).x \
+            else -1.0
+        sy = 1.0 if App.Vector(second_pt).y >= App.Vector(first_pt).y \
+            else -1.0
+    except Exception:
+        sx = sy = 1.0
+    for i, (kind, value) in enumerate(
+            (("distance_x", sx * width), ("distance_y", sy * height))):
+        try:
+            spec = {"kind": kind, "refs": [ref_a, ref_b],
+                    "unit": "mm", "label": kind}
+            out[i] = apply_dimension(sketch, spec, float(value))
+        except Exception:
+            out[i] = None
+    sketch.solve()
+    return out
+
+
+def apply_line_exact_length(sketch, geo_id, length):
+    """Pin a placed line to the exact typed length. Returns the index."""
+    spec = {"kind": "distance", "refs": [(geo_id, 1), (geo_id, 2)],
+            "unit": "mm", "label": "Length"}
+    idx = apply_dimension(sketch, spec, float(length))
+    sketch.solve()
+    return idx
+
+
+def apply_arc_exact_chord(sketch, geo_id, chord):
+    """Pin a placed arc's chord to the exact typed value. Index or None."""
+    try:
+        spec = {"kind": "distance", "refs": [(geo_id, 1), (geo_id, 2)],
+                "unit": "mm", "label": "Chord"}
+        idx = apply_dimension(sketch, spec, float(chord))
+        sketch.solve()
+        return idx
+    except Exception:
+        return None
 
 
