@@ -2,9 +2,9 @@
 """Headless guided-feature helpers: F12 / F8 / F7 / revolve /
 sketch / document-Body / close-gaps / Pocket core /
 pattern / mirror core / offset-plane / split /
-hole thread-table helpers.
+hole thread-table / Hole core helpers.
 
-Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31, 32, 33 and 34 (file
+Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34 and 35 (file
 splits, sliced as touched).  ModernDisplayGuided re-exports
 every name defined here, so existing ModernDisplayGuided.<name>
 paths keep resolving to the same objects; new code may import
@@ -176,9 +176,30 @@ import was needed here and this module's exact-
 import set is unchanged.  This module still never
 imports Guided, Sketch or SketchCore, so there is
 no cycle either import order (gate-proven both
-orders).  Staying readers (the Hole core helpers'
-and panel's cut-diameter checks) resolve
+orders).  Staying readers (the Hole panel's
+cut-diameter checks) resolve
 hole_thread_cut_diameter through the Guided shim.
+
+Slice 35 added the guided Hole core helpers:
+hole_points, _hole_span, _hole_cylinder,
+_hole_cut_tool, _hole_drill_cone, hole_tool_shape,
+hole_centre_volumes, hole_removed_volume and
+create_guided_hole (the hole presets and the Hole
+panel stay in Guided).  Import-home decision
+(deliberate): the cluster references only the App /
+Part globals (already imported here under the same
+aliases), GuidedCore-resident helpers (_base_shape,
+hole_thread_cut_diameter), segment-local names and
+builtins, plus lazy inner ``import math as _math``
+in _hole_cut_tool / _hole_drill_cone, which moved
+verbatim and joins this module's exact-import
+witness list; no new top-level import was needed.
+This module still never imports Guided, Sketch or
+SketchCore, so there is no cycle either import
+order (gate-proven both orders).  Staying readers
+(the Hole panel's points / removed-volume /
+centre-volume checks and the shapes-corpus SH-10
+case) resolve the names through the Guided shim.
 
 No rebound state: the eight refusal strings are never
 rebound, _invalid_object_names / _feature_path_value /
@@ -188,14 +209,16 @@ never rebound, the hole thread tables are mutable
 containers that nothing rebinds or mutates (writer
 audit, slice 34), and the
 revolve, close-gaps, Pocket-core, pattern / mirror,
-offset-plane, split and thread-table clusters are
-otherwise functions only
+offset-plane, split, thread-table and Hole-core
+clusters are otherwise functions only
 (Sketcher is bound once by the guarded import and
 never rebound), so the
 re-exported objects are the same objects on both paths.  Headless by construction: the only top-level imports
 are FreeCAD (App), Part, Sketcher (App-level, guarded)
 and the Parameters leaf (plus the lazy inner BOPTools
-import inside split_preview_pieces, slice 33), so this
+import inside split_preview_pieces, slice 33, and
+the lazy inner math imports inside _hole_cut_tool /
+_hole_drill_cone, slice 35), so this
 module
 imports cleanly from FreeCADCmd and does not pull Guided in.
 """
@@ -2933,3 +2956,462 @@ def hole_thread_cut_diameter(threadtype, threadsize, threadclass="",
     if modeled:
         eff += _hole_thread_class_clearance(threadclass, pitch)
     return eff
+
+
+
+
+# ---------------------------------------------------------------------------
+# Guided Hole core (headless-safe), moved verbatim
+# from ModernDisplayGuided in R-18 slice 35: hole
+# centres, tool span / cylinder / head-cut /
+# drill-cone, tool shape, per-centre and total
+# removed volumes, and create_guided_hole.
+# Import-home decision (deliberate): the cluster
+# references only the App / Part globals (already
+# imported here under the same aliases),
+# GuidedCore-resident helpers (_base_shape,
+# hole_thread_cut_diameter), segment-local names
+# and builtins, plus lazy inner ``import math as
+# _math`` in _hole_cut_tool / _hole_drill_cone,
+# which moved verbatim and joins this module's
+# exact-import witness list; no new top-level
+# import was needed.  This module still never
+# imports Guided, Sketch or SketchCore, so there
+# is no cycle either import order.  The staying
+# Hole panel in Guided and the shapes-corpus
+# SH-10 case resolve the names through the shim.
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Piece 6b core: guided Hole — centres / tool shape / removed volume
+# (GUI-optional)
+# ---------------------------------------------------------------------------
+
+def hole_points(sketch):
+    """[(x, y)] sketch-plane coords of the sketch's hole centres.
+
+    Only regular (non-construction) ``Part.Point`` geometry counts:
+    stock Hole drills exactly those — construction points are
+    ignored (probe2 H9: regular + construction -> only the regular
+    one drilled; H12: construction-only -> invalid), and lines or
+    other geometry in the same sketch are ignored too (H10).  An
+    empty list means the sketch has no hole centres at all.
+    """
+    points = []
+    if sketch is None:
+        return points
+    try:
+        geometries = sketch.Geometry
+    except Exception:
+        return points
+    for i, geo in enumerate(geometries):
+        try:
+            if not isinstance(geo, Part.Point):
+                continue
+        except Exception:
+            continue
+        try:
+            if sketch.getConstruction(i):
+                continue
+        except Exception:
+            pass
+        try:
+            points.append((float(geo.X), float(geo.Y)))
+        except Exception:
+            continue
+    return points
+
+
+def _hole_span(sketch, depth, type_, reversed_, base_shape):
+    """(length, cut-vector, normal) for a Hole's tool, or None when
+    the params describe no tool (unknown type, non-positive depth).
+
+    A Hole cuts -normal from the sketch plane by default (Reversed
+    False — probe H1/H8: a top-face sketch cuts down into the
+    solid, a bottom-face sketch cuts into air; Reversed flips it
+    to +normal).  "ThroughAll" spans from the sketch plane through
+    the base solid's whole extent in the cut direction (the Pocket
+    ThroughAll pattern, pocket_tool_shape), with a 1 mm floor so a
+    base that does not extend in the cut direction still yields a
+    tool — one that misses, so the removed volume reads 0.0 instead
+    of None.
+    """
+    try:
+        normal = sketch.Placement.Rotation.multVec(App.Vector(0, 0, 1))
+        origin = sketch.Placement.Base
+    except Exception:
+        normal = App.Vector(0, 0, 1)
+        origin = App.Vector(0, 0, 0)
+    cut = normal if reversed_ else normal * -1.0
+    if type_ == "ThroughAll":
+        if base_shape is None:
+            return None
+        try:
+            bbox = base_shape.BoundBox
+            corners = [
+                App.Vector(x, y, z)
+                for x in (bbox.XMin, bbox.XMax)
+                for y in (bbox.YMin, bbox.YMax)
+                for z in (bbox.ZMin, bbox.ZMax)
+            ]
+            dots = [(c - origin).dot(normal) for c in corners]
+            lo = min(dots) - 1.0
+            hi = max(dots) + 1.0
+        except Exception:
+            return None
+        length = hi if reversed_ else -lo
+        if length <= 0.0:
+            length = 1.0
+        return (length, cut, normal)
+    if type_ != "Dimension":
+        return None
+    if float(depth) <= 0.0:
+        return None
+    return (float(depth), cut, normal)
+
+
+def _hole_cylinder(sketch, x, y, diameter, length, cut, normal):
+    """One hole's cylinder: the circle at sketch-plane (x, y),
+    extruded ``length`` along ``cut`` (which starts at the sketch
+    plane, so a Dimension hole spans exactly the depth in the cut
+    direction)."""
+    radius = float(diameter) / 2.0
+    centre = sketch.Placement.multVec(App.Vector(x, y, 0))
+    circle = Part.makeCircle(radius, centre, normal)
+    face = Part.Face(Part.Wire(circle))
+    return face.extrude(cut * length)
+
+
+def _hole_cut_tool(sketch, x, y, diameter, length, cut, normal,
+                   cuttype="None", cutdiameter=0.0, cutdepth=0.0,
+                   cutangle=90.0):
+    """The head-cut solid for one hole centre, or None.
+
+    Stock ``PartDesign::Hole`` builds the cut as part of the
+    revolved hole profile (FeatureHole.cpp): a Counterbore is a
+    cylinder of the cut diameter down to the cut depth with a flat
+    annular bottom; a Countersink is a frustum from the cut
+    diameter at the sketch plane to the hole diameter, at half the
+    cut angle from the axis (the cut depth is forced to 0 — the
+    frustum depth is derived from the angle); a Counterdrill is
+    the counterbore cylinder plus the same frustum below it, from
+    the cut diameter at the cut depth to the hole diameter.  The
+    frustum depth is (cutradius - radius) / tan(angle/2).  Returns
+    None when the cut type is "None", the cut diameter does not
+    exceed the hole diameter, or the angle is not in (0, 180).
+    """
+    if cuttype not in ("Counterbore", "Countersink", "Counterdrill"):
+        return None
+    radius = float(diameter) / 2.0
+    cut_radius = float(cutdiameter) / 2.0
+    if cut_radius <= radius:
+        return None
+    try:
+        import math as _math
+        half = _math.radians(float(cutangle) / 2.0)
+        if half <= 0.0 or half >= _math.pi / 2.0:
+            return None
+        centre = sketch.Placement.multVec(App.Vector(x, y, 0))
+        solids = []
+        if cuttype in ("Counterbore", "Counterdrill"):
+            depth = float(cutdepth)
+            if depth <= 0.0:
+                return None
+            circle = Part.makeCircle(cut_radius, centre, normal)
+            face = Part.Face(Part.Wire(circle))
+            solids.append(face.extrude(cut * depth))
+            start = centre + cut * depth
+            frustum_depth = (cut_radius - radius) / _math.tan(half)
+            if cuttype == "Counterdrill":
+                cone = Part.makeCone(cut_radius, radius, frustum_depth,
+                                     start, cut)
+                solids.append(cone)
+        else:  # Countersink — the frustum starts at the plane.
+            frustum_depth = (cut_radius - radius) / _math.tan(half)
+            cone = Part.makeCone(cut_radius, radius, frustum_depth,
+                                 centre, cut)
+            solids.append(cone)
+        tool = solids[0]
+        for extra in solids[1:]:
+            try:
+                tool = tool.fuse(extra)
+            except Exception:
+                pass
+        return tool
+    except Exception:
+        return None
+
+
+def _hole_drill_cone(sketch, x, y, diameter, length, cut, normal,
+                     drillpoint="Flat", drillangle=118.0):
+    """The Angled drill-point cone past the hole depth, or None.
+
+    Stock adds the cone past the depth (DrillForDepth False, the
+    stock default): from the hole radius at the depth to a point
+    radius * tan((180 - angle) / 2) further along the cut
+    direction.  Flat adds nothing.  The cone only removes material
+    when the depth is shorter than the solid in the cut direction
+    (a 10 mm hole in a 10 mm block puts the cone in air — probe
+    f9_beh6: the counterdrill tool bbox reaches z = -0.9 exactly
+    by this cone).
+    """
+    if drillpoint != "Angled":
+        return None
+    try:
+        import math as _math
+        half = _math.radians((180.0 - float(drillangle)) / 2.0)
+        if half <= 0.0 or half >= _math.pi / 2.0:
+            return None
+        radius = float(diameter) / 2.0
+        tip = radius * _math.tan(half)
+        if tip <= 0.0:
+            return None
+        centre = sketch.Placement.multVec(App.Vector(x, y, 0))
+        start = centre + cut * float(length)
+        return Part.makeCone(radius, 0.0, tip, start, cut)
+    except Exception:
+        return None
+
+
+def hole_tool_shape(sketch, diameter, depth, type_="Dimension",
+                    reversed_=False, base_shape=None,
+                    cuttype="None", cutdiameter=0.0, cutdepth=0.0,
+                    cutangle=90.0, drillpoint="Flat",
+                    drillangle=118.0):
+    """The fused tool solid a Hole with these params would remove.
+
+    One cylinder per centre (see _hole_cylinder), fused — so the
+    tool is exact when holes overlap or break out of the solid.
+    Returns None when there are no centres, the diameter is not
+    positive, or the params describe no tool (see _hole_span).
+    """
+    points = hole_points(sketch)
+    if not points or float(diameter) <= 0.0:
+        return None
+    span = _hole_span(sketch, depth, type_, reversed_, base_shape)
+    if span is None:
+        return None
+    length, cut, normal = span
+    solids = []
+    for (x, y) in points:
+        try:
+            solids.append(_hole_cylinder(sketch, x, y, diameter,
+                                         length, cut, normal))
+        except Exception:
+            continue
+        try:
+            cut_tool = _hole_cut_tool(
+                sketch, x, y, diameter, length, cut, normal,
+                cuttype, cutdiameter, cutdepth, cutangle)
+            if cut_tool is not None:
+                solids.append(cut_tool)
+        except Exception:
+            pass
+        try:
+            cone = _hole_drill_cone(
+                sketch, x, y, diameter, length, cut, normal,
+                drillpoint, drillangle)
+            if cone is not None:
+                solids.append(cone)
+        except Exception:
+            pass
+    if not solids:
+        return None
+    tool = solids[0]
+    for extra in solids[1:]:
+        try:
+            tool = tool.fuse(extra)
+        except Exception:
+            pass
+    return tool
+
+
+def hole_centre_volumes(body, sketch, diameter, depth, type_="Dimension",
+                        reversed_=False, feature=None,
+                        cuttype="None", cutdiameter=0.0, cutdepth=0.0,
+                        cutangle=90.0, drillpoint="Flat",
+                        drillangle=118.0, threaded=False,
+                        threadtype="None", threadsize="",
+                        threadclass="", modeled=False):
+    """[(x, y, removed)] per centre: the volume that centre's hole
+    would remove from the Body's existing solid, 0.0 when that
+    centre misses the solid entirely (off the solid, or the cut
+    direction points away from it).  None when there is no solid
+    to cut or no tool at all.  This is the panel's per-centre
+    warning list — stock Hole silently ignores an off-solid centre
+    (probe H5: two centres, one off-solid, valid at the one-hole
+    volume), so the panel must name it instead.  F9: a threaded
+    hole cuts at the tap-drill diameter (see
+    hole_thread_cut_diameter), not the nominal ``diameter``.
+    """
+    base_shape = _base_shape(body, feature)
+    if base_shape is None:
+        return None
+    points = hole_points(sketch)
+    if not points or float(diameter) <= 0.0:
+        return None
+    if threaded and threadtype != "None":
+        eff = hole_thread_cut_diameter(
+            threadtype, threadsize, threadclass, modeled)
+        if eff is not None:
+            diameter = eff
+    span = _hole_span(sketch, depth, type_, reversed_, base_shape)
+    if span is None:
+        return None
+    length, cut, normal = span
+    out = []
+    for (x, y) in points:
+        try:
+            solids = [_hole_cylinder(sketch, x, y, diameter, length,
+                                     cut, normal)]
+            cut_tool = _hole_cut_tool(
+                sketch, x, y, diameter, length, cut, normal,
+                cuttype, cutdiameter, cutdepth, cutangle)
+            if cut_tool is not None:
+                solids.append(cut_tool)
+            cone = _hole_drill_cone(
+                sketch, x, y, diameter, length, cut, normal,
+                drillpoint, drillangle)
+            if cone is not None:
+                solids.append(cone)
+            tool = solids[0]
+            for extra in solids[1:]:
+                try:
+                    tool = tool.fuse(extra)
+                except Exception:
+                    pass
+            common = tool.common(base_shape)
+            if common is None or common.isNull():
+                vol = 0.0
+            else:
+                vol = float(common.Volume)
+        except Exception:
+            vol = 0.0
+        out.append((x, y, vol))
+    return out
+
+
+def hole_removed_volume(body, sketch, diameter, depth, type_="Dimension",
+                        reversed_=False, feature=None,
+                        cuttype="None", cutdiameter=0.0, cutdepth=0.0,
+                        cutangle=90.0, drillpoint="Flat",
+                        drillangle=118.0, threaded=False,
+                        threadtype="None", threadsize="",
+                        threadclass="", modeled=False):
+    """Total volume in mm^3 the Hole params would remove from the
+    Body's existing solid, 0.0 when the tool misses it entirely,
+    None when there is no solid to cut or no tool to cut with.
+
+    The panel's headline check (Piece 6b, same rule as the P6a
+    Pocket): a Hole whose tool misses the solid removes NOTHING
+    yet stays valid in stock PartDesign (probe H8: a bottom-face
+    sketch cuts into air, valid at 1000 mm^3) — the panel must say
+    so instead of silently succeeding.  Computed geometrically
+    (fused tool ∩ base), so it does not depend on the feature's
+    recompute state or the live-preview flag, and it stays exact
+    when holes overlap or break out (a per-centre sum would
+    double-count both).  F9: a threaded hole cuts at the
+    tap-drill diameter (see hole_thread_cut_diameter), not the
+    nominal ``diameter``.
+    """
+    base_shape = _base_shape(body, feature)
+    if base_shape is None:
+        return None
+    if threaded and threadtype != "None":
+        eff = hole_thread_cut_diameter(
+            threadtype, threadsize, threadclass, modeled)
+        if eff is not None:
+            diameter = eff
+    tool = hole_tool_shape(sketch, diameter, depth, type_, reversed_,
+                           base_shape, cuttype, cutdiameter, cutdepth,
+                           cutangle, drillpoint, drillangle)
+    if tool is None:
+        return None
+    try:
+        common = tool.common(base_shape)
+        if common is None or common.isNull():
+            return 0.0
+        return float(common.Volume)
+    except Exception:
+        return None
+
+
+def create_guided_hole(doc, body, sketch, diameter=5.0, depth=5.0,
+                       reversed_=False, cuttype="None", cutdiameter=0.0,
+                       cutdepth=0.0, cutangle=90.0, threaded=False,
+                       threadtype="None", threadsize="", threadclass="",
+                       threadfit="Medium", modeled=False,
+                       threaddepthtype="Hole Depth", threaddepth=0.0,
+                       threaddirection="Right", drillpoint="Flat",
+                       drillangle=118.0):
+    """Create a Hole on ``sketch`` in ``body`` and recompute.
+
+    The headless mirror of what the guided Hole panel commits:
+    stock ``PartDesign::Hole``, ``Profile = sketch``, DepthType
+    Dimension, Diameter ``diameter``, Depth ``depth``, Reversed
+    ``reversed_`` (default False — the usual default, which cuts
+    -normal into the solid on the canonical top-face geometry).
+    DrillPoint is set Flat (the usual default is Angled, which
+    adds a 118-degree cone past the depth — probe H1/H7: D5 d5
+    removes 108.0 mm^3 Angled vs exactly 98.2 mm^3 Flat — so Flat
+    is what makes the panel's geometric removed volume exact; the
+    Angled drill point is a later refinement, not a silent
+    default).  No transaction is opened here — the GUI panel owns
+    the transaction; the headless corpus calls this directly.
+
+    F9: cut / thread / drill-point kwargs mirror the panel's
+    write order (cut type first — stock auto-fills the cut
+    diameter/depth when they are 0 or too small — then the
+    panel's values; ThreadType before ThreadSize, whose enum
+    only populates after the type is set; ThreadDepth only for
+    Dimension).  A threaded hole cuts at the tap-drill diameter
+    (see hole_thread_cut_diameter), not ``diameter``.
+    """
+    hole = doc.addObject("PartDesign::Hole", "Hole")
+    body.addObject(hole)
+    if sketch is not None:
+        hole.Profile = sketch
+    hole.DepthType = "Dimension"
+    hole.Diameter = float(diameter)
+    hole.Depth = float(depth)
+    hole.HoleCutType = cuttype
+    if cuttype != "None":
+        hole.HoleCutDiameter = float(cutdiameter)
+        hole.HoleCutDepth = float(cutdepth)
+        hole.HoleCutCountersinkAngle = float(cutangle)
+    if threaded and threadtype != "None":
+        hole.Threaded = True
+        hole.ThreadType = threadtype
+        try:
+            hole.ThreadSize = threadsize
+        except Exception:
+            pass
+        try:
+            hole.ThreadClass = threadclass
+        except Exception:
+            pass
+        # F9: the fit enum depends on the thread type (Medium for
+        # ISO metric, Normal for UNC/UNF/UNEF/NPT) — a fit that is
+        # not in the live enum raises ValueError, so resolve it
+        # the way the panel does (requested fit if valid, else
+        # the first valid entry).
+        try:
+            fits = hole.getEnumerationsOfProperty("ThreadFit") or []
+        except Exception:
+            fits = []
+        if fits and threadfit not in fits:
+            threadfit = fits[0]
+        hole.ThreadFit = threadfit
+        hole.ModelThread = bool(modeled)
+        hole.ThreadDepthType = threaddepthtype
+        if threaddepthtype == "Dimension":
+            hole.ThreadDepth = float(threaddepth)
+        hole.ThreadDirection = threaddirection
+    else:
+        hole.Threaded = False
+        hole.ThreadType = "None"
+    hole.DrillPoint = drillpoint
+    hole.DrillPointAngle = float(drillangle)
+    hole.Reversed = bool(reversed_)
+    doc.recompute()
+    return hole

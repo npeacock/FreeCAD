@@ -4132,10 +4132,34 @@
     "r18s34_cut_diameters_agree",
     "r18s34_family_formulas_agree",
     "r18s34_clearance_bands_agree",
-    "r18s34_junk_agree"
+    "r18s34_junk_agree",
+    "r18s35_guidedcore_module_imports",
+    "r18s35_identity_hole_points",
+    "r18s35_identity__hole_span",
+    "r18s35_identity__hole_cylinder",
+    "r18s35_identity__hole_cut_tool",
+    "r18s35_identity__hole_drill_cone",
+    "r18s35_identity_hole_tool_shape",
+    "r18s35_identity_hole_centre_volumes",
+    "r18s35_identity_hole_removed_volume",
+    "r18s35_identity_create_guided_hole",
+    "r18s35_all_moved_names_identity",
+    "r18s35_moved_defs_live_in_guidedcore",
+    "r18s35_guided_source_has_no_moved_defs",
+    "r18s35_guidedcore_exact_imports",
+    "r18s35_fresh_guidedcore_first_no_cycle",
+    "r18s35_fresh_guided_first_identity",
+    "r18s35_globals_and_defaults",
+    "r18s35_staying_code_stayed_in_guided",
+    "r18s35_points_and_junk_agree",
+    "r18s35_span_agree",
+    "r18s35_tool_volumes_agree",
+    "r18s35_removed_centres_agree",
+    "r18s35_threaded_removed_agree",
+    "r18s35_created_hole_agree"
    ]
   },
-  "total": 845
+  "total": 869
  },
  "r19_gui": {
   "gates": {
