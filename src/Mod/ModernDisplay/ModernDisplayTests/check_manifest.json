@@ -3979,10 +3979,30 @@
     "r18s26_open_gap_agree",
     "r18s26_mark_construction_agree",
     "r18s26_planar_faces_agree",
-    "r18s26_junk_agree"
+    "r18s26_junk_agree",
+    "r18s27_guidedcore_module_imports",
+    "r18s27_identity_ensure_document",
+    "r18s27_identity_doc_is_live",
+    "r18s27_identity_snapshot_live_doc",
+    "r18s27_identity_get_bodies",
+    "r18s27_identity_feature_parent_body",
+    "r18s27_all_moved_names_identity",
+    "r18s27_moved_defs_live_in_guidedcore",
+    "r18s27_guided_source_has_no_moved_defs",
+    "r18s27_guidedcore_never_imports_guided",
+    "r18s27_fresh_guidedcore_first_no_cycle",
+    "r18s27_fresh_guided_first_identity",
+    "r18s27_helpers_resolve_in_guidedcore_globals",
+    "r18s27_staying_code_stayed_in_guided",
+    "r18s27_ensure_and_live_agree",
+    "r18s27_bodies_and_parent_agree",
+    "r18s27_snapshot_agree",
+    "r18s27_junk_agree",
+    "r18s27_stale_snapshot_agree",
+    "r18s27_reopened_name_not_stale_doc"
    ]
   },
-  "total": 692
+  "total": 712
  },
  "r19_gui": {
   "gates": {

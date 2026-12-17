@@ -68,10 +68,11 @@ SUITES = {
     "r16": [("verify_r16_gui", "verify_r16_gui.py", "r16_gui")],
     # R-17 seam tidy.
     "r17": [("verify_r17_gui", "verify_r17_gui.py", "r17_gui")],
-    # R-18 file splits, slices 1-26 (packs, delete guard +
+    # R-18 file splits, slices 1-27 (packs, delete guard +
     # toggles, then selection, out of Cmd behind shims; then
     # the Guided F12/F8/F7 headless cluster, the Piece 2
-    # revolve core and the sketch helpers out of Guided; then
+    # revolve core, the sketch helpers and the document/Body
+    # helpers out of Guided; then
     # the S6 spline headless
     # core, the HX-1 sketch-contrast cluster, the core
     # status / plane-pick / grid+snap cluster, the S2

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Headless guided-feature helpers: F12 / F8 / F7 / revolve /
-sketch.
+sketch / document-Body.
 
-Split out of ModernDisplayGuided.py in R-18 slices 4-5 and 26 (file
+Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26 and 27 (file
 splits, sliced as touched).  ModernDisplayGuided re-exports
 every name defined here, so existing ModernDisplayGuided.<name>
 paths keep resolving to the same objects; new code may import
@@ -44,6 +44,20 @@ global and create_sketch locally imports
 ModernDisplaySketch; neither belongs in this headless
 core.  Sketch's plane_entries keeps resolving
 origin_planes / planar_faces through the Guided shim.
+
+Slice 27 added the document/Body helpers:
+ensure_document, doc_is_live, snapshot_live_doc,
+get_bodies and feature_parent_body.  The cluster
+references only the App global (already imported here),
+segment-local names (doc_is_live, get_bodies) and
+builtins -- so GuidedCore's exact-import set is
+unchanged and no new import is needed.  Its neighbours
+stayed in Guided on purpose: active_body / ensure_body /
+active_body_explicit read the Gui global and
+body_choice_ambiguous calls active_body_explicit;
+none belongs in this headless core.  Staying readers
+(panel code, Sketch's ensure_document call) keep
+resolving through the Guided shim.
 
 No rebound state: the seven refusal strings are never
 rebound, _invalid_object_names / _feature_path_value /
@@ -1388,3 +1402,90 @@ def planar_faces(body, feature=None):
     except Exception:
         pass
     return faces
+
+
+# ---------------------------------------------------------------------------
+# Document/Body helpers (headless-safe), moved verbatim
+# from ModernDisplayGuided in R-18 slice 27:
+# ensure_document, doc_is_live, snapshot_live_doc,
+# get_bodies, feature_parent_body.  The guided panels
+# (and Sketch, through the Guided shim) resolve these
+# through the Guided re-export shim; nothing here
+# touches Qt or the view, and the cluster references
+# only App plus segment-local names, so no import joins
+# this module.  active_body / ensure_body /
+# active_body_explicit (Gui global) and
+# body_choice_ambiguous stayed in Guided.
+# ---------------------------------------------------------------------------
+
+def ensure_document():
+    """Return the active document, creating one if none is open.
+
+    R-15 decision (was undocumented, C-S2): the document and the
+    Body (ensure_body) are created OUTSIDE the panel transaction,
+    deliberately. They are the user's container, not panel work:
+    Cancel removes the panel's feature exactly and leaves the empty
+    Body/document standing, ready for the next feature. Rolling
+    them back on Cancel would also delete a Body the user may have
+    started using (a sketch created mid-panel survives Cancel by
+    the same rule)."""
+    doc = App.ActiveDocument
+    if doc is None:
+        doc = App.newDocument("Modern")
+    return doc
+
+
+def doc_is_live(doc):
+    """True when ``doc`` is still an open document — identity, not
+    name (R-15: a closed-and-reopened document reuses the name but
+    is a different document; watchers and snapshots must never act
+    on it by name)."""
+    if doc is None:
+        return False
+    try:
+        return any(d is doc for d in App.listDocuments().values())
+    except Exception:
+        return False
+
+
+def snapshot_live_doc(snapshot):
+    """The live document a panel/watcher snapshot belongs to, or
+    None when it is gone (R-15). Snapshots carry the live document
+    wrapper (``_doc_obj``) beside its name; when present it is
+    authoritative — if that document closed, the snapshot is stale
+    even if a same-named document is now open, and the caller must
+    disarm/refuse rather than act on the new document. A snapshot
+    without the wrapper (built by hand, consumed immediately)
+    falls back to the name lookup."""
+    doc = snapshot.get("_doc_obj") if snapshot else None
+    if doc is not None:
+        return doc if doc_is_live(doc) else None
+    try:
+        return App.getDocument(snapshot["doc"])
+    except Exception:
+        return None
+
+
+def get_bodies(doc):
+    return [o for o in doc.Objects
+            if o.isDerivedFrom("PartDesign::Body")]
+
+
+def feature_parent_body(feature):
+    """The PartDesign Body owning ``feature``, or None."""
+    if feature is None:
+        return None
+    try:
+        parent = feature.getParentGeoFeatureGroup()
+        if parent is not None and parent.isDerivedFrom("PartDesign::Body"):
+            return parent
+    except Exception:
+        pass
+    try:
+        doc = feature.Document
+        for body in get_bodies(doc):
+            if body.hasObject(feature):
+                return body
+    except Exception:
+        pass
+    return None

@@ -557,17 +557,21 @@ import ModernDisplayParameters as _Parameters
 import ModernDisplayPanelBase as _PanelBase
 from ModernDisplayPanelBase import GuidedTaskPanelBase
 
-# R-18 slices 4-5 + 26 shim: re-export the F12/F8/F7
+# R-18 slices 4-5 + 26-27 shim: re-export the F12/F8/F7
 # headless cluster, the Piece 2 revolve core (plus the
 # profile_faces / tool_interval / tool_shape_from_faces /
-# _base_shape / _detect_from_tool helpers both sides call)
-# and the slice-26 sketch helpers (sketch discovery /
-# closure / open-gap records, the construction fix, and
-# the origin-plane / planar-face picks) from their new
-# home.  These are the same objects, not copies; no
-# rebound state is involved.  close_gaps_by_coincidence
-# (reads the Sketcher global) and create_sketch (locally
-# imports ModernDisplaySketch) stay below in this file.
+# _base_shape / _detect_from_tool helpers both sides call),
+# the slice-26 sketch helpers (sketch discovery / closure /
+# open-gap records, the construction fix, and the
+# origin-plane / planar-face picks) and the slice-27
+# document/Body helpers (ensure_document / doc_is_live /
+# snapshot_live_doc / get_bodies / feature_parent_body)
+# from their new home.  These are the same objects, not
+# copies; no rebound state is involved.
+# close_gaps_by_coincidence (reads the Sketcher global),
+# create_sketch (locally imports ModernDisplaySketch) and
+# the active-Body readers (read the Gui global) stay below
+# in this file.
 from ModernDisplayGuidedCore import (  # noqa: F401
     profile_faces,
     tool_interval,
@@ -626,6 +630,11 @@ from ModernDisplayGuidedCore import (  # noqa: F401
     origin_planes,
     _plane_base_feature,
     planar_faces,
+    ensure_document,
+    doc_is_live,
+    snapshot_live_doc,
+    get_bodies,
+    feature_parent_body,
 )
 
 try:
@@ -693,57 +702,14 @@ def write_side_type(feature, side):
 # GUI-optional core: document / Body / sketch / Pad / tool shape / operation
 # ---------------------------------------------------------------------------
 
-def ensure_document():
-    """Return the active document, creating one if none is open.
-
-    R-15 decision (was undocumented, C-S2): the document and the
-    Body (ensure_body) are created OUTSIDE the panel transaction,
-    deliberately. They are the user's container, not panel work:
-    Cancel removes the panel's feature exactly and leaves the empty
-    Body/document standing, ready for the next feature. Rolling
-    them back on Cancel would also delete a Body the user may have
-    started using (a sketch created mid-panel survives Cancel by
-    the same rule)."""
-    doc = App.ActiveDocument
-    if doc is None:
-        doc = App.newDocument("Modern")
-    return doc
-
-
-def doc_is_live(doc):
-    """True when ``doc`` is still an open document — identity, not
-    name (R-15: a closed-and-reopened document reuses the name but
-    is a different document; watchers and snapshots must never act
-    on it by name)."""
-    if doc is None:
-        return False
-    try:
-        return any(d is doc for d in App.listDocuments().values())
-    except Exception:
-        return False
-
-
-def snapshot_live_doc(snapshot):
-    """The live document a panel/watcher snapshot belongs to, or
-    None when it is gone (R-15). Snapshots carry the live document
-    wrapper (``_doc_obj``) beside its name; when present it is
-    authoritative — if that document closed, the snapshot is stale
-    even if a same-named document is now open, and the caller must
-    disarm/refuse rather than act on the new document. A snapshot
-    without the wrapper (built by hand, consumed immediately)
-    falls back to the name lookup."""
-    doc = snapshot.get("_doc_obj") if snapshot else None
-    if doc is not None:
-        return doc if doc_is_live(doc) else None
-    try:
-        return App.getDocument(snapshot["doc"])
-    except Exception:
-        return None
-
-
-def get_bodies(doc):
-    return [o for o in doc.Objects
-            if o.isDerivedFrom("PartDesign::Body")]
+# The document/Body helpers (ensure_document ..
+# get_bodies) moved verbatim to ModernDisplayGuidedCore
+# in R-18 slice 27 and are re-exported above; the panel
+# code below resolves them through the shim.  The
+# active-Body readers below stay here: active_body /
+# ensure_body / active_body_explicit read the Gui global
+# (and body_choice_ambiguous calls active_body_explicit),
+# so they do not belong in the headless core.
 
 
 def active_body(doc):
@@ -818,24 +784,9 @@ def body_choice_ambiguous(doc):
     return len(get_bodies(doc)) > 1 and active_body_explicit(doc) is None
 
 
-def feature_parent_body(feature):
-    """The PartDesign Body owning ``feature``, or None."""
-    if feature is None:
-        return None
-    try:
-        parent = feature.getParentGeoFeatureGroup()
-        if parent is not None and parent.isDerivedFrom("PartDesign::Body"):
-            return parent
-    except Exception:
-        pass
-    try:
-        doc = feature.Document
-        for body in get_bodies(doc):
-            if body.hasObject(feature):
-                return body
-    except Exception:
-        pass
-    return None
+# feature_parent_body moved verbatim to
+# ModernDisplayGuidedCore in R-18 slice 27 (with the
+# document/Body helpers above) and is re-exported above.
 
 
 # Piece 8: guided edit — the timeline strip's Edit opens the GUIDED

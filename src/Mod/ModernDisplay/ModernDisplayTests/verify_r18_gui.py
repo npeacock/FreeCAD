@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-26.
+# verify_r18_gui.py -- R-18 file splits, slices 1-27.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -202,9 +202,24 @@
 # ModernDisplaySketch) stayed in Guided, as did the S14
 # visibility cluster in Sketch (slice_active / set_slice
 # read the Gui global, so that cluster was deferred
-# rather than forced into SketchCore).
+# rather than forced into SketchCore).  Slice 27: the
+# Guided document/Body helpers (ensure_document /
+# doc_is_live / snapshot_live_doc / get_bodies /
+# feature_parent_body) moved from
+# ModernDisplayGuided.py into the same GuidedCore behind
+# the Guided shim.  The cluster references only the App
+# global (already imported there), segment-local names
+# and builtins, so GuidedCore's exact-import set is
+# unchanged (FreeCAD / ModernDisplayParameters / Part)
+# and the slice-4/5/26 exact-import checks stand as
+# written; its neighbours active_body / ensure_body /
+# active_body_explicit (read the Gui global) and
+# body_choice_ambiguous stayed in Guided, and the
+# slice-4/5/26 staying-code witnesses that named
+# ensure_document now name ensure_body (still in
+# Guided).
 # This gate pins the split contract
-# for all twenty-six: every old
+# for all twenty-seven: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -587,6 +602,13 @@ sketch_fully_closed _open_end_records open_endpoints
 open_gap_points open_gap_endpoints open_gap_geometries
 nearest_gap_distance mark_open_geometry_construction
 origin_planes _plane_base_feature planar_faces""".split()
+
+
+# Every name R-18 slice 27 moved (the Guided
+# document/Body helpers: 5 functions, no constants).
+MOVED_S27 = """ensure_document doc_is_live
+snapshot_live_doc get_bodies
+feature_parent_body""".split()
 
 
 def _top_level_defs(path):
@@ -2060,6 +2082,69 @@ def _fresh_import_order_s26(first, second):
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
+def _fresh_import_order_s27(first, second):
+    """Slice-27 twin of _fresh_import_order_s26: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    document/Body helpers.  GuidedCore-first must pull
+    in neither Guided nor Sketch."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S27_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S27_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S27_IDENTITY',"
+        " Guided.ensure_document is Core.ensure_document"
+        " and Guided.doc_is_live is Core.doc_is_live"
+        " and Guided.snapshot_live_doc"
+        " is Core.snapshot_live_doc"
+        " and Guided.get_bodies is Core.get_bodies"
+        " and Guided.feature_parent_body"
+        " is Core.feature_parent_body"
+        " and Guided.ensure_document.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.active_body.__module__"
+        " == 'ModernDisplayGuided'"
+        " and Guided.ensure_body.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'active_body')"
+        " and not hasattr(Core, 'ensure_body')"
+        " and not hasattr(Core, 'body_choice_ambiguous'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s27-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s27_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S27_SECOND_LOADED True" in out
+    sketch_loaded = "R18S27_SKETCH_LOADED True" in out
+    identity = "R18S27_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
 try:
     import ModernDisplayCmd as Cmd
     import ModernDisplayPacks as Packs
@@ -2564,7 +2649,7 @@ try:
           Guided.tool_shape.__module__ == "ModernDisplayGuided"
           and Guided.pocket_params_for_interval.__module__
           == "ModernDisplayGuided"
-          and Guided.ensure_document.__module__
+          and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "tool_shape")
           and not hasattr(Core, "GuidedExtrudePanel"))
@@ -2691,7 +2776,7 @@ try:
           == "ModernDisplayGuided"
           and Guided.create_guided_pad.__module__
           == "ModernDisplayGuided"
-          and Guided.ensure_document.__module__
+          and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "detect_operation")
           and not hasattr(Core, "create_guided_pad"))
@@ -8242,13 +8327,13 @@ try:
           == "ModernDisplayGuided"
           and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and Guided.ensure_document.__module__
+          and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
           and Guided.active_body.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "close_gaps_by_coincidence")
           and not hasattr(Core, "create_sketch")
-          and not hasattr(Core, "ensure_document")
+          and not hasattr(Core, "ensure_body")
           and not hasattr(Core, "active_body"))
 
     _doc26 = App.newDocument("r18s26")
@@ -8356,6 +8441,154 @@ try:
               and Core.planar_faces(None) == [])
     finally:
         App.closeDocument(_doc26.Name)
+
+    # --- R-18 slice 27: Guided document/Body helpers ---
+    check("r18s27_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S27:
+        check("r18s27_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s27_all_moved_names_identity",
+          len(MOVED_S27) == 5
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S27),
+          "moved=%d" % len(MOVED_S27))
+
+    _defined_s27 = [n for n in MOVED_S27
+                    if callable(getattr(Core, n))]
+    check("r18s27_moved_defs_live_in_guidedcore",
+          len(_defined_s27) == 5
+          and all(getattr(Core, n).__module__
+                  == "ModernDisplayGuidedCore"
+                  for n in _defined_s27),
+          "defined=%d" % len(_defined_s27))
+
+    guided_defs27 = _top_level_defs(Guided.__file__)
+    check("r18s27_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S27 if n in guided_defs27],
+          "leaked=%s" % [n for n in MOVED_S27
+                         if n in guided_defs27])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree27 = _ast.parse(fh.read(), Core.__file__)
+    core_imports27 = []
+    for node in _ast.walk(core_tree27):
+        if isinstance(node, _ast.Import):
+            core_imports27 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports27.append(node.module)
+    check("r18s27_guidedcore_never_imports_guided",
+          "ModernDisplayGuided" not in core_imports27
+          and "ModernDisplaySketch" not in core_imports27
+          and "SketcherGui" not in core_imports27
+          and "FreeCADGui" not in core_imports27
+          and sorted(set(core_imports27))
+          == ["FreeCAD", "ModernDisplayParameters", "Part"],
+          "imports=%s" % sorted(set(core_imports27)))
+
+    ok, detail = _fresh_import_order_s27(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s27_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s27(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s27_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s27_helpers_resolve_in_guidedcore_globals",
+          Core.snapshot_live_doc.__globals__["doc_is_live"]
+          is Core.doc_is_live
+          and Core.feature_parent_body.__globals__[
+              "get_bodies"] is Core.get_bodies
+          and Core.ensure_document.__globals__["App"] is App
+          and Core.doc_is_live.__globals__["App"] is App
+          and all(getattr(Core, n).__defaults__ is None
+                  for n in MOVED_S27))
+
+    check("r18s27_staying_code_stayed_in_guided",
+          Guided.active_body.__module__
+          == "ModernDisplayGuided"
+          and Guided.ensure_body.__module__
+          == "ModernDisplayGuided"
+          and Guided.active_body_explicit.__module__
+          == "ModernDisplayGuided"
+          and Guided.body_choice_ambiguous.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "active_body")
+          and not hasattr(Core, "ensure_body")
+          and not hasattr(Core, "active_body_explicit")
+          and not hasattr(Core, "body_choice_ambiguous"))
+
+    _doc27 = App.newDocument("r18s27")
+    try:
+        check("r18s27_ensure_and_live_agree",
+              Guided.ensure_document() is _doc27
+              and Core.ensure_document() is _doc27
+              and Guided.doc_is_live(_doc27) is True
+              and Core.doc_is_live(_doc27) is True)
+        _body27 = _doc27.addObject("PartDesign::Body", "Body")
+        _body27b = _doc27.addObject(
+            "PartDesign::Body", "Body2")
+        _sk27 = _doc27.addObject(
+            "Sketcher::SketchObject", "Sketch")
+        _body27.addObject(_sk27)
+        for _a, _b in (((0, 0), (10, 0)), ((10, 0), (10, 10)),
+                       ((10, 10), (0, 10)), ((0, 10), (0, 0))):
+            _sk27.addGeometry(
+                _Part.LineSegment(
+                    App.Vector(_a[0], _a[1], 0),
+                    App.Vector(_b[0], _b[1], 0)), False)
+        _pad27 = _doc27.addObject("PartDesign::Pad", "Pad")
+        _body27.addObject(_pad27)
+        _pad27.Profile = _sk27
+        _pad27.Length = 5.0
+        _doc27.recompute()
+        check("r18s27_bodies_and_parent_agree",
+              [b.Name for b in Guided.get_bodies(_doc27)]
+              == ["Body", "Body2"]
+              and [b.Name for b in Core.get_bodies(_doc27)]
+              == ["Body", "Body2"]
+              and Guided.feature_parent_body(_pad27)
+              is _body27
+              and Core.feature_parent_body(_sk27) is _body27)
+        check("r18s27_snapshot_agree",
+              Guided.snapshot_live_doc(
+                  {"_doc_obj": _doc27, "doc": _doc27.Name})
+              is _doc27
+              and Core.snapshot_live_doc(
+                  {"doc": _doc27.Name}) is _doc27
+              and Core.snapshot_live_doc(
+                  {"doc": "NoSuchDoc27"}) is None)
+        check("r18s27_junk_agree",
+              Core.doc_is_live(None) is False
+              and Guided.doc_is_live(object()) is False
+              and Core.snapshot_live_doc(None) is None
+              and Guided.snapshot_live_doc({}) is None
+              and Core.feature_parent_body(None) is None
+              and Guided.feature_parent_body(object()) is None)
+    finally:
+        App.closeDocument(_doc27.Name)
+    check("r18s27_stale_snapshot_agree",
+          Core.doc_is_live(_doc27) is False
+          and Guided.snapshot_live_doc(
+              {"_doc_obj": _doc27, "doc": "r18s27"}) is None)
+    _doc27b = App.newDocument("r18s27")
+    try:
+        check("r18s27_reopened_name_not_stale_doc",
+              _doc27b is not _doc27
+              and Core.snapshot_live_doc(
+                  {"_doc_obj": _doc27, "doc": "r18s27"})
+              is None
+              and Guided.snapshot_live_doc(
+                  {"doc": "r18s27"}) is _doc27b)
+    finally:
+        App.closeDocument(_doc27b.Name)
 
 except Exception as exc:
     import traceback
