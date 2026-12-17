@@ -490,8 +490,8 @@ def _warn_dangerous_swallow(action, exc):
 # planar_faces; those helpers live in the headless
 # ModernDisplayGuidedCore since slice 26, so SketchCore
 # now imports GuidedCore directly (deliberate: GuidedCore
-# imports only FreeCAD / Part / the Parameters leaf and
-# never Sketch, SketchCore or Guided, so no cycle either
+# imports only FreeCAD / Part / Sketcher / the Parameters
+# leaf and never Sketch, SketchCore or Guided, so no cycle either
 # import order).  The S14 visibility cluster below stays
 # here: slice_active / set_slice read the Gui global and
 # the layer move locally imports SketcherGui, so it does

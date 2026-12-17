@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-28.
+# verify_r18_gui.py -- R-18 file splits, slices 1-29.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -194,12 +194,15 @@
 # moved from ModernDisplayGuided.py into
 # ModernDisplayGuidedCore.py behind the Guided shim.  The
 # cluster references no module global at all, so
-# GuidedCore's exact-import set is unchanged
-# (FreeCAD / ModernDisplayParameters / Part) and the
-# slice-4/5 exact-import checks stand as written; its
+# GuidedCore's exact-import set was unchanged then
+# (FreeCAD / ModernDisplayParameters / Part; slice 29
+# adds Sketcher, below) and the
+# slice-4/5 exact-import checks were updated in slice
+# 29 to pin Sketcher; its
 # neighbours close_gaps_by_coincidence (reads the
-# Sketcher global) and create_sketch (locally imports
-# ModernDisplaySketch) stayed in Guided, as did the S14
+# Sketcher global; moved in slice 29) and create_sketch
+# (locally imports
+# ModernDisplaySketch) stayed in Guided then, as did the S14
 # visibility cluster in Sketch (slice_active / set_slice
 # read the Gui global, so that cluster was deferred
 # rather than forced into SketchCore).  Slice 27: the
@@ -210,9 +213,10 @@
 # the Guided shim.  The cluster references only the App
 # global (already imported there), segment-local names
 # and builtins, so GuidedCore's exact-import set is
-# unchanged (FreeCAD / ModernDisplayParameters / Part)
-# and the slice-4/5/26 exact-import checks stand as
-# written; its neighbours active_body / ensure_body /
+# unchanged then (FreeCAD / ModernDisplayParameters /
+# Part; slice 29 adds Sketcher, below)
+# and the slice-4/5/26 exact-import checks were updated
+# in slice 29 to pin Sketcher; its neighbours active_body / ensure_body /
 # active_body_explicit (read the Gui global) and
 # body_choice_ambiguous stayed in Guided, and the
 # slice-4/5/26 staying-code witnesses that named
@@ -224,8 +228,8 @@
 # ModernDisplayGuidedCore directly for origin_planes /
 # planar_faces instead of Sketch locally importing
 # ModernDisplayGuided -- GuidedCore imports only
-# FreeCAD / Part / the Parameters leaf and never
-# Sketch, SketchCore or Guided, so SketchCore ->
+# FreeCAD / Part / Sketcher / the Parameters leaf and
+# never Sketch, SketchCore or Guided, so SketchCore ->
 # GuidedCore cannot cycle, and SketchCore-first pulls
 # in GuidedCore but neither Sketch nor Guided
 # (gate-proven both orders).  The slice-6..25
@@ -236,9 +240,32 @@
 # slice_active / sketch_in_edit / finish_sketch
 # already witness in those checks).  The S14
 # visibility cluster stayed in Sketch (Gui global /
-# SketcherGui).
+# SketcherGui).  Slice 29: the close-gaps helper
+# (close_gaps_by_coincidence) moved from
+# ModernDisplayGuided.py into ModernDisplayGuidedCore.py
+# behind the Guided shim.  Deliberate App-level import:
+# GuidedCore now imports Sketcher directly, guarded
+# exactly as Guided guards it (Sketcher = None on
+# failure, which the function's None check handles) --
+# Sketcher is App-level (SketchCore already imports it
+# at the top) and the function's only other global,
+# open_gap_endpoints, has lived in GuidedCore since
+# slice 26, so GuidedCore still never imports Guided,
+# Sketch or SketchCore and there is no cycle either
+# import order (gate-proven both orders).  The
+# slice-4/5/26/27/28 exact-import checks now pin
+# Sketcher alongside FreeCAD /
+# ModernDisplayParameters / Part, and the slice-26
+# staying-code witnesses / fresh-import probe that
+# named close_gaps_by_coincidence now name
+# create_guided_pad (still in Guided; create_sketch
+# already witnessed in those checks).  create_sketch
+# stayed in Guided: it locally imports
+# ModernDisplaySketch, and a GuidedCore -> Sketch edge
+# would cycle through the shim now that SketchCore
+# imports GuidedCore (slice 28).
 # This gate pins the split contract
-# for all twenty-eight: every old
+# for all twenty-nine: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -634,6 +661,11 @@ feature_parent_body""".split()
 # Every name R-18 slice 28 moved (the Sketch plane-entries
 # helper: 1 function, no constants).
 MOVED_S28 = """plane_entries""".split()
+
+
+# Every name R-18 slice 29 moved (the Guided close-gaps
+# helper: 1 function, no constants).
+MOVED_S29 = """close_gaps_by_coincidence""".split()
 
 
 def _top_level_defs(path):
@@ -2075,11 +2107,11 @@ def _fresh_import_order_s26(first, second):
         " and Guided.planar_faces is Core.planar_faces"
         " and Guided.find_sketches.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.close_gaps_by_coincidence.__module__"
+        " and Guided.create_guided_pad.__module__"
         " == 'ModernDisplayGuided'"
         " and Guided.create_sketch.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'close_gaps_by_coincidence')"
+        " and not hasattr(Core, 'create_guided_pad')"
         " and not hasattr(Core, 'create_sketch'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s26-fresh-home-")
@@ -2226,6 +2258,65 @@ def _fresh_import_order_s28(first, second):
         "guidedcore_loaded=%s identity=%s tail=%s"
         % (proc.returncode, second_loaded, guided_loaded,
            guidedcore_loaded, identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s29(first, second):
+    """Slice-29 twin of _fresh_import_order_s26: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    close-gaps helper.  GuidedCore-first must pull in
+    neither Guided nor Sketch (its new Sketcher import
+    is App-level and pulls in neither)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S29_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S29_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S29_IDENTITY',"
+        " Guided.close_gaps_by_coincidence"
+        " is Core.close_gaps_by_coincidence"
+        " and Guided.close_gaps_by_coincidence.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Core.Sketcher is not None"
+        " and Guided.create_sketch.__module__"
+        " == 'ModernDisplayGuided'"
+        " and Guided.create_guided_pad.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'create_sketch')"
+        " and not hasattr(Core, 'create_guided_pad'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s29-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s29_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S29_SECOND_LOADED True" in out
+    sketch_loaded = "R18S29_SKETCH_LOADED True" in out
+    identity = "R18S29_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
@@ -2697,7 +2788,8 @@ try:
     check("r18s4_guidedcore_never_imports_guided",
           "ModernDisplayGuided" not in core_imports
           and sorted(set(core_imports))
-          == ["FreeCAD", "ModernDisplayParameters", "Part"],
+          == ["FreeCAD", "ModernDisplayParameters", "Part",
+              "Sketcher"],
           "imports=%s" % sorted(set(core_imports)))
 
     ok, detail = _fresh_import_order_s4(
@@ -2823,7 +2915,8 @@ try:
     check("r18s5_guidedcore_never_imports_guided",
           "ModernDisplayGuided" not in core_imports
           and sorted(set(core_imports))
-          == ["FreeCAD", "ModernDisplayParameters", "Part"],
+          == ["FreeCAD", "ModernDisplayParameters", "Part",
+              "Sketcher"],
           "imports=%s" % sorted(set(core_imports)))
 
     ok, detail = _fresh_import_order_s5(
@@ -8401,7 +8494,8 @@ try:
           and "SketcherGui" not in core_imports26
           and "FreeCADGui" not in core_imports26
           and sorted(set(core_imports26))
-          == ["FreeCAD", "ModernDisplayParameters", "Part"],
+          == ["FreeCAD", "ModernDisplayParameters", "Part",
+              "Sketcher"],
           "imports=%s" % sorted(set(core_imports26)))
 
     ok, detail = _fresh_import_order_s26(
@@ -8429,7 +8523,7 @@ try:
           and Core.planar_faces.__defaults__ == (None,))
 
     check("r18s26_staying_code_stayed_in_guided",
-          Guided.close_gaps_by_coincidence.__module__
+          Guided.create_guided_pad.__module__
           == "ModernDisplayGuided"
           and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
@@ -8437,7 +8531,7 @@ try:
           == "ModernDisplayGuided"
           and Guided.active_body.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "close_gaps_by_coincidence")
+          and not hasattr(Core, "create_guided_pad")
           and not hasattr(Core, "create_sketch")
           and not hasattr(Core, "ensure_body")
           and not hasattr(Core, "active_body"))
@@ -8594,7 +8688,8 @@ try:
           and "SketcherGui" not in core_imports27
           and "FreeCADGui" not in core_imports27
           and sorted(set(core_imports27))
-          == ["FreeCAD", "ModernDisplayParameters", "Part"],
+          == ["FreeCAD", "ModernDisplayParameters", "Part",
+              "Sketcher"],
           "imports=%s" % sorted(set(core_imports27)))
 
     ok, detail = _fresh_import_order_s27(
@@ -8762,7 +8857,8 @@ try:
           and "ModernDisplaySketchCore" not in core_imports28
           and "ModernDisplayGuided" not in core_imports28
           and sorted(set(core_imports28))
-          == ["FreeCAD", "ModernDisplayParameters", "Part"],
+          == ["FreeCAD", "ModernDisplayParameters", "Part",
+              "Sketcher"],
           "imports=%s" % sorted(set(core_imports28)))
 
     ok, detail = _fresh_import_order_s28(
@@ -8852,6 +8948,146 @@ try:
               == Sketch.plane_entries(None, _body28))
     finally:
         App.closeDocument(_doc28.Name)
+
+    # --- R-18 slice 29: Guided close-gaps helper ---
+    check("r18s29_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S29:
+        check("r18s29_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s29_all_moved_names_identity",
+          len(MOVED_S29) == 1
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S29),
+          "moved=%d" % len(MOVED_S29))
+
+    _defined_s29 = [n for n in MOVED_S29
+                    if callable(getattr(Core, n))]
+    check("r18s29_moved_defs_live_in_guidedcore",
+          len(_defined_s29) == 1
+          and all(getattr(Core, n).__module__
+                  == "ModernDisplayGuidedCore"
+                  for n in _defined_s29),
+          "defined=%d" % len(_defined_s29))
+
+    guided_defs29 = _top_level_defs(Guided.__file__)
+    check("r18s29_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S29 if n in guided_defs29],
+          "leaked=%s" % [n for n in MOVED_S29
+                         if n in guided_defs29])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree29 = _ast.parse(fh.read(), Core.__file__)
+    core_imports29 = []
+    for node in _ast.walk(core_tree29):
+        if isinstance(node, _ast.Import):
+            core_imports29 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports29.append(node.module)
+    check("r18s29_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports29
+          and "ModernDisplaySketch" not in core_imports29
+          and "ModernDisplaySketchCore" not in core_imports29
+          and "SketcherGui" not in core_imports29
+          and "FreeCADGui" not in core_imports29
+          and sorted(set(core_imports29))
+          == ["FreeCAD", "ModernDisplayParameters", "Part",
+              "Sketcher"],
+          "imports=%s" % sorted(set(core_imports29)))
+
+    ok, detail = _fresh_import_order_s29(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s29_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s29(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s29_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s29_helpers_resolve_in_guidedcore_globals",
+          Core.close_gaps_by_coincidence.__globals__[
+              "open_gap_endpoints"] is Core.open_gap_endpoints
+          and Core.close_gaps_by_coincidence.__globals__[
+              "Sketcher"] is Core.Sketcher
+          and Core.Sketcher is not None
+          and Guided.open_gap_endpoints is Core.open_gap_endpoints
+          and Core.close_gaps_by_coincidence.__defaults__
+          == (1e-4,))
+
+    check("r18s29_staying_code_stayed_in_guided",
+          Guided.create_sketch.__module__
+          == "ModernDisplayGuided"
+          and Guided.create_guided_pad.__module__
+          == "ModernDisplayGuided"
+          and Guided.active_body.__module__
+          == "ModernDisplayGuided"
+          and Guided.ensure_body.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "create_sketch")
+          and not hasattr(Core, "create_guided_pad")
+          and not hasattr(Core, "active_body")
+          and not hasattr(Core, "ensure_body"))
+
+    _doc29 = App.newDocument("r18s29")
+    try:
+        def _make29(name, last):
+            _sk = _doc29.addObject(
+                "Sketcher::SketchObject", name)
+            _pts = [(0, 0), (10, 0), (10, 10), (0, 10), last]
+            for _p1, _p2 in zip(_pts, _pts[1:]):
+                _sk.addGeometry(
+                    _Part.LineSegment(
+                        App.Vector(_p1[0], _p1[1], 0),
+                        App.Vector(_p2[0], _p2[1], 0)), False)
+            _doc29.recompute()
+            return _sk
+        _near_g = _make29("NearGuided", (0, 0.00005))
+        _near_c = _make29("NearCore", (0, 0.00005))
+        check("r18s29_near_gap_close_agree",
+              Guided.close_gaps_by_coincidence(_near_g) == (1, 4)
+              and Core.close_gaps_by_coincidence(_near_c)
+              == (1, 4)
+              and [c.Type for c in _near_g.Constraints]
+              == ["Coincident"]
+              and [c.Type for c in _near_c.Constraints]
+              == ["Coincident"]
+              and Guided.sketch_is_closed(_near_g)
+              and Core.sketch_is_closed(_near_c)
+              and Guided.close_gaps_by_coincidence(_near_g)
+              == (0, 0)
+              and Core.close_gaps_by_coincidence(_near_c)
+              == (0, 0))
+        _far_g = _make29("FarGuided", (0, 1.0))
+        _far_c = _make29("FarCore", (0, 1.0))
+        check("r18s29_far_gap_agree",
+              Guided.close_gaps_by_coincidence(_far_g) == (0, 3)
+              and Core.close_gaps_by_coincidence(_far_c)
+              == (0, 3)
+              and len(_far_g.Constraints) == 0
+              and len(_far_c.Constraints) == 0)
+        _closed29 = _make29("Closed29", (0, 0))
+        check("r18s29_closed_and_junk_agree",
+              Guided.close_gaps_by_coincidence(_closed29)
+              == (0, 0)
+              and Core.close_gaps_by_coincidence(_closed29)
+              == (0, 0)
+              and len(_closed29.Constraints) == 0
+              and Guided.close_gaps_by_coincidence(None)
+              == (0, 0)
+              and Core.close_gaps_by_coincidence(None)
+              == (0, 0)
+              and Guided.close_gaps_by_coincidence(object())
+              == (0, 0)
+              and Core.close_gaps_by_coincidence(object())
+              == (0, 0))
+    finally:
+        App.closeDocument(_doc29.Name)
 
 except Exception as exc:
     import traceback

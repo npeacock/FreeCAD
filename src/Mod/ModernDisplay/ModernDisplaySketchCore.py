@@ -138,7 +138,7 @@ planar_faces, which live in the headless
 ModernDisplayGuidedCore since slice 26, so this module now
 imports GuidedCore directly instead of Sketch locally
 importing Guided -- deliberate: GuidedCore imports only
-FreeCAD (App), Part and the Parameters leaf, and never
+FreeCAD (App), Part, Sketcher and the Parameters leaf, and never
 Sketch, SketchCore or Guided, so SketchCore -> GuidedCore
 cannot cycle back, and SketchCore-first pulls in GuidedCore
 but neither Sketch nor Guided (gate-proven both orders).
@@ -159,7 +159,7 @@ ModernDisplayAssumptions (slice 23; imports nothing),
 ModernDisplayParameters (slice 24; FreeCAD +
 standard library only), ModernDisplayRegistry
 (slice 25; imports nothing) and ModernDisplayGuidedCore
-(slice 28; FreeCAD / Part / Parameters leaf only, never
+(slice 28; FreeCAD / Part / Sketcher / Parameters leaf only, never
 Sketch / SketchCore / Guided), so this module imports
 cleanly from FreeCADCmd and does not pull Sketch in.
 """
@@ -8468,8 +8468,8 @@ def dimension_anchor(sketch, index):
 # module's deliberate top-level GuidedCore import (the only
 # change from the Sketch text: the local-import try/except
 # is gone and the two call sites name _GuidedCore).
-# GuidedCore imports only FreeCAD / Part / the Parameters
-# leaf and never Sketch, SketchCore or Guided, so there is
+# GuidedCore imports only FreeCAD / Part / Sketcher / the
+# Parameters leaf and never Sketch, SketchCore or Guided, so there is
 # no cycle either import order.  The pick dialog in Sketch
 # resolves plane_entries through the shim; the S14
 # visibility cluster (Gui global / SketcherGui) stayed.

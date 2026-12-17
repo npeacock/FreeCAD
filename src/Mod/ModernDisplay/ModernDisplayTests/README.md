@@ -75,7 +75,8 @@ they differ, this package wins and the mirror is re-synced
   `ModernDisplayGuided` shim, plus the Guided sketch
   helpers in the same GuidedCore (slice 26), plus the
   Guided document/Body helpers in the same GuidedCore
-  (slice 27), plus the S6 spline headless
+  (slice 27), plus the Guided close-gaps helper in the
+  same GuidedCore (slice 29), plus the S6 spline headless
   core, the HX-1 sketch-contrast cluster, the core
   status / plane-pick / grid+snap cluster, the S2
   dimension parse/spec cluster, the dimension

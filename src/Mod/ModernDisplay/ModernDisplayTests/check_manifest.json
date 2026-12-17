@@ -4013,10 +4013,23 @@
     "r18s28_staying_code_stayed_in_sketch",
     "r18s28_plane_entries_no_tip_agree",
     "r18s28_plane_entries_agree",
-    "r18s28_junk_agree"
+    "r18s28_junk_agree",
+    "r18s29_guidedcore_module_imports",
+    "r18s29_identity_close_gaps_by_coincidence",
+    "r18s29_all_moved_names_identity",
+    "r18s29_moved_defs_live_in_guidedcore",
+    "r18s29_guided_source_has_no_moved_defs",
+    "r18s29_guidedcore_exact_imports",
+    "r18s29_fresh_guidedcore_first_no_cycle",
+    "r18s29_fresh_guided_first_identity",
+    "r18s29_helpers_resolve_in_guidedcore_globals",
+    "r18s29_staying_code_stayed_in_guided",
+    "r18s29_near_gap_close_agree",
+    "r18s29_far_gap_agree",
+    "r18s29_closed_and_junk_agree"
    ]
   },
-  "total": 726
+  "total": 739
  },
  "r19_gui": {
   "gates": {

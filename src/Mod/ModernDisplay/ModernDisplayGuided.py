@@ -557,7 +557,7 @@ import ModernDisplayParameters as _Parameters
 import ModernDisplayPanelBase as _PanelBase
 from ModernDisplayPanelBase import GuidedTaskPanelBase
 
-# R-18 slices 4-5 + 26-27 shim: re-export the F12/F8/F7
+# R-18 slices 4-5 + 26-27 + 29 shim: re-export the F12/F8/F7
 # headless cluster, the Piece 2 revolve core (plus the
 # profile_faces / tool_interval / tool_shape_from_faces /
 # _base_shape / _detect_from_tool helpers both sides call),
@@ -565,10 +565,12 @@ from ModernDisplayPanelBase import GuidedTaskPanelBase
 # open-gap records, the construction fix, and the
 # origin-plane / planar-face picks) and the slice-27
 # document/Body helpers (ensure_document / doc_is_live /
-# snapshot_live_doc / get_bodies / feature_parent_body)
+# snapshot_live_doc / get_bodies / feature_parent_body) and
+# the close-gaps helper (close_gaps_by_coincidence, slice
+# 29; GuidedCore now imports Sketcher directly, guarded
+# exactly as below, since Sketcher is App-level)
 # from their new home.  These are the same objects, not
 # copies; no rebound state is involved.
-# close_gaps_by_coincidence (reads the Sketcher global),
 # create_sketch (locally imports ModernDisplaySketch) and
 # the active-Body readers (read the Gui global) stay below
 # in this file.
@@ -630,6 +632,7 @@ from ModernDisplayGuidedCore import (  # noqa: F401
     origin_planes,
     _plane_base_feature,
     planar_faces,
+    close_gaps_by_coincidence,
     ensure_document,
     doc_is_live,
     snapshot_live_doc,
@@ -1937,54 +1940,20 @@ def edit_snapshot_for_feature(feature):
 # (find_sketches .. nearest_gap_distance) moved verbatim
 # to ModernDisplayGuidedCore in R-18 slice 26 and are
 # re-exported above; the panel code below resolves them
-# through the shim.  close_gaps_by_coincidence stays
-# here: it reads the Sketcher global.
-
-
-def close_gaps_by_coincidence(sketch, tolerance=1e-4):
-    """Close the gap the Validate-sketch way: add coincident
-    constraints on the open endpoints.
-
-    Stock detection (``detectMissingPointOnPointConstraints`` at the
-    stock default tolerance 1e-4 mm — the Validate dialog's default
-    list entry), scoped to pairs touching an open end, so the fix
-    only ever constrains the gap and never the sketch's other
-    unconstrained corners.  The solver snaps near-miss ends
-    together on recompute (measured: a 5e-5 mm miss closes and the
-    Pad proceeds at exactly 1000 mm^3); ends further apart than the
-    tolerance are not found and nothing is added.  Returns
-    (added, found): constraints added, and missing coincidences
-    detected in the whole sketch.  Recomputes when anything was
-    added.
-    """
-    if sketch is None or Sketcher is None:
-        return (0, 0)
-    try:
-        open_ends = set(open_gap_endpoints(sketch))
-        if not open_ends:
-            return (0, 0)
-        sketch.detectMissingPointOnPointConstraints(float(tolerance),
-                                                  True)
-        missing = list(sketch.MissingPointOnPointConstraints)
-        added = 0
-        for first, first_pos, second, second_pos, _type in missing:
-            if ((first, first_pos) in open_ends
-                    or (second, second_pos) in open_ends):
-                try:
-                    sketch.addConstraint(Sketcher.Constraint(
-                        "Coincident", first, first_pos, second,
-                        second_pos))
-                    added += 1
-                except Exception:
-                    pass
-        if added:
-            try:
-                sketch.Document.recompute()
-            except Exception:
-                pass
-        return (added, len(missing))
-    except Exception:
-        return (0, 0)
+# through the shim.  close_gaps_by_coincidence moved
+# verbatim to ModernDisplayGuidedCore in R-18 slice 29
+# and is re-exported above; the panel code below
+# resolves it through the shim.  It used to stay here
+# because it reads the Sketcher global; Sketcher is
+# App-level (SketchCore already imports it at the top),
+# so GuidedCore now imports it directly, guarded exactly
+# as this file guards it below (deliberate: GuidedCore
+# still never imports Guided, Sketch or SketchCore, so
+# no cycle either import order).  create_sketch below
+# stays here: it locally imports ModernDisplaySketch,
+# and a GuidedCore -> Sketch edge would cycle through
+# the shim now that SketchCore imports GuidedCore
+# (slice 28).
 
 
 # The construction fix and the origin-plane /

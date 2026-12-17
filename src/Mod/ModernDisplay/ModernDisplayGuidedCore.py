@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Headless guided-feature helpers: F12 / F8 / F7 / revolve /
-sketch / document-Body.
+sketch / document-Body / close-gaps.
 
-Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26 and 27 (file
+Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27 and 29 (file
 splits, sliced as touched).  ModernDisplayGuided re-exports
 every name defined here, so existing ModernDisplayGuided.<name>
 paths keep resolving to the same objects; new code may import
@@ -39,16 +39,17 @@ The cluster references only segment-local names and
 builtins -- no module global at all -- so GuidedCore's
 exact-import set is unchanged and no new import is
 needed.  Its two neighbours stayed in Guided on
-purpose: close_gaps_by_coincidence reads the Sketcher
-global and create_sketch locally imports
-ModernDisplaySketch; neither belongs in this headless
-core.  Sketch's plane_entries resolved origin_planes /
+purpose then: close_gaps_by_coincidence read the
+Sketcher global (it joined this module in slice 29,
+below) and create_sketch locally imports
+ModernDisplaySketch, so create_sketch still does not
+belong in this headless core.  Sketch's plane_entries resolved origin_planes /
 planar_faces through the Guided shim until slice 28,
 when it moved to ModernDisplaySketchCore, which now
 imports this module directly (deliberate: this module
-imports only FreeCAD / Part / the Parameters leaf and
-never Sketch, SketchCore or Guided, so SketchCore ->
-GuidedCore cannot cycle).
+imports only FreeCAD / Part / Sketcher / the Parameters
+leaf and never Sketch, SketchCore or Guided, so
+SketchCore -> GuidedCore cannot cycle).
 
 Slice 27 added the document/Body helpers:
 ensure_document, doc_is_live, snapshot_live_doc,
@@ -64,12 +65,35 @@ none belongs in this headless core.  Staying readers
 (panel code, Sketch's ensure_document call) keep
 resolving through the Guided shim.
 
+Slice 29 added close_gaps_by_coincidence: the
+Validate-sketch way of closing an open gap, adding
+coincident constraints on the open endpoints.  It reads
+the Sketcher global and open_gap_endpoints (resident
+here since slice 26) and nothing else unresolved, so
+this module now imports Sketcher directly -- deliberate:
+Sketcher is App-level (SketchCore already imports it at
+the top), and the import is guarded exactly as Guided
+guards it (Sketcher = None on failure, which the
+function's None check already handles), so the failure
+mode is unchanged.  This module still never imports
+Guided, Sketch or SketchCore, so no cycle either import
+order (gate-proven both orders).  Its neighbour
+create_sketch stayed in Guided: it locally imports
+ModernDisplaySketch, and a GuidedCore -> Sketch edge
+would cycle through the shim now that SketchCore
+imports GuidedCore (slice 28).  The staying panel
+reader resolves close_gaps_by_coincidence through the
+Guided shim.
+
 No rebound state: the seven refusal strings are never
 rebound, _invalid_object_names / _feature_path_value /
 _feature_set_path_value are aliases of the Parameters leaf's
-functions, and the revolve cluster is functions only, so the
+functions, and the revolve and close-gaps clusters are
+functions only (Sketcher is bound once by the guarded
+import and never rebound), so the
 re-exported objects are the same objects on both paths.  Headless by construction: the only imports
-are FreeCAD (App), Part and the Parameters leaf, so this
+are FreeCAD (App), Part, Sketcher (App-level, guarded)
+and the Parameters leaf, so this
 module
 imports cleanly from FreeCADCmd and does not pull Guided in.
 """
@@ -78,6 +102,11 @@ import FreeCAD as App
 import Part
 
 import ModernDisplayParameters as _Parameters
+
+try:
+    import Sketcher
+except Exception:  # noqa: BLE001 - Sketcher is App-level; guard anyway
+    Sketcher = None
 
 
 def profile_faces(sketch, subs=None):
@@ -1136,8 +1165,8 @@ def create_guided_revolution(doc, body, sketch, axis_ref, angle=360.0):
 # nothing here touches Qt or the view, and the cluster
 # references no module global, so no import joins this
 # module.  close_gaps_by_coincidence (Sketcher global)
-# and create_sketch (local ModernDisplaySketch import)
-# stayed in Guided.
+# joined this module in slice 29 (below); create_sketch
+# (local ModernDisplaySketch import) stayed in Guided.
 # ---------------------------------------------------------------------------
 
 def find_sketches(doc, body=None):
@@ -1495,3 +1524,68 @@ def feature_parent_body(feature):
     except Exception:
         pass
     return None
+
+
+
+# ---------------------------------------------------------------------------
+# Close-gaps helper (headless-safe), moved verbatim from
+# ModernDisplayGuided in R-18 slice 29.  It stayed in
+# Guided through slice 26 because it reads the Sketcher
+# global; Sketcher is App-level (SketchCore already
+# imports it at the top) and its only other global,
+# open_gap_endpoints, has lived here since slice 26, so
+# this module now imports Sketcher directly, guarded
+# exactly as Guided guards it (Sketcher = None on
+# failure, which the function's None check handles).
+# This module still never imports Guided, Sketch or
+# SketchCore, so there is no cycle either import order.
+# The panel code in Guided resolves
+# close_gaps_by_coincidence through the shim;
+# create_sketch (local ModernDisplaySketch import)
+# stayed in Guided.
+# ---------------------------------------------------------------------------
+
+def close_gaps_by_coincidence(sketch, tolerance=1e-4):
+    """Close the gap the Validate-sketch way: add coincident
+    constraints on the open endpoints.
+
+    Stock detection (``detectMissingPointOnPointConstraints`` at the
+    stock default tolerance 1e-4 mm — the Validate dialog's default
+    list entry), scoped to pairs touching an open end, so the fix
+    only ever constrains the gap and never the sketch's other
+    unconstrained corners.  The solver snaps near-miss ends
+    together on recompute (measured: a 5e-5 mm miss closes and the
+    Pad proceeds at exactly 1000 mm^3); ends further apart than the
+    tolerance are not found and nothing is added.  Returns
+    (added, found): constraints added, and missing coincidences
+    detected in the whole sketch.  Recomputes when anything was
+    added.
+    """
+    if sketch is None or Sketcher is None:
+        return (0, 0)
+    try:
+        open_ends = set(open_gap_endpoints(sketch))
+        if not open_ends:
+            return (0, 0)
+        sketch.detectMissingPointOnPointConstraints(float(tolerance),
+                                                  True)
+        missing = list(sketch.MissingPointOnPointConstraints)
+        added = 0
+        for first, first_pos, second, second_pos, _type in missing:
+            if ((first, first_pos) in open_ends
+                    or (second, second_pos) in open_ends):
+                try:
+                    sketch.addConstraint(Sketcher.Constraint(
+                        "Coincident", first, first_pos, second,
+                        second_pos))
+                    added += 1
+                except Exception:
+                    pass
+        if added:
+            try:
+                sketch.Document.recompute()
+            except Exception:
+                pass
+        return (added, len(missing))
+    except Exception:
+        return (0, 0)
