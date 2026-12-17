@@ -86,7 +86,8 @@ they differ, this package wins and the mirror is re-synced
   grey-out cluster, the tangent-arc helpers, the
   S3 create cluster, the S4 circles/arcs cluster, the
   S4 live-box values cluster, the S8b assumption-log
-  cluster and the parameters / drag cluster in
+  cluster, the parameters / drag cluster and the
+  SK-H1 sketch-health cleanup cluster in
   `ModernDisplaySketchCore.py` behind the
   `ModernDisplaySketch` shim (identity, live rebound-state
   delegation, no cycle either import order, pack apply/revert

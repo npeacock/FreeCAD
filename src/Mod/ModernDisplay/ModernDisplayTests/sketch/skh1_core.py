@@ -28,6 +28,7 @@ import Sketcher
 sys.path.insert(0, "/mnt/data8tb/freecad-dev/freecad-26.3/"
                    "build/debug/Mod/ModernDisplay")
 import ModernDisplaySketch as S
+import ModernDisplaySketchCore as SCore
 
 FREECADCMD = ("/mnt/data8tb/freecad-dev/freecad-26.3/"
               "build/debug/bin/FreeCADCmd")
@@ -256,16 +257,19 @@ def main():
     if idx0 is not None:
         sk.delConstraint(idx0)
         sk.solve()
-    orig_args = S._constraint_args_from_record
+    # R-18 slice 25: _readd_constraint lives in SketchCore,
+    # so the fault injection patches the defining module,
+    # not the Sketch shim name.
+    orig_args = SCore._constraint_args_from_record
 
     def _boom(record):
         raise RuntimeError("sabotaged tuple path")
 
-    S._constraint_args_from_record = _boom
+    SCore._constraint_args_from_record = _boom
     try:
         idx1, method1 = S._readd_constraint(sk, rec0)
     finally:
-        S._constraint_args_from_record = orig_args
+        SCore._constraint_args_from_record = orig_args
     ok1 = (idx1 is not None
            and S._constraint_record_matches(sk, idx1, rec0))
     check("skh1_readd_fallback", method1 == "saved-object" and ok1,

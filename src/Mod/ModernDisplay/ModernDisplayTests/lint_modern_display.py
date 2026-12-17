@@ -114,14 +114,15 @@ DANGEROUS_BASELINE = {
         "SketchDimensionManager.undo_cleanup|abortTransaction": 1,
         "SketchDimensionManager.undo_cleanup|commitTransaction": 1,
         "SketchPalette._apply_hidden_categories|commitTransaction": 2,
-        "SketchPalette._on_visibility_toggled|commitTransaction": 1,
-        "cleanup_sketch|abortTransaction": 1,
-        "cleanup_sketch|commitTransaction": 1
+        "SketchPalette._on_visibility_toggled|commitTransaction": 1
     },
     # R-18 slice 23: revert_inference moved verbatim from
     # ModernDisplaySketch.py; its baseline entry follows it.
+    # R-18 slice 25: cleanup_sketch likewise.
     "ModernDisplaySketchCore.py": {
-        "revert_inference|commitTransaction": 2
+        "revert_inference|commitTransaction": 2,
+        "cleanup_sketch|abortTransaction": 1,
+        "cleanup_sketch|commitTransaction": 1
     }
 }
 
