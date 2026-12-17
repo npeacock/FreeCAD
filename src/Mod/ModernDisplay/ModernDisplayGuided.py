@@ -557,7 +557,7 @@ import ModernDisplayParameters as _Parameters
 import ModernDisplayPanelBase as _PanelBase
 from ModernDisplayPanelBase import GuidedTaskPanelBase
 
-# R-18 slices 4-5 + 26-27 + 29-30 shim: re-export the F12/F8/F7
+# R-18 slices 4-5 + 26-27 + 29-31 shim: re-export the F12/F8/F7
 # headless cluster, the Piece 2 revolve core (plus the
 # profile_faces / tool_interval / tool_shape_from_faces /
 # _base_shape / _detect_from_tool helpers both sides call),
@@ -573,7 +573,12 @@ from ModernDisplayPanelBase import GuidedTaskPanelBase
 # tool-shape / removed-volume helpers, the two-lengths
 # refusal and create_guided_pocket -- the bounded
 # helpers-first subset of the Pocket core; the Pocket
-# panel itself stays below)
+# panel itself stays below) and the guided pattern /
+# mirror core helpers (slice 31: pattern_delta_volume /
+# create_guided_linear_pattern /
+# create_guided_polar_pattern / mirror_delta_volume /
+# create_guided_mirror; the Pattern and Mirror panels
+# stay below)
 # from their new home.  These are the same objects, not
 # copies; no rebound state is involved.
 # create_sketch (locally imports ModernDisplaySketch) and
@@ -652,6 +657,11 @@ from ModernDisplayGuidedCore import (  # noqa: F401
     pocket_removed_volume,
     pocket_removed_volume_faces,
     create_guided_pocket,
+    pattern_delta_volume,
+    create_guided_linear_pattern,
+    create_guided_polar_pattern,
+    mirror_delta_volume,
+    create_guided_mirror,
 )
 
 try:
@@ -4274,177 +4284,19 @@ def create_guided_shell(doc, body, base, subs, thickness=1.0,
     return th
 
 
-def pattern_delta_volume(feature, base):
-    """Signed volume change (pattern - base) in mm^3 for a
-    LinearPattern / PolarPattern ``feature`` against ``base`` (the
-    feature whose solid it patterns — normally the pattern's
-    BaseFeature), or None when either shape is missing/invalid.
-
-    The panel's headline geometric check: a pattern whose copies
-    all miss the solid (or coincide with the original) leaves the
-    volume exactly at the base volume, while the feature itself
-    stays valid — so the panel reads the delta, never validity
-    alone. (Probes p10b_probe2/7: Direction None is valid with
-    the base shape; Originals [] is valid with a null shape when
-    never set, or the stale last-computed shape when emptied
-    after a compute — the panel never reads a delta without an
-    original.) A pattern that builds has a non-zero delta (copies
-    add or remove volume); copies UNION, they do not sum (probe10).
-    """
-    if feature is None or base is None:
-        return None
-    try:
-        if not feature.isValid():
-            return None
-    except Exception:
-        return None
-    try:
-        fshape = feature.Shape
-        bshape = base.Shape
-        if fshape is None or fshape.isNull():
-            return None
-        if bshape is None or bshape.isNull():
-            return None
-        return float(fshape.Volume) - float(bshape.Volume)
-    except Exception:
-        return None
-
-
-def create_guided_linear_pattern(doc, body, original, direction,
-                                 mode="Spacing", size=10.0,
-                                 occurrences=3, reversed_=False):
-    """Create a LinearPattern on ``original`` along ``direction``
-    (an (object, subname) ref — sketch axis, origin axis, model
-    edge, or model face) and recompute.
-
-    The headless mirror of what the guided Pattern panel commits
-    in Rectangular mode: stock ``PartDesign::LinearPattern``,
-    ``Originals = [original]``, ``Direction = direction``,
-    ``Mode`` 'Spacing' (``Offset = size``) or 'Extent'
-    (``Length = size``), ``Occurrences``, ``Reversed``.
-    ``body.addObject`` does NOT advance the Tip for a Transformed
-    feature (probe5), so the Tip is set explicitly here — the
-    panel does the same in ``accept()`` — and the recompute after
-    it keeps BaseFeature on the original (probe7). No transaction
-    is opened here — the GUI panel owns the transaction.
-    """
-    lp = doc.addObject("PartDesign::LinearPattern", "LinearPattern")
-    body.addObject(lp)
-    if original is not None:
-        lp.Originals = [original]
-    if direction is not None:
-        lp.Direction = (direction[0], [direction[1]])
-    lp.Mode = mode
-    if mode == "Spacing":
-        lp.Offset = float(size)
-    else:
-        lp.Length = float(size)
-    lp.Occurrences = int(occurrences)
-    lp.Reversed = bool(reversed_)
-    body.Tip = lp
-    doc.recompute()
-    return lp
-
-
-def create_guided_polar_pattern(doc, body, original, axis,
-                                mode="Extent", size=360.0,
-                                occurrences=3, reversed_=False):
-    """Create a PolarPattern on ``original`` about ``axis`` (an
-    (object, subname) ref — sketch N_Axis / H_Axis / V_Axis, an
-    origin axis, or a model edge; NOT a model face — stock goes
-    Invalid on a face axis, probe5) and recompute.
-
-    The headless mirror of what the guided Pattern panel commits
-    in Circular mode: stock ``PartDesign::PolarPattern``,
-    ``Originals = [original]``, ``Axis = axis``, ``Mode`` 'Extent'
-    (``Angle = size``) or 'Spacing' (``Offset = size``),
-    ``Occurrences``, ``Reversed``. Tip handling is the LinearPattern
-    mirror (see ``create_guided_linear_pattern``).
-    """
-    pp = doc.addObject("PartDesign::PolarPattern", "PolarPattern")
-    body.addObject(pp)
-    if original is not None:
-        pp.Originals = [original]
-    if axis is not None:
-        pp.Axis = (axis[0], [axis[1]])
-    pp.Mode = mode
-    if mode == "Spacing":
-        pp.Offset = float(size)
-    else:
-        pp.Angle = float(size)
-    pp.Occurrences = int(occurrences)
-    pp.Reversed = bool(reversed_)
-    body.Tip = pp
-    doc.recompute()
-    return pp
-
-
-def mirror_delta_volume(feature, base):
-    """Signed volume change (mirror - base) in mm^3 for a
-    ``PartDesign::Mirrored`` ``feature`` against ``base`` (the
-    feature whose solid it mirrors — normally the mirror's
-    BaseFeature), or None when either shape is missing/invalid.
-
-    The panel's headline geometric check: a mirror whose copy
-    falls outside the solid (or coincides with the original)
-    leaves the volume exactly at the base volume, while the
-    feature itself stays valid — so the panel reads the delta,
-    never validity alone (probes p10c_probe §3/§8: XY-plane and
-    top-face mirrors are valid at exactly the base volume).
-    Mirrored-specific traps (probes p10c_probe §5): no plane +
-    Originals is INVALID with a null shape (unlike a Pattern,
-    which stays valid) — ``isValid()`` False reads as None here;
-    Originals emptied after a compute is valid with the STALE
-    shape — the panel never reads a delta without an original, so
-    the stale read cannot happen there. A mirror that builds has
-    a non-zero delta (the copy adds or removes volume).
-    """
-    if feature is None or base is None:
-        return None
-    try:
-        if not feature.isValid():
-            return None
-    except Exception:
-        return None
-    try:
-        fshape = feature.Shape
-        bshape = base.Shape
-        if fshape is None or fshape.isNull():
-            return None
-        if bshape is None or bshape.isNull():
-            return None
-        return float(fshape.Volume) - float(bshape.Volume)
-    except Exception:
-        return None
-
-
-def create_guided_mirror(doc, body, original, plane):
-    """Create a Mirrored on ``original`` across ``plane`` (an
-    (object, subname) ref — an origin plane (``App::Plane``, sub
-    ``""``), a datum plane (``PartDesign::Plane``, sub ``""``), or a
-    planar face (``FaceN``)) and recompute.
-
-    The headless mirror of what the guided Mirror panel commits:
-    stock ``PartDesign::Mirrored``, ``Originals = [original]``,
-    ``MirrorPlane = plane``, ``TransformMode`` 'Features'
-    (whole-shape mirroring is a recorded follow-up, not v1).
-    ``body.addObject`` does NOT advance the Tip for a Transformed
-    feature (probe §1/§2), so the Tip is set explicitly here —
-    the panel does the same in ``accept()`` — and the recompute
-    after it keeps BaseFeature on the original (probe §2). No
-    transaction is opened here — the GUI panel owns the
-    transaction.
-    """
-    mir = doc.addObject("PartDesign::Mirrored", "Mirrored")
-    body.addObject(mir)
-    mir.TransformMode = "Features"
-    if original is not None:
-        mir.Originals = [original]
-    if plane is not None:
-        mir.MirrorPlane = (plane[0], [plane[1]])
-    body.Tip = mir
-    doc.recompute()
-    return mir
+# The guided pattern / mirror core helpers
+# (pattern_delta_volume, create_guided_linear_pattern,
+# create_guided_polar_pattern, mirror_delta_volume and
+# create_guided_mirror) moved verbatim to
+# ModernDisplayGuidedCore in R-18 slice 31 and are
+# re-exported above; the panel code below resolves them
+# through the shim.  The cluster references only
+# builtins (Exception / float / int / bool) -- no module
+# global at all -- so no new import was needed and
+# GuidedCore still never imports Guided, Sketch or
+# SketchCore (no cycle either import order).  The
+# Pattern and Mirror panels stay below in the Gui-only
+# block.
 
 
 def loft_profile_reason(body, sketch):

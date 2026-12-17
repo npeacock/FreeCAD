@@ -385,11 +385,15 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   guarded, since Sketcher is App-level) and the guided
   Pocket core helpers (slice 30: interval / tool shape /
   removed volume, the two-lengths refusal,
-  `create_guided_pocket`), plus the `profile_faces` /
+  `create_guided_pocket`) and the guided pattern / mirror
+  core helpers (slice 31: delta-volume checks,
+  `create_guided_linear_pattern` /
+  `create_guided_polar_pattern` / `create_guided_mirror`),
+  plus the `profile_faces` /
   `tool_interval` / `tool_shape_from_faces` /
   `_base_shape` / `_detect_from_tool` helpers both sides
   call (split out of `ModernDisplayGuided.py` in R-18
-  slices 4-5, 26, 27, 29 and 30; Guided re-exports every name, so
+  slices 4-5, 26, 27, 29, 30 and 31; Guided re-exports every name, so
   old paths still work).
 - `ModernDisplaySketchCore.py` — the headless S6 spline core
   (fit-point / control-point curve builders, natural tangents,

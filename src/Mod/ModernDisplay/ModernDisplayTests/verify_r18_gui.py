@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-30.
+# verify_r18_gui.py -- R-18 file splits, slices 1-31.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -283,9 +283,24 @@
 # staying-code witness that named
 # pocket_params_for_interval now names hole_points
 # (still in Guided; tool_shape / ensure_body already
-# witness in that check).
+# witness in that check).  Slice 31: the guided
+# pattern / mirror core helpers
+# (pattern_delta_volume, create_guided_linear_pattern,
+# create_guided_polar_pattern, mirror_delta_volume,
+# create_guided_mirror) moved from
+# ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided shim
+# (the Pattern and Mirror panels stay in Guided's
+# Gui-only block).  The cluster references only
+# builtins (Exception / float / int / bool) -- no
+# module global at all -- so GuidedCore's
+# exact-import set is unchanged and it still never
+# imports Guided, Sketch or SketchCore (no cycle
+# either import order, gate-proven both orders).  No
+# earlier staying-code witness named a moved name, so
+# none was repointed.
 # This gate pins the split contract
-# for all thirty: every old
+# for all thirty-one: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -696,6 +711,14 @@ pocket_cut_interval pocket_tool_shape_faces
 pocket_tool_shape pocket_removed_volume
 pocket_removed_volume_faces
 create_guided_pocket""".split()
+
+
+# Every name R-18 slice 31 moved (the guided pattern /
+# mirror core helpers: 5 functions, no constants).
+MOVED_S31 = """pattern_delta_volume
+create_guided_linear_pattern
+create_guided_polar_pattern mirror_delta_volume
+create_guided_mirror""".split()
 
 
 def _top_level_defs(path):
@@ -2412,6 +2435,69 @@ def _fresh_import_order_s30(first, second):
     second_loaded = "R18S30_SECOND_LOADED True" in out
     sketch_loaded = "R18S30_SKETCH_LOADED True" in out
     identity = "R18S30_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s31(first, second):
+    """Slice-31 twin of _fresh_import_order_s30: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    guided pattern / mirror core helpers.  GuidedCore-
+    first must pull in neither Guided nor Sketch (the
+    pattern / mirror cluster added no import)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S31_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S31_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S31_IDENTITY',"
+        " Guided.pattern_delta_volume"
+        " is Core.pattern_delta_volume"
+        " and Guided.create_guided_linear_pattern"
+        " is Core.create_guided_linear_pattern"
+        " and Guided.create_guided_polar_pattern"
+        " is Core.create_guided_polar_pattern"
+        " and Guided.mirror_delta_volume"
+        " is Core.mirror_delta_volume"
+        " and Guided.create_guided_mirror"
+        " is Core.create_guided_mirror"
+        " and Core.create_guided_mirror.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.loft_profile_reason.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'loft_profile_reason'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s31-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s31_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S31_SECOND_LOADED True" in out
+    sketch_loaded = "R18S31_SKETCH_LOADED True" in out
+    identity = "R18S31_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not sketch_loaded), (
         "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
@@ -9423,6 +9509,249 @@ try:
               reversed_=True) is None
           and Guided.pocket_removed_volume(
               None, None, None, 5.0, reversed_=True) is None)
+
+    # --- R-18 slice 31: guided pattern / mirror core helpers ---
+    check("r18s31_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S31:
+        check("r18s31_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s31_all_moved_names_identity",
+          len(MOVED_S31) == 5
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S31),
+          "moved=%d" % len(MOVED_S31))
+
+    _defined_s31 = [n for n in MOVED_S31
+                    if callable(getattr(Core, n))]
+    check("r18s31_moved_defs_live_in_guidedcore",
+          len(_defined_s31) == 5
+          and all(getattr(Core, n).__module__
+                  == "ModernDisplayGuidedCore"
+                  for n in _defined_s31),
+          "defined=%d" % len(_defined_s31))
+
+    guided_defs31 = _top_level_defs(Guided.__file__)
+    check("r18s31_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S31 if n in guided_defs31],
+          "leaked=%s" % [n for n in MOVED_S31
+                         if n in guided_defs31])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree31 = _ast.parse(fh.read(), Core.__file__)
+    core_imports31 = []
+    for node in _ast.walk(core_tree31):
+        if isinstance(node, _ast.Import):
+            core_imports31 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports31.append(node.module)
+    check("r18s31_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports31
+          and "ModernDisplaySketch" not in core_imports31
+          and "ModernDisplaySketchCore" not in core_imports31
+          and "SketcherGui" not in core_imports31
+          and "FreeCADGui" not in core_imports31
+          and sorted(set(core_imports31))
+          == ["FreeCAD", "ModernDisplayParameters", "Part",
+              "Sketcher"],
+          "imports=%s" % sorted(set(core_imports31)))
+
+    ok, detail = _fresh_import_order_s31(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s31_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s31(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s31_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    # The cluster reads no module global at all (builtins
+    # only), so the pin is: every moved function's globals
+    # are GuidedCore's namespace, plus the literal defaults.
+    check("r18s31_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in MOVED_S31)
+          and Core.create_guided_linear_pattern.__defaults__
+          == ("Spacing", 10.0, 3, False)
+          and Core.create_guided_polar_pattern.__defaults__
+          == ("Extent", 360.0, 3, False)
+          and Core.pattern_delta_volume.__defaults__ is None
+          and Core.mirror_delta_volume.__defaults__ is None
+          and Core.create_guided_mirror.__defaults__ is None)
+
+    check("r18s31_staying_code_stayed_in_guided",
+          Guided.loft_profile_reason.__module__
+          == "ModernDisplayGuided"
+          and Guided.create_guided_loft.__module__
+          == "ModernDisplayGuided"
+          and Guided.sweep_profile_reason.__module__
+          == "ModernDisplayGuided"
+          and Guided.hole_points.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "loft_profile_reason")
+          and not hasattr(Core, "create_guided_loft")
+          and not hasattr(Core, "sweep_profile_reason")
+          and not hasattr(Core, "hole_points"))
+
+    def _origin31(body, role):
+        return [o for o in body.Origin.OriginFeatures
+                if getattr(o, "Role", "") == role][0]
+
+    def _rect31(doc, body, name, x0, y0, x1, y1):
+        _sk = doc.addObject("Sketcher::SketchObject", name)
+        body.addObject(_sk)
+        _pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1),
+                (x0, y0)]
+        for _p1, _p2 in zip(_pts, _pts[1:]):
+            _sk.addGeometry(
+                _Part.LineSegment(
+                    App.Vector(_p1[0], _p1[1], 0),
+                    App.Vector(_p2[0], _p2[1], 0)), False)
+        doc.recompute()
+        return _sk
+
+    def _block31(doc_name, x0):
+        _doc = App.newDocument(doc_name)
+        _body = _doc.addObject("PartDesign::Body", "Body")
+        _sk = _rect31(_doc, _body, "Sketch", x0, 0, x0 + 20, 10)
+        _pad = Guided.create_guided_pad(_doc, _body, _sk, 10.0)
+        _psk = _rect31(_doc, _body, "PocketSketch", 2, 2, 4, 4)
+        _pocket = Guided.create_guided_pocket(
+            _doc, _body, _psk, depth=5.0)
+        return _doc, _body, _pad, _pocket
+
+    _doc31g, _body31g, _pad31g, _pocket31g = _block31(
+        "r18s31lg", 0)
+    _doc31c, _body31c, _pad31c, _pocket31c = _block31(
+        "r18s31lc", 0)
+    try:
+        _pat_g31 = Guided.create_guided_linear_pattern(
+            _doc31g, _body31g, _pocket31g,
+            (_origin31(_body31g, "X_Axis"), ""),
+            mode="Spacing", size=6.0, occurrences=3)
+        _pat_c31 = Core.create_guided_linear_pattern(
+            _doc31c, _body31c, _pocket31c,
+            (_origin31(_body31c, "X_Axis"), ""),
+            mode="Extent", size=12.0, occurrences=3)
+        check("r18s31_linear_pattern_agree",
+              abs(_pad31g.Shape.Volume - 2000.0) < 1e-6
+              and abs(_pocket31g.Shape.Volume - 1980.0) < 1e-6
+              and _pat_g31.Mode == "Spacing"
+              and abs(float(_pat_g31.Offset) - 6.0) < 1e-9
+              and int(_pat_g31.Occurrences) == 3
+              and bool(_pat_g31.Reversed) is False
+              and abs(_pat_g31.Shape.Volume - 1940.0) < 1e-6
+              and abs(Guided.pattern_delta_volume(
+                  _pat_g31, _pocket31g) + 40.0) < 1e-6
+              and _body31g.Tip is _pat_g31
+              and _pat_g31.BaseFeature is _pocket31g
+              and _pat_c31.Mode == "Extent"
+              and abs(float(_pat_c31.Length) - 12.0) < 1e-9
+              and abs(_pat_c31.Shape.Volume - 1940.0) < 1e-6
+              and abs(Core.pattern_delta_volume(
+                  _pat_c31, _pocket31c) + 40.0) < 1e-6
+              and _body31c.Tip is _pat_c31)
+    finally:
+        App.closeDocument(_doc31g.Name)
+        App.closeDocument(_doc31c.Name)
+
+    def _disc31(doc_name):
+        _doc = App.newDocument(doc_name)
+        _body = _doc.addObject("PartDesign::Body", "Body")
+        _sk = _doc.addObject("Sketcher::SketchObject", "Sketch")
+        _body.addObject(_sk)
+        _sk.addGeometry(
+            _Part.Circle(App.Vector(0, 0, 0),
+                         App.Vector(0, 0, 1), 20), False)
+        _doc.recompute()
+        _pad = Guided.create_guided_pad(_doc, _body, _sk, 10.0)
+        _psk = _rect31(_doc, _body, "PocketSketch",
+                       16, -1, 18, 1)
+        _pocket = Guided.create_guided_pocket(
+            _doc, _body, _psk, depth=5.0)
+        return _doc, _body, _pad, _pocket
+
+    _doc31g, _body31g, _pad31g, _pocket31g = _disc31("r18s31pg")
+    _doc31c, _body31c, _pad31c, _pocket31c = _disc31("r18s31pc")
+    try:
+        _pol_g31 = Guided.create_guided_polar_pattern(
+            _doc31g, _body31g, _pocket31g,
+            (_origin31(_body31g, "Z_Axis"), ""),
+            mode="Extent", size=360.0, occurrences=4)
+        _pol_c31 = Core.create_guided_polar_pattern(
+            _doc31c, _body31c, _pocket31c,
+            (_origin31(_body31c, "Z_Axis"), ""),
+            mode="Spacing", size=90.0, occurrences=4)
+        check("r18s31_polar_pattern_agree",
+              abs(_pocket31g.Shape.Volume
+                  - 12546.370614) < 1e-4
+              and _pol_g31.Mode == "Extent"
+              and abs(float(_pol_g31.Angle) - 360.0) < 1e-9
+              and int(_pol_g31.Occurrences) == 4
+              and abs(_pol_g31.Shape.Volume
+                      - 12486.370614) < 1e-4
+              and abs(Guided.pattern_delta_volume(
+                  _pol_g31, _pocket31g) + 60.0) < 1e-6
+              and _body31g.Tip is _pol_g31
+              and _pol_c31.Mode == "Spacing"
+              and abs(float(_pol_c31.Offset) - 90.0) < 1e-9
+              and abs(_pol_c31.Shape.Volume
+                      - 12486.370614) < 1e-4
+              and abs(Core.pattern_delta_volume(
+                  _pol_c31, _pocket31c) + 60.0) < 1e-6
+              and _body31c.Tip is _pol_c31)
+    finally:
+        App.closeDocument(_doc31g.Name)
+        App.closeDocument(_doc31c.Name)
+
+    _doc31g, _body31g, _pad31g, _pocket31g = _block31(
+        "r18s31mg", -10)
+    _doc31c, _body31c, _pad31c, _pocket31c = _block31(
+        "r18s31mc", -10)
+    try:
+        _mir_g31 = Guided.create_guided_mirror(
+            _doc31g, _body31g, _pocket31g,
+            (_origin31(_body31g, "YZ_Plane"), ""))
+        _mir_c31 = Core.create_guided_mirror(
+            _doc31c, _body31c, _pocket31c,
+            (_origin31(_body31c, "YZ_Plane"), ""))
+        check("r18s31_mirror_agree",
+              abs(_pocket31g.Shape.Volume - 1980.0) < 1e-6
+              and str(_mir_g31.TransformMode) == "Features"
+              and abs(_mir_g31.Shape.Volume - 1960.0) < 1e-6
+              and abs(Guided.mirror_delta_volume(
+                  _mir_g31, _pocket31g) + 20.0) < 1e-6
+              and _body31g.Tip is _mir_g31
+              and _mir_g31.BaseFeature is _pocket31g
+              and str(_mir_c31.TransformMode) == "Features"
+              and abs(_mir_c31.Shape.Volume - 1960.0) < 1e-6
+              and abs(Core.mirror_delta_volume(
+                  _mir_c31, _pocket31c) + 20.0) < 1e-6
+              and _body31c.Tip is _mir_c31)
+    finally:
+        App.closeDocument(_doc31g.Name)
+        App.closeDocument(_doc31c.Name)
+
+    class _Bad31(object):
+        def isValid(self):
+            raise RuntimeError("bad")
+        Shape = None
+
+    check("r18s31_junk_agree",
+          Guided.pattern_delta_volume(None, object()) is None
+          and Core.pattern_delta_volume(object(), None) is None
+          and Guided.mirror_delta_volume(None, object()) is None
+          and Core.mirror_delta_volume(object(), None) is None
+          and Guided.pattern_delta_volume(
+              _Bad31(), _Bad31()) is None
+          and Core.mirror_delta_volume(
+              _Bad31(), _Bad31()) is None)
 
 except Exception as exc:
     import traceback

@@ -4050,10 +4050,28 @@
     "r18s30_tool_shape_faces_agree",
     "r18s30_removed_volume_agree",
     "r18s30_create_guided_pocket_agree",
-    "r18s30_junk_agree"
+    "r18s30_junk_agree",
+    "r18s31_guidedcore_module_imports",
+    "r18s31_identity_pattern_delta_volume",
+    "r18s31_identity_create_guided_linear_pattern",
+    "r18s31_identity_create_guided_polar_pattern",
+    "r18s31_identity_mirror_delta_volume",
+    "r18s31_identity_create_guided_mirror",
+    "r18s31_all_moved_names_identity",
+    "r18s31_moved_defs_live_in_guidedcore",
+    "r18s31_guided_source_has_no_moved_defs",
+    "r18s31_guidedcore_exact_imports",
+    "r18s31_fresh_guidedcore_first_no_cycle",
+    "r18s31_fresh_guided_first_identity",
+    "r18s31_globals_and_defaults",
+    "r18s31_staying_code_stayed_in_guided",
+    "r18s31_linear_pattern_agree",
+    "r18s31_polar_pattern_agree",
+    "r18s31_mirror_agree",
+    "r18s31_junk_agree"
    ]
   },
-  "total": 763
+  "total": 781
  },
  "r19_gui": {
   "gates": {
