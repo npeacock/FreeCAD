@@ -557,7 +557,7 @@ import ModernDisplayParameters as _Parameters
 import ModernDisplayPanelBase as _PanelBase
 from ModernDisplayPanelBase import GuidedTaskPanelBase
 
-# R-18 slices 4-5 + 26-27 + 29-31 shim: re-export the F12/F8/F7
+# R-18 slices 4-5 + 26-27 + 29-32 shim: re-export the F12/F8/F7
 # headless cluster, the Piece 2 revolve core (plus the
 # profile_faces / tool_interval / tool_shape_from_faces /
 # _base_shape / _detect_from_tool helpers both sides call),
@@ -578,7 +578,10 @@ from ModernDisplayPanelBase import GuidedTaskPanelBase
 # create_guided_linear_pattern /
 # create_guided_polar_pattern / mirror_delta_volume /
 # create_guided_mirror; the Pattern and Mirror panels
-# stay below)
+# stay below) and the guided offset-plane helpers
+# (slice 32: MM_PER_IN / offset_plane_offset_mm /
+# offset_plane_face_reason / create_guided_offset_plane;
+# the Offset Plane panel stays below)
 # from their new home.  These are the same objects, not
 # copies; no rebound state is involved.
 # create_sketch (locally imports ModernDisplaySketch) and
@@ -662,6 +665,10 @@ from ModernDisplayGuidedCore import (  # noqa: F401
     create_guided_polar_pattern,
     mirror_delta_volume,
     create_guided_mirror,
+    MM_PER_IN,
+    offset_plane_offset_mm,
+    offset_plane_face_reason,
+    create_guided_offset_plane,
 )
 
 try:
@@ -4642,102 +4649,18 @@ def create_guided_sweep(doc, body, profile, spine):
     return pipe
 
 
-MM_PER_IN = 25.4
-
-
-def offset_plane_offset_mm(distance_in, flip=False):
-    """Signed local-Z AttachmentOffset in mm for a user distance in
-    inches. The sign rule (scope §1.1, measured): FlatFace orients
-    local +Z along the picked face's outward normal, so a Modern
-    offset INTO the solid is a NEGATIVE local-Z offset — the panel
-    takes the distance as a positive number and applies -distance;
-    Flip reverses it (positive, out of the solid)."""
-    try:
-        d = float(distance_in) * MM_PER_IN
-    except Exception:
-        d = 0.0
-    return d if flip else -d
-
-
-def offset_plane_face_reason(body, obj, sub):
-    """None when (obj, sub) is a usable offset-plane support — a
-    planar face of a solid feature in ``body`` — else the inline
-    refusal string the panel shows. The panel's own datum plane is
-    refused (its infinite GeomPlane face would pass the planar test,
-    but a plane cannot be offset from itself); sketches, edges,
-    vertices, whole-object picks, cross-Body faces and non-planar
-    faces are all refused with the reason, never a recompute error.
-    """
-    if obj is None:
-        return "Select a planar face in the canvas."
-    if getattr(obj, "TypeId", "") == "PartDesign::Plane":
-        return "Pick a model face — not a datum plane."
-    if obj.isDerivedFrom("Sketcher::SketchObject"):
-        return "Pick a model face — not a sketch."
-    if obj.isDerivedFrom("App::Plane") or obj.isDerivedFrom("App::Line"):
-        return "Pick a model face on the solid — not an origin plane or axis."
-    if not isinstance(sub, str) or not sub.startswith("Face"):
-        return "Click on a flat face — not an edge, a vertex, or the whole object."
-    try:
-        shape = obj.Shape
-    except Exception:
-        return "That object has no shape to pick a face from."
-    if shape is None or shape.isNull():
-        return "That object has no shape to pick a face from."
-    try:
-        idx = int(sub[4:])
-    except Exception:
-        return "Click on a flat face — not an edge, a vertex, or the whole object."
-    if idx < 1 or idx > len(shape.Faces):
-        return "That face does not exist on %s." % obj.Label
-    try:
-        surf = shape.Faces[idx - 1].Surface
-    except Exception:
-        return "That face cannot be read — pick another flat face."
-    if surf.TypeId != "Part::GeomPlane":
-        return "That face is not flat — pick a planar face."
-    # Body membership last: a face that is not flat is unusable in
-    # any Body, so the planar reason outranks the cross-Body one.
-    try:
-        # Compare by Name: FreeCAD returns a fresh Python wrapper
-        # per fetch, so ``is`` / ``==`` on wrappers is False for the
-        # same document object (P8).
-        in_body = any(o.Name == obj.Name for o in body.Group)
-    except Exception:
-        in_body = False
-    if not in_body:
-        return "That face belongs to another Body — pick a face in %s." % body.Label
-    return None
-
-
-def create_guided_offset_plane(doc, body, face_ref, distance_in=0.0,
-                               flip=False):
-    """Create a PartDesign::Plane in ``body`` offset from ``face_ref``
-    — (object, subname-string) — and recompute.
-
-    The headless mirror of what the guided Offset Plane panel
-    commits: stock ``PartDesign::Plane`` (``PartDesign::DatumPlane``
-    does NOT exist as a document object type — probe §1),
-    ``AttachmentSupport`` = the picked face, ``MapMode`` =
-    "FlatFace", ``AttachmentOffset.z`` = the signed offset
-    (``offset_plane_offset_mm`` — negative into the solid). The Body
-    Tip stays the solid feature: ``body.addObject`` does NOT advance
-    the Tip for a datum plane (probe §2 — unlike AdditivePipe/Loft,
-    whose addObject does). No transaction is opened here — the GUI
-    panel owns the transaction.
-    """
-    obj, sub = face_ref
-    if isinstance(sub, (list, tuple)):
-        sub = sub[0] if sub else ""
-    plane = doc.addObject("PartDesign::Plane", "Plane")
-    body.addObject(plane)
-    plane.AttachmentSupport = [(obj, [sub])]
-    plane.MapMode = "FlatFace"
-    plane.AttachmentOffset = App.Placement(
-        App.Vector(0, 0, offset_plane_offset_mm(distance_in, flip)),
-        App.Rotation())
-    doc.recompute()
-    return plane
+# The guided offset-plane helpers (MM_PER_IN,
+# offset_plane_offset_mm, offset_plane_face_reason and
+# create_guided_offset_plane) moved verbatim to
+# ModernDisplayGuidedCore in R-18 slice 32 and are
+# re-exported above; the panel code below resolves them
+# through the shim.  The cluster references only the App
+# global (already imported in GuidedCore under the same
+# alias), segment-local names and builtins, so no new
+# import was needed and GuidedCore still never imports
+# Guided, Sketch or SketchCore (no cycle either import
+# order).  The Offset Plane panel stays below in the
+# Gui-only block.
 # The v1 App mechanism (scope §2.2, verified by execution on 26.3):
 # there is NO PartDesign::Split feature. The net effect of Modern's
 # Split Body — Body1 sliced flat at the plane, cap gone, other bodies

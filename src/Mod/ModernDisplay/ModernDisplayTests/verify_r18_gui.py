@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-31.
+# verify_r18_gui.py -- R-18 file splits, slices 1-32.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -298,9 +298,23 @@
 # imports Guided, Sketch or SketchCore (no cycle
 # either import order, gate-proven both orders).  No
 # earlier staying-code witness named a moved name, so
-# none was repointed.
+# none was repointed.  Slice 32: the guided
+# offset-plane helpers (MM_PER_IN,
+# offset_plane_offset_mm, offset_plane_face_reason,
+# create_guided_offset_plane) moved from
+# ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided shim
+# (the Offset Plane panel stays in Guided's Gui-only
+# block).  The cluster references only the App global
+# (already imported in GuidedCore under the same
+# alias), segment-local names and builtins, so
+# GuidedCore's exact-import set is unchanged and it
+# still never imports Guided, Sketch or SketchCore
+# (no cycle either import order, gate-proven both
+# orders).  No earlier staying-code witness named a
+# moved name, so none was repointed.
 # This gate pins the split contract
-# for all thirty-one: every old
+# for all thirty-two: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -719,6 +733,13 @@ MOVED_S31 = """pattern_delta_volume
 create_guided_linear_pattern
 create_guided_polar_pattern mirror_delta_volume
 create_guided_mirror""".split()
+
+
+# Every name R-18 slice 32 moved (the guided
+# offset-plane helpers: 3 functions, 1 constant).
+MOVED_S32 = """MM_PER_IN offset_plane_offset_mm
+offset_plane_face_reason
+create_guided_offset_plane""".split()
 
 
 def _top_level_defs(path):
@@ -2498,6 +2519,66 @@ def _fresh_import_order_s31(first, second):
     second_loaded = "R18S31_SECOND_LOADED True" in out
     sketch_loaded = "R18S31_SKETCH_LOADED True" in out
     identity = "R18S31_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s32(first, second):
+    """Slice-32 twin of _fresh_import_order_s31: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    guided offset-plane helpers.  GuidedCore-first must
+    pull in neither Guided nor Sketch (the offset-plane
+    cluster added no import)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S32_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S32_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S32_IDENTITY',"
+        " Guided.MM_PER_IN is Core.MM_PER_IN"
+        " and Guided.offset_plane_offset_mm"
+        " is Core.offset_plane_offset_mm"
+        " and Guided.offset_plane_face_reason"
+        " is Core.offset_plane_face_reason"
+        " and Guided.create_guided_offset_plane"
+        " is Core.create_guided_offset_plane"
+        " and Core.create_guided_offset_plane.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.loft_profile_reason.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'loft_profile_reason'))\n"
+        % (first, second, second))
+    home = _tempfile.mkdtemp(prefix="r18s32-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s32_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S32_SECOND_LOADED True" in out
+    sketch_loaded = "R18S32_SKETCH_LOADED True" in out
+    identity = "R18S32_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not sketch_loaded), (
         "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
@@ -9752,6 +9833,252 @@ try:
               _Bad31(), _Bad31()) is None
           and Core.mirror_delta_volume(
               _Bad31(), _Bad31()) is None)
+
+    # --- R-18 slice 32: guided offset-plane helpers ---
+    check("r18s32_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S32:
+        check("r18s32_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s32_all_moved_names_identity",
+          len(MOVED_S32) == 4
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S32),
+          "moved=%d" % len(MOVED_S32))
+
+    _defined_s32 = [n for n in MOVED_S32
+                    if callable(getattr(Core, n))]
+    check("r18s32_moved_defs_live_in_guidedcore",
+          len(_defined_s32) == 3
+          and all(getattr(Core, n).__module__
+                  == "ModernDisplayGuidedCore"
+                  for n in _defined_s32),
+          "defined=%d" % len(_defined_s32))
+
+    guided_defs32 = _top_level_defs(Guided.__file__)
+    check("r18s32_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S32 if n in guided_defs32],
+          "leaked=%s" % [n for n in MOVED_S32
+                         if n in guided_defs32])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree32 = _ast.parse(fh.read(), Core.__file__)
+    core_imports32 = []
+    for node in _ast.walk(core_tree32):
+        if isinstance(node, _ast.Import):
+            core_imports32 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports32.append(node.module)
+    check("r18s32_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports32
+          and "ModernDisplaySketch" not in core_imports32
+          and "ModernDisplaySketchCore" not in core_imports32
+          and "SketcherGui" not in core_imports32
+          and "FreeCADGui" not in core_imports32
+          and sorted(set(core_imports32))
+          == ["FreeCAD", "ModernDisplayParameters", "Part",
+              "Sketcher"],
+          "imports=%s" % sorted(set(core_imports32)))
+
+    ok, detail = _fresh_import_order_s32(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s32_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s32(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore in through
+    # the shim; only identity + clean exit are required here.
+    check("r18s32_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    # The cluster reads only the App global (already in
+    # GuidedCore), segment-local names and builtins, so
+    # the pin is: every moved function's globals are
+    # GuidedCore's namespace, plus MM_PER_IN and the
+    # literal defaults.
+    check("r18s32_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in _defined_s32)
+          and Core.MM_PER_IN == 25.4
+          and Core.offset_plane_offset_mm.__defaults__
+          == (False,)
+          and Core.offset_plane_face_reason.__defaults__ is None
+          and Core.create_guided_offset_plane.__defaults__
+          == (0.0, False))
+
+    check("r18s32_staying_code_stayed_in_guided",
+          Guided.split_tool_plane.__module__
+          == "ModernDisplayGuided"
+          and Guided.loft_profile_reason.__module__
+          == "ModernDisplayGuided"
+          and Guided.hole_points.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "split_tool_plane")
+          and not hasattr(Core, "loft_profile_reason")
+          and not hasattr(Core, "hole_points"))
+
+    check("r18s32_offset_values_agree",
+          Guided.offset_plane_offset_mm(0.0) == 0.0
+          and Guided.offset_plane_offset_mm(1.0) == -25.4
+          and Core.offset_plane_offset_mm(0.5, True) == 12.7
+          and Core.offset_plane_offset_mm(-2.0) == 50.8
+          and Guided.offset_plane_offset_mm("0.25") == -6.35
+          and Core.offset_plane_offset_mm("junk") == 0.0
+          and Guided.offset_plane_offset_mm(None) == 0.0
+          and Core.offset_plane_offset_mm(object(), True) == 0.0)
+
+    def _rect32(doc, body, name, x0, y0, x1, y1):
+        _sk = doc.addObject("Sketcher::SketchObject", name)
+        body.addObject(_sk)
+        _pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1),
+                (x0, y0)]
+        for _p1, _p2 in zip(_pts, _pts[1:]):
+            _sk.addGeometry(
+                _Part.LineSegment(
+                    App.Vector(_p1[0], _p1[1], 0),
+                    App.Vector(_p2[0], _p2[1], 0)), False)
+        doc.recompute()
+        return _sk
+
+    def _top32(obj):
+        for _i, _f in enumerate(obj.Shape.Faces):
+            if (_f.Surface.TypeId == "Part::GeomPlane"
+                    and abs(_f.CenterOfMass.z - 10.0) < 1e-6):
+                return "Face%d" % (_i + 1)
+        return None
+
+    def _block32(doc_name):
+        _doc = App.newDocument(doc_name)
+        _body = _doc.addObject("PartDesign::Body", "Body")
+        _sk = _rect32(_doc, _body, "Sketch", 0, 0, 20, 10)
+        _pad = Guided.create_guided_pad(_doc, _body, _sk, 10.0)
+        return _doc, _body, _sk, _pad
+
+    _doc32, _body32, _sk32, _pad32 = _block32("r18s32face")
+    try:
+        _top = _top32(_pad32)
+        _origin32 = [o for o in _body32.Origin.OriginFeatures
+                     if getattr(o, "Role", "") == "XY_Plane"][0]
+        _body32b = _doc32.addObject("PartDesign::Body", "BodyB")
+        _sk32b = _rect32(_doc32, _body32b, "SketchB",
+                         30, 0, 40, 10)
+        _pad32b = Guided.create_guided_pad(
+            _doc32, _body32b, _sk32b, 10.0)
+        _disc32 = App.newDocument("r18s32disc")
+        try:
+            _dbody32 = _disc32.addObject(
+                "PartDesign::Body", "Body")
+            _dsk32 = _disc32.addObject(
+                "Sketcher::SketchObject", "Sketch")
+            _dbody32.addObject(_dsk32)
+            _dsk32.addGeometry(
+                _Part.Circle(App.Vector(0, 0, 0),
+                             App.Vector(0, 0, 1), 20), False)
+            _disc32.recompute()
+            _dpad32 = Guided.create_guided_pad(
+                _disc32, _dbody32, _dsk32, 10.0)
+            _curved32 = None
+            for _i, _f in enumerate(_dpad32.Shape.Faces):
+                if _f.Surface.TypeId != "Part::GeomPlane":
+                    _curved32 = "Face%d" % (_i + 1)
+                    break
+            check("r18s32_face_reason_agree",
+                  _top == "Face6"
+                  and abs(_pad32.Shape.Volume - 2000.0) < 1e-6
+                  and Guided.offset_plane_face_reason(
+                      _body32, _pad32, _top) is None
+                  and Core.offset_plane_face_reason(
+                      _body32, _pad32, _top) is None
+                  and Guided.offset_plane_face_reason(
+                      _body32, _sk32, "Face1")
+                  == "Pick a model face \u2014 not a sketch."
+                  and Core.offset_plane_face_reason(
+                      _body32, _pad32, "Edge1")
+                  == ("Click on a flat face \u2014 not an edge, "
+                      "a vertex, or the whole object.")
+                  and Guided.offset_plane_face_reason(
+                      _body32, _pad32, "Face999")
+                  == "That face does not exist on Pad."
+                  and Core.offset_plane_face_reason(
+                      _body32, _origin32, "Face1")
+                  == ("Pick a model face on the solid \u2014 not "
+                      "an origin plane or axis.")
+                  and Guided.offset_plane_face_reason(
+                      _dbody32, _dpad32, _curved32)
+                  == "That face is not flat \u2014 pick a planar face."
+                  and Core.offset_plane_face_reason(
+                      _body32, _pad32b, _top32(_pad32b))
+                  == ("That face belongs to another Body \u2014 "
+                      "pick a face in Body."))
+        finally:
+            App.closeDocument(_disc32.Name)
+    finally:
+        App.closeDocument(_doc32.Name)
+
+    _doc32g, _body32g, _sk32g, _pad32g = _block32("r18s32pg")
+    _doc32c, _body32c, _sk32c, _pad32c = _block32("r18s32pc")
+    try:
+        _plane_g32 = Guided.create_guided_offset_plane(
+            _doc32g, _body32g, (_pad32g, _top32(_pad32g)),
+            distance_in=0.5, flip=False)
+        _plane_c32 = Core.create_guided_offset_plane(
+            _doc32c, _body32c, (_pad32c, [_top32(_pad32c)]),
+            distance_in=0.25, flip=True)
+        _plane_d32 = Core.create_guided_offset_plane(
+            _doc32c, _body32c, (_pad32c, _top32(_pad32c)))
+        check("r18s32_create_plane_agree",
+              _plane_g32.TypeId == "PartDesign::Plane"
+              and str(_plane_g32.MapMode) == "FlatFace"
+              and [(o.Name, list(s)) for o, s
+                   in _plane_g32.AttachmentSupport]
+              == [("Pad", ["Face6"])]
+              and abs(float(_plane_g32.AttachmentOffset.Base.z)
+                      + 12.7) < 1e-9
+              and abs(float(_plane_g32.Placement.Base.z)
+                      + 2.7) < 1e-6
+              and _body32g.Tip is _pad32g
+              and Guided.offset_plane_face_reason(
+                  _body32g, _plane_g32, "Face1")
+              == "Pick a model face \u2014 not a datum plane."
+              and _plane_c32.TypeId == "PartDesign::Plane"
+              and str(_plane_c32.MapMode) == "FlatFace"
+              and abs(float(_plane_c32.AttachmentOffset.Base.z)
+                      - 6.35) < 1e-9
+              and abs(float(_plane_c32.Placement.Base.z)
+                      - 16.35) < 1e-6
+              and abs(float(_plane_d32.AttachmentOffset.Base.z))
+              < 1e-9
+              and abs(float(_plane_d32.Placement.Base.z)
+                      - 10.0) < 1e-6
+              and _body32c.Tip is _pad32c)
+    finally:
+        App.closeDocument(_doc32g.Name)
+        App.closeDocument(_doc32c.Name)
+
+    _doc32j, _body32, _sk32j, _pad32 = _block32("r18s32junk")
+    try:
+        _junk32 = (
+          Guided.offset_plane_face_reason(None, None, "Face1")
+          == "Select a planar face in the canvas."
+          and Core.offset_plane_face_reason(
+              _body32, _pad32, 3)
+          == ("Click on a flat face \u2014 not an edge, "
+              "a vertex, or the whole object.")
+          and Guided.offset_plane_face_reason(
+              _body32, _pad32, "FaceX")
+          == ("Click on a flat face \u2014 not an edge, "
+              "a vertex, or the whole object.")
+          and Core.offset_plane_face_reason(
+              _body32, _pad32, "")
+          == ("Click on a flat face \u2014 not an edge, "
+              "a vertex, or the whole object."))
+    finally:
+        App.closeDocument(_doc32j.Name)
+    check("r18s32_junk_agree", _junk32)
 
 except Exception as exc:
     import traceback

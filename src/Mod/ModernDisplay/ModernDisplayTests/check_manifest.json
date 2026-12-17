@@ -4068,10 +4068,27 @@
     "r18s31_linear_pattern_agree",
     "r18s31_polar_pattern_agree",
     "r18s31_mirror_agree",
-    "r18s31_junk_agree"
+    "r18s31_junk_agree",
+    "r18s32_guidedcore_module_imports",
+    "r18s32_identity_MM_PER_IN",
+    "r18s32_identity_offset_plane_offset_mm",
+    "r18s32_identity_offset_plane_face_reason",
+    "r18s32_identity_create_guided_offset_plane",
+    "r18s32_all_moved_names_identity",
+    "r18s32_moved_defs_live_in_guidedcore",
+    "r18s32_guided_source_has_no_moved_defs",
+    "r18s32_guidedcore_exact_imports",
+    "r18s32_fresh_guidedcore_first_no_cycle",
+    "r18s32_fresh_guided_first_identity",
+    "r18s32_globals_and_defaults",
+    "r18s32_staying_code_stayed_in_guided",
+    "r18s32_offset_values_agree",
+    "r18s32_face_reason_agree",
+    "r18s32_create_plane_agree",
+    "r18s32_junk_agree"
    ]
   },
-  "total": 781
+  "total": 798
  },
  "r19_gui": {
   "gates": {

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Headless guided-feature helpers: F12 / F8 / F7 / revolve /
 sketch / document-Body / close-gaps / Pocket core /
-pattern / mirror core.
+pattern / mirror core / offset-plane helpers.
 
-Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30 and 31 (file
+Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31 and 32 (file
 splits, sliced as touched).  ModernDisplayGuided re-exports
 every name defined here, so existing ModernDisplayGuided.<name>
 paths keep resolving to the same objects; new code may import
@@ -121,11 +121,28 @@ import order (gate-proven both orders).  Staying
 readers (the Pattern and Mirror panels' delta checks)
 resolve the names through the Guided shim.
 
+Slice 32 added the guided offset-plane helpers:
+MM_PER_IN, offset_plane_offset_mm,
+offset_plane_face_reason and
+create_guided_offset_plane (the Offset Plane panel
+stays in Guided's Gui-only block).  The cluster
+references only the App global (already imported here
+under the same alias), segment-local names and
+builtins -- so GuidedCore's exact-import set is
+unchanged and no new import is needed.  This module
+still never imports Guided, Sketch or SketchCore, so
+there is no cycle either import order (gate-proven
+both orders).  Staying readers (the Offset Plane
+panel's offset / face-reason checks and the staying
+MM_PER_IN reader) resolve the names through the
+Guided shim.
+
 No rebound state: the eight refusal strings are never
 rebound, _invalid_object_names / _feature_path_value /
 _feature_set_path_value are aliases of the Parameters leaf's
-functions, and the revolve, close-gaps, Pocket-core
-and pattern / mirror clusters are functions only
+functions, MM_PER_IN is never rebound, and the
+revolve, close-gaps, Pocket-core, pattern / mirror
+and offset-plane clusters are functions only
 (Sketcher is bound once by the guarded import and
 never rebound), so the
 re-exported objects are the same objects on both paths.  Headless by construction: the only imports
@@ -2108,3 +2125,119 @@ def create_guided_mirror(doc, body, original, plane):
     body.Tip = mir
     doc.recompute()
     return mir
+
+
+
+
+# ---------------------------------------------------------------------------
+# Guided offset-plane helpers (headless-safe), moved
+# verbatim from ModernDisplayGuided in R-18 slice 32:
+# the inch-to-mm constant, the signed offset rule, the
+# planar-face support refusal and the headless create
+# mirror for PartDesign::Plane.  The cluster references
+# only the App global (already imported above under the
+# same alias), segment-local names and builtins, so no
+# new import was needed; this module still never
+# imports Guided, Sketch or SketchCore, so there is no
+# cycle either import order.  The panel code in Guided
+# (the Offset Plane panel, which stays in Guided's
+# Gui-only block) resolves these names through the
+# shim.
+# ---------------------------------------------------------------------------
+
+MM_PER_IN = 25.4
+
+
+def offset_plane_offset_mm(distance_in, flip=False):
+    """Signed local-Z AttachmentOffset in mm for a user distance in
+    inches. The sign rule (scope §1.1, measured): FlatFace orients
+    local +Z along the picked face's outward normal, so a Modern
+    offset INTO the solid is a NEGATIVE local-Z offset — the panel
+    takes the distance as a positive number and applies -distance;
+    Flip reverses it (positive, out of the solid)."""
+    try:
+        d = float(distance_in) * MM_PER_IN
+    except Exception:
+        d = 0.0
+    return d if flip else -d
+
+
+def offset_plane_face_reason(body, obj, sub):
+    """None when (obj, sub) is a usable offset-plane support — a
+    planar face of a solid feature in ``body`` — else the inline
+    refusal string the panel shows. The panel's own datum plane is
+    refused (its infinite GeomPlane face would pass the planar test,
+    but a plane cannot be offset from itself); sketches, edges,
+    vertices, whole-object picks, cross-Body faces and non-planar
+    faces are all refused with the reason, never a recompute error.
+    """
+    if obj is None:
+        return "Select a planar face in the canvas."
+    if getattr(obj, "TypeId", "") == "PartDesign::Plane":
+        return "Pick a model face — not a datum plane."
+    if obj.isDerivedFrom("Sketcher::SketchObject"):
+        return "Pick a model face — not a sketch."
+    if obj.isDerivedFrom("App::Plane") or obj.isDerivedFrom("App::Line"):
+        return "Pick a model face on the solid — not an origin plane or axis."
+    if not isinstance(sub, str) or not sub.startswith("Face"):
+        return "Click on a flat face — not an edge, a vertex, or the whole object."
+    try:
+        shape = obj.Shape
+    except Exception:
+        return "That object has no shape to pick a face from."
+    if shape is None or shape.isNull():
+        return "That object has no shape to pick a face from."
+    try:
+        idx = int(sub[4:])
+    except Exception:
+        return "Click on a flat face — not an edge, a vertex, or the whole object."
+    if idx < 1 or idx > len(shape.Faces):
+        return "That face does not exist on %s." % obj.Label
+    try:
+        surf = shape.Faces[idx - 1].Surface
+    except Exception:
+        return "That face cannot be read — pick another flat face."
+    if surf.TypeId != "Part::GeomPlane":
+        return "That face is not flat — pick a planar face."
+    # Body membership last: a face that is not flat is unusable in
+    # any Body, so the planar reason outranks the cross-Body one.
+    try:
+        # Compare by Name: FreeCAD returns a fresh Python wrapper
+        # per fetch, so ``is`` / ``==`` on wrappers is False for the
+        # same document object (P8).
+        in_body = any(o.Name == obj.Name for o in body.Group)
+    except Exception:
+        in_body = False
+    if not in_body:
+        return "That face belongs to another Body — pick a face in %s." % body.Label
+    return None
+
+
+def create_guided_offset_plane(doc, body, face_ref, distance_in=0.0,
+                               flip=False):
+    """Create a PartDesign::Plane in ``body`` offset from ``face_ref``
+    — (object, subname-string) — and recompute.
+
+    The headless mirror of what the guided Offset Plane panel
+    commits: stock ``PartDesign::Plane`` (``PartDesign::DatumPlane``
+    does NOT exist as a document object type — probe §1),
+    ``AttachmentSupport`` = the picked face, ``MapMode`` =
+    "FlatFace", ``AttachmentOffset.z`` = the signed offset
+    (``offset_plane_offset_mm`` — negative into the solid). The Body
+    Tip stays the solid feature: ``body.addObject`` does NOT advance
+    the Tip for a datum plane (probe §2 — unlike AdditivePipe/Loft,
+    whose addObject does). No transaction is opened here — the GUI
+    panel owns the transaction.
+    """
+    obj, sub = face_ref
+    if isinstance(sub, (list, tuple)):
+        sub = sub[0] if sub else ""
+    plane = doc.addObject("PartDesign::Plane", "Plane")
+    body.addObject(plane)
+    plane.AttachmentSupport = [(obj, [sub])]
+    plane.MapMode = "FlatFace"
+    plane.AttachmentOffset = App.Placement(
+        App.Vector(0, 0, offset_plane_offset_mm(distance_in, flip)),
+        App.Rotation())
+    doc.recompute()
+    return plane

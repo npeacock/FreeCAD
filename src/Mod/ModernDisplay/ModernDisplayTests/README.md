@@ -79,7 +79,8 @@ they differ, this package wins and the mirror is re-synced
   same GuidedCore (slice 29), plus the guided Pocket
   core helpers in the same GuidedCore (slice 30), plus
   the guided pattern / mirror core helpers in the same
-  GuidedCore (slice 31), plus
+  GuidedCore (slice 31), plus the guided offset-plane
+  helpers in the same GuidedCore (slice 32), plus
   the S6 spline headless
   core, the HX-1 sketch-contrast cluster, the core
   status / plane-pick / grid+snap cluster, the S2

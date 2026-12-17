@@ -73,8 +73,9 @@ SUITES = {
     # the Guided F12/F8/F7 headless cluster, the Piece 2
     # revolve core, the sketch helpers, the document/Body
     # helpers, the close-gaps helper, the guided Pocket
-    # core helpers and the guided pattern / mirror core
-    # helpers out of Guided; then
+    # core helpers, the guided pattern / mirror core
+    # helpers and the guided offset-plane helpers
+    # out of Guided; then
     # the S6 spline headless
     # core, the HX-1 sketch-contrast cluster, the core
     # status / plane-pick / grid+snap cluster, the S2
