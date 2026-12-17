@@ -557,7 +557,7 @@ import ModernDisplayParameters as _Parameters
 import ModernDisplayPanelBase as _PanelBase
 from ModernDisplayPanelBase import GuidedTaskPanelBase
 
-# R-18 slices 4-5 + 26-27 + 29-35 shim: re-export the F12/F8/F7
+# R-18 slices 4-5 + 26-27 + 29-36 shim: re-export the F12/F8/F7
 # headless cluster, the Piece 2 revolve core (plus the
 # profile_faces / tool_interval / tool_shape_from_faces /
 # _base_shape / _detect_from_tool helpers both sides call),
@@ -617,8 +617,8 @@ from ModernDisplayPanelBase import GuidedTaskPanelBase
 # _hole_span / _hole_cylinder / _hole_cut_tool /
 # _hole_drill_cone / hole_tool_shape /
 # hole_centre_volumes / hole_removed_volume /
-# create_guided_hole; the hole presets and the Hole
-# panel stay below).  Import-home decision
+# create_guided_hole; the Hole panel stays below).
+# Import-home decision
 # (deliberate): the cluster references only the App /
 # Part globals (already imported in GuidedCore under
 # the same aliases), GuidedCore-resident helpers
@@ -630,7 +630,31 @@ from ModernDisplayPanelBase import GuidedTaskPanelBase
 # top-level import was needed.  GuidedCore still
 # never imports Guided, Sketch or SketchCore (no
 # cycle either import order).  Functions only, no
-# rebound state (writer audit, slice 35)
+# rebound state (writer audit, slice 35) and the
+# hole presets + multi-thickness visibility pair
+# (slice 36: _HOLE_PRESET_PARAM_PATH /
+# _HOLE_PRESET_PARAM_KEY / _hole_preset_param_group /
+# hole_presets_load / hole_presets_save_all /
+# hole_preset_get / _HOLE_PRESET_SHOW_KEY /
+# hole_presets_shown / set_hole_presets_shown /
+# _MULTI_THICKNESS_SHOW_KEY / multi_thickness_shown /
+# set_multi_thickness_shown / _HOLE_PRESET_BUILTINS,
+# with their Piece F9 header; the Hole and Shell
+# panels stay below -- the multi-thickness pair moved
+# with the presets deliberately, since both share
+# _hole_preset_param_group).  Import-home decision
+# (deliberate): the cluster references only the App
+# global (already imported in GuidedCore under the
+# same alias), segment-local names and builtins,
+# plus lazy inner ``import json as _json`` in
+# hole_presets_load / hole_presets_save_all, which
+# moved verbatim and joins GuidedCore's exact-import
+# witness list; no new top-level import was needed.
+# GuidedCore still never imports Guided, Sketch or
+# SketchCore (no cycle either import order).  The
+# builtins table is a mutable container, but nothing
+# rebinds or mutates it (writer audit, slice 36), so
+# the plain re-export is exact
 # from their new home.  These are the same objects, not
 # copies; no rebound state is involved.
 # create_sketch (locally imports ModernDisplaySketch) and
@@ -745,6 +769,19 @@ from ModernDisplayGuidedCore import (  # noqa: F401
     hole_centre_volumes,
     hole_removed_volume,
     create_guided_hole,
+    _HOLE_PRESET_PARAM_PATH,
+    _HOLE_PRESET_PARAM_KEY,
+    _hole_preset_param_group,
+    hole_presets_load,
+    hole_presets_save_all,
+    hole_preset_get,
+    _HOLE_PRESET_SHOW_KEY,
+    hole_presets_shown,
+    set_hole_presets_shown,
+    _MULTI_THICKNESS_SHOW_KEY,
+    multi_thickness_shown,
+    set_multi_thickness_shown,
+    _HOLE_PRESET_BUILTINS,
 )
 
 try:
@@ -2446,9 +2483,9 @@ def detect_operation_faces(body, faces, normal, length, length2=0.0,
 # hole_centre_volumes, hole_removed_volume and
 # create_guided_hole, with their Piece 6b header)
 # moved verbatim to ModernDisplayGuidedCore in R-18
-# slice 35 and are re-exported above; the hole
-# presets below and the Hole panel further below
-# resolve them through the shim.  Import-home
+# slice 35 and are re-exported above; the Hole
+# panel further below resolves them through the
+# shim.  Import-home
 # decision (deliberate): the cluster references
 # only the App / Part globals (already imported in
 # GuidedCore under the same aliases),
@@ -2464,192 +2501,38 @@ def detect_operation_faces(body, faces, normal, length, length2=0.0,
 # rebound state (writer audit, slice 35).
 
 
+# The hole presets + multi-thickness visibility pair
+# (_HOLE_PRESET_PARAM_PATH, _HOLE_PRESET_PARAM_KEY,
+# _hole_preset_param_group, hole_presets_load,
+# hole_presets_save_all, hole_preset_get,
+# _HOLE_PRESET_SHOW_KEY, hole_presets_shown,
+# set_hole_presets_shown, _MULTI_THICKNESS_SHOW_KEY,
+# multi_thickness_shown, set_multi_thickness_shown
+# and _HOLE_PRESET_BUILTINS, with their Piece F9
+# header) moved verbatim to ModernDisplayGuidedCore
+# in R-18 slice 36 and are re-exported above; the
+# Hole and Shell panels below resolve them through
+# the shim.  The multi-thickness pair moved with the
+# presets deliberately: both share
+# _hole_preset_param_group.  Import-home decision
+# (deliberate): the cluster references only the App
+# global (already imported in GuidedCore under the
+# same alias), segment-local names and builtins,
+# plus lazy inner ``import json as _json`` in
+# hole_presets_load / hole_presets_save_all, which
+# moved verbatim and joins GuidedCore's exact-import
+# witness list; no new top-level import was needed.
+# GuidedCore still never imports Guided, Sketch or
+# SketchCore (no cycle either import order).  The
+# builtins table is a mutable container, but nothing
+# rebinds or mutates it (writer audit, slice 36), so
+# the plain re-export is exact.
+#
+#
 # ---------------------------------------------------------------------------
-# Piece F9: hole presets + shell hollow volume + full-round geometry
+# Piece F9 (continued): shell hollow volume + full-round geometry
 # (GUI-optional helpers)
 # ---------------------------------------------------------------------------
-
-_HOLE_PRESET_PARAM_PATH = "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
-_HOLE_PRESET_PARAM_KEY = "HolePresetsJson"
-
-
-def _hole_preset_param_group():
-    """The user-parameter group that stores hole presets, or None."""
-    try:
-        return App.ParamGet(_HOLE_PRESET_PARAM_PATH)
-    except Exception:
-        return None
-
-
-def hole_presets_load():
-    """Saved hole presets as a dict name -> field dict.
-
-    Stored as JSON in a user parameter (the same mechanism as the
-    in-canvas numeric-input toggle and the assumption-log
-    suppression settings): a preset keeps size/type only — never
-    placement.  Built-ins are layered in below the saved ones, so
-    a saved preset with a built-in name wins.  Returns {} when
-    nothing is stored or the JSON is unreadable (a corrupt entry
-    never blocks the panel).
-    """
-    presets = {}
-    group = _hole_preset_param_group()
-    if group is not None:
-        try:
-            raw = group.GetString(_HOLE_PRESET_PARAM_KEY, "")
-        except Exception:
-            raw = ""
-        if raw:
-            try:
-                import json as _json
-                data = _json.loads(raw)
-                if isinstance(data, dict):
-                    for name, fields in data.items():
-                        if isinstance(name, str) and isinstance(fields, dict):
-                            presets[name] = dict(fields)
-            except Exception:
-                pass
-    for name, fields in _HOLE_PRESET_BUILTINS.items():
-        presets.setdefault(name, dict(fields))
-    return presets
-
-
-def hole_presets_save_all(presets):
-    """Persist the saved hole presets (built-ins are not stored).
-
-    ``presets`` is a name -> field dict; entries matching a
-    built-in name are dropped before saving so a deleted built-in
-    cannot resurrect as a stored copy.  Returns True when the
-    parameter was written.
-    """
-    try:
-        import json as _json
-        group = _hole_preset_param_group()
-        if group is None:
-            return False
-        stored = {}
-        for name, fields in presets.items():
-            if name in _HOLE_PRESET_BUILTINS:
-                continue
-            if isinstance(fields, dict):
-                stored[name] = dict(fields)
-        group.SetString(_HOLE_PRESET_PARAM_KEY, _json.dumps(stored))
-        try:
-            App.saveParameter()
-        except Exception:
-            pass
-        return True
-    except Exception:
-        return False
-
-
-def hole_preset_get(name):
-    """One hole preset's field dict by name, or None."""
-    if not isinstance(name, str):
-        return None
-    return hole_presets_load().get(name)
-
-
-_HOLE_PRESET_SHOW_KEY = "ShowHolePresets"
-
-
-def hole_presets_shown():
-    """Whether the Hole panel shows its presets row (D8 home).
-
-    Default ON; off restores the pre-F9 panel exactly (the row is
-    hidden and no preset is applied).
-    """
-    try:
-        group = _hole_preset_param_group()
-        if group is None:
-            return True
-        return bool(group.GetBool(_HOLE_PRESET_SHOW_KEY, True))
-    except Exception:
-        return True
-
-
-def set_hole_presets_shown(on):
-    """Set the presets-row visibility and persist it."""
-    try:
-        group = _hole_preset_param_group()
-        if group is None:
-            return bool(on)
-        group.SetBool(_HOLE_PRESET_SHOW_KEY, bool(on))
-        try:
-            App.saveParameter()
-        except Exception:
-            pass
-    except Exception:
-        pass
-    return bool(on)
-
-
-_MULTI_THICKNESS_SHOW_KEY = "MultiThickness"
-
-
-def multi_thickness_shown():
-    """Whether the Shell panel shows its per-face thickness table
-    (D8 home).
-
-    Default ON; off hides the table and the panel writes no per-face
-    values — a single-thickness shell exactly as before F17.
-    """
-    try:
-        group = _hole_preset_param_group()
-        if group is None:
-            return True
-        return bool(group.GetBool(_MULTI_THICKNESS_SHOW_KEY, True))
-    except Exception:
-        return True
-
-
-def set_multi_thickness_shown(on):
-    """Set the per-face-table visibility and persist it."""
-    try:
-        group = _hole_preset_param_group()
-        if group is None:
-            return bool(on)
-        group.SetBool(_MULTI_THICKNESS_SHOW_KEY, bool(on))
-        try:
-            App.saveParameter()
-        except Exception:
-            pass
-    except Exception:
-        pass
-    return bool(on)
-
-
-_HOLE_PRESET_BUILTINS = {
-    # Size/type only — never placement.  The cut and thread values
-    # are the usual defaults for the thread designation (read from
-    # the live enum at panel build time); the values here are the
-    # fallback when a designation is missing.
-    "M6 clearance / counterbore": {
-        "diameter": 6.6, "depth": 10.0, "type": "Dimension",
-        "cuttype": "Counterbore", "cutdiameter": 11.0,
-        "cutdepth": 6.0, "cutangle": 90.0,
-        "threaded": False, "threadtype": "None",
-        "drillpoint": "Flat", "drillpointangle": 118.0,
-    },
-    "1/4-20 tapped": {
-        "diameter": 5.1, "depth": 10.0, "type": "Dimension",
-        "cuttype": "None", "cutdiameter": 0.0,
-        "cutdepth": 0.0, "cutangle": 90.0,
-        "threaded": True, "threadtype": "UNC",
-        # F9: the stock UNC designation is "1/4" (the "-20" is
-        # the series pitch, not part of the size name) — "1/4-20"
-        # matches nothing in the live enum, so the preset would
-        # silently keep the previous size.
-        "threadsize": "1/4", "threadclass": "2B",
-        # F9: UNC's fit enum is Normal/Close/Loose — "Medium" is
-        # the ISO metric fit and is not in UNC's enum (the apply
-        # would raise ValueError).
-        "threadfit": "Normal", "modeled": False,
-        "threaddepthtype": "Hole Depth", "threaddepth": 10.0,
-        "threaddirection": "Right",
-        "drillpoint": "Flat", "drillpointangle": 118.0,
-    },
-}
 
 
 # The hole thread table (_HOLE_THREAD_TABLE,

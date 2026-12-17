@@ -1,4 +1,4 @@
-# verify_r18_gui.py -- R-18 file splits, slices 1-35.
+# verify_r18_gui.py -- R-18 file splits, slices 1-36.
 # Slice 1: the preference-pack / addon-defaults cluster moved
 # from ModernDisplayCmd.py to ModernDisplayPacks.py behind a
 # re-export shim.  Slice 2: the delete guard + Settings toggle
@@ -282,7 +282,8 @@
 # import order, gate-proven both orders).  The slice-4
 # staying-code witness that named
 # pocket_params_for_interval then named hole_points
-# (slice 35 repointed it to hole_presets_load)
+# (slice 35 repointed it to hole_presets_load;
+# slice 36 repointed it to face_edges)
 # (still in Guided; tool_shape / ensure_body already
 # witness in that check).  Slice 31: the guided
 # pattern / mirror core helpers
@@ -365,7 +366,7 @@
 # hole_removed_volume, create_guided_hole) moved
 # from ModernDisplayGuided.py into
 # ModernDisplayGuidedCore.py behind the Guided shim
-# (the hole presets and Hole panel stay in Guided).
+# (the Hole panel stays in Guided).
 # Import-home decision (deliberate): the cluster
 # references only the App / Part globals (already
 # imported in GuidedCore under the same aliases),
@@ -387,9 +388,42 @@
 # (and slice 30/34 also create_guided_hole /
 # hole_tool_shape), so they now name
 # hole_presets_load / enclosed_hollow_volume /
-# full_round_for_face (still in Guided).
+# full_round_for_face (still in Guided then).
+# Slice 36: the hole presets + multi-thickness
+# visibility pair (_HOLE_PRESET_PARAM_PATH,
+# _HOLE_PRESET_PARAM_KEY, _hole_preset_param_group,
+# hole_presets_load, hole_presets_save_all,
+# hole_preset_get, _HOLE_PRESET_SHOW_KEY,
+# hole_presets_shown, set_hole_presets_shown,
+# _MULTI_THICKNESS_SHOW_KEY, multi_thickness_shown,
+# set_multi_thickness_shown, _HOLE_PRESET_BUILTINS)
+# moved from ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided shim
+# (the Hole and Shell panels stay in Guided; the
+# multi-thickness pair moved with the presets
+# deliberately, since both share
+# _hole_preset_param_group).  Import-home decision
+# (deliberate): the cluster references only the App
+# global (already imported in GuidedCore under the
+# same alias), segment-local names and builtins,
+# plus lazy inner ``import json as _json`` in
+# hole_presets_load / hole_presets_save_all, which
+# moved verbatim and joins GuidedCore's exact-import
+# witness list (the earlier exact-import checks now
+# pin json alongside BOPTools / FreeCAD /
+# ModernDisplayParameters / Part / Sketcher / math);
+# no new top-level import was needed.  GuidedCore
+# still never imports Guided, Sketch or SketchCore
+# (no cycle either import order, gate-proven both
+# orders).  The builtins table is a mutable
+# container, but nothing rebinds or mutates it
+# (writer audit), so the plain re-export is exact.
+# The slice-4/30/31/32/33/34/35 staying-code
+# witnesses and the slice-30/34/35 fresh-interpreter
+# witnesses named hole_presets_load, so they now
+# name face_edges (still in Guided).
 # This gate pins the split contract
-# for all thirty-five: every old
+# for all thirty-six: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -840,6 +874,19 @@ MOVED_S35 = """hole_points _hole_span _hole_cylinder
 _hole_cut_tool _hole_drill_cone hole_tool_shape
 hole_centre_volumes hole_removed_volume
 create_guided_hole""".split()
+
+
+# Every name R-18 slice 36 moved (the hole presets
+# + multi-thickness visibility pair: 5 constants,
+# 8 functions, 1 builtins table).
+MOVED_S36 = """_HOLE_PRESET_PARAM_PATH
+_HOLE_PRESET_PARAM_KEY _hole_preset_param_group
+hole_presets_load hole_presets_save_all
+hole_preset_get _HOLE_PRESET_SHOW_KEY
+hole_presets_shown set_hole_presets_shown
+_MULTI_THICKNESS_SHOW_KEY multi_thickness_shown
+set_multi_thickness_shown
+_HOLE_PRESET_BUILTINS""".split()
 
 
 def _top_level_defs(path):
@@ -2536,9 +2583,9 @@ def _fresh_import_order_s30(first, second):
         " is Core.create_guided_pocket"
         " and Core.create_guided_pocket.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.hole_presets_load.__module__"
+        " and Guided.face_edges.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'hole_presets_load'))\n"
+        " and not hasattr(Core, 'face_edges'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s30-fresh-home-")
     env = dict(_os.environ)
@@ -2770,9 +2817,9 @@ def _fresh_import_order_s34(first, second):
         " for n in %r)"
         " and Core.hole_thread_cut_diameter.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.hole_presets_load.__module__"
+        " and Guided.face_edges.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'hole_presets_load'))\n"
+        " and not hasattr(Core, 'face_edges'))\n"
         % (first, second, second, MOVED_S34))
     home = _tempfile.mkdtemp(prefix="r18s34-fresh-home-")
     env = dict(_os.environ)
@@ -2827,9 +2874,9 @@ def _fresh_import_order_s35(first, second):
         " for n in %r)"
         " and Core.create_guided_hole.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.hole_presets_load.__module__"
+        " and Guided.face_edges.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'hole_presets_load'))\n"
+        " and not hasattr(Core, 'face_edges'))\n"
         % (first, second, second, MOVED_S35))
     home = _tempfile.mkdtemp(prefix="r18s35-fresh-home-")
     env = dict(_os.environ)
@@ -2847,6 +2894,63 @@ def _fresh_import_order_s35(first, second):
     second_loaded = "R18S35_SECOND_LOADED True" in out
     sketch_loaded = "R18S35_SKETCH_LOADED True" in out
     identity = "R18S35_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s36(first, second):
+    """Slice-36 twin of _fresh_import_order_s35: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    hole presets + multi-thickness pair.  GuidedCore-
+    first must pull in neither Guided nor Sketch (the
+    presets added no top-level import; their json
+    imports are lazy inner imports)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S36_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S36_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S36_IDENTITY',"
+        " all(getattr(Guided, n) is getattr(Core, n)"
+        " for n in %r)"
+        " and Core.hole_presets_load.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.face_edges.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'face_edges'))\n"
+        % (first, second, second, MOVED_S36))
+    home = _tempfile.mkdtemp(prefix="r18s36-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s36_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S36_SECOND_LOADED True" in out
+    sketch_loaded = "R18S36_SKETCH_LOADED True" in out
+    identity = "R18S36_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not sketch_loaded), (
         "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
@@ -3326,7 +3430,7 @@ try:
           and sorted(set(core_imports))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports)))
 
     ok, detail = _fresh_import_order_s4(
@@ -3360,7 +3464,7 @@ try:
 
     check("r18s4_staying_code_stayed_in_guided",
           Guided.tool_shape.__module__ == "ModernDisplayGuided"
-          and Guided.hole_presets_load.__module__
+          and Guided.face_edges.__module__
           == "ModernDisplayGuided"
           and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
@@ -3454,7 +3558,7 @@ try:
           and sorted(set(core_imports))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports)))
 
     ok, detail = _fresh_import_order_s5(
@@ -9034,7 +9138,7 @@ try:
           and sorted(set(core_imports26))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports26)))
 
     ok, detail = _fresh_import_order_s26(
@@ -9229,7 +9333,7 @@ try:
           and sorted(set(core_imports27))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports27)))
 
     ok, detail = _fresh_import_order_s27(
@@ -9399,7 +9503,7 @@ try:
           and sorted(set(core_imports28))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports28)))
 
     ok, detail = _fresh_import_order_s28(
@@ -9539,7 +9643,7 @@ try:
           and sorted(set(core_imports29))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports29)))
 
     ok, detail = _fresh_import_order_s29(
@@ -9680,7 +9784,7 @@ try:
           and sorted(set(core_imports30))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports30)))
 
     ok, detail = _fresh_import_order_s30(
@@ -9721,7 +9825,7 @@ try:
           == (5.0, True))
 
     check("r18s30_staying_code_stayed_in_guided",
-          Guided.hole_presets_load.__module__
+          Guided.face_edges.__module__
           == "ModernDisplayGuided"
           and Guided.enclosed_hollow_volume.__module__
           == "ModernDisplayGuided"
@@ -9729,7 +9833,7 @@ try:
           == "ModernDisplayGuided"
           and Guided.detect_operation.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "hole_presets_load")
+          and not hasattr(Core, "face_edges")
           and not hasattr(Core, "enclosed_hollow_volume")
           and not hasattr(Core, "tool_shape")
           and not hasattr(Core, "detect_operation"))
@@ -9915,7 +10019,7 @@ try:
           and sorted(set(core_imports31))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports31)))
 
     ok, detail = _fresh_import_order_s31(
@@ -9949,12 +10053,12 @@ try:
           == "ModernDisplayGuided"
           and Guided.sweep_profile_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.hole_presets_load.__module__
+          and Guided.face_edges.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "loft_profile_reason")
           and not hasattr(Core, "create_guided_loft")
           and not hasattr(Core, "sweep_profile_reason")
-          and not hasattr(Core, "hole_presets_load"))
+          and not hasattr(Core, "face_edges"))
 
     def _origin31(body, role):
         return [o for o in body.Origin.OriginFeatures
@@ -10159,7 +10263,7 @@ try:
           and sorted(set(core_imports32))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports32)))
 
     ok, detail = _fresh_import_order_s32(
@@ -10192,11 +10296,11 @@ try:
           == "ModernDisplayGuided"
           and Guided.loft_profile_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.hole_presets_load.__module__
+          and Guided.face_edges.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "sweep_profile_reason")
           and not hasattr(Core, "loft_profile_reason")
-          and not hasattr(Core, "hole_presets_load"))
+          and not hasattr(Core, "face_edges"))
 
     check("r18s32_offset_values_agree",
           Guided.offset_plane_offset_mm(0.0) == 0.0
@@ -10411,7 +10515,7 @@ try:
           and sorted(set(core_imports33))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports33)))
 
     ok, detail = _fresh_import_order_s33(
@@ -10449,11 +10553,11 @@ try:
           == "ModernDisplayGuided"
           and Guided.sweep_profile_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.hole_presets_load.__module__
+          and Guided.face_edges.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "loft_profile_reason")
           and not hasattr(Core, "sweep_profile_reason")
-          and not hasattr(Core, "hole_presets_load"))
+          and not hasattr(Core, "face_edges"))
 
     def _vec33(v):
         return tuple(round(float(c), 6)
@@ -10734,7 +10838,7 @@ try:
           and sorted(set(core_imports34))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports34)))
 
     ok, detail = _fresh_import_order_s34(
@@ -10760,13 +10864,13 @@ try:
           is None)
 
     check("r18s34_staying_code_stayed_in_guided",
-          Guided.hole_presets_load.__module__
+          Guided.face_edges.__module__
           == "ModernDisplayGuided"
           and Guided.full_round_for_face.__module__
           == "ModernDisplayGuided"
           and Guided.enclosed_hollow_volume.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "hole_presets_load")
+          and not hasattr(Core, "face_edges")
           and not hasattr(Core, "full_round_for_face")
           and not hasattr(Core, "enclosed_hollow_volume"))
 
@@ -10953,7 +11057,7 @@ try:
           and sorted(set(core_imports35))
           == ["BOPTools", "FreeCAD",
               "ModernDisplayParameters", "Part",
-              "Sketcher", "math"],
+              "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports35)))
 
     ok, detail = _fresh_import_order_s35(
@@ -10996,13 +11100,13 @@ try:
               "Hole Depth", 0.0, "Right", "Flat", 118.0))
 
     check("r18s35_staying_code_stayed_in_guided",
-          Guided.hole_presets_load.__module__
+          Guided.face_edges.__module__
           == "ModernDisplayGuided"
           and Guided.enclosed_hollow_volume.__module__
           == "ModernDisplayGuided"
           and Guided.full_round_for_face.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "hole_presets_load")
+          and not hasattr(Core, "face_edges")
           and not hasattr(Core, "enclosed_hollow_volume")
           and not hasattr(Core, "full_round_for_face"))
 
@@ -11158,6 +11262,172 @@ try:
     finally:
         try:
             App.closeDocument(_doc35.Name)
+        except Exception:
+            pass
+
+    # --- R-18 slice 36: hole presets + multi pair ---
+    # Import-home decision (deliberate): App global
+    # already in GuidedCore, segment-local names,
+    # lazy inner json imports moved verbatim (exact-
+    # import list gains json); no new top-level
+    # import, no Guided / Sketch / SketchCore import,
+    # no cycle either order.  Builtins table mutable
+    # but never rebound/mutated (writer audit).
+    check("r18s36_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S36:
+        check("r18s36_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s36_all_moved_names_identity",
+          len(MOVED_S36) == 13
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S36),
+          "moved=%d" % len(MOVED_S36))
+
+    _funcs36 = [n for n in MOVED_S36
+                if callable(getattr(Core, n))]
+    check("r18s36_moved_defs_live_in_guidedcore",
+          len(_funcs36) == 8
+          and all(getattr(Core, n).__module__
+                  == "ModernDisplayGuidedCore"
+                  for n in _funcs36))
+
+    guided_defs36 = _top_level_defs(Guided.__file__)
+    check("r18s36_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S36 if n in guided_defs36],
+          "leaked=%s" % [n for n in MOVED_S36
+                         if n in guided_defs36])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree36 = _ast.parse(fh.read(), Core.__file__)
+    core_imports36 = []
+    for node in _ast.walk(core_tree36):
+        if isinstance(node, _ast.Import):
+            core_imports36 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports36.append(node.module)
+    check("r18s36_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports36
+          and "ModernDisplaySketch" not in core_imports36
+          and "ModernDisplaySketchCore" not in core_imports36
+          and "SketcherGui" not in core_imports36
+          and "FreeCADGui" not in core_imports36
+          and sorted(set(core_imports36))
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
+              "Sketcher", "json", "math"],
+          "imports=%s" % sorted(set(core_imports36)))
+
+    ok, detail = _fresh_import_order_s36(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s36_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s36(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    check("r18s36_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s36_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in _funcs36)
+          and Core._hole_preset_param_group.__globals__[
+              "App"] is Core.App
+          and Core.hole_preset_get.__globals__[
+              "hole_presets_load"] is Core.hole_presets_load
+          and Core.hole_presets_load.__globals__[
+              "_HOLE_PRESET_BUILTINS"]
+          is Core._HOLE_PRESET_BUILTINS
+          and all(getattr(Core, n).__defaults__ is None
+                  for n in _funcs36)
+          and Core._HOLE_PRESET_PARAM_PATH
+          == "User parameter:BaseApp/Preferences/Mod/ModernDisplay"
+          and Core._HOLE_PRESET_PARAM_KEY == "HolePresetsJson"
+          and Core._HOLE_PRESET_SHOW_KEY == "ShowHolePresets"
+          and Core._MULTI_THICKNESS_SHOW_KEY == "MultiThickness")
+
+    check("r18s36_staying_code_stayed_in_guided",
+          Guided.enclosed_hollow_volume.__module__
+          == "ModernDisplayGuided"
+          and Guided.full_round_for_face.__module__
+          == "ModernDisplayGuided"
+          and Guided.face_edges.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "enclosed_hollow_volume")
+          and not hasattr(Core, "full_round_for_face")
+          and not hasattr(Core, "face_edges"))
+
+    # Behaviour agree on both paths (values first
+    # pinned pre-move through the Guided path,
+    # slice-36 probe, fresh HOME).  Parameter state
+    # is captured and restored exactly.
+    _group36 = Core._hole_preset_param_group()
+    _raw36 = (_group36.GetString(
+        Core._HOLE_PRESET_PARAM_KEY, "")
+        if _group36 is not None else "")
+    _shown36 = Guided.hole_presets_shown()
+    _multi36 = Guided.multi_thickness_shown()
+    try:
+        check("r18s36_presets_load_and_get_agree",
+              sorted(Core._HOLE_PRESET_BUILTINS.keys())
+              == ["1/4-20 tapped",
+                  "M6 clearance / counterbore"]
+              and Core._HOLE_PRESET_BUILTINS[
+                  "M6 clearance / counterbore"]["diameter"]
+              == 6.6
+              and Core._HOLE_PRESET_BUILTINS[
+                  "1/4-20 tapped"]["threadsize"] == "1/4"
+              and "M6 clearance / counterbore"
+              in Guided.hole_presets_load()
+              and "1/4-20 tapped" in Core.hole_presets_load()
+              and Guided.hole_preset_get(
+                  "M6 clearance / counterbore")["diameter"]
+              == 6.6
+              and Core.hole_preset_get("nope") is None
+              and Guided.hole_preset_get(None) is None
+              and Core.hole_preset_get(42) is None)
+
+        check("r18s36_shown_toggle_agree",
+              Core.set_hole_presets_shown(False) is False
+              and Guided.hole_presets_shown() is False
+              and Guided.set_hole_presets_shown(True) is True
+              and Core.hole_presets_shown() is True)
+
+        check("r18s36_multi_toggle_agree",
+              Guided.set_multi_thickness_shown(False)
+              is False
+              and Core.multi_thickness_shown() is False
+              and Core.set_multi_thickness_shown(1) is True
+              and Guided.multi_thickness_shown() is True)
+
+        check("r18s36_save_load_roundtrip_agree",
+              Guided.hole_presets_save_all(
+                  {"Probe preset": {"diameter": 4.2,
+                                    "depth": 7.0},
+                   "M6 clearance / counterbore":
+                       {"diameter": 99.0},
+                   "junk": 5}) is True
+              and sorted(Core.hole_presets_load().keys())
+              == ["1/4-20 tapped",
+                  "M6 clearance / counterbore",
+                  "Probe preset"]
+              and Core.hole_preset_get(
+                  "Probe preset")["diameter"] == 4.2
+              and Guided.hole_preset_get(
+                  "M6 clearance / counterbore")["diameter"]
+              == 6.6
+              and Core.hole_presets_save_all(None) is False)
+    finally:
+        try:
+            Guided.set_hole_presets_shown(_shown36)
+            Guided.set_multi_thickness_shown(_multi36)
+            if _group36 is not None:
+                _group36.SetString(
+                    Core._HOLE_PRESET_PARAM_KEY, _raw36)
+                App.saveParameter()
         except Exception:
             pass
 

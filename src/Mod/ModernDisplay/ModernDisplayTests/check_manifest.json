@@ -4156,10 +4156,36 @@
     "r18s35_tool_volumes_agree",
     "r18s35_removed_centres_agree",
     "r18s35_threaded_removed_agree",
-    "r18s35_created_hole_agree"
+    "r18s35_created_hole_agree",
+    "r18s36_guidedcore_module_imports",
+    "r18s36_identity__HOLE_PRESET_PARAM_PATH",
+    "r18s36_identity__HOLE_PRESET_PARAM_KEY",
+    "r18s36_identity__hole_preset_param_group",
+    "r18s36_identity_hole_presets_load",
+    "r18s36_identity_hole_presets_save_all",
+    "r18s36_identity_hole_preset_get",
+    "r18s36_identity__HOLE_PRESET_SHOW_KEY",
+    "r18s36_identity_hole_presets_shown",
+    "r18s36_identity_set_hole_presets_shown",
+    "r18s36_identity__MULTI_THICKNESS_SHOW_KEY",
+    "r18s36_identity_multi_thickness_shown",
+    "r18s36_identity_set_multi_thickness_shown",
+    "r18s36_identity__HOLE_PRESET_BUILTINS",
+    "r18s36_all_moved_names_identity",
+    "r18s36_moved_defs_live_in_guidedcore",
+    "r18s36_guided_source_has_no_moved_defs",
+    "r18s36_guidedcore_exact_imports",
+    "r18s36_fresh_guidedcore_first_no_cycle",
+    "r18s36_fresh_guided_first_identity",
+    "r18s36_globals_and_defaults",
+    "r18s36_staying_code_stayed_in_guided",
+    "r18s36_presets_load_and_get_agree",
+    "r18s36_shown_toggle_agree",
+    "r18s36_multi_toggle_agree",
+    "r18s36_save_load_roundtrip_agree"
    ]
   },
-  "total": 869
+  "total": 895
  },
  "r19_gui": {
   "gates": {
