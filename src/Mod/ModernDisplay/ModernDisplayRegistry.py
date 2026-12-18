@@ -688,6 +688,20 @@ TOGGLES = (
        ("ModernDisplayChrome", "chrome_enabled"),
        ("ModernDisplayChrome", "set_chrome_enabled"),
        strip_setting=True, default=False, group="Tools"),
+    # UI-2: ribbon sizing.  Default ON (every refinement
+    # starts on; only the chrome takeover itself starts
+    # off).  Off restores the UI-1 ribbon exactly.
+    _t("modern_chrome_sizing", "Ribbon tool sizing",
+       "ModernStrip_RibbonSizing",
+       "Ribbon tool sizing: the first tool in each panel is "
+       "large, the rest are compact, the panel name opens "
+       "the full tool list, and panels collapse to fit the "
+       "window instead of scrolling sideways. Off restores "
+       "the earlier ribbon exactly.",
+       "ModernChromeSizing",
+       ("ModernDisplayChrome", "ribbon_sizing_enabled"),
+       ("ModernDisplayChrome", "set_ribbon_sizing_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

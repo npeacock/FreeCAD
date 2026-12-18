@@ -4479,5 +4479,52 @@
    ]
   },
   "total": 36
+ },
+ "ui2_gui": {
+  "gates": {
+   "gate_ui2": [
+    "ui2_sizing_default_on",
+    "ui2_toggle_registered",
+    "ui2_chrome_default_off",
+    "ui2_no_chrome_docks_off",
+    "ui2_ensure_noop_off",
+    "ui2_chrome_on_applied",
+    "ui2_window_1920",
+    "ui2_solid_panels_order",
+    "ui2_large_first_tool",
+    "ui2_compact_rest",
+    "ui2_large_each_panel",
+    "ui2_panel_caption_chevron",
+    "ui2_dropdown_full_list_create",
+    "ui2_dropdown_full_list_all_panels",
+    "ui2_dropdown_disabled_reason",
+    "ui2_caption_opens_dropdown",
+    "ui2_visible_pinned_order",
+    "ui2_no_tool_unreachable_1920",
+    "ui2_all_panels_visible_1920",
+    "ui2_no_hscroll_1920",
+    "ui2_vertical_rules",
+    "ui2_compact_count_1920",
+    "ui2_dropdown_runs_command",
+    "ui2_window_1366",
+    "ui2_all_panels_visible_1366",
+    "ui2_no_hscroll_1366",
+    "ui2_no_tool_unreachable_1366",
+    "ui2_compact_count_1366",
+    "ui2_large_still_large_1366",
+    "ui2_mesh_tab_fits_1366",
+    "ui2_sizing_off_param",
+    "ui2_off_first_four_text",
+    "ui2_off_overflow_menu",
+    "ui2_off_caption_plain",
+    "ui2_off_scroll_as_needed",
+    "ui2_off_no_rules",
+    "ui2_off_dropdown_not_full",
+    "ui2_sizing_reon",
+    "ui2_ribbon_hidden_off",
+    "ui2_chrome_off_restores"
+   ]
+  },
+  "total": 40
  }
 }

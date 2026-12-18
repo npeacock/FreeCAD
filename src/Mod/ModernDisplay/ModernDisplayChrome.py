@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Modern chrome layout (UI-1): toggleable full-chrome shell.
+"""Modern chrome layout (UI-1/UI-2): toggleable full-chrome shell.
 
 When the ``modern_chrome`` switch is ON (default OFF), the main
 window takes the modern layout experienced designers expect: a
@@ -16,6 +16,13 @@ plan.  Tools with no guided equivalent yet are shown disabled
 with a plain-words reason (R-12), never as silent placeholders
 that pretend to work.  Icon artwork is the existing Modern
 Display icon set for now; lookalike icons are a later piece.
+
+UI-2 adds ribbon sizing behind its own switch
+(``modern_chrome_sizing``, default ON): large first tool per
+panel, compact rest, panel name + chevron opening the full
+panel list, vertical rules between panels, and measured
+collapse so all panels fit the window with no sideways
+scrolling.  Sizing OFF is the UI-1 ribbon exactly.
 
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
@@ -378,6 +385,33 @@ def set_chrome_enabled(enabled):
         remove_chrome()
 
 
+def ribbon_sizing_enabled():
+    """The UI-2 D8 switch, default ON: large/compact ribbon
+    sizing with measured panel collapse.  OFF restores the
+    UI-1 ribbon exactly."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle("modern_chrome_sizing")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_ribbon_sizing_enabled(enabled):
+    """Persist the sizing switch and rebuild the ribbon now
+    if it exists."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle("modern_chrome_sizing")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    if _RIBBON is not None:
+        _RIBBON.refresh_sizing()
+
+
 # ---------------------------------------------------------------------------
 # Takeover / restore
 # ---------------------------------------------------------------------------
@@ -487,6 +521,13 @@ def apply_chrome():
 
     if _SNAPSHOT is None:
         _SNAPSHOT = _visibility_snapshot(mw)
+    # Dock layout negotiation can grow the window past the
+    # screen when the ribbon/browser docks first appear
+    # (measured: 1920 -> 2218); the takeover keeps the
+    # window size the user already had.
+    keep_size = None
+    if not mw.isMaximized() and not mw.isFullScreen():
+        keep_size = mw.size()
     ribbon_dock = _ensure_ribbon_dock(mw)
     browser_dock = _ensure_browser_dock(mw)
     try:
@@ -515,6 +556,20 @@ def apply_chrome():
     if browser_dock is not None:
         browser_dock.raise_()
     _start_guard(mw)
+    if keep_size is not None and mw.size() != keep_size:
+        mw.resize(keep_size)
+    if keep_size is not None:
+        # The growth can also land after this returns, when
+        # queued dock layout runs (measured); restore once
+        # more on the next event-loop turns.
+        def _restore_size(size=keep_size):
+            if (not mw.isMaximized()
+                    and not mw.isFullScreen()
+                    and mw.size() != size):
+                mw.resize(size)
+
+        for delay in (0, 50, 250):
+            QtCore.QTimer.singleShot(delay, _restore_size)
     return True
 
 
@@ -573,10 +628,44 @@ def _run_ribbon_command(command):
 
 
 class _Ribbon(object):
-    """Tab row + per-tab panel row.  Panels are labelled
-    groups of tool buttons, reference order; the first tool
-    of a panel is large, the rest compact (exact sizing is a
-    later polish piece)."""
+    """Tab row + per-tab panel row, reference order.
+
+    UI-2 sizing (switch ``modern_chrome_sizing``, default
+    ON): the first tool of each panel is large (icon over
+    label), the rest of the visible tools are compact, the
+    panel name with a chevron under the tools opens the
+    full panel tool list, and panels are separated by
+    vertical rules.  How many compact tools show is chosen
+    from the measured ribbon width: the widest count whose
+    computed panel widths fit, down to large-only, then
+    caption-only panels -- so every panel stays visible
+    with no sideways scrolling and no tool is unreachable
+    (visible, or in its panel dropdown).  Sizing OFF is the
+    UI-1 ribbon exactly: first four text buttons, a chevron
+    button whose menu holds the remainder, a plain caption,
+    and a sideways-scrolling panel row.
+    """
+
+    # Measured fixed sizes (px).  Panel width for a visible
+    # count is computed from these plus the measured caption
+    # text width, so the collapse thresholds follow the
+    # real widgets instead of a guessed window width.
+    LARGE_WIDTH = 76
+    LARGE_HEIGHT = 72
+    LARGE_ICON = 32
+    COMPACT_WIDTH = 42
+    COMPACT_HEIGHT = 72
+    COMPACT_ICON = 22
+    TOOL_SPACING = 2
+    PANEL_MARGINS = 4      # 2 px each side inside a panel
+    ROW_SPACING = 4        # between panels and rules
+    RULE_WIDTH = 2
+    CAPTION_PADDING = 18   # chevron + button padding
+    # Measured floor: a one-tool panel (Mesh Export)
+    # still lays out 110 px wide from its caption
+    # button, wider than the computed tool width.
+    PANEL_MIN_WIDTH = 110
+    MAX_COMPACT = 12
 
     def __init__(self, parent):
         from PySide import QtCore, QtWidgets
@@ -619,10 +708,6 @@ class _Ribbon(object):
         tab_row.addWidget(settings)
         outer.addLayout(tab_row)
 
-        # The full panel row is wider than a laptop window;
-        # the reference layout collapses panels to dropdowns
-        # (later piece).  UI-1 scrolls the row horizontally
-        # instead of forcing the window wide.
         self._panel_host = QtWidgets.QWidget(self.widget)
         self._panel_row = QtWidgets.QHBoxLayout(self._panel_host)
         self._panel_row.setSpacing(6)
@@ -637,10 +722,125 @@ class _Ribbon(object):
             QtCore.Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         outer.addWidget(scroll)
+        self._scroll = scroll
+        # UI-1 defaults, restored exactly when sizing is off.
+        self._scroll_policy = scroll.sizePolicy()
+        self._host_policy = self._panel_host.sizePolicy()
         self._panel_widgets = []
+        self._panel_info = []
+        self._rule_widgets = []
         self._tool_buttons = {}
         self.current_tab = None
+        self.visible_compact = None
+        self.panels_collapsed = False
+        self._built_key = None
+        self._building = False
+        self._install_resize_watcher()
         self.show_tab("Solid")
+
+    # -- sizing choice ------------------------------------------------
+
+    def _available_width(self):
+        # Ribbon widget width minus the outer layout margins.
+        # Before the dock is laid out the width is meaningless;
+        # assume a wide window and let the resize watcher
+        # correct the choice once real geometry arrives.
+        width = self.widget.width()
+        if width < 200:
+            return 1920 - 8
+        return width - 8
+
+    def _caption_width(self, panel_name):
+        from PySide import QtGui, QtWidgets
+
+        metrics = QtGui.QFontMetrics(
+            QtWidgets.QApplication.font())
+        return metrics.horizontalAdvance(
+            panel_name + " ▾") + self.CAPTION_PADDING
+
+    def _panel_width(self, panel_name, tools, compact):
+        """Computed panel width for ``compact`` visible
+        compact tools (-1 = caption-only collapsed panel)."""
+        caption = self._caption_width(panel_name)
+        if compact < 0:
+            return max(caption + self.PANEL_MARGINS,
+                       self.PANEL_MIN_WIDTH)
+        visible = min(len(tools), 1 + compact)
+        tools_width = self.LARGE_WIDTH
+        if visible > 1:
+            tools_width += (visible - 1) * (
+                self.COMPACT_WIDTH + self.TOOL_SPACING)
+        return max(tools_width, caption,
+                   self.PANEL_MIN_WIDTH - self.PANEL_MARGINS) \
+            + self.PANEL_MARGINS
+
+    def _row_width(self, panels, compact):
+        total = sum(self._panel_width(name, tools, compact)
+                    for name, tools in panels)
+        if len(panels) > 1:
+            total += (len(panels) - 1) * (
+                self.RULE_WIDTH + 2 * self.ROW_SPACING)
+        return total
+
+    def choose_compact(self, tab_name, available=None):
+        """Widest compact count whose panels fit the measured
+        available width; -1 when even large-only panels do
+        not fit and panels collapse to their captions."""
+        panels = ribbon_panels(tab_name)
+        if available is None:
+            available = self._available_width()
+        for compact in range(self.MAX_COMPACT, -2, -1):
+            if self._row_width(panels, compact) <= available:
+                return compact
+        return -1
+
+    def layout_metrics(self):
+        """Measured layout numbers for gates and results."""
+        return {
+            "tab": self.current_tab,
+            "sizing": ribbon_sizing_enabled(),
+            "ribbon_width": self.widget.width(),
+            "available_width": self._available_width(),
+            "visible_compact": self.visible_compact,
+            "panels_collapsed": self.panels_collapsed,
+            "panel_widths": [p.width()
+                             for p in self._panel_widgets],
+            "row_width": (self._row_width(
+                ribbon_panels(self.current_tab),
+                self.visible_compact)
+                if self.visible_compact is not None else None),
+            "scroll_maximum":
+                self._scroll.horizontalScrollBar().maximum(),
+        }
+
+    def _install_resize_watcher(self):
+        from PySide import QtCore
+
+        ribbon = self
+
+        class _Watcher(QtCore.QObject):
+            def eventFilter(self, _obj, event):
+                if event.type() == QtCore.QEvent.Resize:
+                    ribbon._on_resized()
+                return False
+
+        self._watcher = _Watcher(self.widget)
+        self.widget.installEventFilter(self._watcher)
+
+    def _on_resized(self):
+        if self._building or self.current_tab is None:
+            return
+        if not ribbon_sizing_enabled():
+            return
+        compact = self.choose_compact(self.current_tab)
+        if compact != self.visible_compact:
+            self.show_tab(self.current_tab, force=True)
+
+    def refresh_sizing(self):
+        """Rebuild the current tab after the sizing switch
+        flips, so the change is visible at once."""
+        if self.current_tab is not None:
+            self.show_tab(self.current_tab, force=True)
 
     def _open_settings(self):
         # The one Settings home lives in the task strip popup;
@@ -660,91 +860,333 @@ class _Ribbon(object):
         menu.popup(button.mapToGlobal(
             QtCore.QPoint(0, button.height())))
 
-    def show_tab(self, tab_name):
+    # -- panel row build ----------------------------------------------
+
+    def show_tab(self, tab_name, force=False):
+        from PySide import QtCore, QtWidgets
+
+        sizing = ribbon_sizing_enabled()
+        compact = (self.choose_compact(tab_name)
+                   if sizing else None)
+        key = (tab_name, sizing, compact)
+        if not force and key == self._built_key:
+            for name, button in self._tab_buttons.items():
+                button.setChecked(name == tab_name)
+            self.current_tab = tab_name
+            return
+        self._building = True
+        try:
+            for name, button in self._tab_buttons.items():
+                button.setChecked(name == tab_name)
+            while self._panel_row.count():
+                item = self._panel_row.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.setParent(None)
+                    widget.deleteLater()
+            self._panel_widgets = []
+            self._panel_info = []
+            self._rule_widgets = []
+            self._tool_buttons = {}
+            self.visible_compact = compact
+            self.panels_collapsed = bool(
+                sizing and compact is not None and compact < 0)
+            if sizing:
+                self._panel_row.setSpacing(self.ROW_SPACING)
+                self._scroll.setHorizontalScrollBarPolicy(
+                    QtCore.Qt.ScrollBarAlwaysOff)
+                self._scroll.setSizePolicy(
+                    QtWidgets.QSizePolicy.Ignored,
+                    QtWidgets.QSizePolicy.Preferred)
+                self._scroll.setMinimumWidth(0)
+                self._panel_host.setSizePolicy(
+                    QtWidgets.QSizePolicy.Ignored,
+                    QtWidgets.QSizePolicy.Preferred)
+                self._panel_host.setMinimumWidth(0)
+            else:
+                # UI-1 exactly: scrolling row, default sizing.
+                self._panel_row.setSpacing(6)
+                self._scroll.setHorizontalScrollBarPolicy(
+                    QtCore.Qt.ScrollBarAsNeeded)
+                self._scroll.setSizePolicy(self._scroll_policy)
+                self._panel_host.setSizePolicy(self._host_policy)
+            panels = ribbon_panels(tab_name)
+            for index, (panel_name, tools) in enumerate(panels):
+                if sizing and index:
+                    rule = QtWidgets.QFrame(self._panel_host)
+                    rule.setObjectName(
+                        "ModernChromePanelRule_" + panel_name)
+                    rule.setFrameShape(QtWidgets.QFrame.VLine)
+                    rule.setFrameShadow(QtWidgets.QFrame.Sunken)
+                    rule.setFixedWidth(self.RULE_WIDTH)
+                    self._panel_row.addWidget(rule)
+                    self._rule_widgets.append(rule)
+                if sizing:
+                    info = self._build_sized_panel(
+                        panel_name, tools, compact)
+                else:
+                    info = self._build_ui1_panel(
+                        panel_name, tools)
+                self._panel_row.addWidget(info["widget"])
+                self._panel_widgets.append(info["widget"])
+                self._panel_info.append(info)
+            self._panel_row.addStretch(1)
+            self.current_tab = tab_name
+            self._built_key = key
+        finally:
+            self._building = False
+
+    def _tool_action(self, menu, panel_name, label, command,
+                     reason):
+        import ModernDisplayCmd
+
+        action = menu.addAction(label)
+        action.setObjectName(
+            "ModernChromeDropdownTool_%s_%s"
+            % (panel_name, label))
+        if command is None:
+            action.setEnabled(False)
+            action.setToolTip(
+                "%s. %s" % (label, reason or _NOT_YET))
+        else:
+            icon = ModernDisplayCmd.modern_command_icon(command)
+            if icon is not None:
+                action.setIcon(icon)
+            action.setToolTip(label)
+            action.triggered.connect(
+                lambda _checked=False, cmd=command:
+                    _run_ribbon_command(cmd))
+        return action
+
+    @staticmethod
+    def _wrap_label(label, max_chars):
+        """Wrap a tool name over lines for a narrow button
+        instead of letting the button shorten it with dots.
+        The full name stays in the tooltip either way."""
+        lines = []
+        current = ""
+        for word in label.split():
+            while len(word) > max_chars:
+                if current:
+                    lines.append(current)
+                    current = ""
+                lines.append(word[:max_chars])
+                word = word[max_chars:]
+            if current and len(current) + 1 + len(word) \
+                    > max_chars:
+                lines.append(current)
+                current = word
+            elif current:
+                current = current + " " + word
+            else:
+                current = word
+        if current:
+            lines.append(current)
+        return "\n".join(lines)
+
+    def _build_sized_panel(self, panel_name, tools, compact):
+        """UI-2 panel: large first tool, compact rest, panel
+        name + chevron opening the full tool list."""
         from PySide import QtCore, QtWidgets
 
         import ModernDisplayCmd
 
-        for name, button in self._tab_buttons.items():
-            button.setChecked(name == tab_name)
-        for widget in self._panel_widgets:
-            self._panel_row.removeWidget(widget)
-            widget.setParent(None)
-            widget.deleteLater()
-        self._panel_widgets = []
-        self._tool_buttons = {}
-        for panel_name, tools in ribbon_panels(tab_name):
-            panel = QtWidgets.QWidget(self._panel_host)
-            panel.setObjectName(
-                "ModernChromePanel_" + panel_name)
-            layout = QtWidgets.QVBoxLayout(panel)
-            layout.setContentsMargins(2, 0, 2, 0)
-            layout.setSpacing(1)
-            tools_row = QtWidgets.QHBoxLayout()
-            tools_row.setSpacing(1)
-            # Reference panels collapse: a few tools show, the
-            # rest live behind the panel dropdown.  UI-1 shows
-            # the first four and puts the remainder in a menu
-            # (disabled tools stay disabled with their reason).
-            shown_tools = tools[:4]
-            overflow_tools = tools[4:]
-            for label, command, reason in shown_tools:
-                button = QtWidgets.QPushButton(label, panel)
-                button.setObjectName(
+        panel = QtWidgets.QWidget(self._panel_host)
+        panel.setObjectName("ModernChromePanel_" + panel_name)
+        panel.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                            QtWidgets.QSizePolicy.Preferred)
+        layout = QtWidgets.QVBoxLayout(panel)
+        layout.setContentsMargins(2, 0, 2, 0)
+        layout.setSpacing(1)
+        tools_row = QtWidgets.QHBoxLayout()
+        tools_row.setSpacing(self.TOOL_SPACING)
+        visible_tools = (tools[:1 + compact]
+                         if compact >= 0 else ())
+        buttons = []
+        for position, (label, command, reason) in enumerate(
+                visible_tools):
+            large = position == 0
+            button = QtWidgets.QToolButton(panel)
+            button.setObjectName("ModernChromeTool_" + label)
+            button.setAccessibleName(label)
+            icon = None
+            if command is not None:
+                icon = ModernDisplayCmd.modern_command_icon(
+                    command)
+            if large:
+                button.setFixedSize(self.LARGE_WIDTH,
+                                    self.LARGE_HEIGHT)
+                button.setIconSize(QtCore.QSize(
+                    self.LARGE_ICON, self.LARGE_ICON))
+                button.setToolButtonStyle(
+                    QtCore.Qt.ToolButtonTextUnderIcon)
+                button.setText(self._wrap_label(label, 12))
+                font = button.font()
+                font.setPointSize(9)
+                button.setFont(font)
+            else:
+                button.setFixedSize(self.COMPACT_WIDTH,
+                                    self.COMPACT_HEIGHT)
+                button.setIconSize(QtCore.QSize(
+                    self.COMPACT_ICON, self.COMPACT_ICON))
+                if icon is not None:
+                    button.setToolButtonStyle(
+                        QtCore.Qt.ToolButtonIconOnly)
+                else:
+                    # No icon yet for this tool: show its name
+                    # (shortened by the button) rather than a
+                    # blank button; the tooltip has the rest.
+                    button.setToolButtonStyle(
+                        QtCore.Qt.ToolButtonTextOnly)
+                    button.setText(
+                        self._wrap_label(label, 6))
+                    font = button.font()
+                    font.setPointSize(7)
+                    button.setFont(font)
+            if icon is not None:
+                button.setIcon(icon)
+            if command is None:
+                button.setEnabled(False)
+                button.setToolTip(
+                    "%s. %s" % (label, reason or _NOT_YET))
+            else:
+                button.setToolTip(label)
+                button.clicked.connect(
+                    lambda _checked=False, cmd=command:
+                        _run_ribbon_command(cmd))
+            tools_row.addWidget(button)
+            buttons.append(button)
+            if label not in self._tool_buttons:
+                self._tool_buttons[label] = button
+        tools_row.addStretch(1)
+        layout.addLayout(tools_row)
+        # Panel name + chevron: opens the full panel list, so
+        # every tool is reachable however narrow the window.
+        # A plain button, not a menu button: the chevron is
+        # in the caption text, centred with the name, with no
+        # extra menu arrow at the edge.
+        caption = QtWidgets.QPushButton(
+            panel_name + " ▾", panel)
+        caption.setObjectName(
+            "ModernChromePanelLabel_" + panel_name)
+        caption.setToolTip("All %s tools" % panel_name)
+        caption.setFlat(True)
+        caption.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding,
+            QtWidgets.QSizePolicy.Preferred)
+        menu = QtWidgets.QMenu(panel)
+        menu.setObjectName(
+            "ModernChromePanelMenu_" + panel_name)
+        actions = []
+        for label, command, reason in tools:
+            action = self._tool_action(
+                menu, panel_name, label, command, reason)
+            actions.append(action)
+            if label not in self._tool_buttons:
+                self._tool_buttons[label] = action
+        caption.clicked.connect(
+            lambda _checked=False, m=menu, c=caption:
+                m.popup(c.mapToGlobal(
+                    QtCore.QPoint(0, c.height()))))
+        layout.addWidget(caption)
+        return {
+            "name": panel_name,
+            "widget": panel,
+            "caption": caption,
+            "menu": menu,
+            "buttons": buttons,
+            "visible_labels": [t[0] for t in visible_tools],
+            "dropdown_labels": [t[0] for t in tools],
+            "dropdown_actions": actions,
+            "all_labels": [t[0] for t in tools],
+        }
+
+    def _build_ui1_panel(self, panel_name, tools):
+        """UI-1 panel, unchanged: first four text buttons, a
+        chevron button for the remainder, plain caption."""
+        from PySide import QtCore, QtWidgets
+
+        import ModernDisplayCmd
+
+        panel = QtWidgets.QWidget(self._panel_host)
+        panel.setObjectName("ModernChromePanel_" + panel_name)
+        layout = QtWidgets.QVBoxLayout(panel)
+        layout.setContentsMargins(2, 0, 2, 0)
+        layout.setSpacing(1)
+        tools_row = QtWidgets.QHBoxLayout()
+        tools_row.setSpacing(1)
+        shown_tools = tools[:4]
+        overflow_tools = tools[4:]
+        buttons = []
+        for label, command, reason in shown_tools:
+            button = QtWidgets.QPushButton(label, panel)
+            button.setObjectName("ModernChromeTool_" + label)
+            if command is None:
+                button.setEnabled(False)
+                button.setToolTip(
+                    "%s. %s" % (label, reason or _NOT_YET))
+            else:
+                icon = ModernDisplayCmd.modern_command_icon(
+                    command)
+                if icon is not None:
+                    button.setIcon(icon)
+                button.setToolTip(label)
+                button.clicked.connect(
+                    lambda _checked=False, cmd=command:
+                        _run_ribbon_command(cmd))
+            tools_row.addWidget(button)
+            buttons.append(button)
+            self._tool_buttons[label] = button
+        menu = None
+        actions = []
+        more = None
+        if overflow_tools:
+            more = QtWidgets.QPushButton("▾", panel)
+            more.setObjectName(
+                "ModernChromePanelMore_" + panel_name)
+            more.setToolTip("More %s tools" % panel_name)
+            menu = QtWidgets.QMenu(panel)
+            menu.setObjectName(
+                "ModernChromePanelMenu_" + panel_name)
+            for label, command, reason in overflow_tools:
+                action = menu.addAction(label)
+                action.setObjectName(
                     "ModernChromeTool_" + label)
                 if command is None:
-                    button.setEnabled(False)
-                    button.setToolTip(
+                    action.setEnabled(False)
+                    action.setToolTip(
                         "%s. %s" % (label, reason or _NOT_YET))
                 else:
-                    icon = ModernDisplayCmd.modern_command_icon(
-                        command)
+                    icon = ModernDisplayCmd \
+                        .modern_command_icon(command)
                     if icon is not None:
-                        button.setIcon(icon)
-                    button.setToolTip(label)
-                    button.clicked.connect(
+                        action.setIcon(icon)
+                    action.triggered.connect(
                         lambda _checked=False, cmd=command:
                             _run_ribbon_command(cmd))
-                tools_row.addWidget(button)
-                self._tool_buttons[label] = button
-            if overflow_tools:
-                more = QtWidgets.QPushButton("▾", panel)
-                more.setObjectName(
-                    "ModernChromePanelMore_" + panel_name)
-                more.setToolTip(
-                    "More %s tools" % panel_name)
-                menu = QtWidgets.QMenu(panel)
-                menu.setObjectName(
-                    "ModernChromePanelMenu_" + panel_name)
-                for label, command, reason in overflow_tools:
-                    action = menu.addAction(label)
-                    action.setObjectName(
-                        "ModernChromeTool_" + label)
-                    if command is None:
-                        action.setEnabled(False)
-                        action.setToolTip(
-                            "%s. %s" % (label, reason or _NOT_YET))
-                    else:
-                        icon = ModernDisplayCmd \
-                            .modern_command_icon(command)
-                        if icon is not None:
-                            action.setIcon(icon)
-                        action.triggered.connect(
-                            lambda _checked=False, cmd=command:
-                                _run_ribbon_command(cmd))
-                    self._tool_buttons[label] = action
-                more.setMenu(menu)
-                tools_row.addWidget(more)
-            layout.addLayout(tools_row)
-            caption = QtWidgets.QLabel(panel_name, panel)
-            caption.setAlignment(QtCore.Qt.AlignCenter)
-            caption.setObjectName(
-                "ModernChromePanelLabel_" + panel_name)
-            layout.addWidget(caption)
-            self._panel_row.addWidget(panel)
-            self._panel_widgets.append(panel)
-        self._panel_row.addStretch(1)
-        self.current_tab = tab_name
+                actions.append(action)
+                self._tool_buttons[label] = action
+            more.setMenu(menu)
+            tools_row.addWidget(more)
+        layout.addLayout(tools_row)
+        caption = QtWidgets.QLabel(panel_name, panel)
+        caption.setAlignment(QtCore.Qt.AlignCenter)
+        caption.setObjectName(
+            "ModernChromePanelLabel_" + panel_name)
+        layout.addWidget(caption)
+        return {
+            "name": panel_name,
+            "widget": panel,
+            "caption": caption,
+            "menu": menu,
+            "more": more,
+            "buttons": buttons,
+            "visible_labels": [t[0] for t in shown_tools],
+            "dropdown_labels": [t[0] for t in overflow_tools],
+            "dropdown_actions": actions,
+            "all_labels": [t[0] for t in tools],
+        }
+
 
 
 def _ensure_ribbon_dock(mw):
