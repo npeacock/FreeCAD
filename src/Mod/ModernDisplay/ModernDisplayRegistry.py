@@ -702,6 +702,20 @@ TOGGLES = (
        ("ModernDisplayChrome", "ribbon_sizing_enabled"),
        ("ModernDisplayChrome", "set_ribbon_sizing_enabled"),
        strip_setting=True, default=True, group="Tools"),
+    # UI-3: application bar.  Default ON; off restores the
+    # UI-2 ribbon exactly (Settings and the view-cube
+    # placeholder back in the tab row).
+    _t("modern_chrome_appbar", "Application bar",
+       "ModernStrip_AppBar",
+       "Application bar: file menu, save, undo and redo, "
+       "open-document tabs and the workspace label in a "
+       "strip above the ribbon tabs. Off restores the "
+       "earlier ribbon exactly, with Settings back in the "
+       "tab row.",
+       "ModernChromeAppBar",
+       ("ModernDisplayChrome", "appbar_enabled"),
+       ("ModernDisplayChrome", "set_appbar_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

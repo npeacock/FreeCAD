@@ -24,6 +24,18 @@ panel list, vertical rules between panels, and measured
 collapse so all panels fit the window with no sideways
 scrolling.  Sizing OFF is the UI-1 ribbon exactly.
 
+UI-3 adds the application bar above the ribbon tab row
+(switch ``modern_chrome_appbar``, default ON): file menu,
+save, undo and redo, open-document tabs with an unsaved
+marker, a new-document button, the workspace label, help
+and Settings, all mapped to the real standard commands
+where they exist and disabled with a plain-words reason
+where they do not.  Settings and the view-cube placeholder
+move from the tab row into the bar, so the tab row is tabs
+only and its minimum width shrinks.  Application bar OFF
+is the UI-2 ribbon exactly: the bar hides and Settings and
+the view-cube placeholder return to the tab row.
+
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
 time, the task strip (for its Settings popup) and timeline.
@@ -412,6 +424,34 @@ def set_ribbon_sizing_enabled(enabled):
         _RIBBON.refresh_sizing()
 
 
+def appbar_enabled():
+    """The UI-3 D8 switch, default ON: the application bar
+    above the ribbon.  OFF restores the UI-2 ribbon exactly
+    (Settings and the view-cube placeholder back in the tab
+    row, no bar)."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle("modern_chrome_appbar")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_appbar_enabled(enabled):
+    """Persist the application-bar switch and rebuild the
+    top of the ribbon now if it exists."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle("modern_chrome_appbar")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    if _RIBBON is not None:
+        _RIBBON.refresh_appbar()
+
+
 # ---------------------------------------------------------------------------
 # Takeover / restore
 # ---------------------------------------------------------------------------
@@ -529,6 +569,8 @@ def apply_chrome():
     if not mw.isMaximized() and not mw.isFullScreen():
         keep_size = mw.size()
     ribbon_dock = _ensure_ribbon_dock(mw)
+    if _RIBBON is not None:
+        _RIBBON.refresh_appbar()
     browser_dock = _ensure_browser_dock(mw)
     try:
         import ModernDisplayTimeline as Timeline
@@ -689,8 +731,13 @@ class _Ribbon(object):
             tab_row.addWidget(button)
             self._tab_buttons[name] = button
         tab_row.addStretch(1)
+        self._tab_row = tab_row
         # Honest placeholder: the view cube / navigation bar
         # is a later piece; say so, disabled, in plain words.
+        # With the application bar on (UI-3) this and Settings
+        # live in the bar's right cluster and the tab row is
+        # tabs only; with the bar off they return here, which
+        # is the UI-2 tab row exactly.
         cube = QtWidgets.QPushButton(
             "View cube — not available yet", self.widget)
         cube.setObjectName("ModernChromeViewCube")
@@ -698,14 +745,16 @@ class _Ribbon(object):
         cube.setToolTip(
             "The view cube and navigation bar are not "
             "available yet. Orbit and zoom work as before.")
-        tab_row.addWidget(cube)
+        self._cube_button = cube
         settings = QtWidgets.QPushButton("Settings", self.widget)
         settings.setObjectName("ModernChromeSettings")
         settings.setToolTip(
             "Modern Display settings, including the switch "
             "that turns this layout off.")
         settings.clicked.connect(self._open_settings)
-        tab_row.addWidget(settings)
+        self._settings_button = settings
+        self._build_appbar()
+        outer.addWidget(self._appbar)
         outer.addLayout(tab_row)
 
         self._panel_host = QtWidgets.QWidget(self.widget)
@@ -737,6 +786,7 @@ class _Ribbon(object):
         self._building = False
         self._install_resize_watcher()
         self.show_tab("Solid")
+        self.refresh_appbar()
 
     # -- sizing choice ------------------------------------------------
 
@@ -811,6 +861,13 @@ class _Ribbon(object):
                 if self.visible_compact is not None else None),
             "scroll_maximum":
                 self._scroll.horizontalScrollBar().maximum(),
+            "appbar": appbar_enabled(),
+            "ribbon_min_width":
+                self.widget.minimumSizeHint().width(),
+            "tab_row_min_width":
+                self._tab_row.minimumSize().width(),
+            "appbar_min_width":
+                self._appbar_layout.minimumSize().width(),
         }
 
     def _install_resize_watcher(self):
@@ -841,6 +898,376 @@ class _Ribbon(object):
         flips, so the change is visible at once."""
         if self.current_tab is not None:
             self.show_tab(self.current_tab, force=True)
+
+
+    # -- application bar (UI-3) ---------------------------------------
+    #
+    # Thin strip above the tab row: data panel and home
+    # (disabled with a reason -- no local equivalent yet),
+    # file menu, save, undo, redo and the workspace label on
+    # the left; open-document tabs and a new-document button
+    # in the centre; view-cube placeholder, help and Settings
+    # on the right.  The reference right cluster also has
+    # assistant, extensions, job status, notifications and a
+    # profile menu: those have no local equivalent and are
+    # omitted rather than faked (R-12); help and Settings are
+    # the real local needs in that cluster.
+
+    # (label, standard command, tooltip) in menu order.
+    FILE_MENU_ITEMS = (
+        ("New", "Std_New", "Start a new document."),
+        ("Open...", "Std_Open", "Open a document from a file."),
+        ("Save", "Std_Save", "Save the current document."),
+        ("Save As...", "Std_SaveAs",
+         "Save the current document under a new name."),
+        ("Export...", "Std_Export",
+         "Export the selected items to a file."),
+    )
+    # Workspace switcher order; only Design exists here.
+    WORKSPACES = (
+        "Design", "Generative Design", "Render", "Animation",
+        "Simulation", "Manufacture", "Drawing", "Electronics",
+    )
+
+    def _build_appbar(self):
+        from PySide import QtCore, QtWidgets
+
+        bar = QtWidgets.QWidget(self.widget)
+        bar.setObjectName("ModernChromeAppBar")
+        layout = QtWidgets.QHBoxLayout(bar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        self._appbar = bar
+        self._appbar_layout = layout
+        self._appbar_on = None
+
+        def button(text, name, tooltip, enabled=True):
+            # Tool buttons, not push buttons: the stock
+            # stylesheet gives every push button a wide
+            # minimum (measured 106 px), which would make
+            # the bar wider than the tab row it replaces.
+            widget = QtWidgets.QToolButton(bar)
+            widget.setText(text)
+            widget.setMinimumWidth(0)
+            widget.setObjectName(name)
+            widget.setToolTip(tooltip)
+            widget.setEnabled(enabled)
+            layout.addWidget(widget)
+            return widget
+
+        button(
+            "Data panel", "ModernChromeDataPanel",
+            "The data panel is not available yet. Use File, "
+            "then Open, to open a file.", enabled=False)
+        file_button = button(
+            "File \u25be", "ModernChromeFileMenu",
+            "New, open, save and export documents.")
+        file_menu = QtWidgets.QMenu(bar)
+        file_menu.setObjectName("ModernChromeFileMenuList")
+        file_menu.setToolTipsVisible(True)
+        self._file_actions = {}
+        for label, command, tooltip in self.FILE_MENU_ITEMS:
+            action = file_menu.addAction(label)
+            action.setObjectName(
+                "ModernChromeFile_" + label.replace("...", "")
+                .replace(" ", ""))
+            action.setToolTip(tooltip)
+            action.triggered.connect(
+                lambda _checked=False, cmd=command:
+                    self._run_stock(cmd))
+            self._file_actions[label] = action
+        file_menu.aboutToShow.connect(self._refresh_appbar_state)
+        file_button.clicked.connect(
+            lambda _checked=False, m=file_menu, b=file_button:
+                m.popup(b.mapToGlobal(
+                    QtCore.QPoint(0, b.height()))))
+        self._file_menu = file_menu
+        self._save_button = button(
+            "Save", "ModernChromeSave",
+            "Save the current document.")
+        self._save_button.clicked.connect(
+            lambda _checked=False: self._run_stock("Std_Save"))
+        self._undo_button = button(
+            "Undo", "ModernChromeUndo", "Undo the last change.")
+        self._undo_button.clicked.connect(
+            lambda _checked=False: self._run_stock("Std_Undo"))
+        self._redo_button = button(
+            "Redo", "ModernChromeRedo",
+            "Redo the change you just undid.")
+        self._redo_button.clicked.connect(
+            lambda _checked=False: self._run_stock("Std_Redo"))
+        button(
+            "Home", "ModernChromeHome",
+            "Home is not available yet. Your open documents "
+            "are in the tabs here.", enabled=False)
+        workspace_button = button(
+            "DESIGN \u25be", "ModernChromeWorkspace",
+            "Workspace: Design, where the modelling tabs live.")
+        workspace_menu = QtWidgets.QMenu(bar)
+        workspace_menu.setObjectName("ModernChromeWorkspaceMenu")
+        workspace_menu.setToolTipsVisible(True)
+        self._workspace_actions = {}
+        for name in self.WORKSPACES:
+            action = workspace_menu.addAction(name)
+            action.setObjectName(
+                "ModernChromeWorkspace_" + name.replace(" ", ""))
+            if name == "Design":
+                action.setCheckable(True)
+                action.setChecked(True)
+                action.setToolTip(
+                    "The Design workspace, where the "
+                    "modelling tabs live.")
+            else:
+                action.setEnabled(False)
+                action.setToolTip(
+                    "Only the Design workspace is available "
+                    "yet.")
+            self._workspace_actions[name] = action
+        workspace_button.clicked.connect(
+            lambda _checked=False, m=workspace_menu,
+            b=workspace_button:
+                m.popup(b.mapToGlobal(
+                    QtCore.QPoint(0, b.height()))))
+        self._workspace_menu = workspace_menu
+
+        # Centre: open-document tabs.  The scroll area is
+        # width-ignored so many documents never widen the
+        # window minimum; tabs scroll sideways instead.
+        self._doc_host = QtWidgets.QWidget(bar)
+        self._doc_row = QtWidgets.QHBoxLayout(self._doc_host)
+        self._doc_row.setContentsMargins(0, 0, 0, 0)
+        self._doc_row.setSpacing(2)
+        scroll = QtWidgets.QScrollArea(bar)
+        scroll.setObjectName("ModernChromeDocTabs")
+        scroll.setWidget(self._doc_host)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(
+            QtCore.Qt.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(
+            QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
+                             QtWidgets.QSizePolicy.Preferred)
+        scroll.setMinimumWidth(0)
+        # The scroll area's height hint is far taller than
+        # the bar (measured 64 px); the bar is a thin strip.
+        scroll.setFixedHeight(34)
+        layout.addWidget(scroll, 1)
+        self._doc_scroll = scroll
+        self._doc_tab_buttons = {}
+        self._doc_close_buttons = {}
+        self._doc_signature = None
+        # The new-document "+" button is built with the
+        # document tabs, right after the last tab.
+        self._new_button = None
+
+        # Right cluster: view-cube placeholder and Settings
+        # move in here while the bar is on (see
+        # refresh_appbar); help is the real standard command.
+        right = QtWidgets.QHBoxLayout()
+        right.setSpacing(2)
+        help_button = QtWidgets.QToolButton(bar)
+        help_button.setText("Help")
+        help_button.setMinimumWidth(0)
+        help_button.setObjectName("ModernChromeHelp")
+        help_button.setToolTip(
+            "Open the help pages in your browser.")
+        help_button.clicked.connect(
+            lambda _checked=False:
+                self._run_stock("Std_OnlineHelp"))
+        right.addWidget(help_button)
+        self._help_button = help_button
+        layout.addLayout(right)
+        self._appbar_right = right
+
+        # Keep document tabs and undo/redo honest as the
+        # model changes under us (same pattern as the
+        # browser tree refresh).
+        self._appbar_timer = QtCore.QTimer(self.widget)
+        self._appbar_timer.setInterval(500)
+        self._appbar_timer.timeout.connect(
+            self._refresh_appbar_state)
+        self._appbar_timer.start()
+
+    def refresh_appbar(self):
+        """Apply the application-bar switch: bar on moves
+        Settings and the view-cube placeholder into the bar
+        (tab row is tabs only); bar off hides the bar and
+        returns them to the tab row (UI-2 exactly)."""
+        on = appbar_enabled()
+        if on != self._appbar_on:
+            if on:
+                self._tab_row.removeWidget(self._cube_button)
+                self._tab_row.removeWidget(
+                    self._settings_button)
+                self._appbar_right.insertWidget(
+                    0, self._cube_button)
+                self._appbar_right.addWidget(
+                    self._settings_button)
+                self._appbar.show()
+            else:
+                self._appbar_right.removeWidget(
+                    self._cube_button)
+                self._appbar_right.removeWidget(
+                    self._settings_button)
+                self._tab_row.addWidget(self._cube_button)
+                self._tab_row.addWidget(self._settings_button)
+                self._appbar.hide()
+            self._cube_button.show()
+            self._settings_button.show()
+            self._appbar_on = on
+            self.widget.updateGeometry()
+        self._refresh_appbar_state()
+
+    def _run_stock(self, command):
+        import FreeCADGui as Gui
+
+        Gui.runCommand(command)
+        self._refresh_appbar_state()
+
+    @staticmethod
+    def _document_modified(name):
+        """Unsaved-changes state: the Gui document's Modified
+        flag (the App touched flag is recompute state, not
+        unsaved state -- measured)."""
+        try:
+            import FreeCADGui as Gui
+
+            return bool(Gui.getDocument(name).Modified)
+        except Exception:
+            return False
+
+    def _appbar_signature(self):
+        active = (App.ActiveDocument.Name
+                  if App.ActiveDocument is not None else None)
+        docs = []
+        for name in App.listDocuments():
+            try:
+                label = App.getDocument(name).Label or name
+            except Exception:
+                label = name
+            docs.append((name, label,
+                         self._document_modified(name)))
+        return (tuple(docs), active)
+
+    def _refresh_appbar_state(self):
+        if not hasattr(self, "_doc_row"):
+            return
+        signature = self._appbar_signature()
+        if signature != self._doc_signature:
+            self._doc_signature = signature
+            self._rebuild_doc_tabs(signature)
+        active = App.ActiveDocument
+        has_doc = active is not None
+        self._save_button.setEnabled(has_doc)
+        for label in ("Save", "Save As...", "Export..."):
+            self._file_actions[label].setEnabled(has_doc)
+        undo = redo = 0
+        if has_doc:
+            try:
+                undo = int(active.UndoCount)
+                redo = int(active.RedoCount)
+            except Exception:
+                undo = redo = 0
+        self._undo_button.setEnabled(undo > 0)
+        self._redo_button.setEnabled(redo > 0)
+
+    def _rebuild_doc_tabs(self, signature):
+        from PySide import QtWidgets
+
+        docs, active = signature
+        while self._doc_row.count():
+            item = self._doc_row.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._doc_tab_buttons = {}
+        self._doc_close_buttons = {}
+        for name, label, modified in docs:
+            tab = QtWidgets.QToolButton(self._doc_host)
+            tab.setText(label + ("*" if modified else ""))
+            tab.setMinimumWidth(0)
+            tab.setObjectName("ModernChromeDocTab_" + name)
+            tab.setCheckable(True)
+            tab.setChecked(name == active)
+            tab.setToolTip(
+                label + (" \u2014 unsaved changes"
+                         if modified else ""))
+            tab.clicked.connect(
+                lambda _checked=False, doc=name:
+                    self._activate_document(doc))
+            self._doc_row.addWidget(tab)
+            self._doc_tab_buttons[name] = tab
+            close = QtWidgets.QToolButton(self._doc_host)
+            close.setText("\u00d7")
+            close.setMinimumWidth(0)
+            close.setObjectName("ModernChromeDocClose_" + name)
+            close.setToolTip("Close " + label)
+            close.clicked.connect(
+                lambda _checked=False, doc=name:
+                    self._close_document(doc))
+            self._doc_row.addWidget(close)
+            self._doc_close_buttons[name] = close
+        new_button = QtWidgets.QToolButton(self._doc_host)
+        new_button.setText("+")
+        new_button.setMinimumWidth(0)
+        new_button.setObjectName("ModernChromeNewDocument")
+        new_button.setToolTip("New document")
+        new_button.clicked.connect(
+            lambda _checked=False: self._run_stock("Std_New"))
+        self._doc_row.addWidget(new_button)
+        self._new_button = new_button
+        self._doc_row.addStretch(1)
+
+    def _activate_document(self, name):
+        try:
+            import FreeCADGui as Gui
+
+            Gui.setActiveDocument(name)
+        except Exception:
+            pass
+        self._refresh_appbar_state()
+
+    def _close_document(self, name):
+        """Close through the save prompt: unsaved documents
+        ask Save / Discard / Cancel first, exactly the choice
+        the standard window offers; a cancelled save keeps
+        the document open."""
+        try:
+            doc = App.getDocument(name)
+        except Exception:
+            return
+        if self._document_modified(name):
+            from PySide import QtWidgets
+
+            box = QtWidgets.QMessageBox(self.widget)
+            box.setObjectName("ModernChromeClosePrompt")
+            box.setIcon(QtWidgets.QMessageBox.Question)
+            box.setWindowTitle("Unsaved Document")
+            box.setText(
+                "Save all changes to document '%s' before "
+                "closing?" % (doc.Label or name))
+            box.setInformativeText(
+                "Otherwise, all changes will be lost.")
+            box.setStandardButtons(
+                QtWidgets.QMessageBox.Discard
+                | QtWidgets.QMessageBox.Cancel
+                | QtWidgets.QMessageBox.Save)
+            box.setDefaultButton(QtWidgets.QMessageBox.Save)
+            box.setEscapeButton(QtWidgets.QMessageBox.Cancel)
+            answer = box.exec()
+            box.deleteLater()
+            if answer == QtWidgets.QMessageBox.Cancel:
+                return
+            if answer == QtWidgets.QMessageBox.Save:
+                self._activate_document(name)
+                self._run_stock("Std_Save")
+                if self._document_modified(name):
+                    # Save was cancelled in its own dialog.
+                    return
+        App.closeDocument(name)
+        self._refresh_appbar_state()
 
     def _open_settings(self):
         # The one Settings home lives in the task strip popup;

@@ -4526,5 +4526,50 @@
    ]
   },
   "total": 40
+ },
+ "ui3_gui": {
+  "gates": {
+   "gate_ui3": [
+    "ui3_appbar_default_on",
+    "ui3_toggle_registered",
+    "ui3_chrome_default_off",
+    "ui3_no_chrome_docks_off",
+    "ui3_ensure_noop_off",
+    "ui3_stock_commands_exist",
+    "ui3_chrome_on_applied",
+    "ui3_window_1920",
+    "ui3_appbar_above_tabs",
+    "ui3_left_cluster_order",
+    "ui3_right_cluster_order",
+    "ui3_settings_in_appbar",
+    "ui3_tab_row_min_shrunk",
+    "ui3_unbuilt_disabled_reasons",
+    "ui3_file_menu_items",
+    "ui3_file_menu_opens",
+    "ui3_workspace_label",
+    "ui3_doc_tab_listed",
+    "ui3_unsaved_marker",
+    "ui3_save_enabled",
+    "ui3_save_real_clears_marker",
+    "ui3_undo_enabled_redo_disabled",
+    "ui3_undo_real",
+    "ui3_redo_real",
+    "ui3_new_document_real",
+    "ui3_doc_tab_activates",
+    "ui3_close_prompt_needed",
+    "ui3_close_cancel_keeps",
+    "ui3_close_discard_closes",
+    "ui3_settings_opens",
+    "ui3_appbar_off_param",
+    "ui3_appbar_off_hidden",
+    "ui3_off_settings_cube_in_tab_row",
+    "ui3_off_min_width_back",
+    "ui3_off_ui2_ribbon_intact",
+    "ui3_appbar_reon",
+    "ui3_ribbon_hidden_off",
+    "ui3_chrome_off_restores"
+   ]
+  },
+  "total": 38
  }
 }
