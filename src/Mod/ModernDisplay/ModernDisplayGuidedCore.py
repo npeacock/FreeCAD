@@ -5,10 +5,10 @@ pattern / mirror core / offset-plane / split /
 hole thread-table / Hole core / hole-preset /
 profile-tool / Loft-Sweep core / tangent-chain
 and closed-loop / Fillet-Chamfer-Shell face-base
-and create / edit-snapshot helpers and the
-midplane pair.
+and create / edit-snapshot helpers, the
+midplane pair and the removed-volume trio.
 
-Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40 and 42 (file
+Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42 and 44 (file
 splits, sliced as touched).  ModernDisplayGuided re-exports
 every name defined here, so existing ModernDisplayGuided.<name>
 paths keep resolving to the same objects; new code may import
@@ -373,6 +373,37 @@ profile / consumer / link checks, the
 timeline flow return) resolve the names
 through the Guided shim.
 
+Slice 44 added the removed-volume trio
+(fillet_removed_volume / chamfer_removed_volume /
+shell_removed_volume) plus the warn / scrub pair names
+(_warn_dangerous_swallow / _scrub_rollback_or_warn) the
+trio calls.  Import-home decision (deliberate, serial):
+the trio moved verbatim; it references only the warn /
+scrub pair and builtins, so the pair needed a headless
+home first -- the new leaf ModernDisplayRollback
+(imports FreeCAD (App) and the Events leaf only, never
+Gui / Qt / a panel module) hosts the scrub
+implementation verbatim out of ModernDisplayPanelBase
+plus _warn_dangerous_swallow verbatim out of Guided.
+This module imports _warn_dangerous_swallow from the
+leaf and delegates _scrub_rollback_or_warn to it (call-
+time lookup, so replacing the leaf function is honoured
+by the trio); PanelBase delegates to the same leaf, so
+panel, assembly, core and trio scrubs all run the one
+fail-closed implementation (F11 / R-7: scrub first via
+the events service, never delete on False, the rollback
+set never holds a deleted object).  GuidedCore exact-
+import set gains ModernDisplayRollback and nothing else;
+it still never imports Guided, Sketch, SketchCore or
+PanelBase, and the leaf imports neither GuidedCore nor
+PanelBase, so no cycle either import order (gate-proven
+both orders).  Functions only, no rebound state (writer
+audit, slice 44).  Staying readers (the Fillet /
+Chamfer / Shell panels removed-volume checks and every
+staying warn / scrub caller) resolve the five names
+through the Guided shim.  With this slice no headless
+logic remains in the Guided top level.
+
 No rebound state: the eight refusal strings are never
 rebound, _invalid_object_names / _feature_path_value /
 _feature_set_path_value are aliases of the Parameters leaf's
@@ -387,13 +418,14 @@ offset-plane, split, thread-table, Hole-core and
 hole-preset, profile-tool, Loft-Sweep core,
 tangent-chain / closed-loop and
 Fillet-Chamfer-Shell face-base / create and
-edit-snapshot / midplane clusters are
-otherwise functions only
+edit-snapshot / midplane and removed-volume /
+warn-scrub clusters are otherwise functions only
 (Sketcher is bound once by the guarded import and
 never rebound), so the
 re-exported objects are the same objects on both paths.  Headless by construction: the only top-level imports
-are FreeCAD (App), Part, Sketcher (App-level, guarded)
-and the Parameters leaf (plus the lazy inner BOPTools
+are FreeCAD (App), Part, Sketcher (App-level, guarded),
+the Parameters leaf and the Rollback leaf (App + Events
+only, slice 44) (plus the lazy inner BOPTools
 import inside split_preview_pieces, slice 33, and
 the lazy inner math imports inside _hole_cut_tool /
 _hole_drill_cone, slice 35, and the lazy inner json
@@ -407,6 +439,8 @@ import FreeCAD as App
 import Part
 
 import ModernDisplayParameters as _Parameters
+import ModernDisplayRollback as _Rollback
+from ModernDisplayRollback import _warn_dangerous_swallow
 
 try:
     import Sketcher
@@ -5707,3 +5741,265 @@ def _friendly_type_name(type_id):
             words.append(" ")
         words.append(ch.lower())
     return "".join(words).strip() or "feature"
+
+
+
+# ---------------------------------------------------------------------------
+# Piece 6c/6d/10a core: removed-volume trio + warn / scrub pair
+# (R-18 slice 44; GUI-optional)
+# ---------------------------------------------------------------------------
+
+# The trio below moved verbatim from ModernDisplayGuided.
+# _warn_dangerous_swallow is imported above from the
+# headless leaf ModernDisplayRollback (its verbatim new
+# home, with the scrub implementation); the scrub name
+# the trio calls delegates to that leaf here, so the
+# trio text needed no change at all.
+
+
+def _scrub_rollback_or_warn(doc, obj):
+    """Scrub ``obj`` from the rollback set before deleting it
+    (F11 rule; R-7 fail-closed).  Returns True only when the
+    object is provably out of the set -- the caller must NOT
+    delete on False.  R-9: the scrub runs through the leaf
+    events service, never a timeline import.  R-18 slice 44:
+    delegates to the headless leaf ModernDisplayRollback
+    (call-time lookup), the same implementation PanelBase
+    delegates to."""
+    return _Rollback.scrub_rollback_or_warn(doc, obj)
+
+
+def fillet_removed_volume(body, base, subs, radius, feature=None):
+    """Signed volume change (base - filleted) in mm^3 for a Fillet
+    with ``subs`` (edge and/or face subnames) at ``radius`` on
+    ``base`` (the feature whose edges/faces the subs name), or None
+    when there is no base solid, no subs, or the fillet does not
+    build.
+
+    Positive = material removed (convex edge — the usual case);
+    negative = material added (concave edge).  When ``feature`` is
+    given it is the live Fillet (already synced by the panel) and
+    its validity is read, never its stale shape: a too-large radius
+    leaves the feature Invalid with the LAST GOOD shape still
+    attached (probe p6c_probe: r=10 on the corpus solid keeps the
+    r=1 volume 2376.8157), so a delta read off the stale shape
+    would lie.  Without a feature a scratch Fillet is built,
+    measured, and removed again (the Tip is restored by the
+    recompute after removal).
+    """
+    if base is None or not subs:
+        return None
+    try:
+        base_shape = base.Shape
+        if base_shape is None or base_shape.isNull():
+            return None
+        base_vol = float(base_shape.Volume)
+    except Exception:
+        return None
+    fil = feature
+    scratch = False
+    if fil is None:
+        try:
+            doc = base.Document
+            fil = doc.addObject("PartDesign::Fillet", "FilletScratch")
+            body.addObject(fil)
+            scratch = True
+        except Exception:
+            return None
+    try:
+        if scratch:
+            fil.Base = (base, list(subs))
+            fil.Radius = float(radius)
+            base.Document.recompute()
+        if not fil.isValid():
+            return None
+        try:
+            if fil.Shape is None or fil.Shape.isNull():
+                return None
+            return base_vol - float(fil.Shape.Volume)
+        except Exception:
+            return None
+    finally:
+        if scratch:
+            try:
+                doc = base.Document
+                # R-7 fail-closed: scrub first; on failure the
+                # scratch feature stays (loud) rather than risk
+                # the rollback set.
+                if _scrub_rollback_or_warn(doc, fil):
+                    doc.removeObject(fil.Name)
+                    doc.recompute()
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
+
+
+def chamfer_removed_volume(body, base, subs, size, feature=None,
+                           chamfertype="Equal distance", size2=0.0,
+                           angle=45.0, flip=False):
+    """Signed volume change (base - chamfered) in mm^3 for a Chamfer
+    with ``subs`` (edge and/or face subnames) at ``size`` on
+    ``base`` (the feature whose edges/faces the subs name), or None
+    when there is no base solid, no subs, or the chamfer does not
+    build.
+
+    Positive = material removed (convex edge — the usual case);
+    negative = material added (concave edge).  When ``feature`` is
+    given it is the live Chamfer (already synced by the panel) and
+    its validity is read, never its stale shape: a too-large size
+    leaves the feature Invalid with the LAST GOOD shape still
+    attached (probe p6d_probe: s=10 on the block keeps the s=6 volume
+    820.0), so a delta read off the stale shape
+    would lie.  Without a feature a scratch Chamfer is built,
+    measured, and removed again (the Tip is restored by the
+    recompute after removal).  F9: ``chamfertype`` / ``size2`` /
+    ``angle`` / ``flip`` ride along (the scratch build sets them;
+    the live feature already carries them from the panel).
+    """
+    if base is None or not subs:
+        return None
+    try:
+        base_shape = base.Shape
+        if base_shape is None or base_shape.isNull():
+            return None
+        base_vol = float(base_shape.Volume)
+    except Exception:
+        return None
+    cham = feature
+    scratch = False
+    if cham is None:
+        try:
+            doc = base.Document
+            cham = doc.addObject("PartDesign::Chamfer", "ChamferScratch")
+            body.addObject(cham)
+            scratch = True
+        except Exception:
+            return None
+    try:
+        if scratch:
+            cham.Base = (base, list(subs))
+            cham.ChamferType = chamfertype
+            cham.Size = float(size)
+            cham.Size2 = float(size2)
+            cham.Angle = float(angle)
+            cham.FlipDirection = bool(flip)
+            base.Document.recompute()
+        if not cham.isValid():
+            return None
+        try:
+            if cham.Shape is None or cham.Shape.isNull():
+                return None
+            return base_vol - float(cham.Shape.Volume)
+        except Exception:
+            return None
+    finally:
+        if scratch:
+            try:
+                doc = base.Document
+                # R-7 fail-closed: scrub first; on failure the
+                # scratch feature stays (loud) rather than risk
+                # the rollback set.
+                if _scrub_rollback_or_warn(doc, cham):
+                    doc.removeObject(cham.Name)
+                    doc.recompute()
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)
+
+
+def shell_removed_volume(body, base, subs, thickness, feature=None,
+                         direction="Inside", per_face=None):
+    """Net material removed (base - shelled) in mm^3 for a Shell
+    with ``subs`` (face subnames to remove) at ``thickness`` on
+    ``base`` (the feature whose faces the subs name), or None when
+    there is no base solid, no subs, or the shell does not build.
+
+    THE BUILD TEST IS GEOMETRIC, not ``isValid()``: stock
+    ``PartDesign::Thickness`` reports valid=True with the BASE
+    solid still attached when the thickness is too large (probes
+    p10a_probe / p10a_probe4, Dec 6: t=6 on the 10 mm block stays
+    valid, State Up-to-date, vol 1000, 6 faces), so validity alone
+    would let a failed shell pass as built.  A shell that builds
+    CHANGES the volume; a failed shell keeps the base volume
+    exactly (the shape is the base solid) — in EVERY direction:
+    an outward shell (Skin, Reversed False) or a Both shell
+    (RectoVerso) can build with a volume ABOVE the base
+    (F9 probe: outward t=6 on the 10 mm block builds at
+    5714.34), so the test is ``abs(vol - base) > eps``, not
+    ``vol < base``.  The returned number stays base - shelled
+    (net material removed; negative when the wall adds more than
+    the cavity takes away — a large outward shell).  ``isValid()``
+    is still read first — an invalid feature with a stale good
+    shape would lie the other way.  When ``feature`` is given it
+    is the live Thickness (already synced by the panel — its own
+    Mode / Reversed are the truth, ``direction`` is ignored).
+    Without a feature a scratch Thickness is built in the given
+    ``direction``, measured, and removed again (the Tip is
+    restored by the recompute after removal). ``per_face`` is a
+    list of (subname, thickness) rows for the scratch build; with
+    a live ``feature`` it is ignored — the feature already carries
+    its own per-face table.
+    """
+    if base is None or not subs:
+        return None
+    try:
+        base_shape = base.Shape
+        if base_shape is None or base_shape.isNull():
+            return None
+        base_vol = float(base_shape.Volume)
+    except Exception:
+        return None
+    th = feature
+    scratch = False
+    if th is None:
+        try:
+            doc = base.Document
+            th = doc.addObject("PartDesign::Thickness", "ThicknessScratch")
+            body.addObject(th)
+            scratch = True
+        except Exception:
+            return None
+    try:
+        if scratch:
+            th.Base = (base, list(subs))
+            th.Value = float(thickness)
+            # F9: the scratch build follows the direction (the
+            # panel's live feature already carries it).
+            if direction == "Both":
+                th.Mode = "RectoVerso"
+                th.Reversed = False
+            elif direction == "Outside":
+                th.Mode = "Skin"
+                th.Reversed = False
+            else:
+                th.Mode = "Skin"
+                th.Reversed = True
+            th.Join = "Arc"
+            if per_face:
+                th.ThicknessFaces = (base, [s for s, _v in per_face])
+                th.ThicknessValues = [float(v) for _s, v in per_face]
+            base.Document.recompute()
+        if not th.isValid():
+            return None
+        try:
+            if th.Shape is None or th.Shape.isNull():
+                return None
+            vol = float(th.Shape.Volume)
+        except Exception:
+            return None
+        # F9: the build test is "the volume CHANGED" — an outward
+        # or Both shell can build above the base volume (see the
+        # docstring), while a failed shell keeps it exactly.
+        if abs(vol - base_vol) <= 1e-9 * max(1.0, base_vol):
+            return None
+        return base_vol - vol
+    finally:
+        if scratch:
+            try:
+                doc = base.Document
+                # R-7 fail-closed: scrub first; on failure the
+                # scratch feature stays (loud) rather than risk
+                # the rollback set.
+                if _scrub_rollback_or_warn(doc, th):
+                    doc.removeObject(th.Name)
+                    doc.recompute()
+            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
+                _warn_dangerous_swallow('removeObject', _exc)

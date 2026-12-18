@@ -380,6 +380,15 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
 - `ModernDisplayCmd.py` — the R-18 re-export shims for the
   four split-out clusters (Packs, DeleteGuard, Selection,
   Commands) plus the live rebound-state delegation.
+- `ModernDisplayRollback.py` — the headless rollback-scrub
+  leaf (imports FreeCAD (App) and the Events leaf only):
+  `scrub_rollback_or_warn` (fail-closed scrub of the
+  rollback set before any delete, via the events service)
+  and `_warn_dangerous_swallow`, split out of
+  `ModernDisplayPanelBase.py` / `ModernDisplayGuided.py`
+  in R-18 slice 44; PanelBase and GuidedCore delegate to
+  it, so panel, assembly, core and removed-volume scrubs
+  all run the one implementation.
 - `ModernDisplayGuidedCore.py` — the headless F12 loft/sweep,
   F8 extent and F7 parameter-binding helpers, the Piece 2
   revolve core (axis / tool shape / operation), the sketch
@@ -450,12 +459,17 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   `_link_pair` / `_whole_sketch_link` /
   `_split_body_tool` / `_friendly_type_name` and
   helpers; the edit-snapshot remainder stays in
-  Guided),
+  Guided) and the removed-volume trio plus warn /
+  scrub pair names (slice 44: `fillet_removed_volume`
+  / `chamfer_removed_volume` / `shell_removed_volume`
+  / `_warn_dangerous_swallow` /
+  `_scrub_rollback_or_warn`; the warn helper and scrub
+  implementation live in `ModernDisplayRollback.py`),
   plus the `profile_faces` /
   `tool_interval` / `tool_shape_from_faces` /
   `_base_shape` / `_detect_from_tool` helpers both sides
   call (split out of `ModernDisplayGuided.py` in R-18
-  slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40 and 42; Guided re-exports every name, so
+  slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42 and 44; Guided re-exports every name, so
   old paths still work).
 - `ModernDisplaySketchCore.py` — the headless S6 spline core
   (fit-point / control-point curve builders, natural tangents,

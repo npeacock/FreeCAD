@@ -100,7 +100,12 @@ they differ, this package wins and the mirror is re-synced
   same GuidedCore (slice 42), plus the Gui command
   classes and `_show_dialog` in
   `ModernDisplayCommands.py` behind the Cmd shim
-  (slice 43), plus
+  (slice 43), plus the removed-volume trio and
+  warn / scrub pair in the same GuidedCore behind
+  the Guided shim, with the warn helper and scrub
+  implementation in the new headless leaf
+  `ModernDisplayRollback.py` (slice 44, final
+  slice), plus
   the S6 spline headless
   core, the HX-1 sketch-contrast cluster, the core
   status / plane-pick / grid+snap cluster, the S2

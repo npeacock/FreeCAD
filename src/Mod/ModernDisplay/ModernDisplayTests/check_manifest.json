@@ -4355,10 +4355,34 @@
     "r18s43_globals_resolve_to_defining_modules",
     "r18s43_registry_command_paths_resolve",
     "r18s43_resources_and_isactive_agree",
-    "r18s43_cmd_shim_still_intact"
+    "r18s43_cmd_shim_still_intact",
+    "r18s44_rollback_module_imports",
+    "r18s44_identity__warn_dangerous_swallow",
+    "r18s44_identity__scrub_rollback_or_warn",
+    "r18s44_identity_fillet_removed_volume",
+    "r18s44_identity_chamfer_removed_volume",
+    "r18s44_identity_shell_removed_volume",
+    "r18s44_all_moved_names_identity",
+    "r18s44_moved_defs_live_in_new_homes",
+    "r18s44_guided_source_has_no_moved_defs",
+    "r18s44_panelbase_delegate_source",
+    "r18s44_rollback_exact_imports",
+    "r18s44_guidedcore_exact_imports",
+    "r18s44_fresh_guidedcore_first_no_cycle",
+    "r18s44_fresh_guided_first_identity",
+    "r18s44_fresh_rollback_first_no_cycle",
+    "r18s44_fresh_panelbase_first_no_cycle",
+    "r18s44_globals_and_defaults",
+    "r18s44_staying_code_stayed_in_guided",
+    "r18s44_trio_values_agree",
+    "r18s44_scrub_semantics_agree",
+    "r18s44_panelbase_method_scrub_agree",
+    "r18s44_warn_agree",
+    "r18s44_live_delegation_leaf_patch",
+    "r18s44_scrub_failure_blocks_delete"
    ]
   },
-  "total": 1068
+  "total": 1092
  },
  "r19_gui": {
   "gates": {

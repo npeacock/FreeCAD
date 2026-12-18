@@ -68,7 +68,7 @@ SUITES = {
     "r16": [("verify_r16_gui", "verify_r16_gui.py", "r16_gui")],
     # R-17 seam tidy.
     "r17": [("verify_r17_gui", "verify_r17_gui.py", "r17_gui")],
-    # R-18 file splits, slices 1-43 (packs, delete guard +
+    # R-18 file splits, slices 1-44 (packs, delete guard +
     # toggles, then selection, then the Gui command classes
     # + _show_dialog (slice 43), out of Cmd behind shims; then
     # the Guided F12/F8/F7 headless cluster, the Piece 2
@@ -85,7 +85,10 @@ SUITES = {
     # the Fillet / Chamfer / Shell face / base
     # helpers and create functions and the
     # edit-snapshot helpers-first subset plus
-    # midplane pair out
+    # midplane pair and the removed-volume trio
+    # + warn / scrub pair (slice 44, final; warn /
+    # scrub implementation in the new headless
+    # ModernDisplayRollback leaf) out
     # of Guided;
     # then the S6 spline headless
     # core, the HX-1 sketch-contrast cluster, the core

@@ -765,7 +765,31 @@ from ModernDisplayPanelBase import GuidedTaskPanelBase
 # unchanged.  GuidedCore still never imports
 # Guided, Sketch or SketchCore (no cycle either
 # import order).  Functions only, no rebound
-# state (writer audit, slice 42).
+# state (writer audit, slice 42) and the
+# removed-volume trio + warn / scrub pair
+# (slice 44: fillet_removed_volume /
+# chamfer_removed_volume / shell_removed_volume /
+# _warn_dangerous_swallow /
+# _scrub_rollback_or_warn; the Fillet, Chamfer and
+# Shell panels stay below).  Import-home decision
+# (deliberate, serial): the trio moved verbatim to
+# GuidedCore; the warn / scrub pair it calls got a
+# headless home first -- the new leaf
+# ModernDisplayRollback (FreeCAD (App) + the Events
+# leaf only, never Gui / Qt / a panel module) hosts
+# the scrub implementation verbatim out of
+# ModernDisplayPanelBase plus
+# _warn_dangerous_swallow verbatim from below;
+# GuidedCore imports the warn helper from the leaf
+# and delegates its scrub name to it, PanelBase
+# delegates to the same leaf, so every scrub runs
+# the one fail-closed implementation (F11 / R-7).
+# GuidedCore exact-import set gains the leaf and
+# nothing else; it still never imports Guided,
+# Sketch, SketchCore or PanelBase, and the leaf
+# imports none of them, so no cycle either import
+# order.  Functions only, no rebound state (writer
+# audit, slice 44).
 # from their new home.  These are the same objects, not
 # copies; no rebound state is involved.
 # create_sketch (locally imports ModernDisplaySketch) and
@@ -944,6 +968,11 @@ from ModernDisplayGuidedCore import (  # noqa: F401
     _whole_sketch_link,
     _split_body_tool,
     _friendly_type_name,
+    _warn_dangerous_swallow,
+    _scrub_rollback_or_warn,
+    fillet_removed_volume,
+    chamfer_removed_volume,
+    shell_removed_volume,
 )
 
 try:
@@ -964,15 +993,13 @@ except Exception:  # noqa: BLE001 - headless
 
 
 
-def _warn_dangerous_swallow(action, exc):
-    """Warn instead of silently swallowing a failed delete /
-    expression write (R-10 C-S5): the caller still continues
-    best-effort, but the failure leaves a trail."""
-    try:
-        App.Console.PrintWarning(
-            "ModernDisplay: %s failed (%s)\n" % (action, exc))
-    except Exception:
-        pass
+# _warn_dangerous_swallow moved verbatim to the
+# headless leaf ModernDisplayRollback in R-18
+# slice 44 (with the scrub implementation, out of
+# ModernDisplayPanelBase) and is re-exported above
+# through GuidedCore; every staying caller below
+# resolves it through the shim.  See the slice-44
+# shim comment above for the import-home decision.
 
 
 # feature_midplane / write_side_type moved verbatim
@@ -2201,84 +2228,29 @@ def route_click_to_sketch_region(panel, pnt):
 # either import order).  Functions only, no
 # rebound state (writer audit, slice 40).  The
 # removed-volume trio and the warn / scrub pair
-# stay below: the scrub helper delegates to
-# ModernDisplayPanelBase, whose guarded Gui / Qt
-# imports do not belong in the headless core, so
-# that pair still needs a deliberate home
-# decision, not a verbatim move.
+# moved in R-18 slice 44 (trio verbatim to
+# GuidedCore; warn / scrub implementation to the
+# headless leaf ModernDisplayRollback, PanelBase
+# and GuidedCore delegating to it) and are
+# re-exported above.
 
 
-def _scrub_rollback_or_warn(doc, obj):
-    """Scrub ``obj`` from the rollback set before deleting it
-    (F11 rule; R-7 fail-closed).  Returns True only when the
-    object is provably out of the set -- the caller must NOT
-    delete on False.  R-9: the scrub runs through the leaf
-    events service, never a timeline import."""
-    return _PanelBase.scrub_rollback_or_warn(doc, obj)
+# _scrub_rollback_or_warn moved to
+# ModernDisplayGuidedCore in R-18 slice 44 as a
+# delegate to the headless leaf
+# ModernDisplayRollback (which hosts the scrub
+# implementation verbatim out of
+# ModernDisplayPanelBase; PanelBase delegates to
+# the same leaf) and is re-exported above; the
+# staying callers below resolve it through the
+# shim.  See the slice-44 shim comment above.
 
 
-def fillet_removed_volume(body, base, subs, radius, feature=None):
-    """Signed volume change (base - filleted) in mm^3 for a Fillet
-    with ``subs`` (edge and/or face subnames) at ``radius`` on
-    ``base`` (the feature whose edges/faces the subs name), or None
-    when there is no base solid, no subs, or the fillet does not
-    build.
-
-    Positive = material removed (convex edge — the usual case);
-    negative = material added (concave edge).  When ``feature`` is
-    given it is the live Fillet (already synced by the panel) and
-    its validity is read, never its stale shape: a too-large radius
-    leaves the feature Invalid with the LAST GOOD shape still
-    attached (probe p6c_probe: r=10 on the corpus solid keeps the
-    r=1 volume 2376.8157), so a delta read off the stale shape
-    would lie.  Without a feature a scratch Fillet is built,
-    measured, and removed again (the Tip is restored by the
-    recompute after removal).
-    """
-    if base is None or not subs:
-        return None
-    try:
-        base_shape = base.Shape
-        if base_shape is None or base_shape.isNull():
-            return None
-        base_vol = float(base_shape.Volume)
-    except Exception:
-        return None
-    fil = feature
-    scratch = False
-    if fil is None:
-        try:
-            doc = base.Document
-            fil = doc.addObject("PartDesign::Fillet", "FilletScratch")
-            body.addObject(fil)
-            scratch = True
-        except Exception:
-            return None
-    try:
-        if scratch:
-            fil.Base = (base, list(subs))
-            fil.Radius = float(radius)
-            base.Document.recompute()
-        if not fil.isValid():
-            return None
-        try:
-            if fil.Shape is None or fil.Shape.isNull():
-                return None
-            return base_vol - float(fil.Shape.Volume)
-        except Exception:
-            return None
-    finally:
-        if scratch:
-            try:
-                doc = base.Document
-                # R-7 fail-closed: scrub first; on failure the
-                # scratch feature stays (loud) rather than risk
-                # the rollback set.
-                if _scrub_rollback_or_warn(doc, fil):
-                    doc.removeObject(fil.Name)
-                    doc.recompute()
-            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
-                _warn_dangerous_swallow('removeObject', _exc)
+# fillet_removed_volume moved verbatim to
+# ModernDisplayGuidedCore in R-18 slice 44 and
+# is re-exported above; the panel code below
+# resolves it through the shim.  See the
+# slice-44 shim comment above.
 
 
 # create_guided_fillet moved verbatim to
@@ -2287,76 +2259,11 @@ def fillet_removed_volume(body, base, subs, radius, feature=None):
 # import; see the slice-40 stub above).
 
 
-def chamfer_removed_volume(body, base, subs, size, feature=None,
-                           chamfertype="Equal distance", size2=0.0,
-                           angle=45.0, flip=False):
-    """Signed volume change (base - chamfered) in mm^3 for a Chamfer
-    with ``subs`` (edge and/or face subnames) at ``size`` on
-    ``base`` (the feature whose edges/faces the subs name), or None
-    when there is no base solid, no subs, or the chamfer does not
-    build.
-
-    Positive = material removed (convex edge — the usual case);
-    negative = material added (concave edge).  When ``feature`` is
-    given it is the live Chamfer (already synced by the panel) and
-    its validity is read, never its stale shape: a too-large size
-    leaves the feature Invalid with the LAST GOOD shape still
-    attached (probe p6d_probe: s=10 on the block keeps the s=6 volume
-    820.0), so a delta read off the stale shape
-    would lie.  Without a feature a scratch Chamfer is built,
-    measured, and removed again (the Tip is restored by the
-    recompute after removal).  F9: ``chamfertype`` / ``size2`` /
-    ``angle`` / ``flip`` ride along (the scratch build sets them;
-    the live feature already carries them from the panel).
-    """
-    if base is None or not subs:
-        return None
-    try:
-        base_shape = base.Shape
-        if base_shape is None or base_shape.isNull():
-            return None
-        base_vol = float(base_shape.Volume)
-    except Exception:
-        return None
-    cham = feature
-    scratch = False
-    if cham is None:
-        try:
-            doc = base.Document
-            cham = doc.addObject("PartDesign::Chamfer", "ChamferScratch")
-            body.addObject(cham)
-            scratch = True
-        except Exception:
-            return None
-    try:
-        if scratch:
-            cham.Base = (base, list(subs))
-            cham.ChamferType = chamfertype
-            cham.Size = float(size)
-            cham.Size2 = float(size2)
-            cham.Angle = float(angle)
-            cham.FlipDirection = bool(flip)
-            base.Document.recompute()
-        if not cham.isValid():
-            return None
-        try:
-            if cham.Shape is None or cham.Shape.isNull():
-                return None
-            return base_vol - float(cham.Shape.Volume)
-        except Exception:
-            return None
-    finally:
-        if scratch:
-            try:
-                doc = base.Document
-                # R-7 fail-closed: scrub first; on failure the
-                # scratch feature stays (loud) rather than risk
-                # the rollback set.
-                if _scrub_rollback_or_warn(doc, cham):
-                    doc.removeObject(cham.Name)
-                    doc.recompute()
-            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
-                _warn_dangerous_swallow('removeObject', _exc)
+# chamfer_removed_volume moved verbatim to
+# ModernDisplayGuidedCore in R-18 slice 44 and
+# is re-exported above; the panel code below
+# resolves it through the shim.  See the
+# slice-44 shim comment above.
 
 
 # create_guided_chamfer and the Chamfer / Shell
@@ -2396,110 +2303,17 @@ def chamfer_removed_volume(body, base, subs, size, feature=None,
 # import order).  Functions only, no rebound
 # state (writer audit, slice 39).  The
 # removed-volume trio and the warn / scrub pair
-# stay below: the scrub helper delegates to
-# ModernDisplayPanelBase, whose guarded Gui / Qt
-# imports do not belong in the headless core, so
-# that pair still needs a deliberate home
-# decision, not a verbatim move.
+# moved in R-18 slice 44 (trio verbatim to
+# GuidedCore; warn / scrub implementation to the
+# headless leaf ModernDisplayRollback, PanelBase
+# and GuidedCore delegating to it) and are
+# re-exported above.
 
-def shell_removed_volume(body, base, subs, thickness, feature=None,
-                         direction="Inside", per_face=None):
-    """Net material removed (base - shelled) in mm^3 for a Shell
-    with ``subs`` (face subnames to remove) at ``thickness`` on
-    ``base`` (the feature whose faces the subs name), or None when
-    there is no base solid, no subs, or the shell does not build.
-
-    THE BUILD TEST IS GEOMETRIC, not ``isValid()``: stock
-    ``PartDesign::Thickness`` reports valid=True with the BASE
-    solid still attached when the thickness is too large (probes
-    p10a_probe / p10a_probe4, Dec 6: t=6 on the 10 mm block stays
-    valid, State Up-to-date, vol 1000, 6 faces), so validity alone
-    would let a failed shell pass as built.  A shell that builds
-    CHANGES the volume; a failed shell keeps the base volume
-    exactly (the shape is the base solid) — in EVERY direction:
-    an outward shell (Skin, Reversed False) or a Both shell
-    (RectoVerso) can build with a volume ABOVE the base
-    (F9 probe: outward t=6 on the 10 mm block builds at
-    5714.34), so the test is ``abs(vol - base) > eps``, not
-    ``vol < base``.  The returned number stays base - shelled
-    (net material removed; negative when the wall adds more than
-    the cavity takes away — a large outward shell).  ``isValid()``
-    is still read first — an invalid feature with a stale good
-    shape would lie the other way.  When ``feature`` is given it
-    is the live Thickness (already synced by the panel — its own
-    Mode / Reversed are the truth, ``direction`` is ignored).
-    Without a feature a scratch Thickness is built in the given
-    ``direction``, measured, and removed again (the Tip is
-    restored by the recompute after removal). ``per_face`` is a
-    list of (subname, thickness) rows for the scratch build; with
-    a live ``feature`` it is ignored — the feature already carries
-    its own per-face table.
-    """
-    if base is None or not subs:
-        return None
-    try:
-        base_shape = base.Shape
-        if base_shape is None or base_shape.isNull():
-            return None
-        base_vol = float(base_shape.Volume)
-    except Exception:
-        return None
-    th = feature
-    scratch = False
-    if th is None:
-        try:
-            doc = base.Document
-            th = doc.addObject("PartDesign::Thickness", "ThicknessScratch")
-            body.addObject(th)
-            scratch = True
-        except Exception:
-            return None
-    try:
-        if scratch:
-            th.Base = (base, list(subs))
-            th.Value = float(thickness)
-            # F9: the scratch build follows the direction (the
-            # panel's live feature already carries it).
-            if direction == "Both":
-                th.Mode = "RectoVerso"
-                th.Reversed = False
-            elif direction == "Outside":
-                th.Mode = "Skin"
-                th.Reversed = False
-            else:
-                th.Mode = "Skin"
-                th.Reversed = True
-            th.Join = "Arc"
-            if per_face:
-                th.ThicknessFaces = (base, [s for s, _v in per_face])
-                th.ThicknessValues = [float(v) for _s, v in per_face]
-            base.Document.recompute()
-        if not th.isValid():
-            return None
-        try:
-            if th.Shape is None or th.Shape.isNull():
-                return None
-            vol = float(th.Shape.Volume)
-        except Exception:
-            return None
-        # F9: the build test is "the volume CHANGED" — an outward
-        # or Both shell can build above the base volume (see the
-        # docstring), while a failed shell keeps it exactly.
-        if abs(vol - base_vol) <= 1e-9 * max(1.0, base_vol):
-            return None
-        return base_vol - vol
-    finally:
-        if scratch:
-            try:
-                doc = base.Document
-                # R-7 fail-closed: scrub first; on failure the
-                # scratch feature stays (loud) rather than risk
-                # the rollback set.
-                if _scrub_rollback_or_warn(doc, th):
-                    doc.removeObject(th.Name)
-                    doc.recompute()
-            except Exception as _exc:  # noqa: BLE001 - warn (R-10)
-                _warn_dangerous_swallow('removeObject', _exc)
+# shell_removed_volume moved verbatim to
+# ModernDisplayGuidedCore in R-18 slice 44 and
+# is re-exported above; the panel code below
+# resolves it through the shim.  See the
+# slice-44 shim comment above.
 
 
 # create_guided_shell moved verbatim to

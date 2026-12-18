@@ -42,8 +42,8 @@ Subclass hooks (defaults are safe no-ops / refuse):
 
 Headless-safe: importing this module needs no Gui.  The class is
 defined either way; Gui-only behaviour guards on availability.
-Gui-layer Python only; imports the leaf events and assumption-log
-modules and nothing else from Modern Display.
+Gui-layer Python only; imports the leaf rollback and
+assumption-log modules and nothing else from Modern Display.
 """
 
 import re
@@ -51,7 +51,7 @@ import re
 import FreeCAD as App
 
 import ModernDisplayAssumptions as _Assumptions
-import ModernDisplayEvents as _Events
+import ModernDisplayRollback as _Rollback
 
 try:
     import FreeCADGui as Gui
@@ -230,35 +230,16 @@ def scrub_rollback_or_warn(doc, obj):
     """Scrub ``obj`` from the rollback set before deleting it
     (F11 rule; R-7 fail-closed, via the leaf events service).
     Returns True only when the object is provably out of the
-    set -- the caller must NOT delete on False."""
-    if obj is None:
-        return True
-    # HX-1 (c): an already-deleted object (the transaction abort
-    # removed it) is provably out of the rollback set — scrubbing
-    # it raised "Cannot access attribute 'Name' of deleted
-    # object" as a report-view warning on every Cancel.
-    try:
-        _name = obj.Name
-    except Exception:
-        return True
-    if doc is not None:
-        try:
-            if doc.getObject(_name) is None:
-                return True
-        except Exception:
-            pass
-    try:
-        _Events.scrub_rollback(doc, obj)
-        return True
-    except Exception as exc:  # noqa: BLE001 - warn, abort delete
-        try:
-            App.Console.PrintWarning(
-                "ModernDisplay: rollback scrub failed for %s (%s) "
-                "-- delete aborted\n"
-                % (getattr(obj, "Name", obj), exc))
-        except Exception:
-            pass
-        return False
+    set -- the caller must NOT delete on False.
+
+    R-18 slice 44: the implementation moved verbatim to the
+    headless leaf ModernDisplayRollback (App + Events only)
+    so the guided core can scrub without importing this
+    Gui-layer module; this delegate keeps the PanelBase path
+    resolving for every panel and assembly caller, identical
+    behaviour, and looks the leaf function up at call time.
+    """
+    return _Rollback.scrub_rollback_or_warn(doc, obj)
 
 
 

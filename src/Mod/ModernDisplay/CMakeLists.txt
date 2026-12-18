@@ -13,6 +13,7 @@ SET(ModernDisplay_SRCS
     ModernDisplaySelection.py
     ModernDisplayRegistry.py
     ModernDisplayEvents.py
+    ModernDisplayRollback.py
     ModernDisplayAssumptions.py
     ModernDisplayParameters.py
     ModernDisplayPanelBase.py

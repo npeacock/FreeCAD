@@ -636,7 +636,44 @@
 # earlier staying-code witnesses that named command
 # classes as Cmd-resident (slices 1-3) now name
 # ModernDisplayCommands as their home; check names
-# and counts unchanged.
+# and counts unchanged.  Slice 44 (final slice): the
+# removed-volume trio (fillet_removed_volume /
+# chamfer_removed_volume / shell_removed_volume) moved
+# verbatim from ModernDisplayGuided into
+# ModernDisplayGuidedCore behind the Guided shim, and
+# the warn / scrub pair it calls got a headless home
+# first -- the new leaf ModernDisplayRollback (imports
+# FreeCAD (App) and the Events leaf only, never Gui /
+# Qt / a panel module) hosts scrub_rollback_or_warn
+# verbatim out of ModernDisplayPanelBase plus
+# _warn_dangerous_swallow verbatim out of Guided.
+# Import-home decision (deliberate, serial):
+# GuidedCore imports the warn helper from the leaf
+# and delegates its _scrub_rollback_or_warn to it,
+# PanelBase delegates to the same leaf (both call-time
+# lookups, so replacing the leaf function is honoured
+# by panel, assembly, core and trio scrubs alike);
+# GuidedCore exact-import set gains the leaf and
+# nothing else (every earlier exact-import witness
+# list updated together), it still never imports
+# Guided, Sketch, SketchCore or PanelBase, and the
+# leaf imports none of them, so no cycle in any fresh
+# import order.  Scrub semantics unchanged and
+# fail-closed (F11 / R-7): scrub first through the
+# events service (the timeline hook
+# remove_from_rollback_excluded when loaded, the
+# provable direct scrub when not), never delete on
+# False, doc.RollbackExcluded never holds a deleted
+# object.  No rebound state, no monkeypatch writers
+# on the five names (writer audit), so the plain
+# re-export plus the two delegates are exact; the
+# gate monkeypatch point is the defining leaf.
+# Earlier staying-code / fresh-interpreter witnesses
+# named the trio and the warn / scrub pair, so they
+# now name the edit-snapshot remainder, create_sketch,
+# route_click_to_sketch_region and active_body (the
+# Guided top level that stays, with the Gui panel
+# block); check names and counts unchanged.
 # This gate pins the split contract
 # for all of them: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
@@ -1178,6 +1215,16 @@ WarmSearchBarCacheCommand SettingsCommand KeyMapCommand
 ShowTaskStripCommand HideTaskStripCommand
 ShowTimelineStripCommand HideTimelineStripCommand
 ToggleComboViewCommand""".split()
+
+
+# Every name R-18 slice 44 moved (the removed-volume
+# trio + warn / scrub pair: 5 functions; the trio and
+# the scrub delegate live in GuidedCore, the warn
+# helper and the scrub implementation in the new
+# Rollback leaf).
+MOVED_S44 = """_warn_dangerous_swallow
+_scrub_rollback_or_warn fillet_removed_volume
+chamfer_removed_volume shell_removed_volume""".split()
 
 
 def _top_level_defs(path):
@@ -2874,9 +2921,9 @@ def _fresh_import_order_s30(first, second):
         " is Core.create_guided_pocket"
         " and Core.create_guided_pocket.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.fillet_removed_volume.__module__"
+        " and Guided.edit_snapshot_for_feature.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        " and not hasattr(Core, 'edit_snapshot_for_feature'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s30-fresh-home-")
     env = dict(_os.environ)
@@ -2937,9 +2984,9 @@ def _fresh_import_order_s31(first, second):
         " is Core.create_guided_mirror"
         " and Core.create_guided_mirror.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.fillet_removed_volume.__module__"
+        " and Guided.edit_snapshot_for_feature.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        " and not hasattr(Core, 'edit_snapshot_for_feature'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s31-fresh-home-")
     env = dict(_os.environ)
@@ -2997,9 +3044,9 @@ def _fresh_import_order_s32(first, second):
         " is Core.create_guided_offset_plane"
         " and Core.create_guided_offset_plane.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.fillet_removed_volume.__module__"
+        " and Guided.edit_snapshot_for_feature.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        " and not hasattr(Core, 'edit_snapshot_for_feature'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s32-fresh-home-")
     env = dict(_os.environ)
@@ -3053,9 +3100,9 @@ def _fresh_import_order_s33(first, second):
         " for n in %r)"
         " and Core.create_guided_split.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.fillet_removed_volume.__module__"
+        " and Guided.edit_snapshot_for_feature.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        " and not hasattr(Core, 'edit_snapshot_for_feature'))\n"
         % (first, second, second, MOVED_S33))
     home = _tempfile.mkdtemp(prefix="r18s33-fresh-home-")
     env = dict(_os.environ)
@@ -3108,9 +3155,9 @@ def _fresh_import_order_s34(first, second):
         " for n in %r)"
         " and Core.hole_thread_cut_diameter.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.fillet_removed_volume.__module__"
+        " and Guided.edit_snapshot_for_feature.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        " and not hasattr(Core, 'edit_snapshot_for_feature'))\n"
         % (first, second, second, MOVED_S34))
     home = _tempfile.mkdtemp(prefix="r18s34-fresh-home-")
     env = dict(_os.environ)
@@ -3165,9 +3212,9 @@ def _fresh_import_order_s35(first, second):
         " for n in %r)"
         " and Core.create_guided_hole.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.fillet_removed_volume.__module__"
+        " and Guided.edit_snapshot_for_feature.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        " and not hasattr(Core, 'edit_snapshot_for_feature'))\n"
         % (first, second, second, MOVED_S35))
     home = _tempfile.mkdtemp(prefix="r18s35-fresh-home-")
     env = dict(_os.environ)
@@ -3222,9 +3269,9 @@ def _fresh_import_order_s36(first, second):
         " for n in %r)"
         " and Core.hole_presets_load.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.fillet_removed_volume.__module__"
+        " and Guided.edit_snapshot_for_feature.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        " and not hasattr(Core, 'edit_snapshot_for_feature'))\n"
         % (first, second, second, MOVED_S36))
     home = _tempfile.mkdtemp(prefix="r18s36-fresh-home-")
     env = dict(_os.environ)
@@ -3335,9 +3382,9 @@ def _fresh_import_order_s38(first, second):
         " for n in %r)"
         " and Core.create_guided_loft.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.fillet_removed_volume.__module__"
+        " and Guided.edit_snapshot_for_feature.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        " and not hasattr(Core, 'edit_snapshot_for_feature'))\n"
         % (first, second, second, MOVED_S38))
     home = _tempfile.mkdtemp(prefix="r18s38-fresh-home-")
     env = dict(_os.environ)
@@ -3391,9 +3438,9 @@ def _fresh_import_order_s39(first, second):
         " for n in %r)"
         " and Core.tangent_chain_edges.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.fillet_removed_volume.__module__"
+        " and Guided.edit_snapshot_for_feature.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        " and not hasattr(Core, 'edit_snapshot_for_feature'))\n"
         % (first, second, second, MOVED_S39))
     home = _tempfile.mkdtemp(prefix="r18s39-fresh-home-")
     env = dict(_os.environ)
@@ -3446,9 +3493,9 @@ def _fresh_import_order_s40(first, second):
         " for n in %r)"
         " and Core.face_edges.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.fillet_removed_volume.__module__"
+        " and Guided.edit_snapshot_for_feature.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        " and not hasattr(Core, 'edit_snapshot_for_feature'))\n"
         % (first, second, second, MOVED_S40))
     home = _tempfile.mkdtemp(prefix="r18s40-fresh-home-")
     env = dict(_os.environ)
@@ -3645,6 +3692,90 @@ def _fresh_import_order_s43(first, second):
             and not second_loaded), (
         "rc=%s second_loaded=%s identity=%s tail=%s"
         % (proc.returncode, second_loaded, identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s44(first, second):
+    """Slice-44 twin of _fresh_import_order_s42: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Guided / PanelBase /
+    Sketch) was pulled in, then import ``second`` and
+    report shim identity for the removed-volume trio
+    + warn / scrub pair.  GuidedCore-first must pull
+    in the Rollback leaf but neither Guided, PanelBase
+    nor Sketch (GuidedCore stays headless);
+    Rollback-first must pull in none of GuidedCore,
+    Guided, PanelBase or Sketch (the leaf imports App
+    + Events only); PanelBase-first must pull in the
+    leaf but not GuidedCore / Guided / Sketch;
+    Guided-first legitimately pulls GuidedCore and
+    the leaf in through the shim."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S44_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S44_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "print('R18S44_PANELBASE_LOADED',"
+        " 'ModernDisplayPanelBase' in sys.modules)\n"
+        "print('R18S44_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "print('R18S44_ROLLBACK_LOADED',"
+        " 'ModernDisplayRollback' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "import ModernDisplayRollback as Rollback\n"
+        "import ModernDisplayPanelBase as PanelBase\n"
+        "print('R18S44_IDENTITY',"
+        " all(getattr(Guided, n) is getattr(Core, n)"
+        " for n in %r)"
+        " and Core.fillet_removed_volume.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Core._warn_dangerous_swallow"
+        " is Rollback._warn_dangerous_swallow"
+        " and Rollback.scrub_rollback_or_warn.__module__"
+        " == 'ModernDisplayRollback'"
+        " and Guided.edit_snapshot_for_feature.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'edit_snapshot_for_feature')"
+        " and not hasattr(Core, 'create_sketch'))\n"
+        % (first, second, second, MOVED_S44))
+    home = _tempfile.mkdtemp(prefix="r18s44-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s44_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S44_SECOND_LOADED True" in out
+    guided_loaded = "R18S44_GUIDED_LOADED True" in out
+    panelbase_loaded = "R18S44_PANELBASE_LOADED True" in out
+    sketch_loaded = "R18S44_SKETCH_LOADED True" in out
+    rollback_loaded = "R18S44_ROLLBACK_LOADED True" in out
+    identity = "R18S44_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded
+            and (not panelbase_loaded
+                 or first == "ModernDisplayPanelBase")
+            and not sketch_loaded
+            and rollback_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s "
+        "panelbase_loaded=%s sketch_loaded=%s "
+        "rollback_loaded=%s identity=%s tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           panelbase_loaded, sketch_loaded,
+           rollback_loaded, identity,
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
@@ -4122,7 +4253,8 @@ try:
           "ModernDisplayGuided" not in core_imports
           and sorted(set(core_imports))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports)))
 
@@ -4156,13 +4288,13 @@ try:
           is Core.tool_shape_from_faces)
 
     check("r18s4_staying_code_stayed_in_guided",
-          Guided.chamfer_removed_volume.__module__
+          Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.fillet_removed_volume.__module__
+          and Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
           and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "chamfer_removed_volume")
+          and not hasattr(Core, "guided_edit_fallback_reason")
           and not hasattr(Core, "GuidedExtrudePanel"))
 
     check("r18s4_parameter_aliases_resolve_to_leaf",
@@ -4251,7 +4383,8 @@ try:
           "ModernDisplayGuided" not in core_imports
           and sorted(set(core_imports))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports)))
 
@@ -4283,15 +4416,15 @@ try:
               "resolve_axis"] is Core.resolve_axis)
 
     check("r18s5_staying_code_stayed_in_guided",
-          Guided.chamfer_removed_volume.__module__
+          Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.shell_removed_volume.__module__
+          and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
           and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
           and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "chamfer_removed_volume")
+          and not hasattr(Core, "guided_edit_fallback_reason")
           and not hasattr(Core, "route_click_to_sketch_region"))
 
     # Pure helpers agree on both paths.
@@ -9831,7 +9964,8 @@ try:
           and "FreeCADGui" not in core_imports26
           and sorted(set(core_imports26))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports26)))
 
@@ -10026,7 +10160,8 @@ try:
           and "FreeCADGui" not in core_imports27
           and sorted(set(core_imports27))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports27)))
 
@@ -10195,7 +10330,8 @@ try:
           and "ModernDisplayGuided" not in core_imports28
           and sorted(set(core_imports28))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports28)))
 
@@ -10335,7 +10471,8 @@ try:
           and "FreeCADGui" not in core_imports29
           and sorted(set(core_imports29))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports29)))
 
@@ -10476,7 +10613,8 @@ try:
           and "FreeCADGui" not in core_imports30
           and sorted(set(core_imports30))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports30)))
 
@@ -10518,17 +10656,17 @@ try:
           == (5.0, True))
 
     check("r18s30_staying_code_stayed_in_guided",
-          Guided.fillet_removed_volume.__module__
+          Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
-          and Guided.chamfer_removed_volume.__module__
+          and Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.shell_removed_volume.__module__
+          and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
           and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "fillet_removed_volume")
-          and not hasattr(Core, "chamfer_removed_volume")
-          and not hasattr(Core, "shell_removed_volume")
+          and not hasattr(Core, "edit_snapshot_for_feature")
+          and not hasattr(Core, "guided_edit_fallback_reason")
+          and not hasattr(Core, "create_sketch")
           and not hasattr(Core, "route_click_to_sketch_region"))
 
     check("r18s30_params_and_refusal_agree",
@@ -10711,7 +10849,8 @@ try:
           and "FreeCADGui" not in core_imports31
           and sorted(set(core_imports31))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports31)))
 
@@ -10740,18 +10879,18 @@ try:
           and Core.create_guided_mirror.__defaults__ is None)
 
     check("r18s31_staying_code_stayed_in_guided",
-          Guided.chamfer_removed_volume.__module__
+          Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.shell_removed_volume.__module__
+          and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and Guided._warn_dangerous_swallow.__module__
+          and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
-          and Guided.fillet_removed_volume.__module__
+          and Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "chamfer_removed_volume")
-          and not hasattr(Core, "shell_removed_volume")
-          and not hasattr(Core, "_warn_dangerous_swallow")
-          and not hasattr(Core, "fillet_removed_volume"))
+          and not hasattr(Core, "guided_edit_fallback_reason")
+          and not hasattr(Core, "create_sketch")
+          and not hasattr(Core, "route_click_to_sketch_region")
+          and not hasattr(Core, "edit_snapshot_for_feature"))
 
     def _origin31(body, role):
         return [o for o in body.Origin.OriginFeatures
@@ -10955,7 +11094,8 @@ try:
           and "FreeCADGui" not in core_imports32
           and sorted(set(core_imports32))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports32)))
 
@@ -10985,15 +11125,15 @@ try:
           == (0.0, False))
 
     check("r18s32_staying_code_stayed_in_guided",
-          Guided._warn_dangerous_swallow.__module__
+          Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
-          and Guided.chamfer_removed_volume.__module__
+          and Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.fillet_removed_volume.__module__
+          and Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "_warn_dangerous_swallow")
-          and not hasattr(Core, "chamfer_removed_volume")
-          and not hasattr(Core, "fillet_removed_volume"))
+          and not hasattr(Core, "route_click_to_sketch_region")
+          and not hasattr(Core, "guided_edit_fallback_reason")
+          and not hasattr(Core, "edit_snapshot_for_feature"))
 
     check("r18s32_offset_values_agree",
           Guided.offset_plane_offset_mm(0.0) == 0.0
@@ -11207,7 +11347,8 @@ try:
           and "FreeCADGui" not in core_imports33
           and sorted(set(core_imports33))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports33)))
 
@@ -11242,15 +11383,15 @@ try:
                                "create_guided_split")))
 
     check("r18s33_staying_code_stayed_in_guided",
-          Guided.shell_removed_volume.__module__
+          Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and Guided._warn_dangerous_swallow.__module__
+          and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
-          and Guided.fillet_removed_volume.__module__
+          and Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "shell_removed_volume")
-          and not hasattr(Core, "_warn_dangerous_swallow")
-          and not hasattr(Core, "fillet_removed_volume"))
+          and not hasattr(Core, "create_sketch")
+          and not hasattr(Core, "route_click_to_sketch_region")
+          and not hasattr(Core, "edit_snapshot_for_feature"))
 
     def _vec33(v):
         return tuple(round(float(c), 6)
@@ -11530,7 +11671,8 @@ try:
           and "FreeCADGui" not in core_imports34
           and sorted(set(core_imports34))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports34)))
 
@@ -11557,15 +11699,15 @@ try:
           is None)
 
     check("r18s34_staying_code_stayed_in_guided",
-          Guided.fillet_removed_volume.__module__
+          Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
-          and Guided.shell_removed_volume.__module__
+          and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and Guided.chamfer_removed_volume.__module__
+          and Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "fillet_removed_volume")
-          and not hasattr(Core, "shell_removed_volume")
-          and not hasattr(Core, "chamfer_removed_volume"))
+          and not hasattr(Core, "edit_snapshot_for_feature")
+          and not hasattr(Core, "create_sketch")
+          and not hasattr(Core, "guided_edit_fallback_reason"))
 
     check("r18s34_table_shape",
           sorted(Core._HOLE_THREAD_TABLE)
@@ -11749,7 +11891,8 @@ try:
           and "FreeCADGui" not in core_imports35
           and sorted(set(core_imports35))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports35)))
 
@@ -11793,15 +11936,15 @@ try:
               "Hole Depth", 0.0, "Right", "Flat", 118.0))
 
     check("r18s35_staying_code_stayed_in_guided",
-          Guided.fillet_removed_volume.__module__
+          Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
-          and Guided.chamfer_removed_volume.__module__
+          and Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.shell_removed_volume.__module__
+          and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "fillet_removed_volume")
-          and not hasattr(Core, "chamfer_removed_volume")
-          and not hasattr(Core, "shell_removed_volume"))
+          and not hasattr(Core, "edit_snapshot_for_feature")
+          and not hasattr(Core, "guided_edit_fallback_reason")
+          and not hasattr(Core, "create_sketch"))
 
     # Behaviour agree on both paths (values first
     # pinned pre-move through the Guided path,
@@ -12012,7 +12155,8 @@ try:
           and "FreeCADGui" not in core_imports36
           and sorted(set(core_imports36))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports36)))
 
@@ -12043,15 +12187,15 @@ try:
           and Core._MULTI_THICKNESS_SHOW_KEY == "MultiThickness")
 
     check("r18s36_staying_code_stayed_in_guided",
-          Guided.chamfer_removed_volume.__module__
+          Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.shell_removed_volume.__module__
+          and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and Guided.fillet_removed_volume.__module__
+          and Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "chamfer_removed_volume")
-          and not hasattr(Core, "shell_removed_volume")
-          and not hasattr(Core, "fillet_removed_volume"))
+          and not hasattr(Core, "guided_edit_fallback_reason")
+          and not hasattr(Core, "create_sketch")
+          and not hasattr(Core, "edit_snapshot_for_feature"))
 
     # Behaviour agree on both paths (values first
     # pinned pre-move through the Guided path,
@@ -12177,7 +12321,8 @@ try:
           and "ModernDisplayPanelBase" not in core_imports37
           and sorted(set(core_imports37))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports37)))
 
@@ -12222,11 +12367,11 @@ try:
           == "ModernDisplayGuided"
           and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and Guided.chamfer_removed_volume.__module__
+          and Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "route_click_to_sketch_region")
           and not hasattr(Core, "create_sketch")
-          and not hasattr(Core, "chamfer_removed_volume"))
+          and not hasattr(Core, "guided_edit_fallback_reason"))
 
     # Behaviour agree on both paths (values first
     # pinned pre-move through the Guided path,
@@ -12372,7 +12517,8 @@ try:
           and "ModernDisplayPanelBase" not in core_imports38
           and sorted(set(core_imports38))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports38)))
 
@@ -12401,18 +12547,18 @@ try:
                   for n in MOVED_S38))
 
     check("r18s38_staying_code_stayed_in_guided",
-          Guided.fillet_removed_volume.__module__
+          Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
-          and Guided.chamfer_removed_volume.__module__
+          and Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and Guided._warn_dangerous_swallow.__module__
+          and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
-          and Guided._scrub_rollback_or_warn.__module__
+          and Guided.active_body.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "fillet_removed_volume")
-          and not hasattr(Core, "chamfer_removed_volume")
-          and not hasattr(Core, "_warn_dangerous_swallow")
-          and not hasattr(Core, "_scrub_rollback_or_warn"))
+          and not hasattr(Core, "edit_snapshot_for_feature")
+          and not hasattr(Core, "guided_edit_fallback_reason")
+          and not hasattr(Core, "route_click_to_sketch_region")
+          and not hasattr(Core, "active_body"))
 
     # Behaviour agree on both paths (values first
     # pinned pre-move through the Guided path,
@@ -12660,7 +12806,8 @@ try:
           and "ModernDisplayPanelBase" not in core_imports39
           and sorted(set(core_imports39))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports39)))
 
@@ -12705,24 +12852,24 @@ try:
           == "ModernDisplayGuided"
           and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
-          and Guided._scrub_rollback_or_warn.__module__
+          and Guided.active_body.__module__
           == "ModernDisplayGuided"
-          and Guided._warn_dangerous_swallow.__module__
+          and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
-          and Guided.fillet_removed_volume.__module__
+          and Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
-          and Guided.chamfer_removed_volume.__module__
+          and Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.shell_removed_volume.__module__
+          and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "create_sketch")
           and not hasattr(Core, "route_click_to_sketch_region")
           and not hasattr(Core, "ensure_body")
-          and not hasattr(Core, "_scrub_rollback_or_warn")
-          and not hasattr(Core, "_warn_dangerous_swallow")
-          and not hasattr(Core, "fillet_removed_volume")
-          and not hasattr(Core, "chamfer_removed_volume")
-          and not hasattr(Core, "shell_removed_volume"))
+          and not hasattr(Core, "active_body")
+          and not hasattr(Core, "route_click_to_sketch_region")
+          and not hasattr(Core, "edit_snapshot_for_feature")
+          and not hasattr(Core, "guided_edit_fallback_reason")
+          and not hasattr(Core, "create_sketch"))
 
     # Behaviour agree on both paths (values first
     # pinned pre-move through the Guided path,
@@ -12888,7 +13035,8 @@ try:
           and "ModernDisplayPanelBase" not in core_imports40
           and sorted(set(core_imports40))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports40)))
 
@@ -12926,21 +13074,21 @@ try:
                   for n in MOVED_S40))
 
     check("r18s40_staying_code_stayed_in_guided",
-          Guided.fillet_removed_volume.__module__
+          Guided.edit_snapshot_for_feature.__module__
           == "ModernDisplayGuided"
-          and Guided.chamfer_removed_volume.__module__
+          and Guided.guided_edit_fallback_reason.__module__
           == "ModernDisplayGuided"
-          and Guided.shell_removed_volume.__module__
+          and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and Guided._scrub_rollback_or_warn.__module__
+          and Guided.active_body.__module__
           == "ModernDisplayGuided"
-          and Guided._warn_dangerous_swallow.__module__
+          and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "fillet_removed_volume")
-          and not hasattr(Core, "chamfer_removed_volume")
-          and not hasattr(Core, "shell_removed_volume")
-          and not hasattr(Core, "_scrub_rollback_or_warn")
-          and not hasattr(Core, "_warn_dangerous_swallow"))
+          and not hasattr(Core, "edit_snapshot_for_feature")
+          and not hasattr(Core, "guided_edit_fallback_reason")
+          and not hasattr(Core, "create_sketch")
+          and not hasattr(Core, "active_body")
+          and not hasattr(Core, "route_click_to_sketch_region"))
 
     # Behaviour agree on both paths (values first
     # pinned pre-move through the Guided path,
@@ -13136,7 +13284,8 @@ try:
           and "FreeCADGui" not in core_imports41
           and sorted(set(core_imports41))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports41)))
 
@@ -13360,7 +13509,8 @@ try:
           and "ModernDisplayRegistry" not in core_imports42
           and sorted(set(core_imports42))
           == ["BOPTools", "FreeCAD",
-              "ModernDisplayParameters", "Part",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
               "Sketcher", "json", "math"],
           "imports=%s" % sorted(set(core_imports42)))
 
@@ -13730,6 +13880,338 @@ try:
           and not hasattr(Commands, "PACK_NAME")
           and not hasattr(Commands, "install_delete_guard")
           and not hasattr(Commands, "classify_object"))
+
+    # --- R-18 slice 44: rollback leaf + trio (final) ---
+    # Import-home decision (deliberate, serial): trio
+    # verbatim to GuidedCore; warn + scrub impl
+    # verbatim to the new App+Events leaf
+    # ModernDisplayRollback; GuidedCore imports warn
+    # and delegates scrub, PanelBase delegates scrub,
+    # both call-time lookups on the defining leaf.
+    # No rebound state, no monkeypatch writers.
+    import ModernDisplayRollback as Rollback
+    import ModernDisplayPanelBase as PanelBase44
+    import ModernDisplayEvents as Events44
+
+    check("r18s44_rollback_module_imports",
+          Rollback.__name__ == "ModernDisplayRollback"
+          and _os.path.basename(Rollback.__file__)
+          == "ModernDisplayRollback.py",
+          Rollback.__file__)
+
+    for name in MOVED_S44:
+        check("r18s44_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s44_all_moved_names_identity",
+          len(MOVED_S44) == 5
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S44),
+          "moved=%d" % len(MOVED_S44))
+
+    check("r18s44_moved_defs_live_in_new_homes",
+          Core.fillet_removed_volume.__module__
+          == "ModernDisplayGuidedCore"
+          and Core.chamfer_removed_volume.__module__
+          == "ModernDisplayGuidedCore"
+          and Core.shell_removed_volume.__module__
+          == "ModernDisplayGuidedCore"
+          and Core._scrub_rollback_or_warn.__module__
+          == "ModernDisplayGuidedCore"
+          and Rollback._warn_dangerous_swallow.__module__
+          == "ModernDisplayRollback"
+          and Rollback.scrub_rollback_or_warn.__module__
+          == "ModernDisplayRollback"
+          and PanelBase44.scrub_rollback_or_warn.__module__
+          == "ModernDisplayPanelBase")
+
+    guided_defs44 = _top_level_defs(Guided.__file__)
+    check("r18s44_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S44 if n in guided_defs44],
+          "leaked=%s" % [n for n in MOVED_S44
+                         if n in guided_defs44])
+
+    with open(PanelBase44.__file__, encoding="utf-8") as fh:
+        panel_src44 = fh.read()
+    with open(Rollback.__file__, encoding="utf-8") as fh:
+        rollback_src44 = fh.read()
+    check("r18s44_panelbase_delegate_source",
+          "scrub_rollback_or_warn"
+          in _top_level_defs(PanelBase44.__file__)
+          and "return _Rollback.scrub_rollback_or_warn(doc, obj)"
+          in panel_src44
+          and "_Events.scrub_rollback" not in panel_src44
+          and "_Events.scrub_rollback(doc, obj)"
+          in rollback_src44)
+
+    rollback_tree44 = _ast.parse(rollback_src44,
+                                 Rollback.__file__)
+    rollback_imports44 = []
+    for node in _ast.walk(rollback_tree44):
+        if isinstance(node, _ast.Import):
+            rollback_imports44 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            rollback_imports44.append(node.module)
+    check("r18s44_rollback_exact_imports",
+          sorted(set(rollback_imports44))
+          == ["FreeCAD", "ModernDisplayEvents"],
+          "imports=%s" % sorted(set(rollback_imports44)))
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree44 = _ast.parse(fh.read(), Core.__file__)
+    core_imports44 = []
+    for node in _ast.walk(core_tree44):
+        if isinstance(node, _ast.Import):
+            core_imports44 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports44.append(node.module)
+    check("r18s44_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports44
+          and "ModernDisplaySketch" not in core_imports44
+          and "ModernDisplaySketchCore" not in core_imports44
+          and "ModernDisplayPanelBase" not in core_imports44
+          and "SketcherGui" not in core_imports44
+          and "FreeCADGui" not in core_imports44
+          and sorted(set(core_imports44))
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters",
+              "ModernDisplayRollback", "Part",
+              "Sketcher", "json", "math"],
+          "imports=%s" % sorted(set(core_imports44)))
+
+    ok, detail = _fresh_import_order_s44(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s44_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s44(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    # Guided-first legitimately pulls GuidedCore and
+    # the leaf in through the shim; only identity +
+    # clean exit required.
+    check("r18s44_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+    ok, detail = _fresh_import_order_s44(
+        "ModernDisplayRollback", "ModernDisplayGuidedCore")
+    check("r18s44_fresh_rollback_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s44(
+        "ModernDisplayPanelBase", "ModernDisplayGuidedCore")
+    check("r18s44_fresh_panelbase_first_no_cycle", ok, detail)
+
+    check("r18s44_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in ("fillet_removed_volume",
+                        "chamfer_removed_volume",
+                        "shell_removed_volume",
+                        "_scrub_rollback_or_warn"))
+          and Core._warn_dangerous_swallow
+          is Rollback._warn_dangerous_swallow
+          and Core._Rollback is Rollback
+          and PanelBase44._Rollback is Rollback
+          and Rollback._Events is Events44
+          and Core.fillet_removed_volume.__defaults__ == (None,)
+          and Core.chamfer_removed_volume.__defaults__
+          == (None, "Equal distance", 0.0, 45.0, False)
+          and Core.shell_removed_volume.__defaults__
+          == (None, "Inside", None)
+          and Core._warn_dangerous_swallow.__defaults__ is None
+          and Core._scrub_rollback_or_warn.__defaults__ is None
+          and Rollback.scrub_rollback_or_warn.__defaults__
+          is None)
+
+    check("r18s44_staying_code_stayed_in_guided",
+          Guided.edit_snapshot_for_feature.__module__
+          == "ModernDisplayGuided"
+          and Guided.guided_edit_fallback_reason.__module__
+          == "ModernDisplayGuided"
+          and Guided._announce_guided_edit_fallback.__module__
+          == "ModernDisplayGuided"
+          and Guided._edit_snapshot_dict.__module__
+          == "ModernDisplayGuided"
+          and Guided.create_sketch.__module__
+          == "ModernDisplayGuided"
+          and Guided.route_click_to_sketch_region.__module__
+          == "ModernDisplayGuided"
+          and Guided.active_body.__module__
+          == "ModernDisplayGuided"
+          and Guided.ensure_body.__module__
+          == "ModernDisplayGuided"
+          and isinstance(Guided.LAST_GUIDED_EDIT_FALLBACK, dict)
+          and not hasattr(Core, "edit_snapshot_for_feature")
+          and not hasattr(Core, "guided_edit_fallback_reason")
+          and not hasattr(Core, "create_sketch")
+          and not hasattr(Core, "route_click_to_sketch_region")
+          and not hasattr(Core, "active_body")
+          and not hasattr(Rollback, "fillet_removed_volume"))
+
+    # Behaviour agree on both paths (values first
+    # pinned pre-move through the Guided path,
+    # slice-44 probe, fresh HOME: fillet Edge1 r1
+    # 2.146018366025487, chamfer Edge1 s1 5.0, shell
+    # Face6 t1 576.0 on the 10 mm cube, scratch
+    # features cleaned, rollback set empty).
+    import Part as _Part44
+    _doc44 = App.newDocument("r18s44")
+    try:
+        _body44 = _doc44.addObject("PartDesign::Body", "Body")
+        _sk44 = _body44.newObject(
+            "Sketcher::SketchObject", "Sketch")
+        _pts44 = [(0, 0), (10, 0), (10, 10), (0, 10)]
+        for _i44 in range(4):
+            _a44 = _pts44[_i44]
+            _b44 = _pts44[(_i44 + 1) % 4]
+            _sk44.addGeometry(_Part44.LineSegment(
+                App.Vector(_a44[0], _a44[1], 0),
+                App.Vector(_b44[0], _b44[1], 0)), False)
+        _doc44.recompute()
+        _pad44 = _body44.newObject("PartDesign::Pad", "Pad")
+        _pad44.Profile = _sk44
+        _pad44.Length = 10.0
+        _doc44.recompute()
+
+        def _excluded44():
+            return sorted(
+                o.Name for o in list(_doc44.RollbackExcluded)
+                if o is not None)
+
+        def _scratch44():
+            return sorted(o.Name for o in _doc44.Objects
+                          if "Scratch" in o.Name)
+
+        check("r18s44_trio_values_agree",
+              abs(Guided.fillet_removed_volume(
+                  _body44, _pad44, ["Edge1"], 1.0)
+                  - 2.146018366025487) < 1e-9
+              and abs(Core.fillet_removed_volume(
+                  _body44, _pad44, ["Edge1"], 1.0)
+                  - 2.146018366025487) < 1e-9
+              and Guided.chamfer_removed_volume(
+                  _body44, _pad44, ["Edge1"], 1.0) == 5.0
+              and Core.chamfer_removed_volume(
+                  _body44, _pad44, ["Edge1"], 1.0) == 5.0
+              and Guided.shell_removed_volume(
+                  _body44, _pad44, ["Face6"], 1.0) == 576.0
+              and Core.shell_removed_volume(
+                  _body44, _pad44, ["Face6"], 1.0) == 576.0
+              and Guided.fillet_removed_volume(
+                  _body44, None, ["Edge1"], 1.0) is None
+              and Core.chamfer_removed_volume(
+                  _body44, _pad44, [], 1.0) is None
+              and Guided.shell_removed_volume(
+                  _body44, _pad44, ["Face6"], 6.0) is None
+              and _scratch44() == []
+              and _excluded44() == []
+              and _body44.Tip.Name == "Pad",
+              "scratch=%s excluded=%s"
+              % (_scratch44(), _excluded44()))
+
+        _tmp44 = _doc44.addObject("PartDesign::Plane", "Tmp44")
+        _doc44.removeObject(_tmp44.Name)
+        _doc44.recompute()
+        _scrub_ok44 = (
+            Guided._scrub_rollback_or_warn(None, None) is True
+            and Core._scrub_rollback_or_warn(
+                _doc44, _tmp44) is True)
+        for _fn44 in (Guided._scrub_rollback_or_warn,
+                      Core._scrub_rollback_or_warn,
+                      PanelBase44.scrub_rollback_or_warn,
+                      Rollback.scrub_rollback_or_warn):
+            _doc44.RollbackExcluded = [_pad44]
+            _scrub_ok44 = (_scrub_ok44
+                           and _excluded44() == ["Pad"]
+                           and _fn44(_doc44, _pad44) is True
+                           and _excluded44() == [])
+        check("r18s44_scrub_semantics_agree", _scrub_ok44,
+              "excluded=%s" % _excluded44())
+
+        class _FakePanel44(object):
+            pass
+
+        _fake44 = _FakePanel44()
+        _fake44.doc = _doc44
+        _doc44.RollbackExcluded = [_pad44]
+        check("r18s44_panelbase_method_scrub_agree",
+              PanelBase44.GuidedTaskPanelBase._scrub_rollback(
+                  _fake44, _pad44) is True
+              and _excluded44() == [])
+
+        check("r18s44_warn_agree",
+              Guided._warn_dangerous_swallow(
+                  "probe44", RuntimeError("x")) is None
+              and Core._warn_dangerous_swallow(
+                  "probe44", RuntimeError("x")) is None
+              and Rollback._warn_dangerous_swallow(
+                  "probe44", RuntimeError("x")) is None)
+
+        # Live delegation: patching the defining leaf
+        # is honoured by both delegates and by the
+        # trio (scrub False = scratch feature stays,
+        # R-7 fail-closed), then restore and clean up.
+        _orig_scrub44 = Rollback.scrub_rollback_or_warn
+        try:
+            Rollback.scrub_rollback_or_warn = (
+                lambda doc, obj: False)
+            _live44 = (
+                PanelBase44.scrub_rollback_or_warn(
+                    _doc44, _pad44) is False
+                and Core._scrub_rollback_or_warn(
+                    _doc44, _pad44) is False
+                and Guided._scrub_rollback_or_warn(
+                    _doc44, _pad44) is False
+                and abs(Core.fillet_removed_volume(
+                    _body44, _pad44, ["Edge1"], 1.0)
+                    - 2.146018366025487) < 1e-9
+                and _scratch44() == ["FilletScratch"])
+        finally:
+            Rollback.scrub_rollback_or_warn = _orig_scrub44
+        _left44 = _doc44.getObject("FilletScratch")
+        if _left44 is not None:
+            _live44 = (_live44
+                       and Guided._scrub_rollback_or_warn(
+                           _doc44, _left44) is True)
+            _doc44.removeObject(_left44.Name)
+            _doc44.recompute()
+        check("r18s44_live_delegation_leaf_patch",
+              _live44 and _scratch44() == []
+              and _excluded44() == [],
+              "scratch=%s excluded=%s"
+              % (_scratch44(), _excluded44()))
+
+        # Fail-closed through the events service: a
+        # failing registered scrub hook makes the leaf
+        # return False and leaves the object in the
+        # rollback set (caller must not delete); the
+        # restored hook scrubs it provably out.
+        _orig_hook44 = Events44.get_hook("scrub_rollback")
+
+        def _boom44(doc, obj):
+            raise RuntimeError("r18s44 injected scrub failure")
+
+        _fail44 = _orig_hook44 is not None
+        try:
+            Events44.register_hook("scrub_rollback", _boom44)
+            _doc44.RollbackExcluded = [_pad44]
+            _fail44 = (_fail44
+                       and Rollback.scrub_rollback_or_warn(
+                           _doc44, _pad44) is False
+                       and _excluded44() == ["Pad"]
+                       and PanelBase44.scrub_rollback_or_warn(
+                           _doc44, _pad44) is False
+                       and _excluded44() == ["Pad"])
+        finally:
+            if _orig_hook44 is not None:
+                Events44.register_hook(
+                    "scrub_rollback", _orig_hook44)
+        _fail44 = (_fail44
+                   and Guided._scrub_rollback_or_warn(
+                       _doc44, _pad44) is True
+                   and _excluded44() == [])
+        check("r18s44_scrub_failure_blocks_delete", _fail44,
+              "hook=%r excluded=%s"
+              % (_orig_hook44, _excluded44()))
+    finally:
+        try:
+            App.closeDocument(_doc44.Name)
+        except Exception:
+            pass
 
 except Exception as exc:
     import traceback
