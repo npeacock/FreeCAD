@@ -111,6 +111,8 @@ SUITES = {
     "r18": [("verify_r18_gui", "verify_r18_gui.py", "r18_gui")],
     # R-19 panel option parity.
     "r19": [("verify_r19_gui", "verify_r19_gui.py", "r19_gui")],
+    # UI-1 modern chrome shell (default-off takeover).
+    "ui1": [("verify_ui1_gui", "verify_ui1_gui.py", "ui1_gui")],
 }
 
 # Restart suites share one HOME per suite per repeat; the phase
@@ -289,7 +291,7 @@ def main(argv=None):
     ap.add_argument("--suite", default="all",
                     choices=["f0", "walkthrough", "sketch", "sketch-all",
                          "r2", "r4", "asm0", "hx1", "r12", "r13",
-                         "r14", "r15", "r16", "r17", "r18", "r19", "all"])
+                         "r14", "r15", "r16", "r17", "r18", "r19", "ui1", "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -331,12 +333,15 @@ def main(argv=None):
         selected += SUITES["r18"]
     if args.suite in ("r19", "all"):
         selected += SUITES["r19"]
+    if args.suite in ("ui1", "all"):
+        selected += SUITES["ui1"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
                 + SUITES["r2"] + SUITES["r4"] + SUITES["asm0"]
                 + SUITES["hx1"] + SUITES["r12"] + SUITES["r13"]
                 + SUITES["r14"] + SUITES["r15"] + SUITES["r16"]
                 + SUITES["r17"] + SUITES["r18"] + SUITES["r19"]
+                + SUITES["ui1"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:

@@ -164,6 +164,18 @@ class ModernDisplayWorkbench(Gui.Workbench):
                 "ModernDisplay: sketch palette could not be created "
                 "(%s)\n" % exc
             )
+        # UI-1 -- modern chrome layout: apply the full-chrome
+        # takeover on activation only when its switch is on
+        # (default off; off changes nothing here).
+        try:
+            import ModernDisplayChrome as Chrome
+
+            Chrome.ensure_chrome()
+        except Exception as exc:
+            App.Console.PrintWarning(
+                "ModernDisplay: modern chrome could not be "
+                "applied (%s)\n" % exc
+            )
         # Menu only for now — no toolbar/widget code until piece (b).
         # R-3: the menu list derives from the registry (Versions /
         # Macros / Clean-up included -- they were missing here).

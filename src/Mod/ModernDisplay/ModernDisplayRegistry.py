@@ -675,6 +675,19 @@ TOGGLES = (
        ("ModernDisplayCmd", "shell_table_validation_enabled"),
        ("ModernDisplayCmd", "set_shell_table_validation"),
        group="Tools"),
+    # UI-1: modern chrome layout.  Default OFF -- the one
+    # switch that starts off, because it replaces the whole
+    # window chrome; off is exactly the earlier window.
+    _t("modern_chrome", "Modern chrome layout",
+       "ModernStrip_ModernChrome",
+       "Modern chrome layout: ribbon tabs across the top, "
+       "browser tree on the left, timeline along the bottom, "
+       "and the standard menus, toolbars and panels hidden. "
+       "Off restores the earlier window exactly.",
+       "ModernChrome",
+       ("ModernDisplayChrome", "chrome_enabled"),
+       ("ModernDisplayChrome", "set_chrome_enabled"),
+       strip_setting=True, default=False, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

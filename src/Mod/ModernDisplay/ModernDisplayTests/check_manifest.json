@@ -4436,5 +4436,48 @@
    ]
   },
   "total": 46
+ },
+ "ui1_gui": {
+  "gates": {
+   "gate_ui1": [
+    "ui1_default_off",
+    "ui1_toggle_registered",
+    "ui1_no_ribbon_dock_off",
+    "ui1_no_browser_dock_off",
+    "ui1_not_applied_off",
+    "ui1_ensure_noop_off",
+    "ui1_param_on",
+    "ui1_applied",
+    "ui1_ribbon_visible",
+    "ui1_browser_visible",
+    "ui1_browser_left",
+    "ui1_ribbon_top",
+    "ui1_timeline_visible_bottom",
+    "ui1_menubar_hidden",
+    "ui1_toolbars_hidden",
+    "ui1_strip_replaced",
+    "ui1_stock_docks_hidden",
+    "ui1_tabs_present",
+    "ui1_solid_current",
+    "ui1_solid_panels_order",
+    "ui1_create_tools_order",
+    "ui1_extrude_enabled",
+    "ui1_unbuilt_disabled_reason",
+    "ui1_view_cube_honest",
+    "ui1_settings_reachable",
+    "ui1_browser_lists_body",
+    "ui1_fillet_button",
+    "ui1_ribbon_runs_command",
+    "ui1_manage_tab",
+    "ui1_param_off",
+    "ui1_not_applied_after_off",
+    "ui1_ribbon_hidden_off",
+    "ui1_browser_hidden_off",
+    "ui1_restore_exact",
+    "ui1_reon",
+    "ui1_restore_exact_again"
+   ]
+  },
+  "total": 36
  }
 }

@@ -30,6 +30,7 @@ SET(ModernDisplay_SRCS
     ModernDisplayForm.py
     ModernDisplayAssembly.py
     ModernDisplayFirstRun.py
+    ModernDisplayChrome.py
 )
 
 SET(ModernDisplay_Data_SRCS
@@ -68,6 +69,7 @@ SET(ModernDisplay_Test_SRCS
     ModernDisplayTests/verify_r17_gui.py
     ModernDisplayTests/verify_r18_gui.py
     ModernDisplayTests/verify_r19_gui.py
+    ModernDisplayTests/verify_ui1_gui.py
     ModernDisplayTests/run_gui_gates.py
     ModernDisplayTests/update_manifest.py
     ModernDisplayTests/README.md

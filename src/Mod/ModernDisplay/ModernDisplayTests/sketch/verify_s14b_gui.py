@@ -159,7 +159,8 @@ def run():
     # so its buttons are not strip children.)
     # R-14: + assumption-log toggle in Settings.
     # R-17: + shell thickness table check toggle in Settings.
-    check("s14b_strip_button_count", len(strip_btns) == 63,
+    # UI-1: + modern chrome layout toggle in Settings.
+    check("s14b_strip_button_count", len(strip_btns) == 64,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -183,6 +184,7 @@ def run():
         "ModernStrip_AssumptionLog",
         "ModernStrip_ShellTableValidation",
         "ModernStrip_FirstRunTeaching", "ModernStrip_KeyMap",
+        "ModernStrip_ModernChrome",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -236,6 +238,7 @@ def run():
     # Sketch health (Settings home completed).
     # R-14: + Assumption log in guided panels.
     # R-17: + Shell thickness table check.
+    # UI-1: + Modern chrome layout.
     check("s14b_strip_task_labels",
           task_texts == ["Assembly", "Assembly status banner",
                          "Assumption log in guided panels",
@@ -243,7 +246,8 @@ def run():
                          "D-key confirm check", "Delete guard",
                          "Double-click edit", "First-run welcome",
                          "Form tools", "Guided joint panel",
-                         "Instant3D", "Part", "S-key quick bar",
+                         "Instant3D", "Modern chrome layout",
+                         "Part", "S-key quick bar",
                          "Selection readout",
                          "Selection-driven ribbon switching",
                          "Shell thickness table check",
