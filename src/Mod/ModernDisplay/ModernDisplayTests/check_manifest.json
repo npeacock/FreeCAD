@@ -4267,10 +4267,39 @@
     "r18s40_hollow_fullround_face_edges_agree",
     "r18s40_base_mapping_agree",
     "r18s40_create_fillet_chamfer_agree",
-    "r18s40_create_shell_agree"
+    "r18s40_create_shell_agree",
+    "r18s42_guidedcore_module_imports",
+    "r18s42_identity_feature_midplane",
+    "r18s42_identity_write_side_type",
+    "r18s42_identity__binder_profile_parts",
+    "r18s42_identity__profile_link_parts",
+    "r18s42_identity__axis_snapshot_parts",
+    "r18s42_identity__hole_face_parts",
+    "r18s42_identity_stored_profile_link_broken",
+    "r18s42_identity_sketch_consumers",
+    "r18s42_identity_flow_return_target",
+    "r18s42_identity__linksub_pair",
+    "r18s42_identity__link_pair",
+    "r18s42_identity__link_sub_count",
+    "r18s42_identity__whole_sketch_link",
+    "r18s42_identity__split_body_tool",
+    "r18s42_identity__friendly_type_name",
+    "r18s42_all_moved_names_identity",
+    "r18s42_moved_defs_live_in_guidedcore",
+    "r18s42_guided_source_has_no_moved_defs",
+    "r18s42_guidedcore_exact_imports",
+    "r18s42_fresh_guidedcore_first_no_cycle",
+    "r18s42_fresh_guided_first_identity",
+    "r18s42_globals_and_defaults",
+    "r18s42_staying_code_stayed_in_guided",
+    "r18s42_midplane_write_agree",
+    "r18s42_link_helpers_agree",
+    "r18s42_axis_hole_broken_friendly_agree",
+    "r18s42_split_tool_agree",
+    "r18s42_binder_profile_consumers_agree"
    ]
   },
-  "total": 980
+  "total": 1009
  },
  "r19_gui": {
   "gates": {

@@ -95,7 +95,9 @@ they differ, this package wins and the mirror is re-synced
   same GuidedCore (slice 39), plus the Fillet /
   Chamfer / Shell face / base helpers and
   create functions in the same GuidedCore
-  (slice 40), plus
+  (slice 40), plus the edit-snapshot
+  helpers-first subset and midplane pair in the
+  same GuidedCore (slice 42), plus
   the S6 spline headless
   core, the HX-1 sketch-contrast cluster, the core
   status / plane-pick / grid+snap cluster, the S2

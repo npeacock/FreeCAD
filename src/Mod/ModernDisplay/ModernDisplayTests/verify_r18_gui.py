@@ -551,6 +551,42 @@
 # the trio and the warn helper, now names
 # create_sketch / route_click_to_sketch_region /
 # ensure_body instead).
+# Slice 42 (Lane G; slice 41 is Lane S): the
+# edit-snapshot helpers-first subset plus the
+# feature_midplane / write_side_type pair
+# (_binder_profile_parts, _profile_link_parts,
+# _axis_snapshot_parts, _hole_face_parts,
+# stored_profile_link_broken, sketch_consumers,
+# flow_return_target, _linksub_pair, _link_pair,
+# _link_sub_count, _whole_sketch_link,
+# _split_body_tool, _friendly_type_name) moved
+# from ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided
+# shim.  Import-home decision (deliberate): the
+# cluster references only GuidedCore-resident
+# helpers (sketch_regions / region_edges,
+# slice 37; get_bodies, slice 27), segment-local
+# names and builtins -- no module global at all
+# -- so no new import was needed and
+# GuidedCore's exact-import set is unchanged
+# (the GuidedCore import surface stays frozen
+# for the parallel lanes); it still never
+# imports Guided, Sketch or SketchCore (no
+# cycle either import order, gate-proven both
+# orders).  Functions only, no rebound state
+# (writer audit).  The edit-snapshot remainder
+# stays in Guided: _GUIDED_EDIT_KIND /
+# _GUIDED_EDIT_COMMAND derive from the Registry
+# at import time (a GuidedCore Registry import
+# would change the frozen import surface --
+# serial only), _announce_guided_edit_fallback
+# and _edit_snapshot_dict read the Gui global,
+# LAST_GUIDED_EDIT_FALLBACK is rebound by gates
+# and edit_snapshot_for_feature is
+# monkeypatched on the Guided module.  No
+# earlier staying-code / fresh-interpreter
+# witness named a slice-42 name, so none needed
+# repointing.
 # This gate pins the split contract
 # for all forty: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
@@ -1054,6 +1090,17 @@ chamfer_edge_to_base chamfer_face_to_base
 shell_face_to_base create_guided_fillet
 create_guided_chamfer
 create_guided_shell""".split()
+
+
+# Every name R-18 slice 42 moved (the edit-snapshot
+# helpers-first subset + midplane pair: 15 functions).
+MOVED_S42 = """feature_midplane write_side_type
+_binder_profile_parts _profile_link_parts
+_axis_snapshot_parts _hole_face_parts
+stored_profile_link_broken sketch_consumers
+flow_return_target _linksub_pair _link_pair
+_link_sub_count _whole_sketch_link
+_split_body_tool _friendly_type_name""".split()
 
 
 def _top_level_defs(path):
@@ -3343,6 +3390,65 @@ def _fresh_import_order_s40(first, second):
     second_loaded = "R18S40_SECOND_LOADED True" in out
     sketch_loaded = "R18S40_SKETCH_LOADED True" in out
     identity = "R18S40_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s42(first, second):
+    """Slice-42 twin of _fresh_import_order_s40: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    edit-snapshot helpers and midplane pair.
+    GuidedCore-first must pull in neither Guided nor
+    Sketch (the cluster added no import at all), and
+    the edit-snapshot remainder must stay in Guided."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S42_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S42_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S42_IDENTITY',"
+        " all(getattr(Guided, n) is getattr(Core, n)"
+        " for n in %r)"
+        " and Core.feature_midplane.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.edit_snapshot_for_feature.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'edit_snapshot_for_feature')"
+        " and not hasattr(Core, 'LAST_GUIDED_EDIT_FALLBACK')"
+        " and not hasattr(Core, '_GUIDED_EDIT_KIND'))\n"
+        % (first, second, second, MOVED_S42))
+    home = _tempfile.mkdtemp(prefix="r18s42-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s42_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S42_SECOND_LOADED True" in out
+    sketch_loaded = "R18S42_SKETCH_LOADED True" in out
+    identity = "R18S42_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not sketch_loaded), (
         "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
@@ -12753,6 +12859,310 @@ try:
     finally:
         try:
             App.closeDocument(_doc40.Name)
+        except Exception:
+            pass
+
+    # --- R-18 slice 42: edit-snapshot helpers + midplane ---
+    # Import-home decision (deliberate): GuidedCore-
+    # resident helpers (sketch_regions / region_edges,
+    # get_bodies), segment-local names and builtins
+    # only -- no module global at all; no new import,
+    # exact-import set unchanged (import surface
+    # frozen for the parallel lanes), no Guided /
+    # Sketch / SketchCore import, no cycle either
+    # order.  Functions only, no rebound state
+    # (writer audit).  The edit-snapshot remainder
+    # (Registry maps, Gui-global helpers, rebound
+    # LAST_GUIDED_EDIT_FALLBACK, monkeypatched
+    # edit_snapshot_for_feature) stays in Guided.
+    check("r18s42_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S42:
+        check("r18s42_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s42_all_moved_names_identity",
+          len(MOVED_S42) == 15
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S42),
+          "moved=%d" % len(MOVED_S42))
+
+    check("r18s42_moved_defs_live_in_guidedcore",
+          all(getattr(Core, n).__module__
+              == "ModernDisplayGuidedCore"
+              for n in MOVED_S42))
+
+    guided_defs42 = _top_level_defs(Guided.__file__)
+    check("r18s42_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S42 if n in guided_defs42],
+          "leaked=%s" % [n for n in MOVED_S42
+                         if n in guided_defs42])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree42 = _ast.parse(fh.read(), Core.__file__)
+    core_imports42 = []
+    for node in _ast.walk(core_tree42):
+        if isinstance(node, _ast.Import):
+            core_imports42 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports42.append(node.module)
+    check("r18s42_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports42
+          and "ModernDisplaySketch" not in core_imports42
+          and "ModernDisplaySketchCore" not in core_imports42
+          and "SketcherGui" not in core_imports42
+          and "FreeCADGui" not in core_imports42
+          and "ModernDisplayPanelBase" not in core_imports42
+          and "ModernDisplayRegistry" not in core_imports42
+          and sorted(set(core_imports42))
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
+              "Sketcher", "json", "math"],
+          "imports=%s" % sorted(set(core_imports42)))
+
+    ok, detail = _fresh_import_order_s42(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s42_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s42(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    check("r18s42_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s42_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in MOVED_S42)
+          and Core._profile_link_parts.__globals__[
+              "_binder_profile_parts"]
+          is Core._binder_profile_parts
+          and Core.sketch_consumers.__globals__[
+              "_profile_link_parts"]
+          is Core._profile_link_parts
+          and Core.sketch_consumers.__globals__["get_bodies"]
+          is Core.get_bodies
+          and Core.flow_return_target.__globals__[
+              "sketch_consumers"] is Core.sketch_consumers
+          and Core._whole_sketch_link.__globals__["_link_pair"]
+          is Core._link_pair
+          and Core._split_body_tool.__globals__["_link_pair"]
+          is Core._link_pair
+          and Core._binder_profile_parts.__globals__[
+              "sketch_regions"] is Core.sketch_regions
+          and Core._binder_profile_parts.__globals__[
+              "region_edges"] is Core.region_edges
+          and all(getattr(Core, n).__defaults__ is None
+                  for n in MOVED_S42)
+          and all(getattr(Core, n).__kwdefaults__ is None
+                  for n in MOVED_S42))
+
+    check("r18s42_staying_code_stayed_in_guided",
+          Guided.guided_edit_fallback_reason.__module__
+          == "ModernDisplayGuided"
+          and Guided._announce_guided_edit_fallback.__module__
+          == "ModernDisplayGuided"
+          and Guided._edit_snapshot_dict.__module__
+          == "ModernDisplayGuided"
+          and Guided.edit_snapshot_for_feature.__module__
+          == "ModernDisplayGuided"
+          and isinstance(Guided.LAST_GUIDED_EDIT_FALLBACK, dict)
+          and isinstance(Guided._GUIDED_EDIT_KIND, dict)
+          and isinstance(Guided._GUIDED_EDIT_COMMAND, dict)
+          and not hasattr(Core, "guided_edit_fallback_reason")
+          and not hasattr(Core, "_announce_guided_edit_fallback")
+          and not hasattr(Core, "_edit_snapshot_dict")
+          and not hasattr(Core, "edit_snapshot_for_feature")
+          and not hasattr(Core, "LAST_GUIDED_EDIT_FALLBACK")
+          and not hasattr(Core, "_GUIDED_EDIT_KIND")
+          and not hasattr(Core, "_GUIDED_EDIT_COMMAND"))
+
+    # Behaviour agree on both paths (values first
+    # pinned pre-move through the Guided path,
+    # slice-42 probe, fresh HOME: midplane SideType
+    # read + Midplane fallback, symmetric pad bbox
+    # z -2.5..2.5 at volume 500, link pair shapes,
+    # broken-link names, binder region recovery
+    # ['InternalFace1'], consumers [Pad, Pad2]).
+    class _Fake42(object):
+        def __init__(self, name="Fake", derived=(), **kw):
+            self.Name = name
+            self._derived = derived
+            for _k, _v in kw.items():
+                setattr(self, _k, _v)
+
+        def isDerivedFrom(self, type_id):
+            return type_id in self._derived
+
+    _sk42 = _Fake42("Sketch",
+                    derived=("Sketcher::SketchObject",))
+    _fc42 = _Fake42("Box", derived=("Part::Feature",))
+    _feat42 = _Fake42(SideType="One side")
+    Guided.write_side_type(_feat42, "Symmetric")
+    check("r18s42_midplane_write_agree",
+          Guided.feature_midplane(
+              _Fake42(SideType="Symmetric")) is True
+          and Core.feature_midplane(
+              _Fake42(SideType="One side")) is False
+          and Guided.feature_midplane(
+              _Fake42(Midplane=True)) is True
+          and Core.feature_midplane(_Fake42()) is False
+          and Core.feature_midplane(None) is False
+          and _feat42.SideType == "Symmetric"
+          and Core.feature_midplane(_feat42) is True)
+
+    check("r18s42_link_helpers_agree",
+          Guided._linksub_pair((_sk42, ["Edge1", "Edge2"]))
+          == ["Sketch", "Edge1"]
+          and Core._linksub_pair((_sk42, [])) is None
+          and Core._linksub_pair(None) is None
+          and Guided._link_pair((_sk42, ["Edge1"]))
+          == ["Sketch", "Edge1"]
+          and Core._link_pair((_sk42, [])) == ["Sketch", ""]
+          and Core._link_pair((None, ["E"])) is None
+          and Guided._link_sub_count((_sk42, ["a", "b", "c"]))
+          == 3
+          and Core._link_sub_count(None) == 0
+          and Guided._whole_sketch_link((_sk42, []))
+          == ["Sketch", ""]
+          and Core._whole_sketch_link(
+              (_sk42, ["InternalFace1"])) is None
+          and Core._whole_sketch_link((_fc42, [])) is None)
+
+    _binder42 = _Fake42(
+        "Binder", derived=("PartDesign::ShapeBinder",),
+        Support=[(_sk42, ["Edge1", "?InternalFace1"])])
+    check("r18s42_axis_hole_broken_friendly_agree",
+          Guided._axis_snapshot_parts(
+              _Fake42(ReferenceAxis=(_sk42, ["Edge2"])))
+          == ("Sketch", "Edge2")
+          and Core._axis_snapshot_parts(
+              _Fake42(ReferenceAxis=None)) is None
+          and Guided._hole_face_parts(
+              _Fake42(AttachmentSupport=[(_fc42, ["Face3"])]))
+          == ("Box", "Face3")
+          and Core._hole_face_parts(
+              _Fake42(AttachmentSupport=[(_sk42, ["Face1"])]))
+          is None
+          and Guided.stored_profile_link_broken(
+              _Fake42(Profile=(_sk42, ["?InternalFace2"])))
+          == "InternalFace2"
+          and Core.stored_profile_link_broken(
+              _Fake42(Profile=(_binder42, [])))
+          == "InternalFace1"
+          and Core.stored_profile_link_broken(
+              _Fake42(Profile=(_sk42, ["InternalFace1"])))
+          is None
+          and Guided._friendly_type_name(
+              "PartDesign::AdditiveBox") == "additive box"
+          and Core._friendly_type_name("") == "feature"
+          and Core._friendly_type_name(None) == "feature")
+
+    class _Doc42(object):
+        def __init__(self, objs):
+            self._objs = objs
+
+        def getObject(self, name):
+            return self._objs.get(name)
+
+    class _Body42(object):
+        def __init__(self, objs):
+            self._objs = objs
+
+        def hasObject(self, obj):
+            return obj in self._objs
+
+    _plane42 = _Fake42("Plane", TypeId="PartDesign::Plane")
+    _target42 = _Fake42("Pad", TypeId="PartDesign::Pad")
+    _fdoc42 = _Doc42({"Plane": _plane42, "Pad": _target42})
+    _fbody42 = _Body42([_plane42, _target42])
+    _split42 = _Fake42(
+        "Pocket", TypeId="PartDesign::Pocket",
+        Label="Split Body", Type="UpToFace",
+        UpToFace=(_plane42, [""]), Document=_fdoc42)
+    _splitf42 = _Fake42(
+        "Pocket2", TypeId="PartDesign::Pocket",
+        Label="Split Body", Type="UpToFace",
+        UpToFace=(_target42, ["Face6"]), Document=_fdoc42)
+    check("r18s42_split_tool_agree",
+          Guided._split_body_tool(_split42, _fbody42)
+          == ["plane", "Plane"]
+          and Core._split_body_tool(_splitf42, _fbody42)
+          == ["face", ["Pad", "Face6"]]
+          and Core._split_body_tool(
+              _Fake42(TypeId="PartDesign::Pad"),
+              _fbody42) is None
+          and Core._split_body_tool(_split42, None) is None
+          and Guided._split_body_tool(None, None) is None)
+
+    import Part as _Part42
+    _doc42 = App.newDocument("r18s42")
+    try:
+        _body42 = _doc42.addObject("PartDesign::Body", "Body")
+        _sketch42 = _body42.newObject(
+            "Sketcher::SketchObject", "Sketch")
+        _pts42 = [(0, 0), (10, 0), (10, 10), (0, 10)]
+        for _i42 in range(4):
+            _a42 = _pts42[_i42]
+            _b42 = _pts42[(_i42 + 1) % 4]
+            _sketch42.addGeometry(_Part42.LineSegment(
+                App.Vector(_a42[0], _a42[1], 0),
+                App.Vector(_b42[0], _b42[1], 0)), False)
+        _doc42.recompute()
+        _pad42 = _body42.newObject("PartDesign::Pad", "Pad")
+        _pad42.Profile = _sketch42
+        _pad42.Length = 5.0
+        _doc42.recompute()
+        _s42, _subs42, _b42 = Core._profile_link_parts(_pad42)
+        _profile_ok42 = (
+            _s42 is not None and _s42.Name == "Sketch"
+            and _subs42 == [] and _b42 is None
+            and abs(float(_pad42.Shape.Volume) - 500.0) < 1e-6
+            and Core.feature_midplane(_pad42) is False)
+        Guided.write_side_type(_pad42, "Symmetric")
+        _doc42.recompute()
+        _sym_ok42 = (
+            Core.feature_midplane(_pad42) is True
+            and abs(float(_pad42.Shape.BoundBox.ZMin)
+                    + 2.5) < 1e-6
+            and abs(float(_pad42.Shape.BoundBox.ZMax)
+                    - 2.5) < 1e-6)
+        Core.write_side_type(_pad42, "One side")
+        _doc42.recompute()
+        _binder_obj42 = _doc42.addObject(
+            "PartDesign::ShapeBinder", "Binder")
+        _binder_obj42.Support = (
+            _sketch42, ["Edge1", "Edge2", "Edge3", "Edge4"])
+        _doc42.recompute()
+        _bs42, _bsubs42 = Guided._binder_profile_parts(
+            _binder_obj42)
+        _pad2_42 = _body42.newObject("PartDesign::Pad", "Pad2")
+        _pad2_42.Profile = _binder_obj42
+        _pad2_42.Length = 2.0
+        _doc42.recompute()
+        _s2_42, _subs2_42, _b2_42 = (
+            Guided._profile_link_parts(_pad2_42))
+        check("r18s42_binder_profile_consumers_agree",
+              _profile_ok42 and _sym_ok42
+              and _bs42 is not None
+              and _bs42.Name == "Sketch"
+              and _bsubs42 == ["InternalFace1"]
+              and _s2_42 is not None
+              and _s2_42.Name == "Sketch"
+              and _b2_42 is not None
+              and _b2_42.Name == "Binder"
+              and [c.Name for c in
+                   Core.sketch_consumers(_sketch42)]
+              == ["Pad", "Pad2"]
+              and Guided.flow_return_target(
+                  _sketch42).Name == "Pad2"
+              and Core.sketch_consumers(None) == []
+              and Core.stored_profile_link_broken(
+                  _pad42) is None)
+    finally:
+        try:
+            App.closeDocument(_doc42.Name)
         except Exception:
             pass
 

@@ -5,9 +5,10 @@ pattern / mirror core / offset-plane / split /
 hole thread-table / Hole core / hole-preset /
 profile-tool / Loft-Sweep core / tangent-chain
 and closed-loop / Fillet-Chamfer-Shell face-base
-and create helpers.
+and create / edit-snapshot helpers and the
+midplane pair.
 
-Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39 and 40 (file
+Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40 and 42 (file
 splits, sliced as touched).  ModernDisplayGuided re-exports
 every name defined here, so existing ModernDisplayGuided.<name>
 paths keep resolving to the same objects; new code may import
@@ -340,6 +341,38 @@ base-mapping and hollow / full-round checks,
 and the staying removed-volume trio) resolve
 the names through the Guided shim.
 
+Slice 42 added the edit-snapshot helpers-first
+subset plus the feature_midplane /
+write_side_type pair: _binder_profile_parts,
+_profile_link_parts, _axis_snapshot_parts,
+_hole_face_parts, stored_profile_link_broken,
+sketch_consumers, flow_return_target,
+_linksub_pair, _link_pair, _link_sub_count,
+_whole_sketch_link, _split_body_tool and
+_friendly_type_name (the edit-snapshot
+remainder stays in Guided: _GUIDED_EDIT_KIND /
+_GUIDED_EDIT_COMMAND derive from the Registry
+at import time, _announce_guided_edit_fallback
+and _edit_snapshot_dict read the Gui global,
+LAST_GUIDED_EDIT_FALLBACK is rebound by gates,
+and edit_snapshot_for_feature is monkeypatched
+on the Guided module, so none of those move in
+a verbatim slice).  Import-home decision
+(deliberate): the cluster references only
+GuidedCore-resident helpers (sketch_regions /
+region_edges, slice 37; get_bodies, slice 27),
+segment-local names and builtins -- no module
+global at all -- so no new import was needed
+and this module's exact-import set is
+unchanged.  This module still never imports
+Guided, Sketch or SketchCore, so there is no
+cycle either import order (gate-proven both
+orders).  Staying readers
+(edit_snapshot_for_feature, the guided panels'
+profile / consumer / link checks, the
+timeline flow return) resolve the names
+through the Guided shim.
+
 No rebound state: the eight refusal strings are never
 rebound, _invalid_object_names / _feature_path_value /
 _feature_set_path_value are aliases of the Parameters leaf's
@@ -353,8 +386,9 @@ revolve, close-gaps, Pocket-core, pattern / mirror,
 offset-plane, split, thread-table, Hole-core and
 hole-preset, profile-tool, Loft-Sweep core,
 tangent-chain / closed-loop and
-Fillet-Chamfer-Shell face-base / create
-clusters are otherwise functions only
+Fillet-Chamfer-Shell face-base / create and
+edit-snapshot / midplane clusters are
+otherwise functions only
 (Sketcher is bound once by the guarded import and
 never rebound), so the
 re-exported objects are the same objects on both paths.  Headless by construction: the only top-level imports
@@ -5265,3 +5299,411 @@ def create_guided_shell(doc, body, base, subs, thickness=1.0,
     th.Join = "Arc"
     doc.recompute()
     return th
+
+
+# ---------------------------------------------------------------------------
+# Edit-snapshot helpers-first subset plus the
+# feature_midplane / write_side_type pair
+# (headless-safe), moved verbatim from
+# ModernDisplayGuided in R-18 slice 42: the
+# binder / profile / axis / hole-face link
+# readers, the Piece 9 stored-profile-link
+# break signal and sketch consumers / flow
+# return, the LinkSub pair helpers, the
+# whole-sketch and split-body tool snapshot
+# readers, the plain-words type name, and the
+# SideType read/write pair.  The edit-snapshot
+# remainder stays in Guided (Registry-derived
+# maps, Gui-global announce / snapshot-dict
+# helpers, gate-rebound
+# LAST_GUIDED_EDIT_FALLBACK, monkeypatched
+# edit_snapshot_for_feature).  Import-home
+# decision (deliberate): the cluster references
+# only GuidedCore-resident helpers
+# (sketch_regions / region_edges, slice 37;
+# get_bodies, slice 27), segment-local names
+# and builtins -- no module global at all -- so
+# no new import was needed and this module's
+# exact-import set is unchanged.  This module
+# still never imports Guided, Sketch or
+# SketchCore, so there is no cycle either
+# import order.  The staying panel / snapshot
+# code in Guided resolves the names through
+# the shim.
+# ---------------------------------------------------------------------------
+
+def feature_midplane(feature):
+    """True when ``feature`` is symmetric about its profile plane.
+
+    HX-1 (c): SideType is the live property; Midplane is the
+    deprecated alias stock warns about when written (and does
+    not update when SideType is written — measured: SideType
+    "Symmetric" with Midplane still False).  Read SideType when
+    the feature has it, Midplane only as the old-file fallback."""
+    try:
+        return str(feature.SideType) == "Symmetric"
+    except Exception:
+        pass
+    try:
+        return bool(feature.Midplane)
+    except Exception:
+        return False
+
+
+def write_side_type(feature, side):
+    """Write the direction/symmetry of an extrude/revolve feature
+    through SideType only (HX-1 (c)).
+
+    The old write order (Midplane first, SideType last — F8 probe
+    Q3) made stock emit its Midplane deprecation warning on
+    every sync that changed symmetry, because a Midplane write
+    implying a different SideType is exactly what stock warns
+    on.  SideType alone carries the full state (One side / Two
+    sides / Symmetric — measured bbox-identical), so Midplane
+    is never written; feature_midplane reads the truth back."""
+    feature.SideType = side
+
+
+def _binder_profile_parts(binder):
+    """(sketch, region subs) behind a ShapeBinder's Support.
+
+    Whole-sketch binders carry the sketch bare; region binders carry
+    ``(sketch, [edge subs])`` — the regions are recovered by matching
+    each closed region's edges (``region_edges``) against the bound
+    edges.  Returns (None, []) when the Support names no sketch."""
+    sketch = None
+    edge_subs = []
+    try:
+        support = binder.Support
+    except Exception:
+        return None, []
+    if support is None:
+        return None, []
+    if isinstance(support, tuple):
+        support = list(support)
+    if isinstance(support, list):
+        if not support:
+            return None, []
+        first = support[0]
+        if isinstance(first, tuple):
+            sketch = first[0]
+            edge_subs = list(first[1]) if len(first) > 1 else []
+        else:
+            sketch = first
+    else:
+        sketch = support
+    if sketch is None:
+        return None, []
+    if not edge_subs:
+        return sketch, []
+    subs = []
+    try:
+        for subname, _area in sketch_regions(sketch):
+            edges = region_edges(sketch, subname)
+            if edges and all(e in edge_subs for e in edges):
+                subs.append(subname)
+    except Exception:
+        pass
+    return sketch, subs
+
+
+def _profile_link_parts(feature):
+    """(sketch, subs, binder) behind ``feature.Profile``.
+
+    ``Profile`` reads back as a tuple ``(obj, [subs])`` on 26.3.
+    When the link points at a ShapeBinder, the sketch is recovered
+    from the binder's Support (whole-sketch, or the regions whose
+    edges the binder binds) and the binder is returned so the panel
+    keeps profiling through it."""
+    sketch = None
+    subs = []
+    binder = None
+    try:
+        prof = feature.Profile
+    except Exception:
+        return None, [], None
+    if prof is None:
+        return None, [], None
+    obj = prof[0] if isinstance(prof, tuple) else prof
+    raw_subs = list(prof[1]) if isinstance(prof, tuple) and len(prof) > 1 else []
+    if obj is None:
+        return None, [], None
+    try:
+        if obj.isDerivedFrom("PartDesign::ShapeBinder"):
+            binder = obj
+            sketch, subs = _binder_profile_parts(binder)
+            return sketch, subs, binder
+    except Exception:
+        pass
+    try:
+        if obj.isDerivedFrom("Sketcher::SketchObject"):
+            sketch = obj
+            subs = [s for s in raw_subs if isinstance(s, str)]
+    except Exception:
+        pass
+    return sketch, subs, binder
+
+
+def _axis_snapshot_parts(feature):
+    """(object Name, subname) for ``feature.ReferenceAxis``, or None."""
+    try:
+        ref = feature.ReferenceAxis
+    except Exception:
+        return None
+    if ref is None:
+        return None
+    try:
+        obj = ref[0] if isinstance(ref, tuple) else ref
+        subs = list(ref[1]) if isinstance(ref, tuple) and len(ref) > 1 else []
+    except Exception:
+        return None
+    if obj is None:
+        return None
+    return (obj.Name, subs[0] if subs else "")
+
+
+def _hole_face_parts(sketch):
+    """(object Name, subname) for the face a Hole's profile sketch was
+    attached to, or None (a manual point sketch).  The auto sketch is
+    attached FlatFace to (feature, "FaceN")."""
+    if sketch is None:
+        return None
+    try:
+        support = sketch.AttachmentSupport
+    except Exception:
+        return None
+    if not support:
+        return None
+    try:
+        first = support[0]
+        if isinstance(first, tuple):
+            obj = first[0]
+            subs = list(first[1]) if len(first) > 1 else []
+        else:
+            obj = first
+            subs = []
+    except Exception:
+        return None
+    if obj is None or not subs or not subs[0].startswith("Face"):
+        return None
+    try:
+        if not obj.isDerivedFrom("Part::Feature"):
+            return None
+    except Exception:
+        return None
+    return (obj.Name, subs[0])
+
+
+# Piece 9: sketch editing inside the flow — the profile-link break
+# signal and the sketch's consumers.
+#
+# Measured (probe1/probe3, Dec 6): deleting the geometry of a profiled
+# region breaks the feature's element-map link — the stored Profile sub
+# becomes ``?InternalFaceN`` and the feature goes invalid.  But
+# RE-WRITING the plain sub name (exactly what the panel's
+# ``_set_feature_profile`` does on every sync) silently HEALS the link
+# to the RENUMBERED region (probe3: CoM (5,5) -> (25,5), same area, same
+# volume — nothing in the volume betrays it).  So the break must be
+# detected from the STORED link BEFORE any rewrite, never from a
+# re-resolved name: ``stored_profile_link_broken`` reads the feature's
+# stored Profile subs for the ``?`` prefix.  A legitimate rework does
+# NOT trip it: deleting an arc and redrawing it — identical or with a
+# different radius — keeps the link intact and the feature follows
+# (probe2, Q4b/Q4c: valid, no ``?``, volume follows).  The signal is
+# therefore the element map's verdict, not a shape fingerprint (a
+# fingerprint would false-positive on exactly that rework).
+def stored_profile_link_broken(feature):
+    """The broken sub name behind ``feature``'s stored Profile link,
+    or None when the link resolves.
+
+    Reads the STORED subs (``?``-prefixed when the element map could
+    not resolve them after a sketch change) — never
+    ``sketch.getSubObject``, which re-resolves the bare name to
+    whatever region now holds it (probe3).  A ShapeBinder profile is
+    checked through its Support the same way.  Headless-safe: pure
+    App-level reads, used by the P9 core gate.
+    """
+    if feature is None:
+        return None
+    try:
+        prof = feature.Profile
+    except Exception:
+        return None
+    if prof is None:
+        return None
+    obj = prof[0] if isinstance(prof, tuple) else prof
+    raw_subs = list(prof[1]) if isinstance(prof, tuple) and len(prof) > 1 else []
+    if obj is None:
+        return None
+    try:
+        if obj.isDerivedFrom("PartDesign::ShapeBinder"):
+            try:
+                support = obj.Support
+            except Exception:
+                return None
+            if support is None:
+                return None
+            if isinstance(support, tuple):
+                support = list(support)
+            subs = []
+            if isinstance(support, list):
+                for entry in support:
+                    if isinstance(entry, tuple) and len(entry) > 1:
+                        subs.extend(list(entry[1]))
+            for sub in subs:
+                if isinstance(sub, str) and sub.startswith("?"):
+                    return sub.lstrip("?")
+            return None
+    except Exception:
+        pass
+    for sub in raw_subs:
+        if isinstance(sub, str) and sub.startswith("?"):
+            return sub.lstrip("?")
+    return None
+
+
+def sketch_consumers(sketch):
+    """PartDesign features consuming ``sketch`` as their profile, in
+    Body Group order (all Bodies in the document — a cross-Body
+    consumer via ShapeBinder counts too).  Headless-safe; used by the
+    P9 core gate and the browser/timeline flow return.
+    """
+    consumers = []
+    if sketch is None:
+        return consumers
+    try:
+        doc = sketch.Document
+    except Exception:
+        return consumers
+    if doc is None:
+        return consumers
+    for body in get_bodies(doc):
+        try:
+            group = list(body.Group)
+        except Exception:
+            group = []
+        for obj in group:
+            if obj is sketch:
+                continue
+            try:
+                if not obj.isDerivedFrom("PartDesign::Feature"):
+                    continue
+            except Exception:
+                continue
+            try:
+                s2, _subs2, _binder2 = _profile_link_parts(obj)
+            except Exception:
+                continue
+            if s2 is not None and s2.Name == sketch.Name:
+                consumers.append(obj)
+    return consumers
+
+
+def flow_return_target(sketch):
+    """The feature the flow returns to after a sketch edit: the LAST
+    consumer in Body order (the latest feature the sketch feeds), or
+    the sketch itself when nothing consumes it.  Headless-safe.
+    """
+    consumers = sketch_consumers(sketch)
+    if consumers:
+        return consumers[-1]
+    return sketch
+
+
+def _linksub_pair(link):
+    """[object name, subname] for a LinkSub value, or None when the
+    link is empty (F8: the UpToFace / StartReference snapshot)."""
+    try:
+        obj, subs = link
+        if obj is None or not subs:
+            return None
+        return [obj.Name, subs[0]]
+    except Exception:
+        return None
+
+
+def _link_pair(link):
+    """[object name, subname] for a LinkSub value, or None when
+    the link is empty.  A link naming several subelements keeps
+    only the first subname -- callers that cannot represent a
+    multi-sub link check the raw value themselves (R-11)."""
+    try:
+        obj, subs = link
+        if obj is None:
+            return None
+        subs = list(subs or [])
+        return [obj.Name, subs[0] if subs else ""]
+    except Exception:
+        return None
+
+
+def _link_sub_count(link):
+    try:
+        _obj, subs = link
+        return len(list(subs or []))
+    except Exception:
+        return 0
+
+
+def _whole_sketch_link(link):
+    """[sketch name, ""] when ``link`` names a whole sketch (the
+    only profile form the Loft / Sweep panels pick), else None:
+    a face profile, a region sub, or a ShapeBinder profile is
+    not offered by those panels, so editing one guided would
+    rewrite it into a different profile (R-11)."""
+    pair = _link_pair(link)
+    if pair is None or pair[1] not in ("", None):
+        return None
+    try:
+        obj = link[0]
+        if not obj.isDerivedFrom("Sketcher::SketchObject"):
+            return None
+    except Exception:
+        return None
+    return [pair[0], ""]
+
+
+def _split_body_tool(feature, body):
+    """The Split Body tool snapshot value for ``feature``, or
+    None when it is not a split the panel can re-open.
+
+    A split is a Pocket (there is no split feature type) whose
+    Label is "Split Body" -- the marker the panel has always
+    written -- with Type UpToFace pointing at a datum plane in
+    the Body (tool = that plane) or a planar face of a Body
+    feature (tool = that face).  A renamed split is
+    indistinguishable from an ordinary up-to-face Pocket and
+    edits as one; that is the documented cost of the Label
+    marker."""
+    try:
+        if feature.TypeId != "PartDesign::Pocket":
+            return None
+        if str(feature.Label) != "Split Body":
+            return None
+        if str(feature.Type) != "UpToFace":
+            return None
+        pair = _link_pair(feature.UpToFace)
+        if pair is None or body is None:
+            return None
+        target = feature.Document.getObject(pair[0])
+        if target is None or not body.hasObject(target):
+            return None
+        if target.TypeId == "PartDesign::Plane":
+            return ["plane", target.Name]
+        if pair[1].startswith("Face"):
+            return ["face", [target.Name, pair[1]]]
+    except Exception:
+        return None
+    return None
+
+
+def _friendly_type_name(type_id):
+    """Plain-words feature kind for fallback messages:
+    "PartDesign::AdditiveBox" -> "additive box"."""
+    name = str(type_id or "").split("::")[-1]
+    words = []
+    for ch in name:
+        if ch.isupper() and words and not words[-1].endswith(" "):
+            words.append(" ")
+        words.append(ch.lower())
+    return "".join(words).strip() or "feature"

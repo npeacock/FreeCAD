@@ -435,12 +435,22 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   `shell_face_to_base` /
   `create_guided_fillet` /
   `create_guided_chamfer` /
-  `create_guided_shell`),
+  `create_guided_shell`) and the edit-snapshot
+  helpers-first subset plus the midplane pair
+  (slice 42: `feature_midplane` /
+  `write_side_type` / `_binder_profile_parts` /
+  `_profile_link_parts` /
+  `stored_profile_link_broken` /
+  `sketch_consumers` / `flow_return_target` /
+  `_link_pair` / `_whole_sketch_link` /
+  `_split_body_tool` / `_friendly_type_name` and
+  helpers; the edit-snapshot remainder stays in
+  Guided),
   plus the `profile_faces` /
   `tool_interval` / `tool_shape_from_faces` /
   `_base_shape` / `_detect_from_tool` helpers both sides
   call (split out of `ModernDisplayGuided.py` in R-18
-  slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39 and 40; Guided re-exports every name, so
+  slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40 and 42; Guided re-exports every name, so
   old paths still work).
 - `ModernDisplaySketchCore.py` — the headless S6 spline core
   (fit-point / control-point curve builders, natural tangents,

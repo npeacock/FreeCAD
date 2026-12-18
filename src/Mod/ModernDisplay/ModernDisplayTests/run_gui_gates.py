@@ -68,7 +68,7 @@ SUITES = {
     "r16": [("verify_r16_gui", "verify_r16_gui.py", "r16_gui")],
     # R-17 seam tidy.
     "r17": [("verify_r17_gui", "verify_r17_gui.py", "r17_gui")],
-    # R-18 file splits, slices 1-40 (packs, delete guard +
+    # R-18 file splits, slices 1-40, 42 (packs, delete guard +
     # toggles, then selection, out of Cmd behind shims; then
     # the Guided F12/F8/F7 headless cluster, the Piece 2
     # revolve core, the sketch helpers, the document/Body
@@ -82,7 +82,9 @@ SUITES = {
     # helpers and the Fillet / Chamfer / Shell
     # tangent-chain and closed-loop helpers and
     # the Fillet / Chamfer / Shell face / base
-    # helpers and create functions out
+    # helpers and create functions and the
+    # edit-snapshot helpers-first subset plus
+    # midplane pair out
     # of Guided;
     # then the S6 spline headless
     # core, the HX-1 sketch-contrast cluster, the core
