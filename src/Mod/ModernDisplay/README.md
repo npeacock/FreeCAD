@@ -372,9 +372,14 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   readout (split out of `ModernDisplayCmd.py` in R-18 slice 3;
   Cmd re-exports every name and delegates the rebound observer
   state live, so old paths still work).
-- `ModernDisplayCmd.py` — the Gui command classes, plus the
-  R-18 re-export shims for the three split-out clusters (piece
-  (b) delegates to `ModernDisplayTimeline.py`).
+- `ModernDisplayCommands.py` — the nineteen Gui command
+  classes plus `_show_dialog` (split out of
+  `ModernDisplayCmd.py` in R-18 slice 43; Cmd re-exports
+  every name, so the registry / InitGui paths still work;
+  piece (b) delegates to `ModernDisplayTimeline.py`).
+- `ModernDisplayCmd.py` — the R-18 re-export shims for the
+  four split-out clusters (Packs, DeleteGuard, Selection,
+  Commands) plus the live rebound-state delegation.
 - `ModernDisplayGuidedCore.py` — the headless F12 loft/sweep,
   F8 extent and F7 parameter-binding helpers, the Piece 2
   revolve core (axis / tool shape / operation), the sketch

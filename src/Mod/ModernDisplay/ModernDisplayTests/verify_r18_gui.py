@@ -616,6 +616,27 @@
 # was needed.  Constants are literals / a tuple,
 # no rebound state, no monkeypatch writers (writer
 # audit), so a plain re-export is exact.
+# Slice 43: the nineteen Gui command classes plus
+# _show_dialog moved from ModernDisplayCmd.py into the
+# new ModernDisplayCommands.py behind the Cmd shim
+# (the registry still names ModernDisplayCmd as the
+# owning module and InitGui registers from Cmd).
+# Import-home decision (deliberate): the classes
+# resolve their plain-function globals directly from
+# the defining modules (ModernDisplayPacks,
+# ModernDisplayDeleteGuard, ModernDisplaySelection),
+# never through the Cmd shim; none of those modules
+# imports Cmd or Commands, and Commands never imports
+# Cmd, so no cycle either import order.  The lazy
+# inner imports (Palette / TaskStrip / FirstRun /
+# Timeline, FreeCADGui / PySide in _show_dialog) stay
+# verbatim inside Activated() / _show_dialog.  No
+# rebound state, no monkeypatch writers (writer
+# audit), so a plain re-export is exact.  The three
+# earlier staying-code witnesses that named command
+# classes as Cmd-resident (slices 1-3) now name
+# ModernDisplayCommands as their home; check names
+# and counts unchanged.
 # This gate pins the split contract
 # for all of them: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
@@ -623,10 +644,11 @@
 # resolves to the same object as the new home's <name>
 # (identity, not a copy), the moved definitions live in the
 # new module only, no new module imports its shim host (shim
-# direction Cmd -> Packs / DeleteGuard / Selection,
-# Guided -> GuidedCore and Sketch -> SketchCore, no cycle
-# in either fresh-interpreter
-# import order), the command classes stayed in Cmd, a pack
+# direction Cmd -> Packs / DeleteGuard / Selection /
+# Commands, Guided -> GuidedCore and Sketch -> SketchCore,
+# no cycle in either fresh-interpreter
+# import order), the command classes live in Commands
+# behind the Cmd shim, a pack
 # apply/revert round-trip on this throwaway HOME restores the
 # exact pre-apply parameter state, and toggles flipped
 # through the old Cmd path read back through the new paths
@@ -1141,6 +1163,21 @@ stored_profile_link_broken sketch_consumers
 flow_return_target _linksub_pair _link_pair
 _link_sub_count _whole_sketch_link
 _split_body_tool _friendly_type_name""".split()
+
+
+# Every name R-18 slice 43 moved (the Gui command
+# classes + _show_dialog: 19 classes + 1 function).
+MOVED_S43 = """ApplyPackCommand ApplyAlternativeNavCommand
+RevertToStockCommand _show_dialog
+ApplyRibbonLayoutCommand RevertRibbonLayoutCommand
+ApplyPieMenuPresetsCommand RevertPieMenuPresetsCommand
+ApplySearchBarDefaultsCommand
+RevertSearchBarDefaultsCommand
+ToggleSelectionSwitchingCommand CommandPaletteCommand
+WarmSearchBarCacheCommand SettingsCommand KeyMapCommand
+ShowTaskStripCommand HideTaskStripCommand
+ShowTimelineStripCommand HideTimelineStripCommand
+ToggleComboViewCommand""".split()
 
 
 def _top_level_defs(path):
@@ -3559,6 +3596,58 @@ def _fresh_import_order_s42(first, second):
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
+def _fresh_import_order_s43(first, second):
+    """Slice-43 twin of _fresh_import_order_s42: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` was pulled in, then import
+    ``second`` and report shim identity for the
+    command classes.  Commands-first must not pull
+    Cmd in (Commands imports Packs / DeleteGuard /
+    Selection directly, never Cmd); Cmd-first
+    legitimately pulls Commands in through the shim."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S43_SECOND_LOADED', %r in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayCmd as Cmd\n"
+        "import ModernDisplayCommands as Commands\n"
+        "print('R18S43_IDENTITY',"
+        " all(getattr(Cmd, n) is getattr(Commands, n)"
+        " for n in %r)"
+        " and Commands.ApplyPackCommand.__module__"
+        " == 'ModernDisplayCommands'"
+        " and Commands._show_dialog.__module__"
+        " == 'ModernDisplayCommands'"
+        " and not hasattr(Commands, 'PACK_NAME')"
+        " and not hasattr(Commands, 'install_delete_guard'))\n"
+        % (first, second, second, MOVED_S43))
+    home = _tempfile.mkdtemp(prefix="r18s43-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s43_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S43_SECOND_LOADED True" in out
+    identity = "R18S43_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded), (
+        "rc=%s second_loaded=%s identity=%s tail=%s"
+        % (proc.returncode, second_loaded, identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
 try:
     import ModernDisplayCmd as Cmd
     import ModernDisplayPacks as Packs
@@ -3626,12 +3715,15 @@ try:
           and Cmd.pack_cfg_path() == Packs.pack_cfg_path(),
           Packs.pack_cfg_path())
 
+    # Slice 43: the command classes moved to
+    # ModernDisplayCommands behind the Cmd shim.
     check("r18_command_classes_stayed_in_cmd",
-          Cmd.ApplyPackCommand.__module__ == "ModernDisplayCmd"
+          Cmd.ApplyPackCommand.__module__
+          == "ModernDisplayCommands"
           and Cmd.RevertToStockCommand.__module__
-          == "ModernDisplayCmd"
+          == "ModernDisplayCommands"
           and Cmd.ToggleSelectionSwitchingCommand.__module__
-          == "ModernDisplayCmd"
+          == "ModernDisplayCommands"
           and not hasattr(Packs, "ApplyPackCommand"))
 
     # Pack apply/revert round-trip on this throwaway HOME:
@@ -3772,8 +3864,9 @@ try:
 
     check("r18s2_staying_code_stayed_in_cmd",
           Cmd.ToggleComboViewCommand.__module__
-          == "ModernDisplayCmd"
-          and Cmd.SettingsCommand.__module__ == "ModernDisplayCmd"
+          == "ModernDisplayCommands"
+          and Cmd.SettingsCommand.__module__
+          == "ModernDisplayCommands"
           and not hasattr(DG, "ToggleComboViewCommand")
           and not hasattr(DG, "classify_object"))
 
@@ -3925,10 +4018,11 @@ try:
 
     check("r18s3_staying_code_stayed_in_cmd",
           Cmd.ToggleComboViewCommand.__module__
-          == "ModernDisplayCmd"
-          and Cmd.SettingsCommand.__module__ == "ModernDisplayCmd"
+          == "ModernDisplayCommands"
+          and Cmd.SettingsCommand.__module__
+          == "ModernDisplayCommands"
           and Cmd.ToggleSelectionSwitchingCommand.__module__
-          == "ModernDisplayCmd"
+          == "ModernDisplayCommands"
           and not hasattr(Sel, "ToggleComboViewCommand")
           and not hasattr(Sel, "ApplyPackCommand"))
 
@@ -13511,6 +13605,131 @@ try:
             App.closeDocument(_doc42.Name)
         except Exception:
             pass
+
+    # --- R-18 slice 43: command classes in Commands ---
+    # Import-home decision (deliberate): direct imports
+    # from Packs / DeleteGuard / Selection, never Cmd;
+    # lazy inner imports verbatim.  No rebound state,
+    # no monkeypatch writers.  Registry still names
+    # ModernDisplayCmd; InitGui registers from Cmd.
+    import ModernDisplayCommands as Commands
+
+    check("r18s43_commands_module_imports",
+          Commands.__name__ == "ModernDisplayCommands"
+          and _os.path.basename(Commands.__file__)
+          == "ModernDisplayCommands.py",
+          Commands.__file__)
+
+    for name in MOVED_S43:
+        check("r18s43_identity_" + name,
+              getattr(Cmd, name) is getattr(Commands, name))
+
+    check("r18s43_all_moved_names_identity",
+          len(MOVED_S43) == 20
+          and all(getattr(Cmd, n) is getattr(Commands, n)
+                  for n in MOVED_S43),
+          "moved=%d" % len(MOVED_S43))
+
+    check("r18s43_moved_defs_live_in_commands",
+          all(getattr(Commands, n).__module__
+              == "ModernDisplayCommands"
+              for n in MOVED_S43))
+
+    cmd_defs43 = _top_level_defs(Cmd.__file__)
+    check("r18s43_cmd_source_has_no_moved_defs",
+          not [n for n in MOVED_S43 if n in cmd_defs43],
+          "leaked=%s" % [n for n in MOVED_S43
+                         if n in cmd_defs43])
+
+    with open(Commands.__file__, encoding="utf-8") as fh:
+        commands_tree43 = _ast.parse(fh.read(),
+                                     Commands.__file__)
+    commands_imports43 = []
+    for node in _ast.walk(commands_tree43):
+        if isinstance(node, _ast.Import):
+            commands_imports43 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            commands_imports43.append(node.module)
+    check("r18s43_commands_exact_imports",
+          "ModernDisplayCmd" not in commands_imports43
+          and sorted(set(commands_imports43))
+          == ["FreeCADGui", "ModernDisplayDeleteGuard",
+              "ModernDisplayFirstRun", "ModernDisplayPacks",
+              "ModernDisplayPalette",
+              "ModernDisplaySelection",
+              "ModernDisplayTaskStrip",
+              "ModernDisplayTimeline", "PySide.QtWidgets"],
+          "imports=%s" % sorted(set(commands_imports43)))
+
+    ok, detail = _fresh_import_order_s43(
+        "ModernDisplayCommands", "ModernDisplayCmd")
+    check("r18s43_fresh_commands_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s43(
+        "ModernDisplayCmd", "ModernDisplayCommands")
+    # Cmd-first legitimately pulls Commands in through
+    # the shim; only identity + clean exit required.
+    check("r18s43_fresh_cmd_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s43_globals_resolve_to_defining_modules",
+          Commands._show_dialog.__globals__
+          is Commands.__dict__
+          and Commands._show_dialog.__defaults__ is None
+          and Commands._show_dialog.__kwdefaults__ is None
+          and all(getattr(Commands, n) is getattr(Packs, n)
+                  for n in ("apply_pack",
+                            "apply_alternative_nav",
+                            "revert_to_stock",
+                            "apply_ribbon_layout",
+                            "revert_ribbon_layout",
+                            "ribbon_available",
+                            "apply_piemenu_presets",
+                            "revert_piemenu_presets",
+                            "piemenu_available",
+                            "apply_searchbar_defaults",
+                            "revert_searchbar_defaults",
+                            "searchbar_available",
+                            "warm_searchbar_cache"))
+          and Commands._visible_refusal
+          is DG._visible_refusal
+          and Commands.selection_switching_enabled
+          is Sel.selection_switching_enabled
+          and Commands.set_selection_switching
+          is Sel.set_selection_switching)
+
+    _cmd_paths43 = [cls for _name43, _mod43, cls
+                    in _Registry.registrations()
+                    if _mod43 == "ModernDisplayCmd"
+                    and cls in MOVED_S43]
+    check("r18s43_registry_command_paths_resolve",
+          len(_cmd_paths43) == 19
+          and all(getattr(Cmd, n) is getattr(Commands, n)
+                  for n in _cmd_paths43),
+          "paths=%d" % len(_cmd_paths43))
+
+    # Behaviour agree on both paths (values first
+    # pinned pre-move through the Cmd path, slice-43
+    # probe, fresh HOME: every class GetResources /
+    # IsActive, _show_dialog headless no-op).
+    check("r18s43_resources_and_isactive_agree",
+          all(getattr(Cmd, n)().GetResources()
+              == getattr(Commands, n)().GetResources()
+              and getattr(Cmd, n)().IsActive()
+              == getattr(Commands, n)().IsActive() is True
+              and getattr(Cmd, n)().GetResources()
+              .get("MenuText")
+              for n in MOVED_S43 if n != "_show_dialog"))
+
+    check("r18s43_cmd_shim_still_intact",
+          "__getattr__" in cmd_defs43
+          and "__dir__" in cmd_defs43
+          and Cmd._DELETE_DIALOG is DG._DELETE_DIALOG
+          and Cmd._SELECTION_OBSERVER
+          is Sel._SELECTION_OBSERVER
+          and "_DELETE_DIALOG" in dir(Cmd)
+          and not hasattr(Commands, "PACK_NAME")
+          and not hasattr(Commands, "install_delete_guard")
+          and not hasattr(Commands, "classify_object"))
 
 except Exception as exc:
     import traceback

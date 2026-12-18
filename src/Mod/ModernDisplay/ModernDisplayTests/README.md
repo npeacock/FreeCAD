@@ -97,7 +97,10 @@ they differ, this package wins and the mirror is re-synced
   create functions in the same GuidedCore
   (slice 40), plus the edit-snapshot
   helpers-first subset and midplane pair in the
-  same GuidedCore (slice 42), plus
+  same GuidedCore (slice 42), plus the Gui command
+  classes and `_show_dialog` in
+  `ModernDisplayCommands.py` behind the Cmd shim
+  (slice 43), plus
   the S6 spline headless
   core, the HX-1 sketch-contrast cluster, the core
   status / plane-pick / grid+snap cluster, the S2

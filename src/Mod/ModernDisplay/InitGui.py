@@ -53,8 +53,9 @@ class ModernDisplayWorkbench(Gui.Workbench):
         self.__class__.Icon = addon_dir + "/Resources/ModernDisplay.svg"
 
     def Initialize(self):
-        # Command classes live in ModernDisplayCmd (a normally-imported
-        # module): classes defined in this file are NOT visible from its
+        # Command classes live in ModernDisplayCommands (a
+        # normally-imported module, re-exported by ModernDisplayCmd):
+        # classes defined in this file are NOT visible from its
         # methods, see the note at the top.
         import importlib
 

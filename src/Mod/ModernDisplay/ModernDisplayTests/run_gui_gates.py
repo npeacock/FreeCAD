@@ -68,8 +68,9 @@ SUITES = {
     "r16": [("verify_r16_gui", "verify_r16_gui.py", "r16_gui")],
     # R-17 seam tidy.
     "r17": [("verify_r17_gui", "verify_r17_gui.py", "r17_gui")],
-    # R-18 file splits, slices 1-42 (packs, delete guard +
-    # toggles, then selection, out of Cmd behind shims; then
+    # R-18 file splits, slices 1-43 (packs, delete guard +
+    # toggles, then selection, then the Gui command classes
+    # + _show_dialog (slice 43), out of Cmd behind shims; then
     # the Guided F12/F8/F7 headless cluster, the Piece 2
     # revolve core, the sketch helpers, the document/Body
     # helpers, the close-gaps helper, the guided Pocket

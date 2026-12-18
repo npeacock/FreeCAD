@@ -4324,10 +4324,41 @@
     "r18s42_link_helpers_agree",
     "r18s42_axis_hole_broken_friendly_agree",
     "r18s42_split_tool_agree",
-    "r18s42_binder_profile_consumers_agree"
+    "r18s42_binder_profile_consumers_agree",
+    "r18s43_commands_module_imports",
+    "r18s43_identity_ApplyPackCommand",
+    "r18s43_identity_ApplyAlternativeNavCommand",
+    "r18s43_identity_RevertToStockCommand",
+    "r18s43_identity__show_dialog",
+    "r18s43_identity_ApplyRibbonLayoutCommand",
+    "r18s43_identity_RevertRibbonLayoutCommand",
+    "r18s43_identity_ApplyPieMenuPresetsCommand",
+    "r18s43_identity_RevertPieMenuPresetsCommand",
+    "r18s43_identity_ApplySearchBarDefaultsCommand",
+    "r18s43_identity_RevertSearchBarDefaultsCommand",
+    "r18s43_identity_ToggleSelectionSwitchingCommand",
+    "r18s43_identity_CommandPaletteCommand",
+    "r18s43_identity_WarmSearchBarCacheCommand",
+    "r18s43_identity_SettingsCommand",
+    "r18s43_identity_KeyMapCommand",
+    "r18s43_identity_ShowTaskStripCommand",
+    "r18s43_identity_HideTaskStripCommand",
+    "r18s43_identity_ShowTimelineStripCommand",
+    "r18s43_identity_HideTimelineStripCommand",
+    "r18s43_identity_ToggleComboViewCommand",
+    "r18s43_all_moved_names_identity",
+    "r18s43_moved_defs_live_in_commands",
+    "r18s43_cmd_source_has_no_moved_defs",
+    "r18s43_commands_exact_imports",
+    "r18s43_fresh_commands_first_no_cycle",
+    "r18s43_fresh_cmd_first_identity",
+    "r18s43_globals_resolve_to_defining_modules",
+    "r18s43_registry_command_paths_resolve",
+    "r18s43_resources_and_isactive_agree",
+    "r18s43_cmd_shim_still_intact"
    ]
   },
-  "total": 1037
+  "total": 1068
  },
  "r19_gui": {
   "gates": {
