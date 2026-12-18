@@ -492,10 +492,14 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   helpers, the S3 create cluster, the S4
   circles/arcs cluster, the S4 live-box values
   cluster, the S8b assumption-log cluster, the
-  parameters / drag cluster and the SK-H1
-  sketch-health cleanup cluster and the plane-entries
-  helper; split out of `ModernDisplaySketch.py` in R-18
-  slices 6-25 and 28;
+  parameters / drag cluster, the SK-H1
+  sketch-health cleanup cluster, the plane-entries
+  helper and the S14 visibility helpers-first subset
+  (slice 41; slice_active / set_slice stay in Sketch,
+  the layer move's guarded inner SketcherGui import
+  moved verbatim); split out of
+  `ModernDisplaySketch.py` in R-18
+  slices 6-25, 28 and 41;
   Sketch re-exports every name, so old paths still
   work).
 - `ModernDisplayTimeline.py` — the timeline strip (piece (b)): feature

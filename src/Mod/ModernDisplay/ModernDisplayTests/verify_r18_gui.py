@@ -587,8 +587,37 @@
 # earlier staying-code / fresh-interpreter
 # witness named a slice-42 name, so none needed
 # repointing.
+# Slice 41: the S14 visibility helpers-first subset
+# (the four _VIS_* constants, geometry_visual_layer /
+# set_geometry_visual_layer, geometry_stable_id,
+# category_geo_ids, category_constraint_indices,
+# sketch_category_visible, sketch_visibility_state,
+# set_sketch_category_visible and
+# set_constraint_category_visible) moved from
+# ModernDisplaySketch.py into
+# ModernDisplaySketchCore.py behind the Sketch shim
+# (the palette visibility rows stay in Sketch).
+# Import-home decision (deliberate):
+# set_sketch_category_visible calls
+# set_geometry_visual_layer, whose guarded inner
+# import SketcherGui moved verbatim -- a Gui-layer
+# import inside this Gui workbench, attempted only
+# when called; headless it fails and the function
+# returns False, exactly as before, so SketchCore's
+# import-time and headless behaviour is unchanged
+# and its exact-import witness lists (slices 6-25
+# and 28, plus slice 41's own) gain the inner
+# SketcherGui entry; the slice-28 check no longer
+# pins SketcherGui absent from SketchCore (it still
+# pins it absent from GuidedCore, whose import
+# surface is unchanged).  slice_active / set_slice
+# stay in Sketch (Gui global) and remain the
+# staying-code witnesses, so no witness repointing
+# was needed.  Constants are literals / a tuple,
+# no rebound state, no monkeypatch writers (writer
+# audit), so a plain re-export is exact.
 # This gate pins the split contract
-# for all forty: every old
+# for all of them: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -1090,6 +1119,17 @@ chamfer_edge_to_base chamfer_face_to_base
 shell_face_to_base create_guided_fillet
 create_guided_chamfer
 create_guided_shell""".split()
+
+
+# Every name R-18 slice 41 moved (the S14 visibility
+# helpers-first subset: 4 constants + 9 functions).
+MOVED_S41 = """_VIS_HIDDEN_LAYER _VIS_NORMAL_LAYER
+_VIS_LAYER_EXTENSION _VIS_CATEGORIES
+geometry_visual_layer set_geometry_visual_layer
+geometry_stable_id category_geo_ids
+category_constraint_indices sketch_category_visible
+sketch_visibility_state set_sketch_category_visible
+set_constraint_category_visible""".split()
 
 
 # Every name R-18 slice 42 moved (the edit-snapshot
@@ -3343,7 +3383,6 @@ def _fresh_import_order_s39(first, second):
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
-
 def _fresh_import_order_s40(first, second):
     """Slice-40 twin of _fresh_import_order_s39: fresh
     FreeCADCmd interpreter, import ``first``, report
@@ -3396,6 +3435,68 @@ def _fresh_import_order_s40(first, second):
         "tail=%s"
         % (proc.returncode, second_loaded, sketch_loaded,
            identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+def _fresh_import_order_s41(first, second):
+    """Slice-41 twin of _fresh_import_order_s28: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Guided) was pulled in, then
+    import ``second`` and report shim identity for the
+    S14 visibility helpers.  SketchCore-first must pull
+    in GuidedCore (deliberate slice-28 import) but
+    neither Sketch nor Guided; the guarded inner
+    SketcherGui import is not attempted at import
+    time, so it changes neither order."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S41_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S41_GUIDED_LOADED',"
+        " 'ModernDisplayGuided' in sys.modules)\n"
+        "print('R18S41_GUIDEDCORE_LOADED',"
+        " 'ModernDisplayGuidedCore' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplaySketch as Sketch\n"
+        "import ModernDisplaySketchCore as SCore\n"
+        "print('R18S41_IDENTITY',"
+        " all(getattr(Sketch, n) is getattr(SCore, n)"
+        " for n in %r)"
+        " and SCore.set_geometry_visual_layer.__module__"
+        " == 'ModernDisplaySketchCore'"
+        " and Sketch.slice_active.__module__"
+        " == 'ModernDisplaySketch'"
+        " and not hasattr(SCore, 'slice_active')"
+        " and not hasattr(SCore, 'set_slice'))\n"
+        % (first, second, second, MOVED_S41))
+    home = _tempfile.mkdtemp(prefix="r18s41-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s41_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S41_SECOND_LOADED True" in out
+    guided_loaded = "R18S41_GUIDED_LOADED True" in out
+    guidedcore_loaded = "R18S41_GUIDEDCORE_LOADED True" in out
+    identity = "R18S41_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not guided_loaded
+            and guidedcore_loaded), (
+        "rc=%s second_loaded=%s guided_loaded=%s "
+        "guidedcore_loaded=%s identity=%s tail=%s"
+        % (proc.returncode, second_loaded, guided_loaded,
+           guidedcore_loaded, identity,
            out.strip().splitlines()[-3:] if out.strip() else []))
 
 
@@ -4262,7 +4363,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -4418,7 +4519,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -4637,7 +4738,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -4943,7 +5044,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -5139,7 +5240,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -5331,7 +5432,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -5554,7 +5655,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -5795,7 +5896,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -6065,7 +6166,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -6312,7 +6413,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -6640,7 +6741,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -6976,7 +7077,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -7201,7 +7302,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -7441,7 +7542,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -7705,7 +7806,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -8073,7 +8174,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -8578,7 +8679,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-               "Sketcher", "glob",
+               "Sketcher", "SketcherGui", "glob",
                "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
@@ -8846,7 +8947,7 @@ try:
                "ModernDisplayGuidedCore",
                "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-              "Sketcher", "glob", "itertools", "math"],
+              "Sketcher", "SketcherGui", "glob", "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s23(
@@ -9065,7 +9166,7 @@ try:
               "ModernDisplayGuidedCore",
               "ModernDisplayParameters",
                "ModernDisplayRegistry", "Part",
-              "Sketcher", "glob", "itertools", "math"],
+              "Sketcher", "SketcherGui", "glob", "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s24(
@@ -9393,7 +9494,7 @@ try:
               "ModernDisplayGuidedCore",
               "ModernDisplayParameters",
               "ModernDisplayRegistry", "Part",
-              "Sketcher", "glob", "itertools", "math"],
+              "Sketcher", "SketcherGui", "glob", "itertools", "math"],
           "imports=%s" % sorted(set(score_imports)))
 
     ok, detail = _fresh_import_order_s25(
@@ -9977,14 +10078,13 @@ try:
     check("r18s28_sketchcore_exact_imports",
           "ModernDisplaySketch" not in score_imports28
           and "ModernDisplayGuided" not in score_imports28
-          and "SketcherGui" not in score_imports28
           and "FreeCADGui" not in score_imports28
           and sorted(set(score_imports28))
           == ["FreeCAD", "ModernDisplayAssumptions",
               "ModernDisplayGuidedCore",
               "ModernDisplayParameters",
               "ModernDisplayRegistry", "Part",
-              "Sketcher", "glob", "itertools", "math"],
+              "Sketcher", "SketcherGui", "glob", "itertools", "math"],
           "imports=%s" % sorted(set(score_imports28)))
 
     with open(Core.__file__, encoding="utf-8") as fh:
@@ -12859,6 +12959,252 @@ try:
     finally:
         try:
             App.closeDocument(_doc40.Name)
+        except Exception:
+            pass
+
+
+    # --- R-18 slice 41: S14 visibility helpers ---
+    # Import-home decision (deliberate): the guarded
+    # inner SketcherGui import in
+    # set_geometry_visual_layer moved verbatim; it is
+    # attempted only when called and fails headless
+    # (returns False), so SketchCore import-time and
+    # headless behaviour is unchanged and only its
+    # exact-import witness set gains SketcherGui.
+    # slice_active / set_slice stay in Sketch (Gui
+    # global).  GuidedCore import surface unchanged.
+    check("r18s41_sketchcore_module_imports",
+          SCore.__name__ == "ModernDisplaySketchCore"
+          and _os.path.basename(SCore.__file__)
+          == "ModernDisplaySketchCore.py",
+          SCore.__file__)
+
+    for name in MOVED_S41:
+        check("r18s41_identity_" + name,
+              getattr(Sketch, name) is getattr(SCore, name))
+
+    check("r18s41_all_moved_names_identity",
+          len(MOVED_S41) == 13
+          and all(getattr(Sketch, n) is getattr(SCore, n)
+                  for n in MOVED_S41),
+          "moved=%d" % len(MOVED_S41))
+
+    check("r18s41_moved_defs_live_in_sketchcore",
+          all(getattr(SCore, n).__module__
+              == "ModernDisplaySketchCore"
+              for n in MOVED_S41[4:])
+          and SCore._VIS_HIDDEN_LAYER == 2
+          and SCore._VIS_NORMAL_LAYER == 0
+          and SCore._VIS_CATEGORIES
+          == ("Profile", "Points", "Dimensions",
+              "Constraints", "Projected", "Construction"))
+
+    sketch_defs41 = _top_level_defs(Sketch.__file__)
+    check("r18s41_sketch_source_has_no_moved_defs",
+          not [n for n in MOVED_S41 if n in sketch_defs41],
+          "leaked=%s" % [n for n in MOVED_S41
+                         if n in sketch_defs41])
+
+    with open(SCore.__file__, encoding="utf-8") as fh:
+        score_tree41 = _ast.parse(fh.read(), SCore.__file__)
+    score_imports41 = []
+    for node in _ast.walk(score_tree41):
+        if isinstance(node, _ast.Import):
+            score_imports41 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            score_imports41.append(node.module)
+    check("r18s41_sketchcore_exact_imports",
+          "ModernDisplaySketch" not in score_imports41
+          and "ModernDisplayGuided" not in score_imports41
+          and "FreeCADGui" not in score_imports41
+          and sorted(set(score_imports41))
+          == ["FreeCAD", "ModernDisplayAssumptions",
+              "ModernDisplayGuidedCore",
+              "ModernDisplayParameters",
+              "ModernDisplayRegistry", "Part",
+              "Sketcher", "SketcherGui", "glob",
+              "itertools", "math"],
+          "imports=%s" % sorted(set(score_imports41)))
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree41 = _ast.parse(fh.read(), Core.__file__)
+    core_imports41 = []
+    for node in _ast.walk(core_tree41):
+        if isinstance(node, _ast.Import):
+            core_imports41 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports41.append(node.module)
+    check("r18s41_guidedcore_exact_imports",
+          "ModernDisplaySketch" not in core_imports41
+          and "ModernDisplaySketchCore" not in core_imports41
+          and "ModernDisplayGuided" not in core_imports41
+          and "SketcherGui" not in core_imports41
+          and "FreeCADGui" not in core_imports41
+          and sorted(set(core_imports41))
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
+              "Sketcher", "json", "math"],
+          "imports=%s" % sorted(set(core_imports41)))
+
+    ok, detail = _fresh_import_order_s41(
+        "ModernDisplaySketchCore", "ModernDisplaySketch")
+    check("r18s41_fresh_sketchcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s41(
+        "ModernDisplaySketch", "ModernDisplaySketchCore")
+    check("r18s41_fresh_sketch_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s41_globals_and_defaults",
+          all(getattr(SCore, n).__globals__ is SCore.__dict__
+              for n in MOVED_S41[4:])
+          and SCore.set_geometry_visual_layer.__globals__[
+              "geometry_visual_layer"]
+          is SCore.geometry_visual_layer
+          and SCore.set_sketch_category_visible.__globals__[
+              "set_geometry_visual_layer"]
+          is SCore.set_geometry_visual_layer
+          and SCore.category_constraint_indices.__globals__[
+              "all_dimensional_constraint_indices"]
+          is SCore.all_dimensional_constraint_indices
+          and SCore.set_sketch_category_visible.__defaults__
+          == (None,)
+          and all(getattr(SCore, n).__defaults__ is None
+                  and getattr(SCore, n).__kwdefaults__ is None
+                  for n in MOVED_S41[4:]
+                  if n != "set_sketch_category_visible")
+          and SCore.set_sketch_category_visible.__kwdefaults__
+          is None)
+
+    check("r18s41_staying_code_stayed_in_sketch",
+          Sketch.slice_active.__module__
+          == "ModernDisplaySketch"
+          and Sketch.set_slice.__module__
+          == "ModernDisplaySketch"
+          and Sketch.sketch_in_edit.__module__
+          == "ModernDisplaySketch"
+          and Sketch.finish_sketch.__module__
+          == "ModernDisplaySketch"
+          and not hasattr(SCore, "slice_active")
+          and not hasattr(SCore, "set_slice")
+          and not hasattr(SCore, "sketch_in_edit")
+          and not hasattr(SCore, "finish_sketch"))
+
+    import Sketcher as _Sketcher41
+    _doc41 = App.newDocument("r18s41")
+    try:
+        _sk41 = _doc41.addObject(
+            "Sketcher::SketchObject", "Sketch")
+        _sk41.addGeometry(
+            _Part.LineSegment(App.Vector(0, 0, 0),
+                              App.Vector(10, 0, 0)), False)
+        _sk41.addGeometry(
+            _Part.LineSegment(App.Vector(10, 0, 0),
+                              App.Vector(10, 10, 0)), False)
+        _sk41.addGeometry(
+            _Part.Point(App.Vector(5, 5, 0)), False)
+        _sk41.addGeometry(
+            _Part.LineSegment(App.Vector(0, 20, 0),
+                              App.Vector(10, 20, 0)), True)
+        _sk41.addConstraint(
+            _Sketcher41.Constraint("Horizontal", 0))
+        _sk41.addConstraint(
+            _Sketcher41.Constraint("Distance", 0, 10.0))
+        _sk41.addConstraint(
+            _Sketcher41.Constraint("DistanceY", 1, 10.0))
+        _doc41.recompute()
+
+        check("r18s41_constants_agree",
+              Sketch._VIS_HIDDEN_LAYER
+              == SCore._VIS_HIDDEN_LAYER == 2
+              and Sketch._VIS_NORMAL_LAYER
+              == SCore._VIS_NORMAL_LAYER == 0
+              and Sketch._VIS_LAYER_EXTENSION
+              == SCore._VIS_LAYER_EXTENSION
+              and Sketch._VIS_CATEGORIES
+              is SCore._VIS_CATEGORIES)
+
+        _expected_geo41 = {"Profile": [0, 1], "Points": [2],
+                           "Dimensions": [], "Constraints": [],
+                           "Projected": [],
+                           "Construction": [3], "Bogus": []}
+        check("r18s41_category_geo_ids_agree",
+              all(Sketch.category_geo_ids(_sk41, c) == v
+                  and SCore.category_geo_ids(_sk41, c) == v
+                  for c, v in _expected_geo41.items())
+              and [Sketch.geometry_stable_id(_sk41, g)
+                   for g in range(4)]
+              == [SCore.geometry_stable_id(_sk41, g)
+                  for g in range(4)])
+
+        _con_ok41 = (
+            Sketch.category_constraint_indices(
+                _sk41, "Dimensions") == [1, 2]
+            and SCore.category_constraint_indices(
+                _sk41, "Dimensions") == [1, 2]
+            and Sketch.category_constraint_indices(
+                _sk41, "Constraints") == [0]
+            and SCore.category_constraint_indices(
+                _sk41, "Constraints") == [0]
+            and Sketch.sketch_visibility_state(_sk41)
+            == SCore.sketch_visibility_state(_sk41)
+            == {c: True for c in SCore._VIS_CATEGORIES})
+        _con_ok41 = _con_ok41 and (
+            Sketch.set_constraint_category_visible(
+                _sk41, "Dimensions", False) is True
+            and [bool(_sk41.getVirtualSpace(i))
+                 for i in range(3)] == [False, True, True]
+            and SCore.sketch_category_visible(
+                _sk41, "Dimensions") is False
+            and Sketch.sketch_category_visible(
+                _sk41, "Constraints") is True
+            and SCore.set_constraint_category_visible(
+                _sk41, "Dimensions", True) is True
+            and [bool(_sk41.getVirtualSpace(i))
+                 for i in range(3)] == [False, False, False])
+        check("r18s41_constraint_visibility_agree", _con_ok41)
+
+        _restore41 = {}
+        _layer_ok41 = (
+            Sketch.set_sketch_category_visible(
+                _sk41, "Profile", False, _restore41) is True
+            and [SCore.geometry_visual_layer(_sk41, g)
+                 for g in range(4)] == [2, 2, 0, 0]
+            and Sketch.sketch_category_visible(
+                _sk41, "Profile") is False
+            and SCore.sketch_category_visible(
+                _sk41, "Profile") is False
+            and SCore.set_sketch_category_visible(
+                _sk41, "Profile", True, _restore41) is True
+            and [Sketch.geometry_visual_layer(_sk41, g)
+                 for g in range(4)] == [0, 0, 0, 0]
+            and SCore.sketch_visibility_state(_sk41)
+            == {c: True for c in SCore._VIS_CATEGORIES})
+        check("r18s41_geometry_layer_agree", _layer_ok41,
+              "layers=%s restore=%s"
+              % ([SCore.geometry_visual_layer(_sk41, g)
+                  for g in range(4)], _restore41))
+
+        check("r18s41_junk_agree",
+              Sketch.geometry_visual_layer(None, 0) == 0
+              and SCore.geometry_stable_id(None, 3) == 3
+              and SCore.category_geo_ids(None, "Profile") == []
+              and Sketch.category_constraint_indices(
+                  None, "Dimensions") == []
+              and SCore.sketch_category_visible(
+                  None, "Profile") is True
+              and Sketch.set_geometry_visual_layer(
+                  None, 0, 2) is False
+              and SCore.set_sketch_category_visible(
+                  None, "Profile", False) is True
+              and Sketch.set_constraint_category_visible(
+                  None, "Dimensions", False) is True
+              and SCore.set_sketch_category_visible(
+                  _sk41, "Dimensions", False) is False
+              and Sketch.set_constraint_category_visible(
+                  _sk41, "Profile", False) is False)
+    finally:
+        try:
+            App.closeDocument(_doc41.Name)
         except Exception:
             pass
 

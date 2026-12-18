@@ -86,7 +86,8 @@ import ModernDisplayAssumptions as _Assumptions
 import ModernDisplayParameters as _Parameters
 import ModernDisplayRegistry as _Registry
 
-# R-18 slices 6-25 + 28 shim: re-export the S6 spline headless
+# R-18 slices 6-25, 28 and 41 shim: re-export the S6 spline
+# headless
 # core, the HX-1 sketch-contrast cluster, the core
 # status / plane / grid+snap cluster, the dimension
 # parse/spec cluster, the dimension apply/edit/driving
@@ -125,9 +126,28 @@ import ModernDisplayRegistry as _Registry
 # helper (slice 28; SketchCore resolves origin_planes /
 # planar_faces through its deliberate top-level
 # ModernDisplayGuidedCore import, not through Guided)
+# and the S14 visibility helpers-first subset (slice 41:
+# the four _VIS_* constants and the nine category /
+# layer helpers; slice_active / set_slice stay below,
+# they read the Gui global, and the layer move's
+# guarded inner SketcherGui import moved verbatim, so
+# headless it still fails and returns False)
 # from their new home.  These are the same objects,
 # not copies; no rebound state is involved.
 from ModernDisplaySketchCore import (  # noqa: F401
+    _VIS_HIDDEN_LAYER,
+    _VIS_NORMAL_LAYER,
+    _VIS_LAYER_EXTENSION,
+    _VIS_CATEGORIES,
+    geometry_visual_layer,
+    set_geometry_visual_layer,
+    geometry_stable_id,
+    category_geo_ids,
+    category_constraint_indices,
+    sketch_category_visible,
+    sketch_visibility_state,
+    set_sketch_category_visible,
+    set_constraint_category_visible,
     plane_entries,
     _SK_H1_MAX_PASSES,
     _SK_H1_UNUSED_REF,
@@ -492,263 +512,36 @@ def _warn_dangerous_swallow(action, exc):
 # now imports GuidedCore directly (deliberate: GuidedCore
 # imports only FreeCAD / Part / Sketcher / the Parameters
 # leaf and never Sketch, SketchCore or Guided, so no cycle either
-# import order).  The S14 visibility cluster below stays
-# here: slice_active / set_slice read the Gui global and
-# the layer move locally imports SketcherGui, so it does
-# not belong in the headless core.
+# import order).  The S14 visibility helpers-first
+# subset below moved in slice 41 (next stub).
 # ---------------------------------------------------------------------------
 
 
 
 # ---------------------------------------------------------------------------
-# S14 per-category visibility (plan §S14, E2 remainder; headless-safe
-# except the layer move, which needs the SketcherGui extension type).
-#
-# Stock measurements (2026-12-08, 26.3 binary — probes s14_probe1/2/3):
-# - The sketch ViewObject has NO per-category visibility property:
-#   PropertiesList is [... ShowGrid, GridSize ...] — no
-#   ShowConstraints, no dimension / construction / projected toggle.
-# - Geometry hides through the stock visual-layer mechanism: each
-#   geometry carries a layer id (SketcherGui.ViewProviderSketchGeometryExtension
-#   .VisualLayerId, default 0); EditModeGeometryCoinManager::processGeometry
-#   enables the Points/Curves switchboard per layer from
-#   VisualLayerList[l].isVisible(); layer 2 ("Hidden") ships
-#   Visible=False. Moving geometry to layer 2 is exactly the stock
-#   Elements-panel Hide path (ElementView::changeLayer: clone the
-#   geometry, set the layer id, Geometry.setValues, solve) — the
-#   clone reuses it from Python (probe3 round-trip 0 -> 2 -> 1 -> 0,
-#   construction flag preserved; the GUI gate pixel-verifies the
-#   hide end to end).
-# - Constraints hide through the stock virtual-space mechanism:
-#   isInVirtualSpace=True constraints are not drawn while the view
-#   provider's isShownVirtualSpace is False (the default);
-#   TaskSketcherConstraints::changeFilteredVisibility moves selected
-#   constraints there (Python: sk.setVirtualSpace / getVirtualSpace,
-#   probed: set -> True, other constraints untouched, restore works).
-# - Projected (external) geometry has NO such mechanism: it is
-#   rebuilt from its link on every recompute
-#   (SketchObject::rebuildExternalGeometry), carries no layer
-#   assignment Python can reach, and the stock Elements panel
-#   refuses layer moves for it — so the Projected row is shown
-#   disabled with that reason, never silently dropped.
+# S14 per-category visibility helpers (the four _VIS_*
+# constants, geometry_visual_layer /
+# set_geometry_visual_layer, geometry_stable_id,
+# category_geo_ids, category_constraint_indices,
+# sketch_category_visible, sketch_visibility_state,
+# set_sketch_category_visible and
+# set_constraint_category_visible) moved verbatim to
+# ModernDisplaySketchCore in R-18 slice 41 and are
+# re-exported above; the palette visibility rows below
+# resolve them through the shim.  Import-home decision
+# (deliberate): set_sketch_category_visible calls
+# set_geometry_visual_layer, whose guarded inner
+# ``import SketcherGui`` moved verbatim with it -- a
+# Gui-layer import inside this Gui workbench, attempted
+# only when called; headless it fails and the function
+# returns False, exactly as before, so SketchCore's
+# import-time and headless behaviour is unchanged and
+# only its exact-import witness set gains the inner
+# SketcherGui entry.  category_constraint_indices
+# resolves all_dimensional_constraint_indices in
+# SketchCore.  slice_active / set_slice stay here:
+# they read the Gui global.
 # ---------------------------------------------------------------------------
-
-_VIS_HIDDEN_LAYER = 2
-_VIS_NORMAL_LAYER = 0
-_VIS_LAYER_EXTENSION = \
-    "SketcherGui::ViewProviderSketchGeometryExtension"
-_VIS_CATEGORIES = ("Profile", "Points", "Dimensions", "Constraints",
-                   "Projected", "Construction")
-
-
-def geometry_visual_layer(sketch, geo_id):
-    """The visual-layer id of internal geometry ``geo_id`` (0 when
-    it carries no layer extension — the stock default)."""
-    try:
-        geo = sketch.Geometry[int(geo_id)]
-    except Exception:
-        return 0
-    try:
-        if not geo.hasExtensionOfType(_VIS_LAYER_EXTENSION):
-            return 0
-        ext = geo.getExtensionOfType(_VIS_LAYER_EXTENSION)
-        return int(ext.VisualLayerId)
-    except Exception:
-        return 0
-
-
-def set_geometry_visual_layer(sketch, geo_id, layer):
-    """Move internal geometry ``geo_id`` to visual layer ``layer``
-    (the stock Elements-panel Hide path, from Python: clone the
-    geometry, set the layer extension, write the Geometry list back,
-    solve). Returns True when the layer round-trips. Gui-only: the
-    extension type lives in SketcherGui, which headless FreeCADCmd
-    cannot load — returns False there (the headless core asserts
-    exactly that; the GUI gate covers the real path)."""
-    try:
-        import SketcherGui as _SG
-    except Exception:
-        return False
-    try:
-        geos = list(sketch.Geometry)
-        geo = geos[int(geo_id)]
-        ext = _SG.ViewProviderSketchGeometryExtension()
-        ext.VisualLayerId = int(layer)
-        geo.setExtension(ext)
-        geos[int(geo_id)] = geo
-        sketch.Geometry = geos
-    except Exception:
-        return False
-    try:
-        sketch.solve()
-    except Exception:
-        pass
-    try:
-        return geometry_visual_layer(sketch, geo_id) == int(layer)
-    except Exception:
-        return False
-
-
-def geometry_stable_id(sketch, geo_id):
-    """The stable (element-map) id for positional geometry ``geo_id``,
-    or the positional id when the map is unavailable. The restore map
-    is keyed by this so a hide/show survives other geometry being
-    added or deleted in between."""
-    try:
-        return int(sketch.getGeometryId(int(geo_id)))
-    except Exception:
-        return int(geo_id)
-
-
-def category_geo_ids(sketch, category):
-    """Positional geometry ids of one visibility category.
-
-    Profile = regular non-construction curves; Points = regular
-    GeomPoints; Construction = anything construction-flagged (any
-    type — the flag wins over the type); Projected = [] (external
-    geometry is not in ``sketch.Geometry`` and has no hide path)."""
-    out = []
-    try:
-        geos = sketch.Geometry
-    except Exception:
-        return out
-    for gid, geo in enumerate(geos):
-        try:
-            construction = bool(sketch.getConstruction(gid))
-        except Exception:
-            construction = False
-        try:
-            type_id = geo.TypeId
-        except Exception:
-            type_id = ""
-        if category == "Construction":
-            if construction:
-                out.append(gid)
-        elif category == "Profile":
-            if not construction and type_id != "Part::GeomPoint":
-                out.append(gid)
-        elif category == "Points":
-            if not construction and type_id == "Part::GeomPoint":
-                out.append(gid)
-    return out
-
-
-def category_constraint_indices(sketch, category):
-    """Constraint indices of one visibility category: Dimensions =
-    dimensional constraints (driving or driven); Constraints = every
-    other constraint."""
-    try:
-        all_dim = set(all_dimensional_constraint_indices(sketch))
-    except Exception:
-        all_dim = set()
-    out = []
-    try:
-        n = len(sketch.Constraints)
-    except Exception:
-        return out
-    for i in range(n):
-        if category == "Dimensions":
-            if i in all_dim:
-                out.append(i)
-        elif category == "Constraints":
-            if i not in all_dim:
-                out.append(i)
-    return out
-
-
-def sketch_category_visible(sketch, category):
-    """True when the category is currently visible: no geometry of
-    the category sits on the Hidden layer, or no constraint of the
-    category sits in virtual space. Vacuously True for an empty
-    category; Projected is always True (no hide path exists)."""
-    if category in ("Profile", "Points", "Construction"):
-        for gid in category_geo_ids(sketch, category):
-            if geometry_visual_layer(sketch, gid) == _VIS_HIDDEN_LAYER:
-                return False
-        return True
-    if category in ("Dimensions", "Constraints"):
-        for i in category_constraint_indices(sketch, category):
-            try:
-                if sketch.getVirtualSpace(i):
-                    return False
-            except Exception:
-                continue
-        return True
-    return True
-
-
-def sketch_visibility_state(sketch):
-    """{category: visible} for every visibility category."""
-    return {cat: sketch_category_visible(sketch, cat)
-            for cat in _VIS_CATEGORIES}
-
-
-def set_sketch_category_visible(sketch, category, visible,
-                                restore=None):
-    """Hide or show one geometry category (Profile / Points /
-    Construction) by moving its geometry to / from the Hidden layer.
-
-    ``restore`` is the caller's dict {stable_geo_id: layer}, updated
-    on hide (the layer each geometry came from) and consulted on
-    show — a geometry the user deliberately put on the Discontinuous
-    layer (1) comes back to layer 1, not to layer 0. Without a
-    record the geometry returns to the Normal layer (0). Returns
-    True when every move round-tripped (False headless — the layer
-    move needs SketcherGui; see set_geometry_visual_layer)."""
-    if category not in ("Profile", "Points", "Construction"):
-        return False
-    if restore is None:
-        restore = {}
-    ok = True
-    for gid in category_geo_ids(sketch, category):
-        layer = geometry_visual_layer(sketch, gid)
-        if visible:
-            if layer != _VIS_HIDDEN_LAYER:
-                continue
-            target = _VIS_NORMAL_LAYER
-            try:
-                target = int(restore.get(
-                    geometry_stable_id(sketch, gid),
-                    _VIS_NORMAL_LAYER))
-            except Exception:
-                target = _VIS_NORMAL_LAYER
-        else:
-            if layer == _VIS_HIDDEN_LAYER:
-                continue
-            try:
-                restore[geometry_stable_id(sketch, gid)] = layer
-            except Exception:
-                pass
-            target = _VIS_HIDDEN_LAYER
-        if not set_geometry_visual_layer(sketch, gid, target):
-            ok = False
-    return ok
-
-
-def set_constraint_category_visible(sketch, category, visible):
-    """Hide or show one constraint category (Dimensions /
-    Constraints) through the stock virtual-space mechanism. Returns
-    True when every constraint's virtual-space flag reads back as
-    set. Headless-safe (App-level API)."""
-    if category not in ("Dimensions", "Constraints"):
-        return False
-    ok = True
-    for i in category_constraint_indices(sketch, category):
-        try:
-            sketch.setVirtualSpace(i, not visible)
-        except Exception:
-            ok = False
-            continue
-        try:
-            if bool(sketch.getVirtualSpace(i)) == bool(visible):
-                ok = False
-        except Exception:
-            pass
-    try:
-        sketch.solve()
-    except Exception:
-        pass
-    return ok
 
 
 # --- Slice / Look At (GUI only) -------------------------------------------

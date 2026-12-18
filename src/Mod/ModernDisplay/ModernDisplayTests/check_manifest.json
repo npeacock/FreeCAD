@@ -4268,6 +4268,34 @@
     "r18s40_base_mapping_agree",
     "r18s40_create_fillet_chamfer_agree",
     "r18s40_create_shell_agree",
+    "r18s41_sketchcore_module_imports",
+    "r18s41_identity__VIS_HIDDEN_LAYER",
+    "r18s41_identity__VIS_NORMAL_LAYER",
+    "r18s41_identity__VIS_LAYER_EXTENSION",
+    "r18s41_identity__VIS_CATEGORIES",
+    "r18s41_identity_geometry_visual_layer",
+    "r18s41_identity_set_geometry_visual_layer",
+    "r18s41_identity_geometry_stable_id",
+    "r18s41_identity_category_geo_ids",
+    "r18s41_identity_category_constraint_indices",
+    "r18s41_identity_sketch_category_visible",
+    "r18s41_identity_sketch_visibility_state",
+    "r18s41_identity_set_sketch_category_visible",
+    "r18s41_identity_set_constraint_category_visible",
+    "r18s41_all_moved_names_identity",
+    "r18s41_moved_defs_live_in_sketchcore",
+    "r18s41_sketch_source_has_no_moved_defs",
+    "r18s41_sketchcore_exact_imports",
+    "r18s41_guidedcore_exact_imports",
+    "r18s41_fresh_sketchcore_first_no_cycle",
+    "r18s41_fresh_sketch_first_identity",
+    "r18s41_globals_and_defaults",
+    "r18s41_staying_code_stayed_in_sketch",
+    "r18s41_constants_agree",
+    "r18s41_category_geo_ids_agree",
+    "r18s41_constraint_visibility_agree",
+    "r18s41_geometry_layer_agree",
+    "r18s41_junk_agree",
     "r18s42_guidedcore_module_imports",
     "r18s42_identity_feature_midplane",
     "r18s42_identity_write_side_type",
@@ -4299,7 +4327,7 @@
     "r18s42_binder_profile_consumers_agree"
    ]
   },
-  "total": 1009
+  "total": 1037
  },
  "r19_gui": {
   "gates": {
