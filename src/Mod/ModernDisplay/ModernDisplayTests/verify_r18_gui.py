@@ -283,8 +283,9 @@
 # staying-code witness that named
 # pocket_params_for_interval then named hole_points
 # (slice 35 repointed it to hole_presets_load;
-# slice 36 repointed it to face_edges)
-# (still in Guided; tool_shape / ensure_body already
+# slice 36 repointed it to face_edges;
+# slice 40 repointed it to
+# fillet_removed_volume) (still in Guided; tool_shape / ensure_body already
 # witness in that check).  Slice 31: the guided
 # pattern / mirror core helpers
 # (pattern_delta_volume, create_guided_linear_pattern,
@@ -421,7 +422,9 @@
 # The slice-4/30/31/32/33/34/35 staying-code
 # witnesses and the slice-30/34/35 fresh-interpreter
 # witnesses named hole_presets_load, so they now
-# name face_edges (still in Guided).  Slice 37: the
+# name face_edges (still in Guided then;
+# slice 40 repointed them to
+# fillet_removed_volume).  Slice 37: the
 # profile / tool core helpers (create_guided_pad,
 # pad_volume, face_normal, sketch_regions,
 # region_edges, create_shape_binder, tool_shape,
@@ -451,7 +454,9 @@
 # detect_operation(_faces), so they now name
 # route_click_to_sketch_region /
 # enclosed_hollow_volume / full_round_for_face
-# (still in Guided).  Slice 38: the Loft / Sweep
+# (still in Guided then; slice 40 repointed the
+# last two to chamfer_removed_volume /
+# shell_removed_volume).  Slice 38: the Loft / Sweep
 # core helpers (loft_profile_reason,
 # loft_delta_volume, create_guided_loft,
 # sweep_profile_reason, sweep_path_reason,
@@ -479,7 +484,9 @@
 # sweep_profile_reason, so they now name
 # face_edges / enclosed_hollow_volume /
 # full_round_for_face / create_guided_shell
-# (still in Guided).  Slice 39: the Fillet /
+# (still in Guided then; slice 40 repointed
+# them to the removed-volume trio and
+# _warn_dangerous_swallow).  Slice 39: the Fillet /
 # Chamfer / Shell tangent-chain and closed-loop
 # helpers (_unit, _edge_tangent_at,
 # _is_subtractive_feature, closed_loop_distinct,
@@ -504,9 +511,48 @@
 # that pair still needs a deliberate home
 # decision.  No earlier staying-code /
 # fresh-interpreter witness named a slice-39
-# name, so none needed repointing.
+# name, so none needed repointing.  Slice 40:
+# the Fillet / Chamfer / Shell face / base
+# helpers and create functions
+# (enclosed_hollow_volume, full_round_for_face,
+# face_edges, fillet_edge_to_base,
+# fillet_face_to_base, chamfer_edge_to_base,
+# chamfer_face_to_base, shell_face_to_base,
+# create_guided_fillet, create_guided_chamfer,
+# create_guided_shell) moved from
+# ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided
+# shim (the Fillet, Chamfer and Shell panels
+# stay in Guided, as do the removed-volume trio
+# and the warn / scrub pair).  Import-home
+# decision (deliberate): the cluster references
+# only the Part global (already imported in
+# GuidedCore under the same name), segment-local
+# names and builtins, so no new import was
+# needed and GuidedCore's exact-import set is
+# unchanged; it still never imports Guided,
+# Sketch or SketchCore (no cycle either import
+# order, gate-proven both orders).  Functions
+# only, no rebound state (writer audit).  The
+# removed-volume trio and the warn / scrub pair
+# stay in Guided (the scrub helper delegates to
+# ModernDisplayPanelBase, whose guarded Gui / Qt
+# imports do not belong in the headless core),
+# so that pair still needs a deliberate home
+# decision.  Earlier staying-code /
+# fresh-interpreter witnesses named face_edges /
+# enclosed_hollow_volume / full_round_for_face /
+# create_guided_shell, so they now name
+# fillet_removed_volume /
+# chamfer_removed_volume /
+# shell_removed_volume /
+# _warn_dangerous_swallow (still in Guided; the
+# slice-39 staying check, which already named
+# the trio and the warn helper, now names
+# create_sketch / route_click_to_sketch_region /
+# ensure_body instead).
 # This gate pins the split contract
-# for all thirty-nine: every old
+# for all forty: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -996,6 +1042,18 @@ MOVED_S39 = """_unit _edge_tangent_at
 _is_subtractive_feature closed_loop_distinct
 closed_loop_coincides tangent_chain_edges
 _face_normal_at tangent_chain_faces""".split()
+
+
+# Every name R-18 slice 40 moved (the Fillet /
+# Chamfer / Shell face / base helpers and
+# create functions: 11 functions).
+MOVED_S40 = """enclosed_hollow_volume
+full_round_for_face face_edges
+fillet_edge_to_base fillet_face_to_base
+chamfer_edge_to_base chamfer_face_to_base
+shell_face_to_base create_guided_fillet
+create_guided_chamfer
+create_guided_shell""".split()
 
 
 def _top_level_defs(path):
@@ -2692,9 +2750,9 @@ def _fresh_import_order_s30(first, second):
         " is Core.create_guided_pocket"
         " and Core.create_guided_pocket.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.face_edges.__module__"
+        " and Guided.fillet_removed_volume.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'face_edges'))\n"
+        " and not hasattr(Core, 'fillet_removed_volume'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s30-fresh-home-")
     env = dict(_os.environ)
@@ -2755,9 +2813,9 @@ def _fresh_import_order_s31(first, second):
         " is Core.create_guided_mirror"
         " and Core.create_guided_mirror.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.face_edges.__module__"
+        " and Guided.fillet_removed_volume.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'face_edges'))\n"
+        " and not hasattr(Core, 'fillet_removed_volume'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s31-fresh-home-")
     env = dict(_os.environ)
@@ -2815,9 +2873,9 @@ def _fresh_import_order_s32(first, second):
         " is Core.create_guided_offset_plane"
         " and Core.create_guided_offset_plane.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.face_edges.__module__"
+        " and Guided.fillet_removed_volume.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'face_edges'))\n"
+        " and not hasattr(Core, 'fillet_removed_volume'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s32-fresh-home-")
     env = dict(_os.environ)
@@ -2871,9 +2929,9 @@ def _fresh_import_order_s33(first, second):
         " for n in %r)"
         " and Core.create_guided_split.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.face_edges.__module__"
+        " and Guided.fillet_removed_volume.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'face_edges'))\n"
+        " and not hasattr(Core, 'fillet_removed_volume'))\n"
         % (first, second, second, MOVED_S33))
     home = _tempfile.mkdtemp(prefix="r18s33-fresh-home-")
     env = dict(_os.environ)
@@ -2926,9 +2984,9 @@ def _fresh_import_order_s34(first, second):
         " for n in %r)"
         " and Core.hole_thread_cut_diameter.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.face_edges.__module__"
+        " and Guided.fillet_removed_volume.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'face_edges'))\n"
+        " and not hasattr(Core, 'fillet_removed_volume'))\n"
         % (first, second, second, MOVED_S34))
     home = _tempfile.mkdtemp(prefix="r18s34-fresh-home-")
     env = dict(_os.environ)
@@ -2983,9 +3041,9 @@ def _fresh_import_order_s35(first, second):
         " for n in %r)"
         " and Core.create_guided_hole.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.face_edges.__module__"
+        " and Guided.fillet_removed_volume.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'face_edges'))\n"
+        " and not hasattr(Core, 'fillet_removed_volume'))\n"
         % (first, second, second, MOVED_S35))
     home = _tempfile.mkdtemp(prefix="r18s35-fresh-home-")
     env = dict(_os.environ)
@@ -3040,9 +3098,9 @@ def _fresh_import_order_s36(first, second):
         " for n in %r)"
         " and Core.hole_presets_load.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.face_edges.__module__"
+        " and Guided.fillet_removed_volume.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'face_edges'))\n"
+        " and not hasattr(Core, 'fillet_removed_volume'))\n"
         % (first, second, second, MOVED_S36))
     home = _tempfile.mkdtemp(prefix="r18s36-fresh-home-")
     env = dict(_os.environ)
@@ -3153,9 +3211,9 @@ def _fresh_import_order_s38(first, second):
         " for n in %r)"
         " and Core.create_guided_loft.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.face_edges.__module__"
+        " and Guided.fillet_removed_volume.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'face_edges'))\n"
+        " and not hasattr(Core, 'fillet_removed_volume'))\n"
         % (first, second, second, MOVED_S38))
     home = _tempfile.mkdtemp(prefix="r18s38-fresh-home-")
     env = dict(_os.environ)
@@ -3209,9 +3267,9 @@ def _fresh_import_order_s39(first, second):
         " for n in %r)"
         " and Core.tangent_chain_edges.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.face_edges.__module__"
+        " and Guided.fillet_removed_volume.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'face_edges'))\n"
+        " and not hasattr(Core, 'fillet_removed_volume'))\n"
         % (first, second, second, MOVED_S39))
     home = _tempfile.mkdtemp(prefix="r18s39-fresh-home-")
     env = dict(_os.environ)
@@ -3229,6 +3287,62 @@ def _fresh_import_order_s39(first, second):
     second_loaded = "R18S39_SECOND_LOADED True" in out
     sketch_loaded = "R18S39_SKETCH_LOADED True" in out
     identity = "R18S39_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s40(first, second):
+    """Slice-40 twin of _fresh_import_order_s39: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    face / base helpers and create functions.
+    GuidedCore-first must pull in neither Guided nor
+    Sketch (the cluster added no import at all)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S40_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S40_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S40_IDENTITY',"
+        " all(getattr(Guided, n) is getattr(Core, n)"
+        " for n in %r)"
+        " and Core.face_edges.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.fillet_removed_volume.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'fillet_removed_volume'))\n"
+        % (first, second, second, MOVED_S40))
+    home = _tempfile.mkdtemp(prefix="r18s40-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s40_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S40_SECOND_LOADED True" in out
+    sketch_loaded = "R18S40_SKETCH_LOADED True" in out
+    identity = "R18S40_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not sketch_loaded), (
         "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
@@ -3741,13 +3855,13 @@ try:
           is Core.tool_shape_from_faces)
 
     check("r18s4_staying_code_stayed_in_guided",
-          Guided.enclosed_hollow_volume.__module__
+          Guided.chamfer_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.face_edges.__module__
+          and Guided.fillet_removed_volume.__module__
           == "ModernDisplayGuided"
           and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "enclosed_hollow_volume")
+          and not hasattr(Core, "chamfer_removed_volume")
           and not hasattr(Core, "GuidedExtrudePanel"))
 
     check("r18s4_parameter_aliases_resolve_to_leaf",
@@ -3868,15 +3982,15 @@ try:
               "resolve_axis"] is Core.resolve_axis)
 
     check("r18s5_staying_code_stayed_in_guided",
-          Guided.enclosed_hollow_volume.__module__
+          Guided.chamfer_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.full_round_for_face.__module__
+          and Guided.shell_removed_volume.__module__
           == "ModernDisplayGuided"
           and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
           and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "enclosed_hollow_volume")
+          and not hasattr(Core, "chamfer_removed_volume")
           and not hasattr(Core, "route_click_to_sketch_region"))
 
     # Pure helpers agree on both paths.
@@ -10104,17 +10218,17 @@ try:
           == (5.0, True))
 
     check("r18s30_staying_code_stayed_in_guided",
-          Guided.face_edges.__module__
+          Guided.fillet_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.enclosed_hollow_volume.__module__
+          and Guided.chamfer_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.full_round_for_face.__module__
+          and Guided.shell_removed_volume.__module__
           == "ModernDisplayGuided"
           and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "face_edges")
-          and not hasattr(Core, "enclosed_hollow_volume")
-          and not hasattr(Core, "full_round_for_face")
+          and not hasattr(Core, "fillet_removed_volume")
+          and not hasattr(Core, "chamfer_removed_volume")
+          and not hasattr(Core, "shell_removed_volume")
           and not hasattr(Core, "route_click_to_sketch_region"))
 
     check("r18s30_params_and_refusal_agree",
@@ -10326,18 +10440,18 @@ try:
           and Core.create_guided_mirror.__defaults__ is None)
 
     check("r18s31_staying_code_stayed_in_guided",
-          Guided.enclosed_hollow_volume.__module__
+          Guided.chamfer_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.full_round_for_face.__module__
+          and Guided.shell_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.create_guided_shell.__module__
+          and Guided._warn_dangerous_swallow.__module__
           == "ModernDisplayGuided"
-          and Guided.face_edges.__module__
+          and Guided.fillet_removed_volume.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "enclosed_hollow_volume")
-          and not hasattr(Core, "full_round_for_face")
-          and not hasattr(Core, "create_guided_shell")
-          and not hasattr(Core, "face_edges"))
+          and not hasattr(Core, "chamfer_removed_volume")
+          and not hasattr(Core, "shell_removed_volume")
+          and not hasattr(Core, "_warn_dangerous_swallow")
+          and not hasattr(Core, "fillet_removed_volume"))
 
     def _origin31(body, role):
         return [o for o in body.Origin.OriginFeatures
@@ -10571,15 +10685,15 @@ try:
           == (0.0, False))
 
     check("r18s32_staying_code_stayed_in_guided",
-          Guided.create_guided_shell.__module__
+          Guided._warn_dangerous_swallow.__module__
           == "ModernDisplayGuided"
-          and Guided.enclosed_hollow_volume.__module__
+          and Guided.chamfer_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.face_edges.__module__
+          and Guided.fillet_removed_volume.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "create_guided_shell")
-          and not hasattr(Core, "enclosed_hollow_volume")
-          and not hasattr(Core, "face_edges"))
+          and not hasattr(Core, "_warn_dangerous_swallow")
+          and not hasattr(Core, "chamfer_removed_volume")
+          and not hasattr(Core, "fillet_removed_volume"))
 
     check("r18s32_offset_values_agree",
           Guided.offset_plane_offset_mm(0.0) == 0.0
@@ -10828,15 +10942,15 @@ try:
                                "create_guided_split")))
 
     check("r18s33_staying_code_stayed_in_guided",
-          Guided.full_round_for_face.__module__
+          Guided.shell_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.create_guided_shell.__module__
+          and Guided._warn_dangerous_swallow.__module__
           == "ModernDisplayGuided"
-          and Guided.face_edges.__module__
+          and Guided.fillet_removed_volume.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "full_round_for_face")
-          and not hasattr(Core, "create_guided_shell")
-          and not hasattr(Core, "face_edges"))
+          and not hasattr(Core, "shell_removed_volume")
+          and not hasattr(Core, "_warn_dangerous_swallow")
+          and not hasattr(Core, "fillet_removed_volume"))
 
     def _vec33(v):
         return tuple(round(float(c), 6)
@@ -11143,15 +11257,15 @@ try:
           is None)
 
     check("r18s34_staying_code_stayed_in_guided",
-          Guided.face_edges.__module__
+          Guided.fillet_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.full_round_for_face.__module__
+          and Guided.shell_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.enclosed_hollow_volume.__module__
+          and Guided.chamfer_removed_volume.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "face_edges")
-          and not hasattr(Core, "full_round_for_face")
-          and not hasattr(Core, "enclosed_hollow_volume"))
+          and not hasattr(Core, "fillet_removed_volume")
+          and not hasattr(Core, "shell_removed_volume")
+          and not hasattr(Core, "chamfer_removed_volume"))
 
     check("r18s34_table_shape",
           sorted(Core._HOLE_THREAD_TABLE)
@@ -11379,15 +11493,15 @@ try:
               "Hole Depth", 0.0, "Right", "Flat", 118.0))
 
     check("r18s35_staying_code_stayed_in_guided",
-          Guided.face_edges.__module__
+          Guided.fillet_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.enclosed_hollow_volume.__module__
+          and Guided.chamfer_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.full_round_for_face.__module__
+          and Guided.shell_removed_volume.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "face_edges")
-          and not hasattr(Core, "enclosed_hollow_volume")
-          and not hasattr(Core, "full_round_for_face"))
+          and not hasattr(Core, "fillet_removed_volume")
+          and not hasattr(Core, "chamfer_removed_volume")
+          and not hasattr(Core, "shell_removed_volume"))
 
     # Behaviour agree on both paths (values first
     # pinned pre-move through the Guided path,
@@ -11629,15 +11743,15 @@ try:
           and Core._MULTI_THICKNESS_SHOW_KEY == "MultiThickness")
 
     check("r18s36_staying_code_stayed_in_guided",
-          Guided.enclosed_hollow_volume.__module__
+          Guided.chamfer_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.full_round_for_face.__module__
+          and Guided.shell_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.face_edges.__module__
+          and Guided.fillet_removed_volume.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "enclosed_hollow_volume")
-          and not hasattr(Core, "full_round_for_face")
-          and not hasattr(Core, "face_edges"))
+          and not hasattr(Core, "chamfer_removed_volume")
+          and not hasattr(Core, "shell_removed_volume")
+          and not hasattr(Core, "fillet_removed_volume"))
 
     # Behaviour agree on both paths (values first
     # pinned pre-move through the Guided path,
@@ -11808,11 +11922,11 @@ try:
           == "ModernDisplayGuided"
           and Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and Guided.enclosed_hollow_volume.__module__
+          and Guided.chamfer_removed_volume.__module__
           == "ModernDisplayGuided"
           and not hasattr(Core, "route_click_to_sketch_region")
           and not hasattr(Core, "create_sketch")
-          and not hasattr(Core, "enclosed_hollow_volume"))
+          and not hasattr(Core, "chamfer_removed_volume"))
 
     # Behaviour agree on both paths (values first
     # pinned pre-move through the Guided path,
@@ -11987,17 +12101,17 @@ try:
                   for n in MOVED_S38))
 
     check("r18s38_staying_code_stayed_in_guided",
-          Guided.face_edges.__module__
+          Guided.fillet_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.enclosed_hollow_volume.__module__
+          and Guided.chamfer_removed_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.create_guided_shell.__module__
+          and Guided._warn_dangerous_swallow.__module__
           == "ModernDisplayGuided"
           and Guided._scrub_rollback_or_warn.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "face_edges")
-          and not hasattr(Core, "enclosed_hollow_volume")
-          and not hasattr(Core, "create_guided_shell")
+          and not hasattr(Core, "fillet_removed_volume")
+          and not hasattr(Core, "chamfer_removed_volume")
+          and not hasattr(Core, "_warn_dangerous_swallow")
           and not hasattr(Core, "_scrub_rollback_or_warn"))
 
     # Behaviour agree on both paths (values first
@@ -12285,11 +12399,11 @@ try:
           and Core.tangent_chain_faces.__kwdefaults__ is None)
 
     check("r18s39_staying_code_stayed_in_guided",
-          Guided.face_edges.__module__
+          Guided.create_sketch.__module__
           == "ModernDisplayGuided"
-          and Guided.enclosed_hollow_volume.__module__
+          and Guided.route_click_to_sketch_region.__module__
           == "ModernDisplayGuided"
-          and Guided.create_guided_shell.__module__
+          and Guided.ensure_body.__module__
           == "ModernDisplayGuided"
           and Guided._scrub_rollback_or_warn.__module__
           == "ModernDisplayGuided"
@@ -12301,9 +12415,9 @@ try:
           == "ModernDisplayGuided"
           and Guided.shell_removed_volume.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "face_edges")
-          and not hasattr(Core, "enclosed_hollow_volume")
-          and not hasattr(Core, "create_guided_shell")
+          and not hasattr(Core, "create_sketch")
+          and not hasattr(Core, "route_click_to_sketch_region")
+          and not hasattr(Core, "ensure_body")
           and not hasattr(Core, "_scrub_rollback_or_warn")
           and not hasattr(Core, "_warn_dangerous_swallow")
           and not hasattr(Core, "fillet_removed_volume")
@@ -12417,6 +12531,228 @@ try:
     finally:
         try:
             App.closeDocument(_doc39.Name)
+        except Exception:
+            pass
+
+    # --- R-18 slice 40: face / base helpers + create ---
+    # Import-home decision (deliberate): the Part
+    # global (already imported in GuidedCore),
+    # segment-local names and builtins only; no
+    # new import, exact-import set unchanged, no
+    # Guided / Sketch / SketchCore import, no
+    # cycle either order.  Functions only, no
+    # rebound state (writer audit).  The
+    # removed-volume trio and the warn / scrub
+    # pair stay in Guided.
+    check("r18s40_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S40:
+        check("r18s40_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s40_all_moved_names_identity",
+          len(MOVED_S40) == 11
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S40),
+          "moved=%d" % len(MOVED_S40))
+
+    check("r18s40_moved_defs_live_in_guidedcore",
+          all(getattr(Core, n).__module__
+              == "ModernDisplayGuidedCore"
+              for n in MOVED_S40))
+
+    guided_defs40 = _top_level_defs(Guided.__file__)
+    check("r18s40_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S40 if n in guided_defs40],
+          "leaked=%s" % [n for n in MOVED_S40
+                         if n in guided_defs40])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree40 = _ast.parse(fh.read(), Core.__file__)
+    core_imports40 = []
+    for node in _ast.walk(core_tree40):
+        if isinstance(node, _ast.Import):
+            core_imports40 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports40.append(node.module)
+    check("r18s40_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports40
+          and "ModernDisplaySketch" not in core_imports40
+          and "ModernDisplaySketchCore" not in core_imports40
+          and "SketcherGui" not in core_imports40
+          and "FreeCADGui" not in core_imports40
+          and "ModernDisplayPanelBase" not in core_imports40
+          and sorted(set(core_imports40))
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
+              "Sketcher", "json", "math"],
+          "imports=%s" % sorted(set(core_imports40)))
+
+    ok, detail = _fresh_import_order_s40(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s40_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s40(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    check("r18s40_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s40_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in MOVED_S40)
+          and Core.chamfer_edge_to_base.__globals__[
+              "fillet_edge_to_base"] is Core.fillet_edge_to_base
+          and Core.chamfer_face_to_base.__globals__[
+              "fillet_face_to_base"] is Core.fillet_face_to_base
+          and Core.shell_face_to_base.__globals__[
+              "fillet_face_to_base"] is Core.fillet_face_to_base
+          and Core.fillet_edge_to_base.__defaults__ == (0.0001,)
+          and Core.fillet_face_to_base.__defaults__ == (0.0001,)
+          and Core.chamfer_edge_to_base.__defaults__ == (0.0001,)
+          and Core.chamfer_face_to_base.__defaults__ == (0.0001,)
+          and Core.shell_face_to_base.__defaults__ == (0.0001,)
+          and Core.create_guided_fillet.__defaults__ == (1.0,)
+          and Core.create_guided_chamfer.__defaults__
+          == (1.0, "Equal distance", 0.0, 45.0, False)
+          and Core.create_guided_shell.__defaults__
+          == (1.0, "Inside", None)
+          and all(getattr(Core, n).__defaults__ is None
+                  for n in ("enclosed_hollow_volume",
+                            "full_round_for_face", "face_edges"))
+          and all(getattr(Core, n).__kwdefaults__ is None
+                  for n in MOVED_S40))
+
+    check("r18s40_staying_code_stayed_in_guided",
+          Guided.fillet_removed_volume.__module__
+          == "ModernDisplayGuided"
+          and Guided.chamfer_removed_volume.__module__
+          == "ModernDisplayGuided"
+          and Guided.shell_removed_volume.__module__
+          == "ModernDisplayGuided"
+          and Guided._scrub_rollback_or_warn.__module__
+          == "ModernDisplayGuided"
+          and Guided._warn_dangerous_swallow.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "fillet_removed_volume")
+          and not hasattr(Core, "chamfer_removed_volume")
+          and not hasattr(Core, "shell_removed_volume")
+          and not hasattr(Core, "_scrub_rollback_or_warn")
+          and not hasattr(Core, "_warn_dangerous_swallow"))
+
+    # Behaviour agree on both paths (values first
+    # pinned pre-move through the Guided path,
+    # slice-40 probe, fresh HOME: hollow wall
+    # 488 / 784 on a 10 mm box, full-round radius
+    # 3.9 width 10 on a 20x10x4 plate top face,
+    # base mapping on a filleted box, create
+    # volumes 997.853982 / 995 / 424).
+    import Part as _Part40
+    _box40 = _Part40.makeBox(10, 10, 10)
+    _plate40 = _Part40.makeBox(20, 10, 4)
+    _full40 = Core.full_round_for_face(
+        _plate40.Faces[5], _plate40)
+    check("r18s40_hollow_fullround_face_edges_agree",
+          abs(Guided.enclosed_hollow_volume(_box40, 1.0)
+              - 488.0) < 1e-6
+          and abs(Core.enclosed_hollow_volume(_box40, 2.0)
+                  - 784.0) < 1e-6
+          and Guided.enclosed_hollow_volume(None, 1.0) is None
+          and Core.enclosed_hollow_volume(_box40, 0) is None
+          and _full40 is not None
+          and _full40[0] == ["Edge12", "Edge10"]
+          and abs(_full40[1] - 3.9) < 1e-9
+          and abs(_full40[2] - 10.0) < 1e-9
+          and _full40[3] == ["Face4", "Face3"]
+          and Guided.full_round_for_face(None, _plate40) is None
+          and Guided.face_edges(_box40, "Face1")
+          == ["Edge1", "Edge2", "Edge3", "Edge4"]
+          and Core.face_edges(_box40, "Face6")
+          == ["Edge2", "Edge6", "Edge10", "Edge12"]
+          and Core.face_edges(_box40, "Edge1") == []
+          and Guided.face_edges(_box40, "Face99") == []
+          and Core.face_edges(_box40, None) == [])
+
+    _fil40 = _box40.makeFillet(2, [_box40.Edges[0]])
+    check("r18s40_base_mapping_agree",
+          Guided.fillet_edge_to_base(_fil40.Edges[0], _box40)
+          == ["Edge2"]
+          and Core.fillet_edge_to_base(_fil40.Edges[1], _box40)
+          == []
+          and Core.chamfer_edge_to_base(_fil40.Edges[0], _box40)
+          == ["Edge2"]
+          and Guided.fillet_face_to_base(_fil40.Faces[0], _box40)
+          == "Face1"
+          and Core.fillet_face_to_base(_fil40.Faces[2], _box40)
+          is None
+          and Core.chamfer_face_to_base(_fil40.Faces[0], _box40)
+          == "Face1"
+          and Guided.shell_face_to_base(_fil40.Faces[1], _box40)
+          == "Face6"
+          and Core.shell_face_to_base(_fil40.Faces[2], _box40)
+          is None
+          and Guided.fillet_edge_to_base(None, _box40) == []
+          and Core.fillet_face_to_base(None, _box40) is None)
+
+    def _base40(docname):
+        _doc = App.newDocument(docname)
+        _body = _doc.addObject("PartDesign::Body", "Body")
+        _base = _doc.addObject(
+            "PartDesign::AdditiveBox", "Box")
+        _body.addObject(_base)
+        _base.Length = 10.0
+        _base.Width = 10.0
+        _base.Height = 10.0
+        _doc.recompute()
+        return _doc, _body, _base
+
+    _doc40, _body40, _baseobj40 = _base40("r18s40fillet")
+    try:
+        _feat40 = Guided.create_guided_fillet(
+            _doc40, _body40, _baseobj40, ["Edge1"], 1.0)
+        _fil_ok40 = (
+            _feat40.TypeId == "PartDesign::Fillet"
+            and _feat40.isValid()
+            and abs(float(_feat40.Shape.Volume)
+                    - 997.853982) < 1e-6)
+    finally:
+        try:
+            App.closeDocument(_doc40.Name)
+        except Exception:
+            pass
+    _doc40, _body40, _baseobj40 = _base40("r18s40chamfer")
+    try:
+        _feat40 = Core.create_guided_chamfer(
+            _doc40, _body40, _baseobj40, ["Edge1"], 1.0)
+        _cham_ok40 = (
+            _feat40.TypeId == "PartDesign::Chamfer"
+            and _feat40.ChamferType == "Equal distance"
+            and _feat40.isValid()
+            and abs(float(_feat40.Shape.Volume) - 995.0) < 1e-6)
+    finally:
+        try:
+            App.closeDocument(_doc40.Name)
+        except Exception:
+            pass
+    check("r18s40_create_fillet_chamfer_agree",
+          _fil_ok40 and _cham_ok40)
+
+    _doc40, _body40, _baseobj40 = _base40("r18s40shell")
+    try:
+        _feat40 = Guided.create_guided_shell(
+            _doc40, _body40, _baseobj40, ["Face6"], 1.0)
+        check("r18s40_create_shell_agree",
+              _feat40.TypeId == "PartDesign::Thickness"
+              and _feat40.Mode == "Skin"
+              and _feat40.Reversed is True
+              and _feat40.isValid()
+              and abs(float(_feat40.Shape.Volume) - 424.0) < 1e-6
+              and len(_feat40.Shape.Faces) == 11)
+    finally:
+        try:
+            App.closeDocument(_doc40.Name)
         except Exception:
             pass
 

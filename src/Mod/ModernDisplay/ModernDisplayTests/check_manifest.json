@@ -4243,10 +4243,34 @@
     "r18s39_staying_code_stayed_in_guided",
     "r18s39_closed_loop_agree",
     "r18s39_tangent_edges_agree",
-    "r18s39_tangent_faces_subtractive_agree"
+    "r18s39_tangent_faces_subtractive_agree",
+    "r18s40_guidedcore_module_imports",
+    "r18s40_identity_enclosed_hollow_volume",
+    "r18s40_identity_full_round_for_face",
+    "r18s40_identity_face_edges",
+    "r18s40_identity_fillet_edge_to_base",
+    "r18s40_identity_fillet_face_to_base",
+    "r18s40_identity_chamfer_edge_to_base",
+    "r18s40_identity_chamfer_face_to_base",
+    "r18s40_identity_shell_face_to_base",
+    "r18s40_identity_create_guided_fillet",
+    "r18s40_identity_create_guided_chamfer",
+    "r18s40_identity_create_guided_shell",
+    "r18s40_all_moved_names_identity",
+    "r18s40_moved_defs_live_in_guidedcore",
+    "r18s40_guided_source_has_no_moved_defs",
+    "r18s40_guidedcore_exact_imports",
+    "r18s40_fresh_guidedcore_first_no_cycle",
+    "r18s40_fresh_guided_first_identity",
+    "r18s40_globals_and_defaults",
+    "r18s40_staying_code_stayed_in_guided",
+    "r18s40_hollow_fullround_face_edges_agree",
+    "r18s40_base_mapping_agree",
+    "r18s40_create_fillet_chamfer_agree",
+    "r18s40_create_shell_agree"
    ]
   },
-  "total": 956
+  "total": 980
  },
  "r19_gui": {
   "gates": {

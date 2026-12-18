@@ -557,7 +557,7 @@ import ModernDisplayParameters as _Parameters
 import ModernDisplayPanelBase as _PanelBase
 from ModernDisplayPanelBase import GuidedTaskPanelBase
 
-# R-18 slices 4-5 + 26-27 + 29-39 shim: re-export the F12/F8/F7
+# R-18 slices 4-5 + 26-27 + 29-40 shim: re-export the F12/F8/F7
 # headless cluster, the Piece 2 revolve core (plus the
 # profile_faces / tool_interval / tool_shape_from_faces /
 # _base_shape / _detect_from_tool helpers both sides call),
@@ -718,7 +718,27 @@ from ModernDisplayPanelBase import GuidedTaskPanelBase
 # helper delegates to ModernDisplayPanelBase,
 # whose guarded Gui / Qt imports do not belong in
 # the headless core, so that pair still needs a
-# deliberate home decision, not a verbatim move
+# deliberate home decision, not a verbatim move)
+# and the
+# Fillet / Chamfer / Shell face / base helpers
+# and create functions (slice 40:
+# enclosed_hollow_volume / full_round_for_face /
+# face_edges / fillet_edge_to_base /
+# fillet_face_to_base / chamfer_edge_to_base /
+# chamfer_face_to_base / shell_face_to_base /
+# create_guided_fillet / create_guided_chamfer /
+# create_guided_shell; the Fillet, Chamfer and
+# Shell panels stay below, as do the
+# removed-volume trio and the warn / scrub pair).
+# Import-home decision (deliberate): the cluster
+# references only the Part global (already
+# imported in GuidedCore under the same name),
+# segment-local names and builtins, so no new
+# import was needed and GuidedCore's exact-import
+# set is unchanged.  GuidedCore still never
+# imports Guided, Sketch or SketchCore (no cycle
+# either import order).  Functions only, no
+# rebound state (writer audit, slice 40).
 # from their new home.  These are the same objects, not
 # copies; no rebound state is involved.
 # create_sketch (locally imports ModernDisplaySketch) and
@@ -871,6 +891,17 @@ from ModernDisplayGuidedCore import (  # noqa: F401
     tangent_chain_edges,
     _face_normal_at,
     tangent_chain_faces,
+    enclosed_hollow_volume,
+    full_round_for_face,
+    face_edges,
+    fillet_edge_to_base,
+    fillet_face_to_base,
+    chamfer_edge_to_base,
+    chamfer_face_to_base,
+    shell_face_to_base,
+    create_guided_fillet,
+    create_guided_chamfer,
+    create_guided_shell,
 )
 
 try:
@@ -2441,200 +2472,19 @@ def route_click_to_sketch_region(panel, pnt):
 # plain re-export is exact.
 
 
-def enclosed_hollow_volume(base_shape, thickness):
-    """The wall volume of the enclosed hollow a no-face shell
-    would leave, or None.
-
-    Stock ``PartDesign::Thickness`` with no faces in Base does
-    nothing (FeatureThickness::execute returns a copy of the base
-    when the sub list is empty) — the hollow it would make is
-    still computable geometrically: offset the solid inward by the
-    thickness and subtract.  Returns None when the offset fails
-    or does not produce a smaller solid (a thin wall that the
-    offset cannot build is not a hollow the panel can quote).
-    """
-    if base_shape is None:
-        return None
-    try:
-        thickness = abs(float(thickness))
-    except Exception:
-        return None
-    if thickness <= 0.0:
-        return None
-    try:
-        base_vol = float(base_shape.Volume)
-    except Exception:
-        return None
-    try:
-        inner = base_shape.makeOffsetShape(-thickness, 1e-6)
-    except Exception:
-        return None
-    try:
-        if inner is None or inner.isNull():
-            return None
-        if inner.ShapeType == "Compound":
-            inner_vol = 0.0
-            for solid in inner.Solids:
-                try:
-                    inner_vol += float(solid.Volume)
-                except Exception:
-                    continue
-        else:
-            inner_vol = float(inner.Volume)
-    except Exception:
-        return None
-    if inner_vol <= 0.0 or inner_vol >= base_vol:
-        return None
-    return base_vol - inner_vol
-
-
-def full_round_for_face(face, base_shape):
-    """The nearest buildable full-round fillet for ``face``.
-
-    A true full round (radius = width/2, the picked face fully
-    consumed) cannot be built by OCC edge fillets: on a thin plate
-    the side faces are shorter than the radius, and on a thick
-    plate the top face vanishes (the true degeneracy — probe
-    f9_beh4).  The buildable stand-in is the face's two LONGEST
-    parallel edges, filleted at min(width/2, each adjacent side
-    face's extent perpendicular to its edge) − 0.1 mm, leaving a
-    0.2 mm flat on the picked face.  The side-face cap matters: a
-    fillet consumes R of EVERY face it touches, so on a 20×10×4
-    plate the 4 mm side faces cap R at 3.9 (measured: R4.9 fails
-    with "BRep_API: command not done", R3.9 builds).  Returns
-    (edge_subs, radius, width, side_face_subs) or None when the
-    face has no parallel edge pair (a triangular face, or a face
-    whose longest edges are not parallel).
-    """
-    if face is None or base_shape is None:
-        return None
-    try:
-        face_edges = face.Edges
-    except Exception:
-        return None
-    if len(face_edges) < 2:
-        return None
-    try:
-        base_edges = list(base_shape.Edges)
-    except Exception:
-        return None
-
-    def _edge_sub(edge):
-        for i, base_edge in enumerate(base_edges):
-            try:
-                if base_edge.isSame(edge):
-                    return "Edge%d" % (i + 1)
-            except Exception:
-                continue
-        return None
-
-    def _edge_key(edge):
-        try:
-            return float(edge.Length)
-        except Exception:
-            return 0.0
-
-    def _parallel(edge_a, edge_b, tol=1e-6):
-        try:
-            curve_a = edge_a.Curve
-            curve_b = edge_b.Curve
-            if curve_a is None or curve_b is None:
-                return False
-            if curve_a.TypeId != "Part::GeomLine" or \
-                    curve_b.TypeId != "Part::GeomLine":
-                return False
-            dir_a = curve_a.Direction
-            dir_b = curve_b.Direction
-            cross = dir_a.cross(dir_b)
-            return abs(float(cross.Length)) <= tol
-        except Exception:
-            return False
-
-    def _edge_distance(edge_a, edge_b):
-        try:
-            dist = edge_a.distToShape(edge_b)
-            if dist is None:
-                return None
-            return float(dist[0])
-        except Exception:
-            return None
-
-    def _face_perp_extent(base_face, direction):
-        """Extent of ``base_face`` perpendicular to ``direction``
-        (mm), or None when it cannot be measured.  The vertices
-        bound it; a curved face may bulge further, so this is a
-        lower bound — the safe direction for a radius cap."""
-        try:
-            u0, u1, v0, v1 = base_face.ParameterRange
-            normal = base_face.normalAt((u0 + u1) / 2.0,
-                                        (v0 + v1) / 2.0)
-        except Exception:
-            return None
-        try:
-            perp = normal.cross(direction)
-            if float(perp.Length) < 1e-9:
-                return None
-            perp = perp * (1.0 / float(perp.Length))
-        except Exception:
-            return None
-        try:
-            vals = [float(v.Point.dot(perp))
-                    for v in base_face.Vertexes]
-        except Exception:
-            return None
-        if len(vals) < 2:
-            return None
-        return max(vals) - min(vals)
-
-    ordered = sorted(face_edges, key=_edge_key, reverse=True)
-    for i, edge_a in enumerate(ordered):
-        for edge_b in ordered[i + 1:]:
-            if not _parallel(edge_a, edge_b):
-                continue
-            width = _edge_distance(edge_a, edge_b)
-            if width is None or width <= 0.0:
-                continue
-            sub_a = _edge_sub(edge_a)
-            sub_b = _edge_sub(edge_b)
-            if sub_a is None or sub_b is None:
-                continue
-            # F9: the radius is capped by the OTHER adjacent face
-            # of each edge, not just the picked face's width (see
-            # the docstring) — and the side faces are collected
-            # in the same pass.
-            side_faces = []
-            limit = width / 2.0
-            for sub in (sub_a, sub_b):
-                try:
-                    edge = base_shape.getElement(sub)
-                except Exception:
-                    continue
-                if edge is None:
-                    continue
-                try:
-                    direction = edge.Curve.Direction
-                except Exception:
-                    continue
-                for j, base_face in enumerate(base_shape.Faces):
-                    try:
-                        if base_face.isSame(face):
-                            continue
-                        if not any(fe.isSame(edge)
-                                   for fe in base_face.Edges):
-                            continue
-                        name = "Face%d" % (j + 1)
-                        if name not in side_faces:
-                            side_faces.append(name)
-                        ext = _face_perp_extent(base_face, direction)
-                        if ext is not None:
-                            limit = min(limit, ext)
-                    except Exception:
-                        continue
-            radius = limit - 0.1
-            if radius <= 0.0:
-                continue
-            return ([sub_a, sub_b], radius, width, side_faces)
-    return None
+# The shell hollow-volume and full-round helpers
+# (enclosed_hollow_volume and full_round_for_face)
+# moved verbatim to ModernDisplayGuidedCore in
+# R-18 slice 40 and are re-exported above; the
+# Shell and Fillet panel code below resolves them
+# through the shim.  Import-home decision
+# (deliberate): both reference only builtins --
+# no module global at all -- so no new import
+# was needed and GuidedCore's exact-import set
+# is unchanged.  GuidedCore still never imports
+# Guided, Sketch or SketchCore (no cycle either
+# import order).  Functions only, no rebound
+# state (writer audit, slice 40).
 
 
 # ---------------------------------------------------------------------------
@@ -2642,143 +2492,27 @@ def full_round_for_face(face, base_shape):
 # removed volume (GUI-optional)
 # ---------------------------------------------------------------------------
 
-def face_edges(base_shape, face_sub):
-    """Edge subnames ("EdgeN") of one face of ``base_shape``.
-
-    The face-based fillet mechanism (recording Fillet #2): picking
-    a whole face means "fillet all edges of this face".  Stock
-    PartDesign::Fillet accepts the face sub directly in Base
-    (probe p6c_probe, Dec 5: Base=(tip, ["Face6"]) removes exactly
-    what the expanded edge list removes, 18.5825 mm^3 on the corpus
-    solid), so the panel stores the face sub — but the edge list is
-    still needed for the panel readout ("Face6 — 4 edges"), for
-    dropping individually picked edges when their face is picked,
-    and for the core gate's cross-check.  Matching is by OCC
-    identity (``isSame``), not by index arithmetic.
-    """
-    if base_shape is None or not isinstance(face_sub, str):
-        return []
-    if not face_sub.startswith("Face"):
-        return []
-    try:
-        face = base_shape.getElement(face_sub)
-    except Exception:
-        return []
-    if face is None:
-        return []
-    try:
-        face_edge_list = face.Edges
-    except Exception:
-        return []
-    names = []
-    for i, edge in enumerate(base_shape.Edges):
-        for fe in face_edge_list:
-            try:
-                if edge.isSame(fe):
-                    names.append("Edge%d" % (i + 1))
-                    break
-            except Exception:
-                continue
-    return names
-
-
-def fillet_edge_to_base(picked_edge, base_shape, tol=1e-4):
-    """Base edge subnames a picked edge of the FILLETED shape maps to.
-
-    After the first pick the Fillet is valid, so its Tip (the
-    rounded solid) is what the canvas shows, and later edge clicks
-    land on the Tip, not on the base solid (measured in P6b bug 10:
-    once a feature is valid its own solid covers the pick point).
-    The panel must therefore map a Tip edge back to the base edge
-    it came from.  A base edge matches when the picked edge lies ON
-    it: the picked edge's start, middle and end points are all
-    within ``tol`` of the base edge.  A trimmed neighbour of a
-    filleted edge is a sub-segment of its base edge, so endpoint
-    equality would miss it; distance-to-segment does not.  (A plain
-    edge-to-edge distance would false-match any two edges sharing
-    a vertex, so the per-point test is load-bearing.)  A
-    fillet-generated edge (a tangent boundary of the round) lies
-    ~0.29*r off the base edges, so it matches nothing at this
-    tolerance and the panel refuses it inline instead of guessing.
-    Matches are sorted by length closeness, so a collinear split
-    (two base edges on one line) resolves to the nearer-length one
-    first.
-    """
-    if picked_edge is None or base_shape is None:
-        return []
-    try:
-        first = picked_edge.FirstParameter
-        last = picked_edge.LastParameter
-        pts = [picked_edge.valueAt(first),
-               picked_edge.valueAt((first + last) / 2.0),
-               picked_edge.valueAt(last)]
-    except Exception:
-        return []
-    try:
-        picked_len = float(picked_edge.Length)
-    except Exception:
-        picked_len = 0.0
-    matches = []
-    for i, bedge in enumerate(base_shape.Edges):
-        try:
-            ok = True
-            for p in pts:
-                d = Part.Vertex(p).distToShape(bedge)[0]
-                if d is None or d > tol:
-                    ok = False
-                    break
-            if not ok:
-                continue
-            try:
-                base_len = float(bedge.Length)
-            except Exception:
-                base_len = 0.0
-            matches.append((abs(base_len - picked_len),
-                            "Edge%d" % (i + 1)))
-        except Exception:
-            continue
-    matches.sort()
-    return [name for _d, name in matches]
-
-
-def fillet_face_to_base(picked_face, base_shape, tol=1e-4):
-    """Base face subname a picked face of the FILLETED shape maps to,
-    or None.
-
-    The face half of the Tip-pick mapping (see
-    ``fillet_edge_to_base``): a trimmed original face maps back to
-    its base face, a fillet (round) face maps to nothing.  The probe
-    point is a point ON the picked face (its parameter centre —
-    CenterOfMass is off-surface for curved faces), which must lie
-    on the base face patch (distance ~0) and inside its bounds
-    (``isInside``).  A fillet face's centre sits ~0.29*r off the
-    adjacent base face planes, so it fails the distance test at
-    this tolerance.
-    """
-    if picked_face is None or base_shape is None:
-        return None
-    try:
-        u0, u1, v0, v1 = picked_face.ParameterRange
-        probe = picked_face.valueAt((u0 + u1) / 2.0, (v0 + v1) / 2.0)
-    except Exception:
-        try:
-            probe = picked_face.CenterOfMass
-        except Exception:
-            return None
-    for i, bface in enumerate(base_shape.Faces):
-        try:
-            d = Part.Vertex(probe).distToShape(bface)[0]
-        except Exception:
-            continue
-        if d is None or d > tol:
-            continue
-        try:
-            if not bface.isInside(probe, tol, True):
-                continue
-        except Exception:
-            pass
-        return "Face%d" % (i + 1)
-    return None
+# The Fillet face-edge and Tip-pick base-mapping
+# helpers (face_edges, fillet_edge_to_base and
+# fillet_face_to_base) moved verbatim to
+# ModernDisplayGuidedCore in R-18 slice 40 and
+# are re-exported above; the Fillet, Chamfer
+# and Shell panel code below resolves them
+# through the shim.  Import-home decision
+# (deliberate): the cluster references only the
+# Part global (already imported in GuidedCore
+# under the same name) and builtins, so no new
+# import was needed and GuidedCore's exact-import
+# set is unchanged.  GuidedCore still never
+# imports Guided, Sketch or SketchCore (no cycle
+# either import order).  Functions only, no
+# rebound state (writer audit, slice 40).  The
+# removed-volume trio and the warn / scrub pair
+# stay below: the scrub helper delegates to
+# ModernDisplayPanelBase, whose guarded Gui / Qt
+# imports do not belong in the headless core, so
+# that pair still needs a deliberate home
+# decision, not a verbatim move.
 
 
 def _scrub_rollback_or_warn(doc, obj):
@@ -2854,29 +2588,10 @@ def fillet_removed_volume(body, base, subs, radius, feature=None):
                 _warn_dangerous_swallow('removeObject', _exc)
 
 
-def create_guided_fillet(doc, body, base, subs, radius=1.0):
-    """Create a Fillet on ``base`` with ``subs`` (edge and/or face
-    subnames) at ``radius`` and recompute.
-
-    The headless mirror of what the guided Fillet panel commits:
-    stock ``PartDesign::Fillet``, ``Base = (base, subs)``, ``Radius
-    = radius``.  ``body.addObject`` sets the Fillet's BaseFeature
-    to the Body's current Tip (verified in the core gate: it is
-    ``base`` when ``base`` is the Tip).  No transaction is opened
-    here — the GUI panel owns the transaction; the headless corpus
-    calls this directly.  A face sub in ``subs`` fillets all its
-    edges (probe p6c_probe: identical volume to the expanded edge
-    list); an empty ``subs`` leaves Base unset and the Fillet
-    uncomputed (no spurious error — a no-Base Fillet is "valid"
-    with a null shape, so the panel never recomputes one).
-    """
-    fil = doc.addObject("PartDesign::Fillet", "Fillet")
-    body.addObject(fil)
-    if base is not None and subs:
-        fil.Base = (base, list(subs))
-    fil.Radius = float(radius)
-    doc.recompute()
-    return fil
+# create_guided_fillet moved verbatim to
+# ModernDisplayGuidedCore in R-18 slice 40 and
+# is re-exported above (builtins only, no new
+# import; see the slice-40 stub above).
 
 
 def chamfer_removed_volume(body, base, subs, size, feature=None,
@@ -2951,72 +2666,23 @@ def chamfer_removed_volume(body, base, subs, size, feature=None,
                 _warn_dangerous_swallow('removeObject', _exc)
 
 
-def create_guided_chamfer(doc, body, base, subs, size=1.0,
-                          chamfertype="Equal distance", size2=0.0,
-                          angle=45.0, flip=False):
-    """Create a Chamfer on ``base`` with ``subs`` (edge and/or face
-    subnames) at ``size`` and recompute.
-
-    The headless mirror of what the guided Chamfer panel commits:
-    stock ``PartDesign::Chamfer``, ``Base = (base, subs)``, ``Size
-    = size``.  F9: ``chamfertype`` ("Equal distance" / "Two
-    distances" / "Distance and Angle") with ``size2`` / ``angle``
-    / ``flip`` (FlipDirection) for the other two types.
-    ``body.addObject`` sets the Chamfer's BaseFeature
-    to the Body's current Tip (verified in the core gate: it is
-    ``base`` when ``base`` is the Tip).  No transaction is opened
-    here — the GUI panel owns the transaction; the headless corpus
-    calls this directly.  A face sub in ``subs`` chamfers all its
-    edges (probe p6d_probe: identical volume to the expanded edge
-    list, 18.6667 mm^3 on the block); an empty ``subs`` leaves Base unset and the Chamfer
-    uncomputed (no spurious error — a no-Base Chamfer is INVALID with a null shape (probe
-    p6d_probe — unlike a Fillet, which is "valid" with a null
-    shape), so the panel never recomputes one).
-    """
-    cham = doc.addObject("PartDesign::Chamfer", "Chamfer")
-    body.addObject(cham)
-    if base is not None and subs:
-        cham.Base = (base, list(subs))
-    cham.ChamferType = chamfertype
-    cham.Size = float(size)
-    cham.Size2 = float(size2)
-    cham.Angle = float(angle)
-    cham.FlipDirection = bool(flip)
-    doc.recompute()
-    return cham
-
-
-def chamfer_edge_to_base(picked_edge, base_shape, tol=1e-4):
-    """Alias of ``fillet_edge_to_base`` for the Chamfer panel.
-
-    The mapping is geometry-generic (a picked edge maps to the base
-    edge it lies on; a chamfer-generated edge lies ~size off the base
-    edges and maps to nothing) — it is not fillet-specific, so the
-    Chamfer panel calls it by its own name.
-    """
-    return fillet_edge_to_base(picked_edge, base_shape, tol)
-
-
-def chamfer_face_to_base(picked_face, base_shape, tol=1e-4):
-    """Alias of ``fillet_face_to_base`` for the Chamfer panel.
-
-    The mapping is geometry-generic (a trimmed original face maps
-    back to its base face; a chamfer face's centre sits ~0.7*size off
-    the adjacent base face planes and maps to nothing).
-    """
-    return fillet_face_to_base(picked_face, base_shape)
-
-
-def shell_face_to_base(picked_face, base_shape, tol=1e-4):
-    """Alias of ``fillet_face_to_base`` for the Shell panel.
-
-    The mapping is geometry-generic (a picked face maps back to the
-    base face its parameter centre lies on; a shell-generated face
-    — an inner cavity face, offset ``thickness`` inward — lies off
-    every base face plane and maps to nothing) — it is not
-    fillet-specific, so the Shell panel calls it by its own name.
-    """
-    return fillet_face_to_base(picked_face, base_shape, tol)
+# create_guided_chamfer and the Chamfer / Shell
+# Tip-pick base-mapping aliases
+# (chamfer_edge_to_base, chamfer_face_to_base
+# and shell_face_to_base) moved verbatim to
+# ModernDisplayGuidedCore in R-18 slice 40 and
+# are re-exported above; the Chamfer and Shell
+# panel code below resolves them through the
+# shim.  Import-home decision (deliberate): the
+# aliases reference only segment-local names
+# (fillet_edge_to_base / fillet_face_to_base,
+# moved with them) and the create function only
+# builtins, so no new import was needed and
+# GuidedCore's exact-import set is unchanged.
+# GuidedCore still never imports Guided, Sketch
+# or SketchCore (no cycle either import order).
+# Functions only, no rebound state (writer
+# audit, slice 40).
 
 
 # The Fillet / Chamfer / Shell tangent-chain and
@@ -3143,51 +2809,10 @@ def shell_removed_volume(body, base, subs, thickness, feature=None,
                 _warn_dangerous_swallow('removeObject', _exc)
 
 
-def create_guided_shell(doc, body, base, subs, thickness=1.0,
-                        direction="Inside", per_face=None):
-    """Create a Thickness on ``base`` with ``subs`` (face subnames
-    to remove) at ``thickness`` and recompute.
-
-    The headless mirror of what the guided Shell panel commits:
-    stock ``PartDesign::Thickness``, ``Base = (base, subs)``,
-    ``Value = thickness``. ``body.addObject`` sets the Thickness's
-    BaseFeature to the Body's current Tip (verified in the core
-    gate: it is ``base`` when ``base`` is the Tip). ``Mode``,
-    ``Join`` and ``Reversed`` follow ``direction`` ('Inside' =
-    Skin / Arc / True — the v1 default, probes p10a_probe3/4:
-    Reversed=False flips to a different 23-face geometry, so the
-    panel never leaves them to chance; 'Outside' = Skin / Arc /
-    False; 'Both' = RectoVerso / Arc / False — the single Value is
-    split half each side by stock). ``per_face`` is a list of
-    (subname, thickness) rows, written to ThicknessFaces /
-    ThicknessValues (F17); faces not listed use ``thickness``. No
-    transaction is opened here — the GUI panel owns the
-    transaction; the headless corpus calls this directly. An empty
-    ``subs`` leaves Base unset and the Thickness uncomputed (no
-    spurious error — a no-Base Thickness is "valid" with the base
-    shape (probe p10a_probe — the Fillet pattern), so the panel
-    never recomputes one).
-    """
-    th = doc.addObject("PartDesign::Thickness", "Thickness")
-    body.addObject(th)
-    if base is not None and subs:
-        th.Base = (base, list(subs))
-    if per_face:
-        th.ThicknessFaces = (base, [s for s, _v in per_face])
-        th.ThicknessValues = [float(v) for _s, v in per_face]
-    th.Value = float(thickness)
-    if direction == "Both":
-        th.Mode = "RectoVerso"
-        th.Reversed = False
-    elif direction == "Outside":
-        th.Mode = "Skin"
-        th.Reversed = False
-    else:
-        th.Mode = "Skin"
-        th.Reversed = True
-    th.Join = "Arc"
-    doc.recompute()
-    return th
+# create_guided_shell moved verbatim to
+# ModernDisplayGuidedCore in R-18 slice 40 and
+# is re-exported above (builtins only, no new
+# import; see the slice-40 stub above).
 
 
 # The guided pattern / mirror core helpers

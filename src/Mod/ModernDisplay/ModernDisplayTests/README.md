@@ -92,7 +92,10 @@ they differ, this package wins and the mirror is re-synced
   Loft / Sweep core helpers in the same GuidedCore
   (slice 38), plus the Fillet / Chamfer / Shell
   tangent-chain and closed-loop helpers in the
-  same GuidedCore (slice 39), plus
+  same GuidedCore (slice 39), plus the Fillet /
+  Chamfer / Shell face / base helpers and
+  create functions in the same GuidedCore
+  (slice 40), plus
   the S6 spline headless
   core, the HX-1 sketch-contrast cluster, the core
   status / plane-pick / grid+snap cluster, the S2
