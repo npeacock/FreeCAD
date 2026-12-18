@@ -411,12 +411,18 @@ LGPL-2.1); the presets/defaults only write the addons' own parameters.
   (slice 37: `create_guided_pad` / `pad_volume` /
   `face_normal` / `sketch_regions` / `region_edges` /
   `create_shape_binder` / `tool_shape` /
-  `detect_operation` / `detect_operation_faces`),
+  `detect_operation` / `detect_operation_faces`) and
+  the Loft / Sweep core helpers (slice 38:
+  `loft_profile_reason` / `loft_delta_volume` /
+  `create_guided_loft` / `sweep_profile_reason` /
+  `sweep_path_reason` /
+  `sweep_spine_meets_profile_reason` /
+  `sweep_delta_volume` / `create_guided_sweep`),
   plus the `profile_faces` /
   `tool_interval` / `tool_shape_from_faces` /
   `_base_shape` / `_detect_from_tool` helpers both sides
   call (split out of `ModernDisplayGuided.py` in R-18
-  slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36 and 37; Guided re-exports every name, so
+  slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36, 37 and 38; Guided re-exports every name, so
   old paths still work).
 - `ModernDisplaySketchCore.py` — the headless S6 spline core
   (fit-point / control-point curve builders, natural tangents,

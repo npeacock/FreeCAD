@@ -451,9 +451,37 @@
 # detect_operation(_faces), so they now name
 # route_click_to_sketch_region /
 # enclosed_hollow_volume / full_round_for_face
+# (still in Guided).  Slice 38: the Loft / Sweep
+# core helpers (loft_profile_reason,
+# loft_delta_volume, create_guided_loft,
+# sweep_profile_reason, sweep_path_reason,
+# sweep_spine_meets_profile_reason,
+# sweep_delta_volume, create_guided_sweep) moved
+# from ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided shim
+# (the Loft and Sweep panels stay in Guided; this
+# is the cluster slice 37 unblocked).  Import-home
+# decision (deliberate): the cluster references
+# only GuidedCore-resident helpers (sketch_regions
+# / open_endpoints / profile_faces) and builtins
+# -- no module global at all -- so no new import
+# was needed and GuidedCore's exact-import set is
+# unchanged; it still never imports Guided, Sketch
+# or SketchCore (no cycle either import order,
+# gate-proven both orders).  Functions only, no
+# rebound state (writer audit).  The warn / scrub
+# pair stays deferred (the scrub helper delegates
+# to ModernDisplayPanelBase, whose guarded Gui /
+# Qt imports do not belong in the headless core).
+# Earlier staying-code / fresh-interpreter
+# witnesses (slices 31-33) named
+# loft_profile_reason / create_guided_loft /
+# sweep_profile_reason, so they now name
+# face_edges / enclosed_hollow_volume /
+# full_round_for_face / create_guided_shell
 # (still in Guided).
 # This gate pins the split contract
-# for all thirty-seven: every old
+# for all thirty-eight: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -925,6 +953,15 @@ MOVED_S37 = """create_guided_pad pad_volume face_normal
 sketch_regions region_edges create_shape_binder
 tool_shape detect_operation
 detect_operation_faces""".split()
+
+
+# Every name R-18 slice 38 moved (the Loft / Sweep
+# core helpers: 8 functions).
+MOVED_S38 = """loft_profile_reason loft_delta_volume
+create_guided_loft sweep_profile_reason
+sweep_path_reason
+sweep_spine_meets_profile_reason
+sweep_delta_volume create_guided_sweep""".split()
 
 
 def _top_level_defs(path):
@@ -2684,9 +2721,9 @@ def _fresh_import_order_s31(first, second):
         " is Core.create_guided_mirror"
         " and Core.create_guided_mirror.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.loft_profile_reason.__module__"
+        " and Guided.face_edges.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'loft_profile_reason'))\n"
+        " and not hasattr(Core, 'face_edges'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s31-fresh-home-")
     env = dict(_os.environ)
@@ -2744,9 +2781,9 @@ def _fresh_import_order_s32(first, second):
         " is Core.create_guided_offset_plane"
         " and Core.create_guided_offset_plane.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.loft_profile_reason.__module__"
+        " and Guided.face_edges.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'loft_profile_reason'))\n"
+        " and not hasattr(Core, 'face_edges'))\n"
         % (first, second, second))
     home = _tempfile.mkdtemp(prefix="r18s32-fresh-home-")
     env = dict(_os.environ)
@@ -2800,9 +2837,9 @@ def _fresh_import_order_s33(first, second):
         " for n in %r)"
         " and Core.create_guided_split.__module__"
         " == 'ModernDisplayGuidedCore'"
-        " and Guided.loft_profile_reason.__module__"
+        " and Guided.face_edges.__module__"
         " == 'ModernDisplayGuided'"
-        " and not hasattr(Core, 'loft_profile_reason'))\n"
+        " and not hasattr(Core, 'face_edges'))\n"
         % (first, second, second, MOVED_S33))
     home = _tempfile.mkdtemp(prefix="r18s33-fresh-home-")
     env = dict(_os.environ)
@@ -3046,6 +3083,62 @@ def _fresh_import_order_s37(first, second):
     second_loaded = "R18S37_SECOND_LOADED True" in out
     sketch_loaded = "R18S37_SKETCH_LOADED True" in out
     identity = "R18S37_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s38(first, second):
+    """Slice-38 twin of _fresh_import_order_s37: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    Loft / Sweep core helpers.  GuidedCore-first
+    must pull in neither Guided nor Sketch (the
+    cluster added no import at all)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S38_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S38_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S38_IDENTITY',"
+        " all(getattr(Guided, n) is getattr(Core, n)"
+        " for n in %r)"
+        " and Core.create_guided_loft.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.face_edges.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'face_edges'))\n"
+        % (first, second, second, MOVED_S38))
+    home = _tempfile.mkdtemp(prefix="r18s38-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s38_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S38_SECOND_LOADED True" in out
+    sketch_loaded = "R18S38_SKETCH_LOADED True" in out
+    identity = "R18S38_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not sketch_loaded), (
         "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
@@ -10143,17 +10236,17 @@ try:
           and Core.create_guided_mirror.__defaults__ is None)
 
     check("r18s31_staying_code_stayed_in_guided",
-          Guided.loft_profile_reason.__module__
+          Guided.enclosed_hollow_volume.__module__
           == "ModernDisplayGuided"
-          and Guided.create_guided_loft.__module__
+          and Guided.full_round_for_face.__module__
           == "ModernDisplayGuided"
-          and Guided.sweep_profile_reason.__module__
+          and Guided.create_guided_shell.__module__
           == "ModernDisplayGuided"
           and Guided.face_edges.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "loft_profile_reason")
-          and not hasattr(Core, "create_guided_loft")
-          and not hasattr(Core, "sweep_profile_reason")
+          and not hasattr(Core, "enclosed_hollow_volume")
+          and not hasattr(Core, "full_round_for_face")
+          and not hasattr(Core, "create_guided_shell")
           and not hasattr(Core, "face_edges"))
 
     def _origin31(body, role):
@@ -10388,14 +10481,14 @@ try:
           == (0.0, False))
 
     check("r18s32_staying_code_stayed_in_guided",
-          Guided.sweep_profile_reason.__module__
+          Guided.create_guided_shell.__module__
           == "ModernDisplayGuided"
-          and Guided.loft_profile_reason.__module__
+          and Guided.enclosed_hollow_volume.__module__
           == "ModernDisplayGuided"
           and Guided.face_edges.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "sweep_profile_reason")
-          and not hasattr(Core, "loft_profile_reason")
+          and not hasattr(Core, "create_guided_shell")
+          and not hasattr(Core, "enclosed_hollow_volume")
           and not hasattr(Core, "face_edges"))
 
     check("r18s32_offset_values_agree",
@@ -10645,14 +10738,14 @@ try:
                                "create_guided_split")))
 
     check("r18s33_staying_code_stayed_in_guided",
-          Guided.loft_profile_reason.__module__
+          Guided.full_round_for_face.__module__
           == "ModernDisplayGuided"
-          and Guided.sweep_profile_reason.__module__
+          and Guided.create_guided_shell.__module__
           == "ModernDisplayGuided"
           and Guided.face_edges.__module__
           == "ModernDisplayGuided"
-          and not hasattr(Core, "loft_profile_reason")
-          and not hasattr(Core, "sweep_profile_reason")
+          and not hasattr(Core, "full_round_for_face")
+          and not hasattr(Core, "create_guided_shell")
           and not hasattr(Core, "face_edges"))
 
     def _vec33(v):
@@ -11719,6 +11812,294 @@ try:
     finally:
         try:
             App.closeDocument(_doc37.Name)
+        except Exception:
+            pass
+
+    # --- R-18 slice 38: Loft / Sweep core ---
+    # Import-home decision (deliberate): resident
+    # helpers (sketch_regions / open_endpoints /
+    # profile_faces) and builtins only, no module
+    # global at all; no new import, exact-import
+    # set unchanged, no Guided / Sketch /
+    # SketchCore import, no cycle either order.
+    # Functions only, no rebound state (writer
+    # audit).
+    check("r18s38_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S38:
+        check("r18s38_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s38_all_moved_names_identity",
+          len(MOVED_S38) == 8
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S38),
+          "moved=%d" % len(MOVED_S38))
+
+    check("r18s38_moved_defs_live_in_guidedcore",
+          all(getattr(Core, n).__module__
+              == "ModernDisplayGuidedCore"
+              for n in MOVED_S38))
+
+    guided_defs38 = _top_level_defs(Guided.__file__)
+    check("r18s38_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S38 if n in guided_defs38],
+          "leaked=%s" % [n for n in MOVED_S38
+                         if n in guided_defs38])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree38 = _ast.parse(fh.read(), Core.__file__)
+    core_imports38 = []
+    for node in _ast.walk(core_tree38):
+        if isinstance(node, _ast.Import):
+            core_imports38 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports38.append(node.module)
+    check("r18s38_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports38
+          and "ModernDisplaySketch" not in core_imports38
+          and "ModernDisplaySketchCore" not in core_imports38
+          and "SketcherGui" not in core_imports38
+          and "FreeCADGui" not in core_imports38
+          and "ModernDisplayPanelBase" not in core_imports38
+          and sorted(set(core_imports38))
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
+              "Sketcher", "json", "math"],
+          "imports=%s" % sorted(set(core_imports38)))
+
+    ok, detail = _fresh_import_order_s38(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s38_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s38(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    check("r18s38_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s38_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in MOVED_S38)
+          and Core.loft_profile_reason.__globals__[
+              "sketch_regions"] is Core.sketch_regions
+          and Core.loft_profile_reason.__globals__[
+              "open_endpoints"] is Core.open_endpoints
+          and Core.sweep_profile_reason.__globals__[
+              "sketch_regions"] is Core.sketch_regions
+          and Core.sweep_spine_meets_profile_reason
+          .__globals__["profile_faces"]
+          is Core.profile_faces
+          and all(getattr(Core, n).__defaults__ is None
+                  and getattr(Core, n).__kwdefaults__ is None
+                  for n in MOVED_S38))
+
+    check("r18s38_staying_code_stayed_in_guided",
+          Guided.face_edges.__module__
+          == "ModernDisplayGuided"
+          and Guided.enclosed_hollow_volume.__module__
+          == "ModernDisplayGuided"
+          and Guided.create_guided_shell.__module__
+          == "ModernDisplayGuided"
+          and Guided._scrub_rollback_or_warn.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "face_edges")
+          and not hasattr(Core, "enclosed_hollow_volume")
+          and not hasattr(Core, "create_guided_shell")
+          and not hasattr(Core, "_scrub_rollback_or_warn"))
+
+    # Behaviour agree on both paths (values first
+    # pinned pre-move through the Guided path,
+    # slice-38 probe, fresh HOME: loft of two
+    # 10x10 profiles 10 apart volume 1000, sweep
+    # of a 10x10 profile along a 20 path volume
+    # 2000, refusal strings as below).
+    def _rect38(sk, x0, y0, x1, y1):
+        import Part as _Part38
+        _pts38 = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        for _i38 in range(4):
+            _a38 = _pts38[_i38]
+            _b38 = _pts38[(_i38 + 1) % 4]
+            sk.addGeometry(
+                _Part38.LineSegment(
+                    App.Vector(_a38[0], _a38[1], 0),
+                    App.Vector(_b38[0], _b38[1], 0)),
+                False)
+
+    def _line38(sk, a, b):
+        import Part as _Part38
+        sk.addGeometry(
+            _Part38.LineSegment(
+                App.Vector(a[0], a[1], 0),
+                App.Vector(b[0], b[1], 0)),
+            False)
+
+    def _sk38(doc, body, name):
+        _sk = doc.addObject(
+            "Sketcher::SketchObject", name)
+        body.addObject(_sk)
+        return _sk
+
+    _doc38 = App.newDocument("r18s38loft")
+    try:
+        _body38 = _doc38.addObject(
+            "PartDesign::Body", "Body")
+        _sk138 = _sk38(_doc38, _body38, "Sketch1")
+        _rect38(_sk138, 0, 0, 10, 10)
+        _sk238 = _sk38(_doc38, _body38, "Sketch2")
+        _rect38(_sk238, 0, 0, 10, 10)
+        _sk238.Placement = App.Placement(
+            App.Vector(0, 0, 10), App.Rotation())
+        _sktwo38 = _sk38(_doc38, _body38, "SketchTwo")
+        _rect38(_sktwo38, 0, 0, 10, 10)
+        _rect38(_sktwo38, 20, 0, 40, 10)
+        _skempty38 = _sk38(_doc38, _body38, "SketchEmpty")
+        _skopen38 = _sk38(_doc38, _body38, "SketchOpen")
+        _rect38(_skopen38, 0, 0, 10, 10)
+        _line38(_skopen38, (20, 20), (30, 20))
+        _body238 = _doc38.addObject(
+            "PartDesign::Body", "Body2")
+        _skother38 = _sk38(_doc38, _body238, "SketchOther")
+        _rect38(_skother38, 0, 0, 5, 5)
+        _doc38.recompute()
+        check("r18s38_loft_reasons_agree",
+              Guided.loft_profile_reason(_body38, _sk138)
+              is None
+              and Core.loft_profile_reason(_body38, _sk138)
+              is None
+              and Core.loft_profile_reason(None, None)
+              == "Pick a sketch as a loft profile."
+              and Guided.loft_profile_reason(
+                  _body38, _sktwo38)
+              == "That sketch has 2 closed regions "
+              "\u2014 a loft profile needs exactly one "
+              "(a region pick does not restrict a loft: "
+              "the loft uses the whole sketch)."
+              and Core.loft_profile_reason(
+                  _body38, _skempty38)
+              == "That sketch has no closed region "
+              "\u2014 a loft profile needs exactly one "
+              "closed region."
+              and Guided.loft_profile_reason(
+                  _body38, _skopen38)
+              == "That sketch has open geometry "
+              "\u2014 close the wire first (a stray "
+              "open line breaks the loft)."
+              and Core.loft_profile_reason(
+                  _body38, _skother38)
+              == "That sketch belongs to another Body "
+              "\u2014 pick a sketch in Body."
+              and Guided.sweep_profile_reason(
+                  _body38, _sk138) is None
+              and Core.sweep_profile_reason(
+                  _body38, _sktwo38)
+              == "That sketch has 2 closed regions "
+              "\u2014 a sweep profile needs exactly one "
+              "(a region pick does not restrict a "
+              "sweep: the sweep uses the whole sketch).")
+        _loft38 = Core.create_guided_loft(
+            _doc38, _body38, [(_sk138, ""), (_sk238, "")])
+        check("r18s38_loft_create_delta_agree",
+              _loft38.TypeId == "PartDesign::AdditiveLoft"
+              and _loft38.isValid()
+              and _body38.Tip.Name == "Loft"
+              and abs(Guided.loft_delta_volume(
+                  _loft38, None) - 1000.0) < 1e-6
+              and abs(Core.loft_delta_volume(
+                  _loft38, None) - 1000.0) < 1e-6
+              and abs(Guided.loft_delta_volume(
+                  _loft38, _loft38)) < 1e-9
+              and Core.loft_delta_volume(None, None)
+              is None)
+    finally:
+        try:
+            App.closeDocument(_doc38.Name)
+        except Exception:
+            pass
+
+    _doc38b = App.newDocument("r18s38sweep")
+    try:
+        import Part as _Part38b
+        _body38b = _doc38b.addObject(
+            "PartDesign::Body", "Body")
+        _prof38 = _sk38(_doc38b, _body38b, "Profile")
+        _rect38(_prof38, 0, 0, 10, 10)
+        _rot38 = App.Placement(
+            App.Vector(0, 0, 0),
+            App.Rotation(App.Vector(1, 0, 0), 90))
+        _path38 = _sk38(_doc38b, _body38b, "Path")
+        _line38(_path38, (5, 0), (5, 20))
+        _path38.Placement = _rot38
+        _pathoff38 = _sk38(_doc38b, _body38b, "PathOff")
+        _line38(_pathoff38, (20, 0), (20, 20))
+        _pathoff38.Placement = _rot38
+        _pathtwo38 = _sk38(_doc38b, _body38b, "PathTwo")
+        _line38(_pathtwo38, (0, 0), (10, 0))
+        _line38(_pathtwo38, (10, 0), (10, 10))
+        _pathclosed38 = _sk38(
+            _doc38b, _body38b, "PathClosed")
+        _pathclosed38.addGeometry(
+            _Part38b.Circle(
+                App.Vector(0, 0, 0),
+                App.Vector(0, 0, 1), 5),
+            False)
+        _pathempty38 = _sk38(
+            _doc38b, _body38b, "PathEmpty")
+        _doc38b.recompute()
+        _pipe38 = Guided.create_guided_sweep(
+            _doc38b, _body38b,
+            (_prof38, [""]), (_path38, ["Edge1"]))
+        check("r18s38_sweep_reasons_create_delta_agree",
+              Guided.sweep_path_reason(_body38b, _path38)
+              is None
+              and Core.sweep_path_reason(None, None)
+              == "Pick a sketch as a sweep path."
+              and Core.sweep_path_reason(
+                  _body38b, _pathtwo38)
+              == "That sketch has 2 edges \u2014 a "
+              "sweep path needs exactly one open edge "
+              "(only the first edge of a multi-edge "
+              "path sketch would be swept, so the "
+              "panel refuses it rather than building "
+              "half a sweep)."
+              and Guided.sweep_path_reason(
+                  _body38b, _pathclosed38)
+              == "That sketch is a closed loop \u2014 "
+              "a sweep path needs an open line or "
+              "curve (closed-loop paths are not in "
+              "this panel yet)."
+              and Core.sweep_path_reason(
+                  _body38b, _pathempty38)
+              == "That sketch has no path geometry "
+              "\u2014 a sweep path needs a single open "
+              "line or curve."
+              and Guided.sweep_spine_meets_profile_reason(
+                  _prof38, _path38) is None
+              and Core.sweep_spine_meets_profile_reason(
+                  _prof38, _pathoff38)
+              == "The path does not meet the profile "
+              "\u2014 the sweep would start at the "
+              "profile, not on the path. Pick a path "
+              "that touches the profile face."
+              and Core.sweep_spine_meets_profile_reason(
+                  None, None) is None
+              and _pipe38.TypeId
+              == "PartDesign::AdditivePipe"
+              and _pipe38.isValid()
+              and _body38b.Tip.Name == "Pipe"
+              and abs(Core.sweep_delta_volume(
+                  _pipe38, None) - 2000.0) < 1e-6
+              and abs(Guided.sweep_delta_volume(
+                  _pipe38, None) - 2000.0) < 1e-6
+              and abs(Core.sweep_delta_volume(
+                  _pipe38, _pipe38)) < 1e-9
+              and Guided.sweep_delta_volume(None, None)
+              is None)
+    finally:
+        try:
+            App.closeDocument(_doc38b.Name)
         except Exception:
             pass
 

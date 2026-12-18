@@ -3,9 +3,9 @@
 sketch / document-Body / close-gaps / Pocket core /
 pattern / mirror core / offset-plane / split /
 hole thread-table / Hole core / hole-preset /
-profile-tool helpers.
+profile-tool / Loft-Sweep core helpers.
 
-Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36 and 37 (file
+Split out of ModernDisplayGuided.py in R-18 slices 4-5, 26, 27, 29, 30, 31, 32, 33, 34, 35, 36, 37 and 38 (file
 splits, sliced as touched).  ModernDisplayGuided re-exports
 every name defined here, so existing ModernDisplayGuided.<name>
 paths keep resolving to the same objects; new code may import
@@ -251,8 +251,35 @@ pair was audited and deferred, since the scrub
 helper delegates to ModernDisplayPanelBase, whose
 guarded Gui / Qt imports do not belong in this
 headless core.  Staying readers (the panels, the
-binder / profile-link helpers, the Loft / Sweep
-reason checks) resolve the names through the
+binder / profile-link helpers; the Loft / Sweep
+reason checks joined this module in slice 38)
+resolve the names through the Guided shim.
+
+Slice 38 added the Loft / Sweep core helpers:
+loft_profile_reason, loft_delta_volume,
+create_guided_loft, sweep_profile_reason,
+sweep_path_reason,
+sweep_spine_meets_profile_reason,
+sweep_delta_volume and create_guided_sweep (the
+Loft and Sweep panels stay in Guided's Gui-only
+block; this is the cluster slice 37 unblocked by
+moving sketch_regions / region_edges first).
+Import-home decision (deliberate): the cluster
+references only resident helpers (sketch_regions /
+open_endpoints, resident since slices 37 / 26, and
+profile_faces) and builtins -- no module global at
+all -- so no new import was needed and this
+module's exact-import set is unchanged.  This
+module still never imports Guided, Sketch or
+SketchCore, so there is no cycle either import
+order (gate-proven both orders).  The warn / scrub
+pair stays deferred, since the scrub helper
+delegates to ModernDisplayPanelBase, whose guarded
+Gui / Qt imports do not belong in this headless
+core, so Fillet / Chamfer / Shell still need a
+deliberate home for that pair first.  Staying
+readers (the Loft / Sweep panels' reason and
+delta checks) resolve the names through the
 Guided shim.
 
 No rebound state: the eight refusal strings are never
@@ -266,8 +293,8 @@ is a mutable container that nothing rebinds or
 mutates (writer audit, slice 36), and the
 revolve, close-gaps, Pocket-core, pattern / mirror,
 offset-plane, split, thread-table, Hole-core and
-hole-preset and profile-tool clusters are otherwise
-functions only
+hole-preset, profile-tool and Loft-Sweep core
+clusters are otherwise functions only
 (Sketcher is bound once by the guarded import and
 never rebound), so the
 re-exported objects are the same objects on both paths.  Headless by construction: the only top-level imports
@@ -3948,3 +3975,369 @@ def detect_operation_faces(body, faces, normal, length, length2=0.0,
     if tool is None:
         return "NewBody"
     return _detect_from_tool(body, tool, feature)
+
+
+
+
+
+# ---------------------------------------------------------------------------
+# Loft / Sweep core helpers (headless-safe), moved
+# verbatim from ModernDisplayGuided in R-18 slice 38:
+# the Loft / Sweep profile, path and spine-meets
+# refusal reasons, the signed delta volumes and the
+# guided AdditiveLoft / AdditivePipe creators.  The
+# Loft and Sweep panels stay in Guided's Gui-only
+# block.  Import-home decision (deliberate): the
+# cluster references only resident helpers
+# (sketch_regions / open_endpoints, resident since
+# slices 37 / 26, and profile_faces) and builtins
+# -- no module global at all -- so no new import
+# was needed and this module's exact-import set is
+# unchanged.  This module still never imports
+# Guided, Sketch or SketchCore, so there is no
+# cycle either import order.  The staying panel
+# code in Guided resolves the names through the
+# shim.
+# ---------------------------------------------------------------------------
+
+def loft_profile_reason(body, sketch):
+    """None when ``sketch`` can be a Loft profile, else the inline
+    refusal reason — the pick-time rule the guided Loft panel
+    enforces (and the headless core gate pins).
+
+    A Loft profiles the WHOLE sketch: region subs are not honored
+    by stock (probe5 §2: ``(sk, ["InternalFace1"])`` on a 2-region
+    sketch lofts 2 solids, 1151.5 mm³, not the 583.33 mm³ of the
+    one region), and the wire-count check reads the whole sketch
+    ('Sections need to have the same amount of wires or vertices
+    as the base section' — probe3 §1–§5, probe4 §3), so a sketch
+    with anything but exactly one closed region is refused, not
+    narrowed. A stray open line breaks a profile even via
+    ``InternalFace1`` (probe4 §3); construction geometry is ignored
+    (probe5 §3/§4 — ``open_endpoints`` skips construction, P4).
+    Cross-Body sketches are refused (no ShapeBinder offer in v1 —
+    recorded follow-up, the P7 pattern unbuilt for Loft).
+    """
+    if sketch is None:
+        return "Pick a sketch as a loft profile."
+    try:
+        if body is not None and not body.hasObject(sketch):
+            return ("That sketch belongs to another Body — pick a "
+                    "sketch in %s."
+                    % (body.Label if body is not None else "this Body"))
+    except Exception:
+        pass
+    try:
+        regions = sketch_regions(sketch)
+    except Exception:
+        regions = []
+    if len(regions) == 0:
+        return ("That sketch has no closed region — a loft profile "
+                "needs exactly one closed region.")
+    if len(regions) != 1:
+        return ("That sketch has %d closed regions — a loft profile "
+                "needs exactly one (a region pick does not restrict "
+                "a loft: the loft uses the whole sketch)."
+                % len(regions))
+    try:
+        if open_endpoints(sketch):
+            return ("That sketch has open geometry — close the wire "
+                    "first (a stray open line breaks the loft).")
+    except Exception:
+        pass
+    return None
+
+
+def loft_delta_volume(feature, base):
+    """Signed volume change (loft - base) in mm^3 for a
+    ``PartDesign::AdditiveLoft`` ``feature`` against ``base`` (the
+    feature whose solid it lofts onto — normally the loft's
+    BaseFeature), or the loft's own volume when ``base`` is None
+    (a first-feature loft in an empty body has no base to delta
+    against), or None when the loft does not build.
+
+    The panel's headline geometric check: a loft whose profiles
+    are coplanar, or on perpendicular planes, stays VALID with
+    volume exactly 0.0 (probes §4c/§6), while the feature itself
+    stays valid — so the panel reads the volume, never validity
+    alone (the P6a Pocket precedent). A loft that builds has a
+    non-zero delta (or, with no base, a non-zero volume); a
+    cleared loft recomputed goes Invalid with the STALE shape
+    still attached (probe2 §7/§8), so ``isValid()`` False reads
+    as None here and the panel never reads a delta without at
+    least two profiles.
+    """
+    if feature is None:
+        return None
+    try:
+        if not feature.isValid():
+            return None
+    except Exception:
+        return None
+    try:
+        fshape = feature.Shape
+        if fshape is None or fshape.isNull():
+            return None
+        fvol = float(fshape.Volume)
+    except Exception:
+        return None
+    if base is None:
+        return fvol
+    try:
+        bshape = base.Shape
+        if bshape is None or bshape.isNull():
+            return None
+        return fvol - float(bshape.Volume)
+    except Exception:
+        return None
+
+
+def create_guided_loft(doc, body, profiles):
+    """Create an AdditiveLoft on ``profiles`` — a list of (object,
+    subname-string) refs in pick order — and recompute.
+
+    The headless mirror of what the guided Loft panel commits:
+    stock ``PartDesign::AdditiveLoft``, ``Profile`` = the first
+    profile, ``Sections`` = the rest, in order. ``Ruled`` /
+    ``Closed`` stay at their stock defaults (False / False —
+    probes show ``Ruled`` changes nothing on the measured cases).
+    ``body.addObject`` DOES advance the Tip for an AdditiveLoft
+    (probes §1/§6 — unlike a Transformed feature, whose Tip stays
+    put), so ``BaseFeature`` is already the previous Tip at
+    creation; the Tip is set explicitly here anyway, as the panel
+    does in ``accept()``. No transaction is opened here — the GUI
+    panel owns the transaction.
+
+    ``profiles`` needs at least two entries for a buildable loft:
+    with fewer, the links are still written and the recompute
+    still runs, demonstrating the stock trap (a Loft with only a
+    Profile goes Invalid with a null shape — probe §2).
+    """
+    loft = doc.addObject("PartDesign::AdditiveLoft", "Loft")
+    body.addObject(loft)
+    if profiles:
+        obj, sub = profiles[0]
+        loft.Profile = (obj, [sub])
+        if len(profiles) > 1:
+            loft.Sections = [(o, [s]) for (o, s) in profiles[1:]]
+    body.Tip = loft
+    doc.recompute()
+    return loft
+
+
+def sweep_profile_reason(body, sketch):
+    """None when ``sketch`` can be a Sweep profile, else the inline
+    refusal reason — the pick-time rule the guided Sweep panel
+    enforces (and the headless core gate pins).
+
+    A Sweep profiles the WHOLE sketch: region subs are not honored
+    by stock (probe §4: ``(sk, ["InternalFace1"])`` on a 2-region
+    sketch sweeps 2 solids, 502.65 mm³, not the 251.33 mm³ of the
+    one region), so a sketch with anything but exactly one closed
+    region is refused, not narrowed. A stray open line breaks a
+    profile even via ``InternalFace1`` (probe §6 — an open profile
+    goes Invalid, 'A fatal error occurred when making the pipe');
+    construction geometry is ignored (``open_endpoints`` skips
+    construction, P4). Cross-Body sketches are refused (no
+    ShapeBinder offer in v1 — recorded follow-up, the P7 pattern
+    unbuilt for Sweep). The rule is the Loft rule
+    (``loft_profile_reason``) with sweep wording.
+    """
+    if sketch is None:
+        return "Pick a sketch as a sweep profile."
+    try:
+        if body is not None and not body.hasObject(sketch):
+            return ("That sketch belongs to another Body — pick a "
+                    "sketch in %s."
+                    % (body.Label if body is not None else "this Body"))
+    except Exception:
+        pass
+    try:
+        regions = sketch_regions(sketch)
+    except Exception:
+        regions = []
+    if len(regions) == 0:
+        return ("That sketch has no closed region — a sweep profile "
+                "needs exactly one closed region.")
+    if len(regions) != 1:
+        return ("That sketch has %d closed regions — a sweep profile "
+                "needs exactly one (a region pick does not restrict "
+                "a sweep: the sweep uses the whole sketch)."
+                % len(regions))
+    try:
+        if open_endpoints(sketch):
+            return ("That sketch has open geometry — close the wire "
+                    "first (a stray open line breaks the sweep).")
+    except Exception:
+        pass
+    return None
+
+
+def sweep_path_reason(body, sketch):
+    """None when ``sketch`` can be a Sweep path, else the inline
+    refusal reason — the pick-time rule the guided Sweep panel
+    enforces (and the headless core gate pins).
+
+    A Sweep path is ONE open edge: exactly one non-construction
+    edge, and it must not be closed. A multi-edge sketch is refused
+    (probe §11b: a 2-edge whole-sketch spine sweeps only the first
+    leg, 125.66 mm³ of the 251.33 mm³ two-leg sweep, so the panel
+    refuses rather than silently building half a sweep). A closed
+    loop (a circle) is refused — closed-loop paths are not in v1.
+    Cross-Body sketches are refused (no ShapeBinder offer in v1).
+    Construction geometry is not in the sketch Shape, so
+    ``Shape.Edges`` is already the non-construction edge list.
+    """
+    if sketch is None:
+        return "Pick a sketch as a sweep path."
+    try:
+        if body is not None and not body.hasObject(sketch):
+            return ("That sketch belongs to another Body — pick a "
+                    "sketch in %s."
+                    % (body.Label if body is not None else "this Body"))
+    except Exception:
+        pass
+    try:
+        shape = sketch.Shape
+        edges = [] if shape is None or shape.isNull() else shape.Edges
+    except Exception:
+        edges = []
+    if len(edges) == 0:
+        return ("That sketch has no path geometry — a sweep path "
+                "needs a single open line or curve.")
+    if len(edges) != 1:
+        return ("That sketch has %d edges — a sweep path needs "
+                "exactly one open edge (only the first "
+                "edge of a multi-edge path sketch would be "
+                "swept, so the panel refuses it rather than "
+                "building half a sweep)."
+                % len(edges))
+    try:
+        if edges[0].isClosed():
+            return ("That sketch is a closed loop — a sweep path "
+                    "needs an open line or curve (closed-loop paths "
+                    "are not in this panel yet).")
+    except Exception:
+        pass
+    return None
+
+
+def sweep_spine_meets_profile_reason(profile_sketch, spine_sketch):
+    """None when the spine (path) sketch's single edge touches the
+    profile sketch's closed region, else the inline refusal reason.
+
+    The piece's central stock finding (probe2 §5): stock re-anchors
+    the sweep to the profile and ignores where the spine actually
+    is — a path starting at z=5 sweeps z=0..20, a path offset to
+    x=10 still sweeps at x=0 — so a path that does not touch the
+    profile face would silently build a tube somewhere the user did
+    not ask for. The check is the spine-edge-to-profile-face
+    distance (``distToShape``); a path that crosses the profile
+    PLANE at x=10 while the profile sits at the origin crosses the
+    plane but misses the face (probe2 §5c), so the check is
+    deliberately against the FACE, not the plane. The tolerance
+    (1e-4 mm) is float noise, not a design gap: a genuine miss is
+    millimetres. Returns None (do not block) when the geometry
+    cannot be read — the volume-delta check is the backstop then.
+    """
+    if profile_sketch is None or spine_sketch is None:
+        return None
+    try:
+        faces = profile_faces(profile_sketch)
+    except Exception:
+        faces = []
+    if not faces:
+        return None
+    try:
+        shape = spine_sketch.Shape
+        edges = [] if shape is None or shape.isNull() else shape.Edges
+    except Exception:
+        edges = []
+    if len(edges) != 1:
+        return None
+    try:
+        dist = float(edges[0].distToShape(faces[0])[0])
+    except Exception:
+        return None
+    if dist <= 1e-4:
+        return None
+    return ("The path does not meet the profile — the sweep would "
+            "start at the profile, not on the path. Pick a path "
+            "that touches the profile face.")
+
+
+def sweep_delta_volume(feature, base):
+    """Signed volume change (sweep - base) in mm^3 for a
+    ``PartDesign::AdditivePipe`` ``feature`` against ``base`` (the
+    feature whose solid it sweeps onto — normally the pipe's
+    BaseFeature), or the sweep's own volume when ``base`` is None
+    (a first-feature sweep in an empty body has no base to delta
+    against), or None when the sweep does not build.
+
+    The panel's headline geometric check: a sweep along a path in
+    the profile plane stays VALID with volume exactly 0.0 (probe2
+    §5b), while the feature itself stays valid — so the panel reads
+    the volume, never validity alone (the P6a Pocket precedent). A
+    sweep that builds has a non-zero delta (or, with no base, a
+    non-zero volume); a cleared pipe recomputed goes Invalid with
+    the STALE shape still attached (probe §12), so ``isValid()``
+    False reads as None here and the panel never reads a delta
+    without both inputs picked.
+    """
+    if feature is None:
+        return None
+    try:
+        if not feature.isValid():
+            return None
+    except Exception:
+        return None
+    try:
+        fshape = feature.Shape
+        if fshape is None or fshape.isNull():
+            return None
+        fvol = float(fshape.Volume)
+    except Exception:
+        return None
+    if base is None:
+        return fvol
+    try:
+        bshape = base.Shape
+        if bshape is None or bshape.isNull():
+            return None
+        return fvol - float(bshape.Volume)
+    except Exception:
+        return None
+
+
+def create_guided_sweep(doc, body, profile, spine):
+    """Create an AdditivePipe on ``profile`` + ``spine`` — each a
+    (object, subname-string) ref or a plain object — and recompute.
+
+    The headless mirror of what the guided Sweep panel commits:
+    stock ``PartDesign::AdditivePipe``, ``Profile`` = the profile
+    sketch (whole sketch, sub ""), ``Spine`` = the path sketch
+    (single open edge, sub "Edge1"), ``Mode`` / ``Transition`` at
+    their stock defaults ('Standard' / 'Transformed' — probes show
+    both build the same cylinder on the measured cases).
+    ``body.addObject`` DOES advance the Tip for an AdditivePipe
+    (probes §1/§2/§9 — unlike a Transformed feature, whose Tip
+    stays put), so ``BaseFeature`` is already the previous Tip at
+    creation; the Tip is set explicitly here anyway, as the panel
+    does in ``accept()``. No transaction is opened here — the GUI
+    panel owns the transaction.
+
+    Both refs are needed for a buildable sweep: with only one set,
+    the links are still written and the recompute still runs,
+    demonstrating the stock traps (profile-only → Invalid, 'No
+    spine linked', probe §2; spine-only → Invalid, 'A fatal error
+    occurred when making the pipe', probe §3).
+    """
+    pipe = doc.addObject("PartDesign::AdditivePipe", "Pipe")
+    body.addObject(pipe)
+    if profile is not None:
+        pipe.Profile = profile
+    if spine is not None:
+        pipe.Spine = spine
+    body.Tip = pipe
+    doc.recompute()
+    return pipe

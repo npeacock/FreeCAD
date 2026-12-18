@@ -4203,10 +4203,30 @@
     "r18s37_staying_code_stayed_in_guided",
     "r18s37_regions_and_edges_agree",
     "r18s37_binder_tool_detect_agree",
-    "r18s37_pad_volume_normal_detect_agree"
+    "r18s37_pad_volume_normal_detect_agree",
+    "r18s38_guidedcore_module_imports",
+    "r18s38_identity_loft_profile_reason",
+    "r18s38_identity_loft_delta_volume",
+    "r18s38_identity_create_guided_loft",
+    "r18s38_identity_sweep_profile_reason",
+    "r18s38_identity_sweep_path_reason",
+    "r18s38_identity_sweep_spine_meets_profile_reason",
+    "r18s38_identity_sweep_delta_volume",
+    "r18s38_identity_create_guided_sweep",
+    "r18s38_all_moved_names_identity",
+    "r18s38_moved_defs_live_in_guidedcore",
+    "r18s38_guided_source_has_no_moved_defs",
+    "r18s38_guidedcore_exact_imports",
+    "r18s38_fresh_guidedcore_first_no_cycle",
+    "r18s38_fresh_guided_first_identity",
+    "r18s38_globals_and_defaults",
+    "r18s38_staying_code_stayed_in_guided",
+    "r18s38_loft_reasons_agree",
+    "r18s38_loft_create_delta_agree",
+    "r18s38_sweep_reasons_create_delta_agree"
    ]
   },
-  "total": 916
+  "total": 936
  },
  "r19_gui": {
   "gates": {
