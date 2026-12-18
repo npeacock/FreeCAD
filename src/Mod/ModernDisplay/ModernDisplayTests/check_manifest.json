@@ -4223,10 +4223,30 @@
     "r18s38_staying_code_stayed_in_guided",
     "r18s38_loft_reasons_agree",
     "r18s38_loft_create_delta_agree",
-    "r18s38_sweep_reasons_create_delta_agree"
+    "r18s38_sweep_reasons_create_delta_agree",
+    "r18s39_guidedcore_module_imports",
+    "r18s39_identity__unit",
+    "r18s39_identity__edge_tangent_at",
+    "r18s39_identity__is_subtractive_feature",
+    "r18s39_identity_closed_loop_distinct",
+    "r18s39_identity_closed_loop_coincides",
+    "r18s39_identity_tangent_chain_edges",
+    "r18s39_identity__face_normal_at",
+    "r18s39_identity_tangent_chain_faces",
+    "r18s39_all_moved_names_identity",
+    "r18s39_moved_defs_live_in_guidedcore",
+    "r18s39_guided_source_has_no_moved_defs",
+    "r18s39_guidedcore_exact_imports",
+    "r18s39_fresh_guidedcore_first_no_cycle",
+    "r18s39_fresh_guided_first_identity",
+    "r18s39_globals_and_defaults",
+    "r18s39_staying_code_stayed_in_guided",
+    "r18s39_closed_loop_agree",
+    "r18s39_tangent_edges_agree",
+    "r18s39_tangent_faces_subtractive_agree"
    ]
   },
-  "total": 936
+  "total": 956
  },
  "r19_gui": {
   "gates": {

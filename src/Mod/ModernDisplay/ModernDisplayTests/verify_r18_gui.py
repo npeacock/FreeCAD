@@ -479,9 +479,34 @@
 # sweep_profile_reason, so they now name
 # face_edges / enclosed_hollow_volume /
 # full_round_for_face / create_guided_shell
-# (still in Guided).
+# (still in Guided).  Slice 39: the Fillet /
+# Chamfer / Shell tangent-chain and closed-loop
+# helpers (_unit, _edge_tangent_at,
+# _is_subtractive_feature, closed_loop_distinct,
+# closed_loop_coincides, tangent_chain_edges,
+# _face_normal_at, tangent_chain_faces) moved
+# from ModernDisplayGuided.py into
+# ModernDisplayGuidedCore.py behind the Guided shim
+# (the Fillet, Chamfer, Shell and Pattern panels
+# stay in Guided).  Import-home decision
+# (deliberate): the cluster references only
+# segment-local names and builtins -- no module
+# global at all -- so no new import was needed
+# and GuidedCore's exact-import set is unchanged;
+# it still never imports Guided, Sketch or
+# SketchCore (no cycle either import order,
+# gate-proven both orders).  Functions only, no
+# rebound state (writer audit).  The
+# removed-volume trio and the warn / scrub pair
+# stay in Guided (the scrub helper delegates to
+# ModernDisplayPanelBase, whose guarded Gui / Qt
+# imports do not belong in the headless core), so
+# that pair still needs a deliberate home
+# decision.  No earlier staying-code /
+# fresh-interpreter witness named a slice-39
+# name, so none needed repointing.
 # This gate pins the split contract
-# for all thirty-eight: every old
+# for all thirty-nine: every old
 # ModernDisplayCmd.<name> / ModernDisplayGuided.<name> /
 # ModernDisplaySketch.<name> path
 # resolves to the same object as the new home's <name>
@@ -962,6 +987,15 @@ create_guided_loft sweep_profile_reason
 sweep_path_reason
 sweep_spine_meets_profile_reason
 sweep_delta_volume create_guided_sweep""".split()
+
+
+# Every name R-18 slice 39 moved (the Fillet /
+# Chamfer / Shell tangent-chain and closed-loop
+# helpers: 8 functions).
+MOVED_S39 = """_unit _edge_tangent_at
+_is_subtractive_feature closed_loop_distinct
+closed_loop_coincides tangent_chain_edges
+_face_normal_at tangent_chain_faces""".split()
 
 
 def _top_level_defs(path):
@@ -3139,6 +3173,62 @@ def _fresh_import_order_s38(first, second):
     second_loaded = "R18S38_SECOND_LOADED True" in out
     sketch_loaded = "R18S38_SKETCH_LOADED True" in out
     identity = "R18S38_IDENTITY True" in out
+    return (proc.returncode == 0 and identity
+            and not second_loaded and not sketch_loaded), (
+        "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
+        "tail=%s"
+        % (proc.returncode, second_loaded, sketch_loaded,
+           identity,
+           out.strip().splitlines()[-3:] if out.strip() else []))
+
+
+
+def _fresh_import_order_s39(first, second):
+    """Slice-39 twin of _fresh_import_order_s38: fresh
+    FreeCADCmd interpreter, import ``first``, report
+    whether ``second`` (and Sketch) was pulled in, then
+    import ``second`` and report shim identity for the
+    tangent-chain / closed-loop helpers.  GuidedCore-
+    first must pull in neither Guided nor Sketch (the
+    cluster added no import at all)."""
+    bindir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    freecadcmd = _os.path.join(bindir, "FreeCADCmd")
+    if not _os.path.isfile(freecadcmd):
+        return False, "no FreeCADCmd beside %s" % _sys.executable
+    code = (
+        "import sys\n"
+        "import %s as First\n"
+        "print('R18S39_SECOND_LOADED', %r in sys.modules)\n"
+        "print('R18S39_SKETCH_LOADED',"
+        " 'ModernDisplaySketch' in sys.modules)\n"
+        "import %s as Second\n"
+        "import ModernDisplayGuided as Guided\n"
+        "import ModernDisplayGuidedCore as Core\n"
+        "print('R18S39_IDENTITY',"
+        " all(getattr(Guided, n) is getattr(Core, n)"
+        " for n in %r)"
+        " and Core.tangent_chain_edges.__module__"
+        " == 'ModernDisplayGuidedCore'"
+        " and Guided.face_edges.__module__"
+        " == 'ModernDisplayGuided'"
+        " and not hasattr(Core, 'face_edges'))\n"
+        % (first, second, second, MOVED_S39))
+    home = _tempfile.mkdtemp(prefix="r18s39-fresh-home-")
+    env = dict(_os.environ)
+    env["HOME"] = home
+    script = _os.path.join(home, "r18s39_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    try:
+        proc = _subprocess.run(
+            [freecadcmd, script], capture_output=True,
+            text=True, env=env, timeout=180)
+    except Exception as exc:
+        return False, repr(exc)
+    out = proc.stdout + proc.stderr
+    second_loaded = "R18S39_SECOND_LOADED True" in out
+    sketch_loaded = "R18S39_SKETCH_LOADED True" in out
+    identity = "R18S39_IDENTITY True" in out
     return (proc.returncode == 0 and identity
             and not second_loaded and not sketch_loaded), (
         "rc=%s second_loaded=%s sketch_loaded=%s identity=%s "
@@ -12100,6 +12190,233 @@ try:
     finally:
         try:
             App.closeDocument(_doc38b.Name)
+        except Exception:
+            pass
+
+    # --- R-18 slice 39: tangent-chain / closed-loop ---
+    # Import-home decision (deliberate): segment-
+    # local names and builtins only, no module
+    # global at all; no new import, exact-import
+    # set unchanged, no Guided / Sketch /
+    # SketchCore import, no cycle either order.
+    # Functions only, no rebound state (writer
+    # audit).  The removed-volume trio and the
+    # warn / scrub pair stay in Guided.
+    check("r18s39_guidedcore_module_imports",
+          Core.__name__ == "ModernDisplayGuidedCore"
+          and _os.path.basename(Core.__file__)
+          == "ModernDisplayGuidedCore.py",
+          Core.__file__)
+
+    for name in MOVED_S39:
+        check("r18s39_identity_" + name,
+              getattr(Guided, name) is getattr(Core, name))
+
+    check("r18s39_all_moved_names_identity",
+          len(MOVED_S39) == 8
+          and all(getattr(Guided, n) is getattr(Core, n)
+                  for n in MOVED_S39),
+          "moved=%d" % len(MOVED_S39))
+
+    check("r18s39_moved_defs_live_in_guidedcore",
+          all(getattr(Core, n).__module__
+              == "ModernDisplayGuidedCore"
+              for n in MOVED_S39))
+
+    guided_defs39 = _top_level_defs(Guided.__file__)
+    check("r18s39_guided_source_has_no_moved_defs",
+          not [n for n in MOVED_S39 if n in guided_defs39],
+          "leaked=%s" % [n for n in MOVED_S39
+                         if n in guided_defs39])
+
+    with open(Core.__file__, encoding="utf-8") as fh:
+        core_tree39 = _ast.parse(fh.read(), Core.__file__)
+    core_imports39 = []
+    for node in _ast.walk(core_tree39):
+        if isinstance(node, _ast.Import):
+            core_imports39 += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            core_imports39.append(node.module)
+    check("r18s39_guidedcore_exact_imports",
+          "ModernDisplayGuided" not in core_imports39
+          and "ModernDisplaySketch" not in core_imports39
+          and "ModernDisplaySketchCore" not in core_imports39
+          and "SketcherGui" not in core_imports39
+          and "FreeCADGui" not in core_imports39
+          and "ModernDisplayPanelBase" not in core_imports39
+          and sorted(set(core_imports39))
+          == ["BOPTools", "FreeCAD",
+              "ModernDisplayParameters", "Part",
+              "Sketcher", "json", "math"],
+          "imports=%s" % sorted(set(core_imports39)))
+
+    ok, detail = _fresh_import_order_s39(
+        "ModernDisplayGuidedCore", "ModernDisplayGuided")
+    check("r18s39_fresh_guidedcore_first_no_cycle", ok, detail)
+    ok, detail = _fresh_import_order_s39(
+        "ModernDisplayGuided", "ModernDisplayGuidedCore")
+    check("r18s39_fresh_guided_first_identity",
+          "identity=True" in detail and "rc=0" in detail, detail)
+
+    check("r18s39_globals_and_defaults",
+          all(getattr(Core, n).__globals__ is Core.__dict__
+              for n in MOVED_S39)
+          and Core.tangent_chain_edges.__globals__[
+              "_edge_tangent_at"] is Core._edge_tangent_at
+          and Core.tangent_chain_faces.__globals__[
+              "_face_normal_at"] is Core._face_normal_at
+          and Core.closed_loop_coincides.__globals__[
+              "closed_loop_distinct"]
+          is Core.closed_loop_distinct
+          and Core._edge_tangent_at.__globals__[
+              "_unit"] is Core._unit
+          and Core._face_normal_at.__globals__[
+              "_unit"] is Core._unit
+          and Core.tangent_chain_edges.__defaults__
+          == (0.0001, 0.0001)
+          and Core.tangent_chain_faces.__defaults__
+          == (0.0001, 0.0001)
+          and all(getattr(Core, n).__defaults__ is None
+                  and getattr(Core, n).__kwdefaults__ is None
+                  for n in MOVED_S39
+                  if n not in ("tangent_chain_edges",
+                               "tangent_chain_faces"))
+          and Core.tangent_chain_edges.__kwdefaults__ is None
+          and Core.tangent_chain_faces.__kwdefaults__ is None)
+
+    check("r18s39_staying_code_stayed_in_guided",
+          Guided.face_edges.__module__
+          == "ModernDisplayGuided"
+          and Guided.enclosed_hollow_volume.__module__
+          == "ModernDisplayGuided"
+          and Guided.create_guided_shell.__module__
+          == "ModernDisplayGuided"
+          and Guided._scrub_rollback_or_warn.__module__
+          == "ModernDisplayGuided"
+          and Guided._warn_dangerous_swallow.__module__
+          == "ModernDisplayGuided"
+          and Guided.fillet_removed_volume.__module__
+          == "ModernDisplayGuided"
+          and Guided.chamfer_removed_volume.__module__
+          == "ModernDisplayGuided"
+          and Guided.shell_removed_volume.__module__
+          == "ModernDisplayGuided"
+          and not hasattr(Core, "face_edges")
+          and not hasattr(Core, "enclosed_hollow_volume")
+          and not hasattr(Core, "create_guided_shell")
+          and not hasattr(Core, "_scrub_rollback_or_warn")
+          and not hasattr(Core, "_warn_dangerous_swallow")
+          and not hasattr(Core, "fillet_removed_volume")
+          and not hasattr(Core, "chamfer_removed_volume")
+          and not hasattr(Core, "shell_removed_volume"))
+
+    # Behaviour agree on both paths (values first
+    # pinned pre-move through the Guided path,
+    # slice-39 probe, fresh HOME: closed-loop
+    # distinct 12 / 3, tangent chains on a plain
+    # and a filleted 10 mm box as below).
+    check("r18s39_closed_loop_agree",
+          Guided.closed_loop_distinct(
+              "circ", "Spacing", 30, 14) == 12
+          and Core.closed_loop_distinct(
+              "circ", "Spacing", 30, 14) == 12
+          and Guided.closed_loop_coincides(
+              "circ", "Spacing", 30, 14) is True
+          and Core.closed_loop_distinct(
+              "circ", "Spacing", 120, 5) == 3
+          and Core.closed_loop_coincides(
+              "circ", "Spacing", 120, 5) is True
+          and Guided.closed_loop_distinct(
+              "circ", "Extent", 360, 12) == 12
+          and Guided.closed_loop_coincides(
+              "circ", "Extent", 360, 12) is False
+          and Core.closed_loop_distinct(
+              "circ", "Spacing", 90, 4) == 4
+          and Core.closed_loop_coincides(
+              "circ", "Spacing", 90, 4) is False
+          and Guided.closed_loop_distinct(
+              "rect", "Spacing", 30, 14) is None
+          and Guided.closed_loop_coincides(
+              "rect", "Spacing", 30, 14) is False
+          and Core.closed_loop_distinct(
+              None, None, None, None) is None
+          and Core.closed_loop_coincides(
+              None, None, None, None) is False)
+
+    import Part as _Part39
+    _box39 = _Part39.makeBox(10, 10, 10)
+    _fil39 = _box39.makeFillet(2, [_box39.Edges[0]])
+    check("r18s39_tangent_edges_agree",
+          Guided.tangent_chain_edges(_box39, "Edge1")
+          == ["Edge1"]
+          and Core.tangent_chain_edges(_box39, "Edge1")
+          == ["Edge1"]
+          and Guided.tangent_chain_edges(_fil39, "Edge1")
+          == ["Edge7", "Edge5", "Edge1"]
+          and Core.tangent_chain_edges(_fil39, "Edge1")
+          == ["Edge7", "Edge5", "Edge1"]
+          and Core.tangent_chain_edges(_fil39, "Edge5")
+          == ["Edge1", "Edge5", "Edge7"]
+          and Guided.tangent_chain_edges(None, "Edge1")
+          == []
+          and Core.tangent_chain_edges(_box39, "Edge99")
+          == []
+          and Guided._unit(App.Vector(3, 0, 0))
+          == App.Vector(1, 0, 0)
+          and Core._unit(App.Vector(0, 0, 0)) is None
+          and Core._unit(None) is None
+          and Guided._edge_tangent_at(
+              _box39.Edges[0],
+              _box39.Edges[0].FirstParameter)
+          == App.Vector(0, 0, 1)
+          and Core._edge_tangent_at(None, 0) is None)
+
+    _doc39 = App.newDocument("r18s39subtractive")
+    try:
+        _body39 = _doc39.addObject(
+            "PartDesign::Body", "Body")
+        _pad39 = _doc39.addObject(
+            "PartDesign::Pad", "Pad")
+        _body39.addObject(_pad39)
+        _pocket39 = _doc39.addObject(
+            "PartDesign::Pocket", "Pocket")
+        _body39.addObject(_pocket39)
+        _fillet39 = _doc39.addObject(
+            "PartDesign::Fillet", "Fillet")
+        _body39.addObject(_fillet39)
+        check("r18s39_tangent_faces_subtractive_agree",
+              Guided.tangent_chain_faces(_box39, "Face1")
+              == ["Face1"]
+              and Core.tangent_chain_faces(_box39, "Face1")
+              == ["Face1"]
+              and Guided.tangent_chain_faces(_fil39, "Face1")
+              == ["Face1", "Face3", "Face6"]
+              and Core.tangent_chain_faces(_fil39, "Face1")
+              == ["Face1", "Face3", "Face6"]
+              and Core.tangent_chain_faces(_fil39, "Face6")
+              == ["Face6", "Face3", "Face1"]
+              and Guided.tangent_chain_faces(None, "Face1")
+              == []
+              and Core.tangent_chain_faces(_box39, "Face99")
+              == []
+              and Guided._face_normal_at(
+                  _box39.Faces[0],
+                  _box39.Faces[0].CenterOfMass)
+              == App.Vector(-1, 0, 0)
+              and Core._face_normal_at(None, None) is None
+              and Guided._is_subtractive_feature(
+                  _pad39) is False
+              and Core._is_subtractive_feature(
+                  _pocket39) is True
+              and Guided._is_subtractive_feature(
+                  _fillet39) is True
+              and Core._is_subtractive_feature(
+                  _body39) is False
+              and Core._is_subtractive_feature(None)
+              is False)
+    finally:
+        try:
+            App.closeDocument(_doc39.Name)
         except Exception:
             pass
 

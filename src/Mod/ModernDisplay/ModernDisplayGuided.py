@@ -557,7 +557,7 @@ import ModernDisplayParameters as _Parameters
 import ModernDisplayPanelBase as _PanelBase
 from ModernDisplayPanelBase import GuidedTaskPanelBase
 
-# R-18 slices 4-5 + 26-27 + 29-38 shim: re-export the F12/F8/F7
+# R-18 slices 4-5 + 26-27 + 29-39 shim: re-export the F12/F8/F7
 # headless cluster, the Piece 2 revolve core (plus the
 # profile_faces / tool_interval / tool_shape_from_faces /
 # _base_shape / _detect_from_tool helpers both sides call),
@@ -696,7 +696,29 @@ from ModernDisplayPanelBase import GuidedTaskPanelBase
 # unchanged.  GuidedCore still never imports
 # Guided, Sketch or SketchCore (no cycle either
 # import order).  Functions only, no rebound
-# state (writer audit, slice 38)
+# state (writer audit, slice 38) and the
+# Fillet / Chamfer / Shell tangent-chain and
+# closed-loop helpers (slice 39: _unit /
+# _edge_tangent_at / _is_subtractive_feature /
+# closed_loop_distinct / closed_loop_coincides /
+# tangent_chain_edges / _face_normal_at /
+# tangent_chain_faces; the Fillet, Chamfer, Shell
+# and Pattern panels stay below).
+# Import-home decision (deliberate): the cluster
+# references only segment-local names and builtins
+# -- no module global at all -- so no new import
+# was needed and GuidedCore's exact-import set is
+# unchanged.  GuidedCore still never imports
+# Guided, Sketch or SketchCore (no cycle either
+# import order).  Functions only, no rebound
+# state (writer audit, slice 39).  The
+# removed-volume trio (fillet_removed_volume /
+# chamfer_removed_volume / shell_removed_volume)
+# and the warn / scrub pair stay below: the scrub
+# helper delegates to ModernDisplayPanelBase,
+# whose guarded Gui / Qt imports do not belong in
+# the headless core, so that pair still needs a
+# deliberate home decision, not a verbatim move
 # from their new home.  These are the same objects, not
 # copies; no rebound state is involved.
 # create_sketch (locally imports ModernDisplaySketch) and
@@ -841,6 +863,14 @@ from ModernDisplayGuidedCore import (  # noqa: F401
     sweep_spine_meets_profile_reason,
     sweep_delta_volume,
     create_guided_sweep,
+    _unit,
+    _edge_tangent_at,
+    _is_subtractive_feature,
+    closed_loop_distinct,
+    closed_loop_coincides,
+    tangent_chain_edges,
+    _face_normal_at,
+    tangent_chain_faces,
 )
 
 try:
@@ -2989,344 +3019,29 @@ def shell_face_to_base(picked_face, base_shape, tol=1e-4):
     return fillet_face_to_base(picked_face, base_shape, tol)
 
 
-def _unit(vec):
-    """Unit vector in ``vec``'s direction, or None when it has no
-    direction (zero length or unmeasurable).
-
-    Uses ``*`` (which returns a new vector) — ``multiply()``
-    mutates in place.
-    """
-    try:
-        n = vec.Length
-    except Exception:
-        return None
-    if n is None or n <= 0.0:
-        return None
-    try:
-        return vec * (1.0 / n)
-    except Exception:
-        return None
-
-
-def _edge_tangent_at(edge, param):
-    """Unit tangent of ``edge`` at ``param``, or None when the
-    tangent cannot be read (degenerate edge)."""
-    try:
-        t = edge.tangentAt(param)
-    except Exception:
-        return None
-    return _unit(t)
-
-
-def _is_subtractive_feature(obj):
-    """True when the feature removes material (Pocket / Groove /
-    Hole / SubtractiveLoft / SubtractivePipe / Fillet / Chamfer).
-    F11: a whole-shape pattern/mirror unions copies of the whole
-    body, so a subtractive original's cut can be filled back in
-    where copies overlap — the panel warns, it does not refuse."""
-    try:
-        return obj.TypeId in (
-            "PartDesign::Pocket", "PartDesign::Groove",
-            "PartDesign::Hole", "PartDesign::SubtractiveLoft",
-            "PartDesign::SubtractivePipe", "PartDesign::Fillet",
-            "PartDesign::Chamfer")
-    except Exception:
-        return False
-
-
-def closed_loop_distinct(mode, size_mode, size, occurrences):
-    """Number of distinct instance positions of a circular
-    pattern, or None when the inputs do not describe one.
-    Spacing copies sit at i*step; two coincide exactly when
-    their angles differ by a whole number of turns, so the
-    distinct count is the number of distinct residues of i*step
-    mod 360. A step that divides 360 wraps forever: step 30
-    shows at most 12 distinct holes, however high Quantity goes
-    (measured: n=12, 13 and 14 all show 12, 12086.37). Extent
-    never coincides (see closed_loop_coincides), so the count
-    is n. Headless-importable (SH-14)."""
-    try:
-        n = int(occurrences)
-    except Exception:
-        return None
-    if mode != "circ" or n < 1:
-        return None
-    if size_mode != "Spacing":
-        return n
-    try:
-        step = float(size)
-    except Exception:
-        return None
-    if abs(step) < 1e-9:
-        return n
-    seen = set()
-    for i in range(n):
-        seen.add(round((i * step) % 360.0, 6))
-    return len(seen)
-
-
-def closed_loop_coincides(mode, size_mode, size, occurrences):
-    """True when any two instances of a circular pattern land on
-    each other (the closed-loop duplicate-endpoint trap, F11).
-    Stock (Part::PolarPatternExtension::calculateTransformations)
-    puts Extent copies at i*Angle/n for a full 360 deg turn (the
-    360 case is special-cased to /n) and i*Angle/(n-1) otherwise
-    — so an Extent pattern NEVER coincides: 360x12 shows 12
-    distinct holes (12086.37), 360x13 shows 13 (12046.37); the
-    reference product's closed-loop count does NOT carry over to
-    stock Extent mode. Spacing copies sit at i*Offset (Offset is
-    the step; Angle is ignored in Spacing mode); two coincide
-    exactly when their separation is a whole number of turns —
-    step 30 wraps every 12 steps (n>12 coincides), step 120
-    every 3 (n>3 coincides, the last copy landing on the second
-    for n=5). The distinct count is closed_loop_distinct.
-    Rectangular patterns never close a loop.
-    Headless-importable (SH-14)."""
-    try:
-        n = int(occurrences)
-    except Exception:
-        return False
-    if mode != "circ" or n < 2:
-        return False
-    if size_mode != "Spacing":
-        return False
-    distinct = closed_loop_distinct(mode, size_mode, size,
-                                    occurrences)
-    return distinct is not None and distinct < n
-
-
-def tangent_chain_edges(shape, seed_sub, tol=1e-4, cos_tol=1e-4):
-    """Ordered tangent chain of edge subnames through ``seed_sub``
-    on ``shape`` — the F10 pick-time emulation (no stock property
-    exists for a tangent chain on 26.3, so the panels expand the
-    pick and write the full list to ``Base``; the real App
-    properties are C-SH2).
-
-    Two edges are tangent-connected when they meet at a vertex
-    and their tangents there are parallel (|dot| > 1 - cos_tol —
-    the sign does not matter, since one edge's parametrisation
-    may run the other way).  The chain is the seed's connected
-    component in that graph, ordered by walking from the seed in
-    both directions, so the returned list STARTS at the picked
-    edge: for a closed loop the pick point is start = end, the
-    way the reference behaviour defines it.  A single closed edge
-    (a cylinder rim) chains to itself — there is nothing to
-    expand.  A vertex where two continuations are both tangent
-    (a branch) is walked deterministically (lowest subname
-    first); the un-walked branch members are appended in subname
-    order, so nothing the component found is dropped.
-
-    Returns [] when the shape has no edges or the seed names no
-    edge.  Headless-importable: pure Part geometry, no GUI.
-    """
-    if shape is None:
-        return []
-    try:
-        edges = list(shape.Edges)
-    except Exception:
-        return []
-    if not edges:
-        return []
-    try:
-        seed_idx = int(str(seed_sub)[4:]) - 1
-    except Exception:
-        return []
-    if seed_idx < 0 or seed_idx >= len(edges):
-        return []
-    # Per-edge end points + unit tangents (None when unmeasurable
-    # — a degenerate edge simply never matches).
-    ends = []
-    for edge in edges:
-        try:
-            first = edge.FirstParameter
-            last = edge.LastParameter
-            sp = edge.valueAt(first)
-            ep = edge.valueAt(last)
-            st = _edge_tangent_at(edge, first)
-            et = _edge_tangent_at(edge, last)
-        except Exception:
-            sp = ep = st = et = None
-        ends.append((sp, ep, st, et))
-
-    def _meet_tangent(i, ei, j, ej):
-        """True when edge i's end ei and edge j's end ej coincide
-        and their tangents there are parallel."""
-        pi = ends[i][ei]
-        pj = ends[j][ej]
-        if pi is None or pj is None:
-            return False
-        try:
-            if (pi - pj).Length > tol:
-                return False
-        except Exception:
-            return False
-        ti = ends[i][2 + ei]
-        tj = ends[j][2 + ej]
-        if ti is None or tj is None:
-            return False
-        try:
-            return abs(ti.dot(tj)) > 1.0 - cos_tol
-        except Exception:
-            return False
-
-    adj = [set() for _ in edges]
-    for i in range(len(edges)):
-        for j in range(i + 1, len(edges)):
-            if (_meet_tangent(i, 0, j, 0) or _meet_tangent(i, 0, j, 1)
-                    or _meet_tangent(i, 1, j, 0)
-                    or _meet_tangent(i, 1, j, 1)):
-                adj[i].add(j)
-                adj[j].add(i)
-    comp = set()
-    stack = [seed_idx]
-    while stack:
-        cur = stack.pop()
-        if cur in comp:
-            continue
-        comp.add(cur)
-        stack.extend(adj[cur] - comp)
-    if len(comp) == 1:
-        return ["Edge%d" % (seed_idx + 1)]
-    visited = {seed_idx}
-
-    def _walk_from(start, start_end):
-        """Walk from ``start``'s ``start_end`` vertex (0 = start
-        point, 1 = end point) along unvisited tangent neighbours;
-        returns the walked edge indices in walk order."""
-        out = []
-        cur = start
-        cur_end = start_end
-        while True:
-            nxt = None
-            nxt_far = None
-            for nb in sorted(adj[cur]):
-                if nb in visited or nb not in comp:
-                    continue
-                for ej in (0, 1):
-                    if _meet_tangent(cur, cur_end, nb, ej):
-                        nxt = nb
-                        nxt_far = 1 - ej
-                        break
-                if nxt is not None:
-                    break
-            if nxt is None:
-                return out
-            out.append(nxt)
-            visited.add(nxt)
-            cur = nxt
-            cur_end = nxt_far
-
-    fwd = _walk_from(seed_idx, 1)
-    bwd = _walk_from(seed_idx, 0)
-    chain = list(reversed(bwd)) + [seed_idx] + fwd
-    rest = sorted(comp - set(chain))
-    chain.extend(rest)
-    return ["Edge%d" % (i + 1) for i in chain]
-
-
-def _face_normal_at(face, point):
-    """Unit outward normal of ``face`` at ``point`` (on the face),
-    or None.
-
-    ``Surface.parameter`` projects the point onto the surface and
-    the normal is read at those parameters — so it is the normal
-    AT the shared edge, not at the face centre (a cylinder's
-    normal at its rim differs from its normal at its centre).
-    """
-    try:
-        uv = face.Surface.parameter(point)
-        n = face.normalAt(uv[0], uv[1])
-    except Exception:
-        return None
-    return _unit(n)
-
-
-def tangent_chain_faces(shape, seed_sub, tol=1e-4, cos_tol=1e-4):
-    """Tangent-connected face subnames through ``seed_sub`` on
-    ``shape`` — the Shell half of the F10 pick-time emulation.
-
-    Two faces are tangent-connected when they share an edge and
-    their normals at that edge's midpoint are parallel (G1 along
-    the edge — a fillet cylinder is tangent to both the planes it
-    joins, so a filleted block's top, fillets and sides are one
-    component).  Returns the seed's connected component in BFS
-    order starting at the seed.  Returns [] when the shape has no
-    faces or the seed names no face.  Headless-importable: pure
-    Part geometry, no GUI.
-    """
-    if shape is None:
-        return []
-    try:
-        faces = list(shape.Faces)
-        edges = list(shape.Edges)
-    except Exception:
-        return []
-    if not faces:
-        return []
-    try:
-        seed_idx = int(str(seed_sub)[4:]) - 1
-    except Exception:
-        return []
-    if seed_idx < 0 or seed_idx >= len(faces):
-        return []
-    # Face -> edge indices, by shared TShape.
-    face_edge_idx = []
-    for face in faces:
-        idxs = set()
-        try:
-            fedges = list(face.Edges)
-        except Exception:
-            fedges = []
-        for fe in fedges:
-            for k, se in enumerate(edges):
-                try:
-                    if fe.isSame(se):
-                        idxs.add(k)
-                        break
-                except Exception:
-                    continue
-        face_edge_idx.append(idxs)
-    # Shared edge -> faces, with the tangency test at the edge
-    # midpoint.
-    edge_faces = {}
-    for fi, idxs in enumerate(face_edge_idx):
-        for ei in idxs:
-            edge_faces.setdefault(ei, []).append(fi)
-    adj = [set() for _ in faces]
-    for ei, flist in edge_faces.items():
-        if len(flist) < 2:
-            continue
-        edge = edges[ei]
-        try:
-            first = edge.FirstParameter
-            last = edge.LastParameter
-            mid = edge.valueAt((first + last) / 2.0)
-        except Exception:
-            continue
-        for a in range(len(flist)):
-            for b in range(a + 1, len(flist)):
-                na = _face_normal_at(faces[flist[a]], mid)
-                nb = _face_normal_at(faces[flist[b]], mid)
-                if na is None or nb is None:
-                    continue
-                try:
-                    if abs(na.dot(nb)) > 1.0 - cos_tol:
-                        adj[flist[a]].add(flist[b])
-                        adj[flist[b]].add(flist[a])
-                except Exception:
-                    continue
-    comp = [seed_idx]
-    seen = {seed_idx}
-    queue = [seed_idx]
-    while queue:
-        cur = queue.pop(0)
-        for nb in sorted(adj[cur]):
-            if nb not in seen:
-                seen.add(nb)
-                comp.append(nb)
-                queue.append(nb)
-    return ["Face%d" % (i + 1) for i in comp]
-
+# The Fillet / Chamfer / Shell tangent-chain and
+# closed-loop helpers (_unit, _edge_tangent_at,
+# _is_subtractive_feature, closed_loop_distinct,
+# closed_loop_coincides, tangent_chain_edges,
+# _face_normal_at and tangent_chain_faces) moved
+# verbatim to ModernDisplayGuidedCore in R-18
+# slice 39 and are re-exported above; the Fillet,
+# Chamfer, Shell and Pattern panel code below
+# resolves them through the shim.  Import-home
+# decision (deliberate): the cluster references
+# only segment-local names and builtins -- no
+# module global at all -- so no new import was
+# needed and GuidedCore's exact-import set is
+# unchanged.  GuidedCore still never imports
+# Guided, Sketch or SketchCore (no cycle either
+# import order).  Functions only, no rebound
+# state (writer audit, slice 39).  The
+# removed-volume trio and the warn / scrub pair
+# stay below: the scrub helper delegates to
+# ModernDisplayPanelBase, whose guarded Gui / Qt
+# imports do not belong in the headless core, so
+# that pair still needs a deliberate home
+# decision, not a verbatim move.
 
 def shell_removed_volume(body, base, subs, thickness, feature=None,
                          direction="Inside", per_face=None):
