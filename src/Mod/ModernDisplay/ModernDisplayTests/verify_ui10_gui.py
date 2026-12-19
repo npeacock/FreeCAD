@@ -118,11 +118,13 @@ try:
         "Automation": ["Automation"],
     }
     # (tools, mapped to a real command, disabled w/ reason)
+    # UI-11: the Assemble panel on these tabs is complete
+    # (+12 tools, +13 mapped, -1 disabled per tab).
     expected_counts = {
-        "Surface": (66, 33, 33),
-        "Mesh": (63, 29, 34),
-        "Sheet Metal": (59, 19, 40),
-        "Plastic": (64, 27, 37),
+        "Surface": (78, 46, 32),
+        "Mesh": (75, 42, 33),
+        "Sheet Metal": (71, 32, 39),
+        "Plastic": (76, 40, 36),
         "Manage": (12, 11, 1),
         "Utilities": (8, 7, 1),
         "Automation": (4, 4, 0),
@@ -153,9 +155,15 @@ try:
                        for label in sorted(before - after))
     check("ui10_no_silent_drops", not dropped,
           "dropped=%r" % (dropped,))
-    # Solid and Sketch are not UI-10 scope: unchanged.
+    # Solid and Sketch are not UI-10 scope: unchanged,
+    # except the Assemble panel UI-11 completes.
+    solid_now = Chrome.ribbon_panels("Solid")
     check("ui10_solid_unchanged",
-          Chrome.ribbon_panels("Solid") == ui9["Solid"]
+          [(n, t) for n, t in solid_now if n != "Assemble"]
+          == [(n, t) for n, t in ui9["Solid"]
+              if n != "Assemble"]
+          and dict(solid_now)["Assemble"]
+          == Chrome._ASSEMBLE_PANEL_UI11[1]
           and Chrome.ribbon_panels("Sketch")
           == Chrome.SKETCH_TAB_PANELS)
 
@@ -187,6 +195,13 @@ try:
             for label, command, _reason in tools:
                 if not command:
                     continue
+                if command in (
+                        Chrome._AS_BUILT_JOINT_COMMAND,
+                        Chrome._JOINT_ORIGINS_COMMAND):
+                    # UI-11 entry points handled by the
+                    # chrome itself, verified in the UI-11
+                    # gate.
+                    continue
                 if command.startswith(
                         Chrome._EXISTING_COMMAND_PREFIX):
                     module, real = Chrome._existing_parts(
@@ -207,7 +222,7 @@ try:
               for label, _c, _r in tools}
     check("ui10_icons_covered",
           all(Icons.has_icon(label) for label in labels)
-          and len(Icons.icon_names()) == 208,
+          and len(Icons.icon_names()) == 218,
           "labels=%d icons=%d missing=%r"
           % (len(labels), len(Icons.icon_names()),
              sorted(label for label in labels
@@ -393,6 +408,9 @@ try:
           "made=%r" % ([obj.Name for obj in made],))
 
     # -- switch OFF: UI-9 tabs exactly ---------------------------
+    # With UI-11 assembly chrome also off: its Assemble
+    # panel is a separate switch layered over these tabs.
+    Chrome.set_assembly_chrome_enabled(False)
     Chrome.set_remaining_tabs_enabled(False)
     wait(0.8)
     check("ui10_switch_off_param",
@@ -433,6 +451,8 @@ try:
           and measure_on.isEnabled()
           and Chrome.ribbon_panels("Manage")
           != ui9["Manage"])
+    Chrome.set_assembly_chrome_enabled(True)
+    wait(0.5)
 
     # -- Settings switch reachable --------------------------------
     strip_dock = mw.findChild(QtWidgets.QDockWidget,

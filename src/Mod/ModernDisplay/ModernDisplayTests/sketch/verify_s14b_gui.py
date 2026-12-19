@@ -169,7 +169,8 @@ def run():
     # UI-8: + panel placement toggle in Settings.
     # UI-9: + tool icons toggle in Settings.
     # UI-10: + remaining tabs' tools toggle in Settings.
-    check("s14b_strip_button_count", len(strip_btns) == 73,
+    # UI-11: + assembly chrome toggle in Settings.
+    check("s14b_strip_button_count", len(strip_btns) == 74,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -201,6 +202,7 @@ def run():
         "ModernStrip_PanelPlacement",
         "ModernStrip_ToolIcons",
         "ModernStrip_RemainingTabs",
+        "ModernStrip_AssemblyChrome",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -264,8 +266,10 @@ def run():
     # UI-8: + Panel placement.
     # UI-9: + Tool icons.
     # UI-10: + Remaining tabs' tools.
+    # UI-11: + Assembly chrome.
     check("s14b_strip_task_labels",
           task_texts == ["Application bar", "Assembly",
+                         "Assembly chrome",
                          "Assembly status banner",
                          "Assumption log in guided panels",
                          "Browser tools",

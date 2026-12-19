@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Drawn-by-us tool icons for the modern chrome (UI-9, UI-10).
+"""Drawn-by-us tool icons for the modern chrome (UI-9 to UI-11).
 
 Every icon is original artwork written here as SVG path data
 on a 32x32 canvas and rendered at the size asked for, so the
@@ -801,6 +801,41 @@ _ICONS.update({
         + _c(16, 16, 6, _R, _R, 1),
     "Run Macro": _c(16, 16, 11, _W, _D, 2)
         + _poly([(13, 10), (23, 16), (13, 22)], _GR, _D),
+})
+
+_ICONS.update({
+    # -- UI-11 assembly chrome --------------------------------------
+    "Show Joint Origins": _c(16, 16, 4, _O, _D, 2)
+        + _l(16, 3, 16, 10, _B, 2.5) + _l(16, 22, 16, 29, _B, 2.5)
+        + _l(3, 16, 10, 16, _G, 2.5) + _l(22, 16, 29, 16, _G, 2.5)
+        + _dot(16, 16, _W, 1.8),
+    "Suppress Joints": _c(12, 16, 6, _L, _B, 2.5)
+        + _c(21, 16, 6, _LG, _G, 2.5) + _badge("minus", _R),
+    "Pattern Component": _cube(10, 11, 6)
+        + _cube(22, 11, 6, _LG, _G, _G)
+        + _cube(10, 23, 6, _LG, _G, _G) + _cube(22, 23, 6),
+    "Mirror Component": _poly([(4, 10), (11, 7), (11, 25), (4, 22)],
+                              _M, _D, 2)
+        + _l(16, 4, 16, 28, _O, 2.5, "4 3")
+        + _poly([(28, 10), (21, 7), (21, 25), (28, 22)],
+                _LG, _G, 2),
+    "Exploded View": _cube(16, 20, 8)
+        + _cube(9, 9, 5, _LG, _G, _G) + _cube(24, 8, 5)
+        + _arrow(13, 14, 10, 11, _O, 2)
+        + _arrow(20, 13, 23, 11, _O, 2),
+    "Snapshot": _r(4, 10, 24, 16, _LG, _D, 2, 3)
+        + _r(11, 6, 10, 5, _G, _D, 2, 2)
+        + _c(16, 18, 5, _L, _B, 2.5) + _dot(25, 13, _O, 1.8),
+    "Isolate Component": _cube(16, 16, 8)
+        + _r(3, 3, 26, 26, "none", _O, 2.5, 3)
+        + _badge("dot", _B, 25, 8),
+    "Bill of Materials": _table(5, 5, 22, 22, _B)
+        + _l(5, 16, 27, 16, _O, 2),
+    "Assembly Diagnostics": _cube(13, 14, 8)
+        + _magnifier(_O, 20, 20, 6),
+    "Simulation": _cube(11, 16, 7)
+        + _p("M18 8 A10 10 0 1 1 18 24", "none", _O, 2.5)
+        + _poly([(18, 4), (24, 9), (16, 11)], _O, _O, 1),
 })
 
 

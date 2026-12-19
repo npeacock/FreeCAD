@@ -4958,5 +4958,53 @@
    ]
   },
   "total": 33
+ },
+ "ui11_gui": {
+  "gates": {
+   "gate_ui11": [
+    "ui11_assembly_default_on",
+    "ui11_toggle_registered",
+    "ui11_chrome_default_off",
+    "ui11_assemble_panel_order",
+    "ui11_assemble_counts",
+    "ui11_assemble_on_all_tabs",
+    "ui11_no_silent_drops",
+    "ui11_disabled_plain_reasons",
+    "ui11_mapped_commands_exist",
+    "ui11_icons_covered",
+    "ui11_chrome_on_applied",
+    "ui11_ribbon_assemble_dropdown",
+    "ui11_browser_structure",
+    "ui11_browser_no_duplicates",
+    "ui11_browser_active_assembly",
+    "ui11_browser_grounded_marker",
+    "ui11_relationships_labels",
+    "ui11_joint_origin_eye",
+    "ui11_relationships_eye",
+    "ui11_show_joint_origins_tool",
+    "ui11_timeline_grouped",
+    "ui11_timeline_click_selects",
+    "ui11_timeline_slider_disabled_reason",
+    "ui11_instance_menu",
+    "ui11_make_active_instance",
+    "ui11_joint_menu_drive",
+    "ui11_asbuilt_panel",
+    "ui11_drive_entry",
+    "ui11_edit_joint_entry",
+    "ui11_linked_definition_tree",
+    "ui11_switch_off_param",
+    "ui11_off_assemble_ui10",
+    "ui11_off_browser_ui10",
+    "ui11_off_timeline_body",
+    "ui11_reon_assemble_back",
+    "ui11_reon_browser_back",
+    "ui11_reon_timeline_back",
+    "ui11_settings_switch_reachable",
+    "ui11_chrome_off_clean",
+    "ui11_chrome_reon_assembly",
+    "ui11_final_chrome_off"
+   ]
+  },
+  "total": 41
  }
 }

@@ -2184,7 +2184,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                  command_name="Modern Joint",
                  panel_kind="assembly_joint",
                  initial_type="Revolute", edit_joint=None,
-                 drive_focus=False):
+                 drive_focus=False, as_built=False):
         super().__init__(doc, command_name=command_name,
                          panel_kind=panel_kind)
         # ASM-4 edit mode: the existing joint is the preview
@@ -2271,6 +2271,12 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             self._install_hover()
         if edit_joint is not None:
             self._sync_preview()
+        if as_built and edit_joint is None \
+                and self._joint_type() in JOINT_ASBUILT_TYPES:
+            # As-built entry (UI-11 Assemble panel): the same
+            # panel with As-built already ticked, so the joint
+            # records where the parts already are.
+            self.asbuilt_check.setChecked(True)
         if self._drive_focus and not self.drive_check.isChecked() \
                 and self._joint_type() in JOINT_DRIVE_TYPES:
             # Drive entry: pre-enable; capture-current-pose
@@ -3129,6 +3135,12 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
 
     # -- refresh --------------------------------------------------------
     def _refresh_all(self):
+        if not hasattr(self, "asbuilt_note"):
+            # Form still building: a spin setValue in
+            # _build_form fires its handler before the later
+            # rows exist.  The init's final _refresh_all
+            # does the real refresh once the form is whole.
+            return
         joint_type = self._joint_type()
         has_assembly = self._assembly is not None
         self.assembly_combo.setEnabled(
@@ -11006,7 +11018,8 @@ class AssemblyInterferenceCommand(
 def launch_joint_panel(doc=None, show_dialog=None,
                        initial_type="Revolute",
                        panel_kind="assembly_joint",
-                       edit_joint=None, drive_focus=False):
+                       edit_joint=None, drive_focus=False,
+                       as_built=False):
     """Construct + show the guided joint panel, guarded (R-6):
     opens empty and waits, even with no assembly yet (the
     status line says what to do); a construction/show failure
@@ -11032,7 +11045,8 @@ def launch_joint_panel(doc=None, show_dialog=None,
         panel.__init__(doc, panel_kind=panel_kind,
                        initial_type=initial_type,
                        edit_joint=edit_joint,
-                       drive_focus=drive_focus)
+                       drive_focus=drive_focus,
+                       as_built=as_built)
     except Exception as exc:
         _PanelBase.visible_refusal(
             "That panel could not be opened (%s)." % exc)

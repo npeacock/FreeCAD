@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Modern chrome layout (UI-1 to UI-10): toggleable chrome shell.
+"""Modern chrome layout (UI-1 to UI-11): toggleable chrome shell.
 
 When the ``modern_chrome`` switch is ON (default OFF), the main
 window takes the modern layout experienced designers expect: a
@@ -134,6 +134,27 @@ build and disabled with a plain-words reason wherever
 none does -- no fakes, no silent drops.  OFF restores
 the UI-9 tabs exactly, tool for tool.  The Solid and
 Sketch tabs are unchanged either way.
+
+UI-11 adds the assembly environment chrome (switch
+``modern_chrome_assembly``, default ON): the Assemble
+panel is complete in reference order, mapped to the
+guided assembly commands (As-built Joint opens the joint
+panel with As-built ticked; Show Joint Origins shows or
+hides every joint origin; contact sets stay disabled
+with a plain-words reason).  The browser shows an
+assembly as a component tree -- linked instances with
+their instance number and the definition they link to,
+a Relationships folder holding the joints (eye = joint
+origin shown or hidden), grounded and suppressed state
+in plain words, the active assembly and component
+highlighted, and right-click Make active / Edit joint /
+Drive joint entry points.  While an assembly is active
+the timeline groups its components and relationships
+(see the timeline module).  The component file model is
+unchanged: new components still default to this document
+until Neal decides otherwise.  OFF restores the UI-10
+window exactly: the earlier Assemble panel, the earlier
+browser component list, and the body timeline.
 
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
@@ -501,6 +522,54 @@ _ASSEMBLE_PANEL_UI10 = ("Assemble", (
     ("Motion Link", "Modern_AssemblyJointRatio", None),
     ("Tangent Relationship",
      "Modern_AssemblyJointTangent", None),
+    ("Contact Sets", None,
+     "Contact sets are not available yet in the modern "
+     "tools, so parts do not stop against each other "
+     "when driven."),
+    ("Enable Contact Sets", None,
+     "Contact sets are not available yet in the modern "
+     "tools, so there is nothing to switch on yet."),
+))
+# UI-11 assembly chrome (switch ``modern_chrome_assembly``,
+# default ON): the complete Assemble panel.  Reference
+# order first (new/insert component, joint family, rigid
+# group, ground, drive, motion link, tangent), then the
+# remaining guided assembly entry points, then contact
+# sets disabled with a plain-words reason.  As-built Joint
+# and Show Joint Origins are pseudo-commands handled in
+# _run_ribbon_command: the first opens the guided joint
+# panel with As-built ticked, the second shows or hides
+# every joint origin in the active document.
+_AS_BUILT_JOINT_COMMAND = "ModernChromeAsBuiltJoint"
+_JOINT_ORIGINS_COMMAND = "ModernChromeJointOrigins"
+_ASSEMBLE_PANEL_UI11 = ("Assemble", (
+    ("New Component", "Modern_AssemblyNewComponent", None),
+    ("Insert Component", "Modern_AssemblyInsert", None),
+    ("Joint", "Modern_AssemblyJoint", None),
+    ("As-built Joint", _AS_BUILT_JOINT_COMMAND, None),
+    ("Joint Origin", None,
+     "Placing a joint origin by hand is not available "
+     "yet. Joint places its origin from the faces or "
+     "edges you pick, and Show Joint Origins in this "
+     "panel shows or hides those origins."),
+    ("Show Joint Origins", _JOINT_ORIGINS_COMMAND, None),
+    ("Rigid Group", "Modern_AssemblyRigidGroup", None),
+    ("Ground", "Modern_AssemblyGround", None),
+    ("Drive Joints", "Modern_AssemblyDrive", None),
+    ("Motion Link", "Modern_AssemblyJointRatio", None),
+    ("Tangent Relationship",
+     "Modern_AssemblyJointTangent", None),
+    ("Suppress Joints", "Modern_AssemblySuppress", None),
+    ("Pattern Component", "Modern_AssemblyPattern", None),
+    ("Mirror Component", "Modern_AssemblyMirror", None),
+    ("Exploded View", "Modern_AssemblyExploded", None),
+    ("Snapshot", "Modern_AssemblySnapshot", None),
+    ("Isolate Component", "Modern_AssemblyIsolate", None),
+    ("Bill of Materials", "Modern_AssemblyBom", None),
+    ("Assembly Diagnostics",
+     "Modern_AssemblyDiagnostics", None),
+    ("Interference", "Modern_AssemblyInterference", None),
+    ("Simulation", "Modern_AssemblySimulation", None),
     ("Contact Sets", None,
      "Contact sets are not available yet in the modern "
      "tools, so parts do not stop against each other "
@@ -951,14 +1020,23 @@ def ribbon_tab_names():
 def ribbon_panels(tab_name):
     if tab_name == SKETCH_TAB_NAME:
         return SKETCH_TAB_PANELS
+    panels = ()
     if remaining_tabs_enabled():
         panels = remaining_tab_panels(tab_name)
-        if panels:
-            return panels
-    for name, panels in RIBBON_TABS:
-        if name == tab_name:
-            return panels
-    return ()
+    if not panels:
+        for name, tab_panels in RIBBON_TABS:
+            if name == tab_name:
+                panels = tab_panels
+                break
+    if panels and assembly_chrome_enabled():
+        # UI-11: the complete Assemble panel replaces the
+        # earlier one on every tab that carries it; every
+        # other panel is untouched.
+        panels = tuple(
+            _ASSEMBLE_PANEL_UI11 if name == "Assemble"
+            else (name, tools)
+            for name, tools in panels)
+    return panels
 
 
 def _sketch_in_edit():
@@ -1205,6 +1283,49 @@ def set_remaining_tabs_enabled(enabled):
         pass
     if _RIBBON is not None:
         _RIBBON.refresh_icons()
+
+
+def assembly_chrome_enabled():
+    """The UI-11 D8 switch, default ON: complete Assemble
+    panel, assembly browser tree with Relationships and
+    joint-origin eyes, active-component highlighting, and
+    the grouped assembly timeline.  OFF restores the UI-10
+    window exactly."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle(
+                "modern_chrome_assembly")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_assembly_chrome_enabled(enabled):
+    """Persist the assembly-chrome switch and apply it now:
+    rebuild the ribbon tab and the browser, and let the
+    timeline strip re-read its mode on its next poll (and
+    at once here, so the change is visible immediately)."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle(
+                "modern_chrome_assembly")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    if _RIBBON is not None:
+        _RIBBON.refresh_icons()
+    if _BROWSER is not None:
+        _BROWSER.refresh(force=True)
+    try:
+        import ModernDisplayTimeline as Timeline
+
+        strip = Timeline.timeline_strip()
+        if strip is not None:
+            strip.refresh()
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1617,7 +1738,86 @@ def _existing_parts(command):
     return module, real
 
 
+def _joint_like_kind(obj):
+    """"joint" / "ground" / "rigid" for a relationship
+    object, else None.  Discriminated by property presence,
+    the same read the guided assembly panels make."""
+    if obj is None:
+        return None
+    if hasattr(obj, "JointType") \
+            and hasattr(obj, "Reference1"):
+        return "joint"
+    if hasattr(obj, "ObjectToGround"):
+        return "ground"
+    if hasattr(obj, "ObjectsToRigidGroup"):
+        return "rigid"
+    return None
+
+
+def _assembly_joint_objects(assembly):
+    """Relationship objects in an assembly's joints group,
+    in group order (suppressed ones included)."""
+    group = None
+    for obj in getattr(assembly, "OutList", []) or []:
+        if obj.TypeId == "Assembly::JointGroup":
+            group = obj
+            break
+    if group is None:
+        return []
+    return [obj for obj in getattr(group, "Group", []) or []
+            if _joint_like_kind(obj) is not None]
+
+
+def _document_joint_objects(doc):
+    out = []
+    for obj in doc.Objects:
+        if obj.TypeId == "Assembly::AssemblyObject":
+            out.extend(_assembly_joint_objects(obj))
+    return out
+
+
+def toggle_joint_origins(doc=None, assembly=None):
+    """Show every joint origin, or hide them all when every
+    one is already shown.  Returns (shown, count); with no
+    joints, (False, 0) and a plain-words status message.
+    A joint origin is the joint's own view object, so the
+    browser eye on a relationship and this tool agree."""
+    doc = doc or App.ActiveDocument
+    if doc is None:
+        return (False, 0)
+    joints = (_assembly_joint_objects(assembly)
+              if assembly is not None
+              else _document_joint_objects(doc))
+    if not joints:
+        try:
+            mw = _main_window()
+            if mw is not None and mw.statusBar() is not None:
+                mw.statusBar().showMessage(
+                    "No joints yet \u2014 make a joint first, "
+                    "then its origin can be shown or hidden.",
+                    8000)
+        except Exception:
+            pass
+        return (False, 0)
+    show = not all(_object_visible(joint) for joint in joints)
+    for joint in joints:
+        _set_object_visible(joint, show)
+    if _BROWSER is not None:
+        _BROWSER.refresh(force=True)
+    return (show, len(joints))
+
+
 def _run_ribbon_command(command):
+    if command == _AS_BUILT_JOINT_COMMAND:
+        # The guided joint panel with As-built ticked: the
+        # joint records where the parts already are.
+        import ModernDisplayAssembly as Assembly
+
+        Assembly.launch_joint_panel(as_built=True)
+        return
+    if command == _JOINT_ORIGINS_COMMAND:
+        toggle_joint_origins()
+        return
     if command == _FINISH_SKETCH_COMMAND:
         import ModernDisplaySketch as Sketch
 
@@ -2977,6 +3177,8 @@ class _Browser(object):
         layout.addWidget(self.header)
         self.tree = _make_browser_tree(self.widget, self)
         self.tree.itemClicked.connect(self._on_item_clicked)
+        self.tree.itemDoubleClicked.connect(
+            self._on_item_double_clicked)
         self.tree.itemChanged.connect(self._on_item_changed)
         self.tree.setContextMenuPolicy(
             QtCore.Qt.CustomContextMenu)
@@ -2986,6 +3188,11 @@ class _Browser(object):
         self._signature = None
         self._building = False
         self._isolated = {}   # doc name -> {obj name: was visible}
+        # UI-11: the component instance last made active from
+        # this browser (doc name, object name).  Activation
+        # itself lands on the shared definition, so the
+        # instance marker is remembered here.
+        self._active_instance = None
         self.last_message = ""
         self.refresh()
         self._timer = QtCore.QTimer(self.widget)
@@ -3007,6 +3214,27 @@ class _Browser(object):
             pass
         return (None, None)
 
+    def _active_names(self):
+        """UI-11: (doc name, {role: object name}) for the
+        active body / component definition / assembly in the
+        active view.  Roles are the view's own active-object
+        keys, read exactly as the guided panels read them."""
+        names = {}
+        try:
+            import FreeCADGui as Gui
+
+            view = Gui.ActiveDocument.ActiveView
+            for role in ("Body", "pdbody", "part", "assembly"):
+                try:
+                    active = view.getActiveObject(role)
+                except Exception:
+                    active = None
+                if active is not None:
+                    names[role] = active.Name
+            return (App.ActiveDocument.Name, names)
+        except Exception:
+            return (None, names)
+
     def _saved_views(self, doc):
         import json
 
@@ -3021,7 +3249,10 @@ class _Browser(object):
         return {}
 
     def _document_signature(self):
-        parts = [browser_tools_enabled(), self._active_body_name()]
+        parts = [browser_tools_enabled(),
+                 assembly_chrome_enabled(),
+                 self._active_body_name(),
+                 self._active_names(), self._active_instance]
         for name in sorted(App.listDocuments()):
             doc = App.getDocument(name)
             parts.append((name, doc.Label,
@@ -3032,9 +3263,17 @@ class _Browser(object):
                     child.Name
                     for child in getattr(obj, "Group", []) or [])
                 tip = getattr(obj, "Tip", None)
+                linked = getattr(obj, "LinkedObject", None)
+                ground = getattr(obj, "ObjectToGround", None)
                 parts.append((obj.Name, obj.Label, obj.TypeId,
                               _object_visible(obj), group,
-                              tip.Name if tip is not None else ""))
+                              tip.Name if tip is not None else "",
+                              bool(getattr(obj, "Suppressed",
+                                           False)),
+                              linked.Name if linked is not None
+                              else "",
+                              ground.Name if ground is not None
+                              else ""))
         return tuple(parts)
 
     def _message(self, text):
@@ -3129,7 +3368,9 @@ class _Browser(object):
             root.setExpanded(True)
 
     def _item(self, parent, label, data, eye=None, active=False,
-              editable=False, draggable=False, tooltip=""):
+              editable=False, draggable=False, tooltip="",
+              active_label="Active body. New features go here.",
+              marker=""):
         from PySide import QtCore, QtGui, QtWidgets
 
         item = QtWidgets.QTreeWidgetItem(parent, [label, "", ""])
@@ -3142,9 +3383,12 @@ class _Browser(object):
             item.setToolTip(
                 1, "Shown. Click the eye to hide it."
                 if eye else "Hidden. Click the eye to show it.")
+        if marker and not active:
+            item.setText(2, marker)
+            item.setToolTip(2, tooltip)
         if active:
             item.setText(2, "●")
-            item.setToolTip(2, "Active body. New features go here.")
+            item.setToolTip(2, active_label)
             font = item.font(0)
             font.setBold(True)
             item.setFont(0, font)
@@ -3249,26 +3493,35 @@ class _Browser(object):
                      "key": "saved:%s:%s" % (name, label)},
                     editable=True,
                     tooltip="Saved view. Click to go to it.")
-            if bodies:
-                folder = self._item(
-                    root, "Bodies",
-                    {"kind": "folder", "doc": name, "obj": "",
-                     "folder": "bodies",
-                     "key": "bodies:" + name},
-                    eye=any(_object_visible(b) for b in bodies))
-                for body in bodies:
-                    self._build_body(folder, doc, body,
-                                     name == active_doc
-                                     and body.Name == active_body)
-            if components:
-                folder = self._item(
-                    root, "Components",
-                    {"kind": "folder", "doc": name, "obj": "",
-                     "folder": "components",
-                     "key": "components:" + name},
-                    eye=any(_object_visible(c) for c in components))
-                for component in components:
-                    self._build_component(folder, doc, component)
+            if assembly_chrome_enabled():
+                self._build_assembly_folders(
+                    root, doc, bodies, components, grouped,
+                    active_doc, active_body)
+            else:
+                if bodies:
+                    folder = self._item(
+                        root, "Bodies",
+                        {"kind": "folder", "doc": name,
+                         "obj": "", "folder": "bodies",
+                         "key": "bodies:" + name},
+                        eye=any(_object_visible(b)
+                                for b in bodies))
+                    for body in bodies:
+                        self._build_body(
+                            folder, doc, body,
+                            name == active_doc
+                            and body.Name == active_body)
+                if components:
+                    folder = self._item(
+                        root, "Components",
+                        {"kind": "folder", "doc": name,
+                         "obj": "", "folder": "components",
+                         "key": "components:" + name},
+                        eye=any(_object_visible(c)
+                                for c in components))
+                    for component in components:
+                        self._build_component(
+                            folder, doc, component)
             others = [o for o in doc.Objects
                       if o.Name not in grouped]
             if others:
@@ -3293,21 +3546,24 @@ class _Browser(object):
             item.setExpanded(
                 isinstance(data, dict)
                 and data.get("kind") in (
-                    "root", "folder", "body", "component"))
+                    "root", "folder", "body", "component",
+                    "assembly", "instance", "relationships"))
         elif isinstance(data, dict):
             item.setExpanded(data.get("key") in expanded)
         for index in range(item.childCount()):
             self._apply_expansion(item.child(index), expanded)
 
-    def _build_origin(self, parent, doc, holder):
+    def _build_origin(self, parent, doc, holder,
+                      key_prefix="", shared=False):
         origin = getattr(holder, "Origin", None)
         if origin is None:
             return
         item = self._item(
             parent, "Origin",
             {"kind": "origin", "doc": doc.Name,
-             "obj": origin.Name,
-             "key": "obj:%s:%s" % (doc.Name, origin.Name)},
+             "obj": origin.Name, "shared": shared,
+             "key": "%sobj:%s:%s"
+                    % (key_prefix, doc.Name, origin.Name)},
             eye=_object_visible(origin),
             tooltip="Origin planes and axes. Hidden until "
                     "you show them.")
@@ -3315,30 +3571,46 @@ class _Browser(object):
             self._item(
                 item, feature.Label,
                 {"kind": "origin_feature", "doc": doc.Name,
-                 "obj": feature.Name,
-                 "key": "obj:%s:%s" % (doc.Name, feature.Name)},
+                 "obj": feature.Name, "shared": shared,
+                 "key": "%sobj:%s:%s"
+                        % (key_prefix, doc.Name,
+                           feature.Name)},
                 eye=_object_visible(feature))
 
-    def _build_body(self, parent, doc, body, active):
+    def _build_body(self, parent, doc, body, active,
+                    key_prefix="", shared=False):
         item = self._item(
             parent, body.Label,
             {"kind": "body", "doc": doc.Name, "obj": body.Name,
-             "key": "obj:%s:%s" % (doc.Name, body.Name)},
+             "shared": shared,
+             "key": "%sobj:%s:%s"
+                    % (key_prefix, doc.Name, body.Name)},
             eye=_object_visible(body), active=active,
-            editable=True,
-            tooltip="Active body. New features go here."
-            if active else
-            "Right-click and choose Make active to build here.")
-        self._build_origin(item, doc, body)
+            editable=not shared,
+            tooltip=("Shared definition: every instance of "
+                     "this component uses this body."
+                     if shared else
+                     "Active body. New features go here."
+                     if active else
+                     "Right-click and choose Make active to "
+                     "build here."))
+        self._build_origin(item, doc, body,
+                           key_prefix=key_prefix, shared=shared)
         for child in getattr(body, "Group", []) or []:
             self._item(
                 item, child.Label,
                 {"kind": "feature", "doc": doc.Name,
                  "obj": child.Name, "parent": body.Name,
-                 "key": "obj:%s:%s" % (doc.Name, child.Name)},
-                eye=_object_visible(child), editable=True,
-                draggable=True,
-                tooltip="Drag to reorder inside this body.")
+                 "shared": shared,
+                 "key": "%sobj:%s:%s"
+                        % (key_prefix, doc.Name, child.Name)},
+                eye=_object_visible(child),
+                editable=not shared,
+                draggable=not shared,
+                tooltip=("Shared definition: every instance "
+                         "of this component uses this feature."
+                         if shared else
+                         "Drag to reorder inside this body."))
         return item
 
     def _build_component(self, parent, doc, component):
@@ -3361,6 +3633,330 @@ class _Browser(object):
                     eye=_object_visible(child), editable=True,
                     draggable=True)
         return item
+
+    # -- UI-11 assembly browser structure -----------------------
+    # An assembly is a component tree: linked instances with
+    # their instance number, the definition each instance
+    # links to underneath it, and a Relationships folder for
+    # the joints.  Bodies and definitions that live inside
+    # an assembly or a linked definition are shown there
+    # only, never duplicated at the top level.
+
+    def _descendant_names(self, holder):
+        names = set()
+        stack = [holder]
+        while stack:
+            obj = stack.pop()
+            if obj.Name in names:
+                continue
+            names.add(obj.Name)
+            origin = getattr(obj, "Origin", None)
+            if origin is not None:
+                names.add(origin.Name)
+                for feature in getattr(
+                        origin, "OriginFeatures", []) or []:
+                    names.add(feature.Name)
+            for child in getattr(obj, "Group", []) or []:
+                stack.append(child)
+            for joint in _assembly_joint_objects(obj) \
+                    if obj.TypeId == \
+                    "Assembly::AssemblyObject" else []:
+                names.add(joint.Name)
+        return names
+
+    def _build_assembly_folders(self, root, doc, bodies,
+                                components, grouped,
+                                active_doc, active_body):
+        name = doc.Name
+        assemblies = [o for o in components
+                      if o.TypeId
+                      == "Assembly::AssemblyObject"]
+        definitions = [o for o in components
+                       if o.TypeId == "App::Part"]
+        # Definitions linked from an assembly instance are
+        # shown under that instance, not at the top level.
+        linked_names = set()
+        for assembly in assemblies:
+            for child in getattr(assembly, "Group", []) or []:
+                linked = getattr(child, "LinkedObject", None)
+                if linked is not None \
+                        and linked.Document is doc:
+                    linked_names.add(linked.Name)
+        nested = set()
+        for assembly in assemblies:
+            nested |= self._descendant_names(assembly)
+            # A linked definition of any kind (part, body or
+            # plain solid) belongs to its instances, not to
+            # Other objects.
+            for child in getattr(assembly, "Group", []) or []:
+                linked = getattr(child, "LinkedObject", None)
+                if linked is not None \
+                        and linked.Document is doc:
+                    nested |= self._descendant_names(linked)
+        grouped |= nested
+
+        def parent_group(obj):
+            try:
+                return obj.getParentGeoFeatureGroup()
+            except Exception:
+                return None
+
+        top_bodies = [b for b in bodies
+                      if parent_group(b) is None
+                      and b.Name not in nested]
+        if top_bodies:
+            folder = self._item(
+                root, "Bodies",
+                {"kind": "folder", "doc": name, "obj": "",
+                 "folder": "bodies", "key": "bodies:" + name},
+                eye=any(_object_visible(b)
+                        for b in top_bodies))
+            for body in top_bodies:
+                self._build_body(
+                    folder, doc, body,
+                    name == active_doc
+                    and body.Name == active_body)
+        root_assemblies = [
+            a for a in assemblies
+            if parent_group(a) is None]
+        top_definitions = [
+            d for d in definitions
+            if d.Name not in linked_names
+            and parent_group(d) is None]
+        tops = root_assemblies + top_definitions
+        if tops:
+            folder = self._item(
+                root, "Components",
+                {"kind": "folder", "doc": name, "obj": "",
+                 "folder": "components",
+                 "key": "components:" + name},
+                eye=any(_object_visible(c) for c in tops),
+                tooltip="Assemblies and components. "
+                        "Right-click one to make it active.")
+            for assembly in root_assemblies:
+                self._build_assembly(folder, doc, assembly)
+            for definition in top_definitions:
+                self._build_component(folder, doc, definition)
+
+    def _grounded_names(self, assembly):
+        grounded = set()
+        for joint in _assembly_joint_objects(assembly):
+            if _joint_like_kind(joint) == "ground":
+                target = getattr(joint, "ObjectToGround",
+                                 None)
+                if target is not None:
+                    grounded.add(target.Name)
+        return grounded
+
+    def _build_assembly(self, parent, doc, assembly,
+                        key_prefix="", seen=()):
+        _active_doc, active = self._active_names()
+        is_active = (doc.Name == _active_doc
+                     and active.get("assembly")
+                     == assembly.Name)
+        item = self._item(
+            parent, assembly.Label,
+            {"kind": "assembly", "doc": doc.Name,
+             "obj": assembly.Name,
+             "key": "%sobj:%s:%s"
+                    % (key_prefix, doc.Name, assembly.Name)},
+            eye=_object_visible(assembly), active=is_active,
+            editable=True,
+            active_label="Active assembly. New components "
+                         "and joints go here.",
+            tooltip="Active assembly. Right-click for "
+                    "component and joint actions."
+            if is_active else
+            "Assembly. Right-click and choose Make active "
+            "to work in it.")
+        self._build_origin(item, doc, assembly,
+                           key_prefix=key_prefix)
+        self._build_relationships(item, doc, assembly,
+                                  key_prefix=key_prefix)
+        grounded = self._grounded_names(assembly)
+        children = [c for c in getattr(assembly, "Group", [])
+                    or []
+                    if c.TypeId != "Assembly::JointGroup"
+                    and _joint_like_kind(c) is None]
+        counts = {}
+        numbers = {}
+        for child in children:
+            linked = getattr(child, "LinkedObject", None)
+            if linked is not None:
+                counts[linked.Name] = \
+                    counts.get(linked.Name, 0) + 1
+                numbers[child.Name] = counts[linked.Name]
+        for child in children:
+            self._build_instance(
+                item, doc, assembly, child,
+                grounded=child.Name in grounded,
+                number=numbers.get(child.Name, 1),
+                key_prefix=key_prefix, seen=seen)
+        return item
+
+    def _build_instance(self, parent, doc, assembly, child,
+                        grounded=False, number=1,
+                        key_prefix="", seen=()):
+        linked = getattr(child, "LinkedObject", None)
+        is_link = linked is not None and child.TypeId in (
+            "App::Link", "Assembly::AssemblyLink")
+        if is_link:
+            base = linked.Label
+            if not child.Label.startswith(linked.Label):
+                base = child.Label
+            external = linked.Document is not doc
+            label = "%s :%d (linked%s)" % (
+                base, number,
+                ", other file" if external else "")
+            tooltip = (
+                "Linked component, instance %d of %s%s. "
+                "Right-click and choose Make active to "
+                "edit the shared definition."
+                % (number, linked.Label,
+                   " in another file" if external else ""))
+        else:
+            label = child.Label
+            tooltip = ("Component in this assembly. "
+                       "Right-click and choose Make active "
+                       "to work on it.")
+        if grounded:
+            tooltip += " Grounded: it cannot move."
+        is_active = self._active_instance == (doc.Name,
+                                              child.Name)
+        item = self._item(
+            parent, label,
+            {"kind": "instance", "doc": doc.Name,
+             "obj": child.Name, "parent": assembly.Name,
+             "linked": linked.Name if is_link else "",
+             "grounded": bool(grounded),
+             "key": "%sobj:%s:%s"
+                    % (key_prefix, doc.Name, child.Name)},
+            eye=_object_visible(child), active=is_active,
+            active_label="Active component. New features "
+                         "go to its definition.",
+            marker="\u2693" if grounded else "",
+            tooltip=tooltip)
+        if is_link and linked.Name not in seen:
+            self._build_linked_children(
+                item, child, linked,
+                key_prefix="%s%s:" % (key_prefix, child.Name),
+                seen=seen + (linked.Name,))
+        elif child.TypeId == "Assembly::AssemblyObject":
+            # A nested assembly that is not a link: its own
+            # tree hangs under this row.
+            self._build_origin(item, doc, child,
+                               key_prefix=key_prefix)
+            self._build_relationships(
+                item, doc, child, key_prefix=key_prefix)
+        return item
+
+    def _build_linked_children(self, parent, instance, linked,
+                               key_prefix="", seen=()):
+        """The shared definition under a linked instance:
+        its origin and bodies, read as structure.  Renaming
+        or deleting from here is refused in plain words --
+        the definition is shared by every instance."""
+        doc = linked.Document
+        if linked.TypeId == "Assembly::AssemblyObject":
+            self._build_assembly(parent, doc, linked,
+                                 key_prefix=key_prefix,
+                                 seen=seen)
+            return
+        self._build_origin(parent, doc, linked,
+                           key_prefix=key_prefix, shared=True)
+        for child in getattr(linked, "Group", []) or []:
+            if child.TypeId == "PartDesign::Body":
+                self._build_body(parent, doc, child, False,
+                                 key_prefix=key_prefix,
+                                 shared=True)
+            elif child.TypeId == "App::Part":
+                sub = self._item(
+                    parent, child.Label,
+                    {"kind": "component", "doc": doc.Name,
+                     "obj": child.Name, "shared": True,
+                     "key": "%sobj:%s:%s"
+                            % (key_prefix, doc.Name,
+                               child.Name)},
+                    eye=_object_visible(child),
+                    tooltip="Shared definition: every "
+                            "instance uses this part.")
+                self._build_origin(sub, doc, child,
+                                   key_prefix=key_prefix,
+                                   shared=True)
+                for grandchild in getattr(
+                        child, "Group", []) or []:
+                    if grandchild.TypeId == \
+                            "PartDesign::Body":
+                        self._build_body(
+                            sub, doc, grandchild, False,
+                            key_prefix=key_prefix,
+                            shared=True)
+            else:
+                self._item(
+                    parent, child.Label,
+                    {"kind": "object", "doc": doc.Name,
+                     "obj": child.Name, "shared": True,
+                     "parent": linked.Name,
+                     "key": "%sobj:%s:%s"
+                            % (key_prefix, doc.Name,
+                               child.Name)},
+                    eye=_object_visible(child),
+                    tooltip="Shared definition: every "
+                            "instance uses this.")
+
+    def _joint_label(self, joint):
+        kind = _joint_like_kind(joint)
+        suppressed = bool(getattr(joint, "Suppressed",
+                                  False))
+        suffix = " (suppressed)" if suppressed else ""
+        if kind == "ground":
+            target = getattr(joint, "ObjectToGround", None)
+            label = "Ground: %s" % (
+                target.Label if target is not None
+                else joint.Label)
+            return label + suffix
+        if kind == "rigid":
+            members = getattr(joint, "ObjectsToRigidGroup",
+                              []) or []
+            return "Rigid group (%d components)%s" % (
+                len(members), suffix)
+        joint_type = getattr(joint, "JointType", "Joint")
+        if joint.Label and joint.Label not in (
+                joint_type, "Joint"):
+            return joint.Label + suffix
+        return "%s joint%s" % (joint_type, suffix)
+
+    def _build_relationships(self, parent, doc, assembly,
+                             key_prefix=""):
+        joints = _assembly_joint_objects(assembly)
+        folder = self._item(
+            parent, "Relationships",
+            {"kind": "relationships", "doc": doc.Name,
+             "obj": assembly.Name,
+             "key": "%srelationships:%s:%s"
+                    % (key_prefix, doc.Name, assembly.Name)},
+            eye=(any(_object_visible(j) for j in joints)
+                 if joints else None),
+            tooltip="Joints in this assembly. The eye "
+                    "shows or hides every joint origin; "
+                    "double-click a joint to edit it.")
+        for joint in joints:
+            kind = _joint_like_kind(joint)
+            self._item(
+                folder, self._joint_label(joint),
+                {"kind": "joint", "doc": doc.Name,
+                 "obj": joint.Name, "parent": assembly.Name,
+                 "joint_kind": kind,
+                 "key": "%sobj:%s:%s"
+                        % (key_prefix, doc.Name, joint.Name)},
+                eye=_object_visible(joint),
+                tooltip="Joint origin %s. Click the eye to "
+                        "%s it. Double-click to edit."
+                        % ("shown" if _object_visible(joint)
+                           else "hidden",
+                           "hide" if _object_visible(joint)
+                           else "show"))
+        return folder
 
     # -- lookup -------------------------------------------------
 
@@ -3426,6 +4022,60 @@ class _Browser(object):
         except Exception:
             pass
 
+    def _on_item_double_clicked(self, item, column):
+        # UI-11 only; with the switch off a double-click in
+        # the browser does exactly what it did before (the
+        # click that selected the row).
+        if not browser_tools_enabled() \
+                or not assembly_chrome_enabled():
+            return
+        data = item.data(0, 0x0100)
+        if not isinstance(data, dict):
+            return
+        doc, obj = self._resolve(data)
+        if obj is None:
+            return
+        kind = data.get("kind")
+        if kind == "joint":
+            self.edit_joint(doc, obj)
+        elif kind in ("assembly", "instance", "component"):
+            self.make_active(doc, obj)
+
+    def edit_joint(self, doc, obj):
+        """Open the guided panel for a relationship object
+        (joint, ground or rigid group).  Returns True when
+        a panel opened."""
+        try:
+            import ModernDisplayAssembly as Assembly
+        except Exception:
+            return False
+        kind = _joint_like_kind(obj)
+        opened = False
+        if kind == "joint":
+            opened = Assembly.open_guided_joint_edit(obj)
+        elif kind == "ground":
+            opened = Assembly.open_guided_ground_edit(obj)
+        elif kind == "rigid":
+            opened = Assembly.open_guided_rigid_edit(obj)
+        if not opened:
+            self._message(
+                "That joint could not be opened for editing "
+                "\u2014 finish or cancel the open panel "
+                "first.")
+        return bool(opened)
+
+    def drive_joint(self, doc, obj):
+        """Drive entry point for one joint: select it and
+        run the guided Drive Joints tool, which opens
+        editing it with drive on."""
+        import FreeCADGui as Gui
+
+        Gui.setActiveDocument(doc.Name)
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(doc.Name, obj.Name)
+        Gui.runCommand("Modern_AssemblyDrive")
+        return True
+
     def toggle_visibility(self, item):
         data = item.data(0, 0x0100)
         doc, obj = self._resolve(data)
@@ -3435,6 +4085,22 @@ class _Browser(object):
                        if o.TypeId in ("PartDesign::Body",
                                        "App::Part",
                                        "Assembly::AssemblyObject")]
+        elif kind == "relationships":
+            # The eye shows or hides every joint origin in
+            # this assembly (UI-11).
+            targets = _assembly_joint_objects(obj) \
+                if obj is not None else []
+            if not targets:
+                self._message(
+                    "No joints yet \u2014 make a joint first, "
+                    "then its origin can be shown or hidden.")
+                return False
+            show = not all(_object_visible(t)
+                           for t in targets)
+            for target in targets:
+                _set_object_visible(target, show)
+            self.refresh(force=True)
+            return True
         elif kind == "folder":
             targets = [o for o in doc.Objects
                        if o.TypeId in ("PartDesign::Body",
@@ -3444,8 +4110,19 @@ class _Browser(object):
                 targets = [o for o in targets
                            if o.TypeId == "PartDesign::Body"]
             elif data.get("folder") == "components":
-                targets = [o for o in targets
-                           if o.TypeId != "PartDesign::Body"]
+                if assembly_chrome_enabled():
+                    # Only what the folder lists: root
+                    # assemblies and unlinked definitions.
+                    targets = []
+                    for index in range(item.childCount()):
+                        _d, child = self._resolve(
+                            item.child(index).data(0, 0x0100))
+                        if child is not None:
+                            targets.append(child)
+                else:
+                    targets = [o for o in targets
+                               if o.TypeId
+                               != "PartDesign::Body"]
             else:
                 targets = []
                 for index in range(item.childCount()):
@@ -3629,6 +4306,34 @@ class _Browser(object):
         import FreeCADGui as Gui
 
         Gui.setActiveDocument(doc.Name)
+        if assembly_chrome_enabled() and obj.TypeId in (
+                "Assembly::AssemblyObject", "App::Link",
+                "Assembly::AssemblyLink", "App::Part"):
+            # UI-11 component activation, the same read the
+            # guided panels use: an assembly enters edit, a
+            # linked instance activates its shared
+            # definition and is remembered as the active
+            # component row.
+            try:
+                import ModernDisplayAssembly as Assembly
+
+                Assembly.activate_object(obj)
+            except Exception as exc:
+                self._message(
+                    "%s could not be made active (%s)."
+                    % (obj.Label, exc))
+                return False
+            if obj.TypeId in ("App::Link",
+                              "Assembly::AssemblyLink"):
+                self._active_instance = (doc.Name, obj.Name)
+            self._message(
+                "%s is now the active assembly." % obj.Label
+                if obj.TypeId
+                == "Assembly::AssemblyObject" else
+                "%s is now the active component."
+                % obj.Label)
+            self.refresh(force=True)
+            return True
         view = Gui.ActiveDocument.ActiveView
         key = "Body" if obj.TypeId == "PartDesign::Body" else "Part"
         try:
@@ -3642,6 +4347,15 @@ class _Browser(object):
                       "%s is now active." % obj.Label)
         self.refresh(force=True)
         return True
+
+    def _ask_rename(self, doc, obj):
+        from PySide import QtWidgets
+
+        name, ok = QtWidgets.QInputDialog.getText(
+            self.widget, "Rename",
+            "Name for %s:" % obj.Label, text=obj.Label)
+        if ok and name.strip():
+            self.rename_object(doc, obj, name.strip())
 
     # -- delete -----------------------------------------------------
 
@@ -3868,6 +4582,23 @@ class _Browser(object):
                 add("Save current view...",
                     lambda: self._ask_save_view(data.get("doc")))
             return menu
+        if kind == "relationships":
+            joints = _assembly_joint_objects(obj) \
+                if obj is not None else []
+            shown = bool(joints) and all(
+                _object_visible(j) for j in joints)
+            add("Hide joint origins" if shown
+                else "Show joint origins",
+                lambda: self.toggle_visibility(item),
+                enabled=bool(joints),
+                reason="" if joints else
+                "No joints yet \u2014 make a joint first.")
+            add("Joint...", lambda: _run_ribbon_command(
+                "Modern_AssemblyJoint"))
+            add("Drive Joints...",
+                lambda: _run_ribbon_command(
+                    "Modern_AssemblyDrive"))
+            return menu
         if obj is None:
             return menu
         visible = _object_visible(obj)
@@ -3877,22 +4608,68 @@ class _Browser(object):
             add("Show all again", lambda: self.show_all(doc))
         else:
             add("Isolate", lambda: self.isolate_object(doc, obj))
-        if kind in ("body", "component"):
+        if kind in ("body", "component", "assembly",
+                    "instance"):
             add("Make active",
                 lambda: self.make_active(doc, obj))
         else:
             add("Make active", enabled=False,
                 reason="Only a body or component can be "
                        "active.")
+        if kind == "joint":
+            add("Edit joint...",
+                lambda: self.edit_joint(doc, obj))
+            joint_type = getattr(obj, "JointType", "")
+            if data.get("joint_kind") == "joint" \
+                    and joint_type in ("Revolute", "Slider",
+                                       "Cylindrical"):
+                add("Drive joint...",
+                    lambda: self.drive_joint(doc, obj))
+            else:
+                add("Drive joint...", enabled=False,
+                    reason="Only Revolute, Slider and "
+                           "Cylindrical joints can be "
+                           "driven by number.")
+            add("Show Joint Origins",
+                lambda: toggle_joint_origins(doc=doc))
+        if kind in ("assembly", "instance"):
+            add("Insert Component...",
+                lambda: _run_ribbon_command(
+                    "Modern_AssemblyInsert"))
+            add("New Component...",
+                lambda: _run_ribbon_command(
+                    "Modern_AssemblyNewComponent"))
+            add("Joint...", lambda: _run_ribbon_command(
+                "Modern_AssemblyJoint"))
+            add("Show Joint Origins",
+                lambda: toggle_joint_origins(doc=doc))
         if kind in ("origin", "origin_feature"):
             add("Rename", enabled=False,
                 reason="Origin planes and axes keep their "
                        "standard names.")
+        elif data.get("shared"):
+            add("Rename", enabled=False,
+                reason="This is the shared definition every "
+                       "instance uses. Make the component "
+                       "active to edit it.")
+        elif kind in ("instance", "joint"):
+            # The row label carries the instance number /
+            # joint type, so rename asks for the plain name.
+            add("Rename",
+                lambda: self._ask_rename(doc, obj))
         else:
             add("Rename", lambda: self.tree.editItem(item, 0))
         parent = doc.getObject(data.get("parent", "")) \
             if data.get("parent") else None
-        if parent is not None:
+        if kind in ("assembly", "instance", "joint") \
+                or data.get("shared"):
+            reason = ("Components and relationships stay "
+                      "in the order they were added. Drag "
+                      "features inside a body to reorder "
+                      "them.")
+            add("Move up", enabled=False, reason=reason)
+            add("Move down", enabled=False, reason=reason)
+        elif parent is not None:
             add("Move up",
                 lambda: self.move_object_by(doc, obj, parent, -1))
             add("Move down",
@@ -3908,6 +4685,12 @@ class _Browser(object):
         if kind in ("origin", "origin_feature"):
             add("Delete", enabled=False,
                 reason="The origin cannot be deleted.")
+        elif data.get("shared"):
+            add("Delete", enabled=False,
+                reason="This is the shared definition every "
+                       "instance uses, so it cannot be "
+                       "deleted from one instance. Delete "
+                       "the instance instead.")
         else:
             add("Delete", lambda: self.delete_object(doc, obj))
         return menu

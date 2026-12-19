@@ -816,6 +816,24 @@ TOGGLES = (
        ("ModernDisplayChrome",
         "set_remaining_tabs_enabled"),
        strip_setting=True, default=True, group="Tools"),
+    # UI-11: assembly environment chrome.  Default ON; off
+    # restores the UI-10 window exactly (earlier Assemble
+    # panel, browser component list and body timeline).
+    _t("modern_chrome_assembly", "Assembly chrome",
+       "ModernStrip_AssemblyChrome",
+       "Assembly chrome: the Assemble panel carries every "
+       "assembly tool, the browser shows components as a "
+       "linked tree with a Relationships folder for joints, "
+       "the active component is highlighted, joint origins "
+       "show and hide from the browser, and the timeline "
+       "groups components and relationships while an "
+       "assembly is active. Off restores the earlier "
+       "assembly layout exactly.",
+       "ModernChromeAssembly",
+       ("ModernDisplayChrome", "assembly_chrome_enabled"),
+       ("ModernDisplayChrome",
+        "set_assembly_chrome_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

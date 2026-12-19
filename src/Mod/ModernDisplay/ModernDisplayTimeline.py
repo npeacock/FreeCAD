@@ -111,6 +111,17 @@ Honest limits, measured by experiments E1–E3 (see
 Docking note (E2): ``Gui`` exposes no ``addDockWindow`` /
 ``DockWindowManager`` Python attribute, so the strip uses plain-Qt
 ``QMainWindow.addDockWidget(Qt.BottomDockWidgetArea, dock)``.
+
+UI-11 assembly grouping: while the modern chrome and its
+assembly-chrome switch are on and an assembly is active,
+the strip groups that assembly's steps instead -- its
+components first, then its relationships (joints), each
+group labelled.  Clicking a step selects it; double-click
+edits a joint or makes a component active.  There is no
+assembly rollback, so the slider and the body-feature
+buttons are disabled with the reason said in plain words.
+Switch or chrome off, or no active assembly, is the body
+timeline exactly as before.
 """
 
 import FreeCAD as App
@@ -1840,6 +1851,125 @@ _STRIP = None  # the live TimelineStrip widget, if any
 _DOCK = None  # the live QDockWidget, if any
 
 
+def _assembly_timeline_enabled():
+    """UI-11: grouped assembly timeline only inside the
+    modern chrome with assembly chrome on.  Read from the
+    registry leaf so this module never imports the chrome
+    layer."""
+    try:
+        import ModernDisplayRegistry as Registry
+
+        group = App.ParamGet(Registry.PARAM_GROUP)
+        chrome = group.GetBool(
+            Registry.toggle("modern_chrome")["param"], False)
+        assembly = group.GetBool(
+            Registry.toggle("modern_chrome_assembly")["param"],
+            True)
+        return bool(chrome and assembly)
+    except Exception:
+        return False
+
+
+def _active_assembly():
+    """The assembly in edit in the active view, or None --
+    the same read the guided assembly panels make."""
+    try:
+        import FreeCADGui as Gui
+
+        gui_doc = Gui.ActiveDocument
+        if gui_doc is None or gui_doc.ActiveView is None:
+            return None
+        obj = gui_doc.ActiveView.getActiveObject("assembly")
+        if obj is None or obj.TypeId != \
+                "Assembly::AssemblyObject":
+            return None
+        try:
+            if not obj.ViewObject.isInEditMode():
+                return None
+        except Exception:
+            pass
+        return obj
+    except Exception:
+        return None
+
+
+def _joint_kind(obj):
+    if obj is None:
+        return None
+    if hasattr(obj, "JointType") and hasattr(obj, "Reference1"):
+        return "joint"
+    if hasattr(obj, "ObjectToGround"):
+        return "ground"
+    if hasattr(obj, "ObjectsToRigidGroup"):
+        return "rigid"
+    return None
+
+
+def assembly_timeline_steps(assembly):
+    """Grouped assembly steps: [(group, object, label)] --
+    components in assembly order (linked instances carry
+    their instance number), then relationships.  Pure
+    model reading, no Gui."""
+    steps = []
+    children = [c for c in getattr(assembly, "Group", []) or []
+                if c.TypeId != "Assembly::JointGroup"
+                and _joint_kind(c) is None]
+    counts = {}
+    numbers = {}
+    for child in children:
+        linked = getattr(child, "LinkedObject", None)
+        if linked is not None:
+            counts[linked.Name] = counts.get(linked.Name, 0) + 1
+            numbers[child.Name] = counts[linked.Name]
+    grounded = set()
+    joints = []
+    for obj in getattr(assembly, "OutList", []) or []:
+        if obj.TypeId == "Assembly::JointGroup":
+            joints = [j for j in getattr(obj, "Group", [])
+                      or [] if _joint_kind(j) is not None]
+    for joint in joints:
+        if _joint_kind(joint) == "ground":
+            target = getattr(joint, "ObjectToGround", None)
+            if target is not None:
+                grounded.add(target.Name)
+    for index, child in enumerate(children):
+        linked = getattr(child, "LinkedObject", None)
+        if linked is not None and child.TypeId in (
+                "App::Link", "Assembly::AssemblyLink"):
+            base = linked.Label
+            if not child.Label.startswith(linked.Label):
+                base = child.Label
+            label = "%d \u00b7 %s :%d (linked)" % (
+                index + 1, base, numbers.get(child.Name, 1))
+        else:
+            label = "%d \u00b7 %s" % (index + 1, child.Label)
+        if child.Name in grounded:
+            label += " \u2693 grounded"
+        steps.append(("Components", child, label))
+    for index, joint in enumerate(joints):
+        kind = _joint_kind(joint)
+        suppressed = bool(getattr(joint, "Suppressed", False))
+        suffix = " (suppressed)" if suppressed else ""
+        if kind == "ground":
+            target = getattr(joint, "ObjectToGround", None)
+            label = "Ground: %s" % (
+                target.Label if target is not None
+                else joint.Label)
+        elif kind == "rigid":
+            members = getattr(joint, "ObjectsToRigidGroup",
+                              []) or []
+            label = "Rigid group (%d components)" % len(members)
+        else:
+            joint_type = getattr(joint, "JointType", "Joint")
+            label = (joint.Label if joint.Label not in (
+                joint_type, "Joint")
+                else "%s joint" % joint_type)
+        steps.append(("Relationships", joint,
+                      "%d \u00b7 %s%s"
+                      % (index + 1, label, suffix)))
+    return steps
+
+
 class TimelineStrip(object):
     """Qt widget: horizontal feature list + Tip scrub slider + row
     actions.  Built lazily (``build()``) so this module stays
@@ -1854,6 +1984,8 @@ class TimelineStrip(object):
         self._busy = False  # True while applying a Tip move (no feedback)
         self._signature = None
         self._body = None
+        self._assembly_mode = False
+        self._assembly = None
 
         self.widget = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(self.widget)
@@ -1954,6 +2086,88 @@ class TimelineStrip(object):
                 for f in features
             ),
         )
+
+    def _refresh_assembly(self, assembly):
+        steps = assembly_timeline_steps(assembly)
+        sig = ("assembly", assembly.Document.Name,
+               assembly.Name, assembly.Label,
+               tuple((group, obj.Name, label,
+                      bool(getattr(obj, "Suppressed", False)))
+                     for group, obj, label in steps))
+        self._assembly_mode = True
+        self._assembly = assembly
+        if sig == self._signature:
+            return
+        self._signature = sig
+        self._body = None
+        QtWidgets = self._QtWidgets
+        self.list.clear()
+        group = None
+        for group_name, obj, label in steps:
+            if group_name != group:
+                group = group_name
+                header = QtWidgets.QListWidgetItem(
+                    group_name.upper())
+                header.setFlags(
+                    self._QtCore.Qt.NoItemFlags)
+                font = header.font()
+                font.setBold(True)
+                header.setFont(font)
+                header.setData(self._QtCore.Qt.UserRole,
+                               ("group", group_name))
+                self.list.addItem(header)
+            item = QtWidgets.QListWidgetItem(label)
+            item.setData(self._QtCore.Qt.UserRole,
+                         ("assembly-step", obj.Name))
+            item.setToolTip(
+                "Click to select. Double-click to %s."
+                % ("edit this joint"
+                   if group_name == "Relationships"
+                   else "make this component active"))
+            self.list.addItem(item)
+        components = sum(1 for g, _o, _l in steps
+                         if g == "Components")
+        relationships = len(steps) - components
+        self.tip_label.setText(
+            "Assembly: %s \u2014 %d components, "
+            "%d relationships"
+            % (assembly.Label, components, relationships))
+        self.tip_label.setStyleSheet("")
+        self.slider.setMaximum(0)
+        self.slider.setEnabled(False)
+        self.slider.hide()
+        self.slider.setToolTip(
+            "Rollback applies to body features. Assembly "
+            "steps are grouped here for selection and "
+            "editing; there is no assembly rollback yet.")
+        for button in (self.btn_tip, self.btn_suppress,
+                       self.btn_edit):
+            button.setEnabled(False)
+        self.btn_tip.setToolTip(
+            "Make current applies to body features, not "
+            "assembly steps.")
+        self.btn_suppress.setToolTip(
+            "Suppress joints from the Assemble panel or "
+            "the browser Relationships folder.")
+        self.btn_edit.setToolTip(
+            "Double-click a joint to edit it, or a "
+            "component to make it active.")
+        self.reason_label.setText(
+            "Assembly timeline: components, then "
+            "relationships. Select a step; double-click a "
+            "joint to edit it or a component to make it "
+            "active.")
+
+    def _selected_assembly_step(self):
+        item = self.list.currentItem()
+        if item is None or self._assembly is None:
+            return None
+        data = item.data(self._QtCore.Qt.UserRole)
+        if not isinstance(data, tuple) \
+                or len(data) != 2 \
+                or data[0] != "assembly-step":
+            return None
+        return self._assembly.Document.getObject(data[1])
 
     def refresh(self):
         # Piece 9: a sketch edit started outside any guided panel
@@ -2065,6 +2279,14 @@ class TimelineStrip(object):
                     list(body.Group))
             except Exception:
                 pass
+        if _assembly_timeline_enabled():
+            assembly = _active_assembly()
+            if assembly is not None:
+                self._refresh_assembly(assembly)
+                return
+        self._assembly_mode = False
+        self._assembly = None
+        self.slider.show()
         sig = self._signature_of(body, features)
         if sig == self._signature and body is self._body:
             # Tip position may still have moved without a signature
@@ -2200,6 +2422,18 @@ class TimelineStrip(object):
     # -- actions ------------------------------------------------------------
 
     def _on_row_clicked(self, item):
+        if self._assembly_mode:
+            obj = self._selected_assembly_step()
+            if obj is None:
+                return
+            try:
+                import FreeCADGui as Gui
+
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(obj)
+            except Exception:
+                pass
+            return
         body, features, feat = self._selected_feature()
         if feat is None:
             return
@@ -2213,6 +2447,28 @@ class TimelineStrip(object):
         self._update_action_states()
 
     def _on_row_double_clicked(self, item):
+        if self._assembly_mode:
+            obj = self._selected_assembly_step()
+            if obj is None:
+                return
+            try:
+                import ModernDisplayAssembly as Assembly
+
+                kind = _joint_kind(obj)
+                if kind == "joint":
+                    Assembly.open_guided_joint_edit(obj)
+                elif kind == "ground":
+                    Assembly.open_guided_ground_edit(obj)
+                elif kind == "rigid":
+                    Assembly.open_guided_rigid_edit(obj)
+                else:
+                    Assembly.activate_object(obj)
+            except Exception as exc:
+                self.reason_label.setText(
+                    "That step could not be opened (%s)."
+                    % exc)
+            self.refresh()
+            return
         # R-11: one double-click meaning everywhere.  With the
         # "Tree double-click" toggle on (default), a timeline
         # double-click edits the feature -- the guided panel
@@ -2293,6 +2549,43 @@ class TimelineStrip(object):
 
     def _on_context_menu(self, pos):
         QtWidgets = self._QtWidgets
+        if self._assembly_mode:
+            obj = self._selected_assembly_step()
+            if obj is None:
+                return
+            menu = QtWidgets.QMenu(self.list)
+            kind = _joint_kind(obj)
+            if kind is not None:
+                act_edit = menu.addAction("Edit joint\u2026")
+                act_edit.triggered.connect(
+                    lambda: self._on_row_double_clicked(
+                        self.list.currentItem()))
+                joint_type = getattr(obj, "JointType", "")
+                act_drive = menu.addAction("Drive joint\u2026")
+                if kind == "joint" and joint_type in (
+                        "Revolute", "Slider", "Cylindrical"):
+                    def drive(obj=obj):
+                        import FreeCADGui as Gui
+
+                        Gui.Selection.clearSelection()
+                        Gui.Selection.addSelection(obj)
+                        Gui.runCommand(
+                            "Modern_AssemblyDrive")
+                    act_drive.triggered.connect(drive)
+                else:
+                    act_drive.setEnabled(False)
+                    act_drive.setToolTip(
+                        "Only Revolute, Slider and "
+                        "Cylindrical joints can be driven "
+                        "by number.")
+            else:
+                act_active = menu.addAction("Make active")
+                act_active.triggered.connect(
+                    lambda: self._on_row_double_clicked(
+                        self.list.currentItem()))
+            menu.exec_(self.list.mapToGlobal(pos))
+            self.refresh()
+            return
         body, features, feat = self._selected_feature()
         if feat is None:
             return
