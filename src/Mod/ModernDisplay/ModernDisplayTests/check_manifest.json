@@ -4918,5 +4918,45 @@
    ]
   },
   "total": 42
+ },
+ "ui10_gui": {
+  "gates": {
+   "gate_ui10": [
+    "ui10_remaining_default_on",
+    "ui10_toggle_registered",
+    "ui10_chrome_default_off",
+    "ui10_surface_panels_counts",
+    "ui10_mesh_panels_counts",
+    "ui10_sheet_metal_panels_counts",
+    "ui10_plastic_panels_counts",
+    "ui10_manage_panels_counts",
+    "ui10_utilities_panels_counts",
+    "ui10_automation_panels_counts",
+    "ui10_no_silent_drops",
+    "ui10_solid_unchanged",
+    "ui10_disabled_plain_reasons",
+    "ui10_mapped_commands_exist",
+    "ui10_icons_covered",
+    "ui10_chrome_on_applied",
+    "ui10_tabs_fit_icons_states",
+    "ui10_large_labels_not_clipped",
+    "ui10_flange_disabled_reason",
+    "ui10_fold_present_disabled",
+    "ui10_measure_runs_dialog",
+    "ui10_measure_dialog_closed",
+    "ui10_mesh_smooth_runs_dialog",
+    "ui10_spreadsheet_runs_real",
+    "ui10_switch_off_param",
+    "ui10_off_ui9_exact",
+    "ui10_off_manage_ui9_tools",
+    "ui10_off_measure_disabled_again",
+    "ui10_reon_tools_back",
+    "ui10_settings_switch_reachable",
+    "ui10_chrome_off_clean",
+    "ui10_chrome_reon_tools",
+    "ui10_final_chrome_off"
+   ]
+  },
+  "total": 33
  }
 }

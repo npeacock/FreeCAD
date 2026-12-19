@@ -800,6 +800,22 @@ TOGGLES = (
        ("ModernDisplayChrome", "icons_enabled"),
        ("ModernDisplayChrome", "set_icons_enabled"),
        strip_setting=True, default=True, group="Tools"),
+    # UI-10: remaining tabs' tools.  Default ON; off
+    # restores the UI-9 tabs exactly.
+    _t("modern_chrome_remaining_tabs",
+       "Remaining tabs' tools",
+       "ModernStrip_RemainingTabs",
+       "Remaining tabs' tools: the Surface, Mesh, Sheet "
+       "Metal, Plastic, Manage, Utilities and Automation "
+       "tabs carry their full tool lists, mapped to real "
+       "commands where they exist and disabled with a "
+       "plain-words reason where they do not. Off "
+       "restores the earlier tabs exactly.",
+       "ModernChromeRemainingTabs",
+       ("ModernDisplayChrome", "remaining_tabs_enabled"),
+       ("ModernDisplayChrome",
+        "set_remaining_tabs_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

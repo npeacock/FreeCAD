@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Drawn-by-us tool icons for the modern chrome (UI-9).
+"""Drawn-by-us tool icons for the modern chrome (UI-9, UI-10).
 
 Every icon is original artwork written here as SVG path data
 on a 32x32 canvas and rendered at the size asked for, so the
@@ -780,6 +780,27 @@ _ICONS.update({
     "Unisolate": _cube(12, 14, 7)
         + _cube(21, 19, 6, _LG, _G, _G)
         + _badge("check", _GR, 25, 8),
+})
+
+
+_ICONS.update({
+    # -- UI-10 remaining tabs -------------------------------------------
+    "Fold": _p("M6 26 L18 26 A8 8 0 0 0 26 18 L26 6",
+               "none", _T, 5)
+        + _arrow(20, 8, 26, 14, _O, 2.5),
+    "Preferences": _page(6, 4, 15, 24) + _gear(22, 22, 5, _B),
+    "Customize": _r(6, 6, 20, 20, _LG, _D, 2, 2)
+        + _l(6, 13, 26, 13, _B, 2.5)
+        + _l(6, 20, 26, 20, _G, 2.5)
+        + _dot(12, 13, _O, 3) + _dot(20, 20, _O, 3),
+    "Spreadsheet": _table(6, 6, 20, 20, _T)
+        + _l(6, 19, 26, 19, _G, 1.8),
+    "Check Geometry": _cube(14, 14, 9)
+        + _badge("check", _T),
+    "Record Macro": _c(16, 16, 11, _W, _D, 2)
+        + _c(16, 16, 6, _R, _R, 1),
+    "Run Macro": _c(16, 16, 11, _W, _D, 2)
+        + _poly([(13, 10), (23, 16), (13, 22)], _GR, _D),
 })
 
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Modern chrome layout (UI-1 to UI-9): toggleable chrome shell.
+"""Modern chrome layout (UI-1 to UI-10): toggleable chrome shell.
 
 When the ``modern_chrome`` switch is ON (default OFF), the main
 window takes the modern layout experienced designers expect: a
@@ -124,6 +124,16 @@ wrapped mid-word.  OFF restores the UI-8 icons exactly:
 the earlier command pictures, name-only compact tools
 where a tool had no picture, and text-only application
 bar and marking menu.
+
+UI-10 populates the remaining tabs' tools (switch
+``modern_chrome_remaining_tabs``, default ON): Surface,
+Mesh, Sheet Metal, Plastic, Manage, Utilities and
+Automation carry their reference panels and tools, mapped
+to a real command wherever one already exists in this
+build and disabled with a plain-words reason wherever
+none does -- no fakes, no silent drops.  OFF restores
+the UI-9 tabs exactly, tool for tool.  The Solid and
+Sketch tabs are unchanged either way.
 
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
@@ -420,6 +430,411 @@ RIBBON_TABS = (
     )),
 )
 
+# ---------------------------------------------------------------------------
+# UI-10 remaining tabs' tools (switch
+# ``modern_chrome_remaining_tabs``, default ON).  RIBBON_TABS
+# above stays the UI-9 set exactly, so switching UI-10 OFF
+# restores the UI-9 ribbon tool for tool.  With the switch
+# ON, the Surface / Mesh / Sheet Metal / Plastic / Manage /
+# Utilities / Automation tabs use the panels below: the
+# reference panel and tool order from the inventory, mapped
+# to a real command wherever one already exists in this
+# build, and disabled with a plain-words reason wherever
+# none does.  Nothing is faked and nothing is silently
+# dropped: a tool with no equivalent stays visible and
+# says why.  Manage / Utilities / Automation contents were
+# never captured in the inventory sources, so those three
+# tabs are the best inventory read and are flagged for
+# Neal's screenshots in the UI-10 results.
+#
+# A mapped tool that is not one of the modern commands
+# carries a "ModernChromeExisting:<module>:<command>"
+# pseudo-command: running it loads the module that
+# registers the command (no workbench switch of ours),
+# runs the real command, then returns to the modern
+# workbench, because those commands switch the active
+# workbench themselves (measured) and the chrome is home.
+# The command's own dialog stays open across that return
+# (measured), in the Tasks dock the guard already keeps
+# while a dialog is open.
+# ---------------------------------------------------------------------------
+
+_EXISTING_COMMAND_PREFIX = "ModernChromeExisting:"
+
+
+def _existing(module, command):
+    return _EXISTING_COMMAND_PREFIX + module + ":" + command
+
+
+_SHEET_METAL_NOT_YET = (
+    "Sheet metal tools are not in this build yet, so this "
+    "cannot be made here yet.")
+_CONFIGURE_NOT_YET = (
+    "Configurations are not available yet in the modern "
+    "tools, so there is no table of variants to edit yet.")
+_CONSTRUCT_NOT_YET = (
+    "This construction geometry is not available yet in "
+    "the modern tools. Offset Plane and Plane at Angle "
+    "in this panel are available.")
+_ANALYSIS_NOT_YET = (
+    "This analysis view is not available yet in the "
+    "modern tools. Measure and Section Analysis in this "
+    "panel are available.")
+_CATALOGUE_NOT_YET = (
+    "Bringing in a catalogue part is not available yet: "
+    "there is no parts catalogue connected to this build.")
+
+_ASSEMBLE_PANEL_UI10 = ("Assemble", (
+    ("New Component", "Modern_AssemblyNewComponent", None),
+    ("Joint", "Modern_AssemblyJoint", None),
+    ("As-built Joint", None,
+     "Making a joint from parts already in place is not "
+     "available yet. Joint in this panel makes a joint "
+     "and moves the parts to meet."),
+    ("Joint Origin", None,
+     "Placing a joint origin by hand is not available "
+     "yet. Joint places its origin from the faces or "
+     "edges you pick."),
+    ("Rigid Group", "Modern_AssemblyRigidGroup", None),
+    ("Ground", "Modern_AssemblyGround", None),
+    ("Drive Joints", "Modern_AssemblyDrive", None),
+    ("Motion Link", "Modern_AssemblyJointRatio", None),
+    ("Tangent Relationship",
+     "Modern_AssemblyJointTangent", None),
+    ("Contact Sets", None,
+     "Contact sets are not available yet in the modern "
+     "tools, so parts do not stop against each other "
+     "when driven."),
+    ("Enable Contact Sets", None,
+     "Contact sets are not available yet in the modern "
+     "tools, so there is nothing to switch on yet."),
+))
+_CONFIGURE_PANEL_UI10 = ("Configure", (
+    ("Configure Component", None, _CONFIGURE_NOT_YET),
+    ("Configuration Table", None, _CONFIGURE_NOT_YET),
+))
+_CONSTRUCT_PANEL_UI10 = ("Construct", (
+    ("Offset Plane", "Modern_OffsetPlane", None),
+    ("Plane at Angle", "Modern_OffsetPlane", None),
+    ("Tangent Plane", None, _CONSTRUCT_NOT_YET),
+    ("Midplane", None, _CONSTRUCT_NOT_YET),
+    ("Axis Through Cylinder", None, _CONSTRUCT_NOT_YET),
+    ("Axis Perpendicular", None, _CONSTRUCT_NOT_YET),
+    ("Axis Through Two Planes", None, _CONSTRUCT_NOT_YET),
+    ("Axis Through Two Points", None, _CONSTRUCT_NOT_YET),
+    ("Axis Through Edge", None, _CONSTRUCT_NOT_YET),
+    ("Point at Vertex", None, _CONSTRUCT_NOT_YET),
+    ("Point Through Two Edges", None, _CONSTRUCT_NOT_YET),
+    ("Point Through Three Planes", None,
+     _CONSTRUCT_NOT_YET),
+    ("Point at Center", None, _CONSTRUCT_NOT_YET),
+    ("Point at Edge and Plane", None, _CONSTRUCT_NOT_YET),
+    ("Point Along Path", None, _CONSTRUCT_NOT_YET),
+))
+_INSPECT_PANEL_UI10 = ("Inspect", (
+    ("Measure", _existing("", "Std_Measure"), None),
+    ("Interference", "Modern_AssemblyInterference", None),
+    ("Curvature Comb Analysis", None, _ANALYSIS_NOT_YET),
+    ("Draft Analysis", None, _ANALYSIS_NOT_YET),
+    ("Zebra Analysis", None, _ANALYSIS_NOT_YET),
+    ("Curvature Map Analysis", None, _ANALYSIS_NOT_YET),
+    ("Accessibility Analysis", None, _ANALYSIS_NOT_YET),
+    ("Section Analysis",
+     _existing("", "Std_ToggleClipPlane"), None),
+    ("Center of Mass",
+     _existing("", "Std_MassProperties"), None),
+    ("Component Color Cycling", None,
+     "Colouring each component differently is not "
+     "available yet in the modern tools."),
+))
+_INSERT_PANEL_UI10 = ("Insert", (
+    ("Insert Component", "Modern_AssemblyInsert", None),
+    ("Insert Fastener", None,
+     "Inserting a fastener from a catalogue is not "
+     "available yet: there is no fastener catalogue "
+     "connected to this build."),
+    ("Decal", None,
+     "Placing a decal image on a face is not available "
+     "yet in the modern tools."),
+    ("Canvas", None,
+     "Placing a reference image in the model is not "
+     "available yet in the modern tools."),
+    ("Insert Mesh",
+     _existing("MeshGui", "Mesh_Import"), None),
+    ("Insert SVG", _existing("", "Std_Import"), None),
+    ("Insert DXF", _existing("", "Std_Import"), None),
+    ("Insert McMaster-Carr Component", None,
+     _CATALOGUE_NOT_YET),
+    ("Insert a manufacturer part", None,
+     _CATALOGUE_NOT_YET),
+    ("Insert TraceParts Component", None,
+     _CATALOGUE_NOT_YET),
+))
+_SELECT_PANEL_UI10 = ("Select", (
+    ("Selection Filters",
+     _existing("", "Part_SelectFilter"), None),
+    ("Selection Sets", None,
+     "Saving a named set of selected things is not "
+     "available yet in the modern tools."),
+))
+
+REMAINING_TABS_UI10 = (
+    ("Surface", (
+        ("Create", (
+            ("Create Sketch", "Modern_CreateSketch", None),
+            ("Extrude", "Modern_Extrude", None),
+            ("Revolve", "Modern_Revolve", None),
+            ("Sweep", "Modern_Sweep", None),
+            ("Loft", "Modern_Loft", None),
+            ("Create Form", "Modern_Form", None),
+            ("Patch",
+             _existing("SurfaceGui", "Surface_Filling"),
+             None),
+            ("Offset", _existing("", "Part_Offset"), None),
+            ("Ruled",
+             _existing("", "Part_RuledSurface"), None),
+        )),
+        ("Modify", (
+            ("Trim", None,
+             "Trimming a surface with another surface or "
+             "a sketch is not available yet in the "
+             "modern tools."),
+            ("Extend",
+             _existing("SurfaceGui",
+                       "Surface_ExtendFace"), None),
+            ("Fillet", "Modern_Fillet", None),
+            ("Stitch",
+             _existing("", "Part_CompJoinFeatures"),
+             None),
+            ("Unstitch",
+             _existing(
+                 "CompoundTools._CommandExplodeCompound",
+                 "Part_ExplodeCompound"), None),
+            ("Reverse Normal",
+             _existing("", "Part_ReverseShape"), None),
+            ("Thicken", _existing("", "Part_Offset"),
+             None),
+        )),
+        _ASSEMBLE_PANEL_UI10,
+        _CONFIGURE_PANEL_UI10,
+        _CONSTRUCT_PANEL_UI10,
+        _INSPECT_PANEL_UI10,
+        _INSERT_PANEL_UI10,
+        _SELECT_PANEL_UI10,
+    )),
+    ("Mesh", (
+        ("Create", (
+            ("Create Mesh Section Sketch", None,
+             "Making a sketch from a slice through a "
+             "mesh is not available yet in the modern "
+             "tools."),
+            ("Create Face Groups",
+             _existing("MeshGui", "Mesh_Segmentation"),
+             None),
+        )),
+        ("Prepare", (
+            ("Generate Face Groups",
+             _existing("MeshGui", "Mesh_Segmentation"),
+             None),
+            ("Direct Edit", None,
+             "Pushing and pulling mesh faces directly "
+             "is not available yet in the modern "
+             "tools. The Modify panel tools work on "
+             "the whole mesh."),
+        )),
+        ("Modify", (
+            ("Reduce",
+             _existing("MeshGui", "Mesh_Decimating"),
+             None),
+            ("Smooth",
+             _existing("MeshGui", "Mesh_Smoothing"),
+             None),
+            ("Remesh",
+             _existing("MeshGui", "Mesh_RemeshGmsh"),
+             None),
+            ("Erase and Fill",
+             _existing("MeshGui", "Mesh_FillupHoles"),
+             None),
+            ("Plane Cut",
+             _existing("MeshGui", "Mesh_TrimByPlane"),
+             None),
+            ("Combine",
+             _existing("MeshGui", "Mesh_Union"), None),
+            ("Separate",
+             _existing("MeshGui",
+                       "Mesh_SplitComponents"), None),
+            ("Convert Mesh",
+             _existing("", "Part_ShapeFromMesh"), None),
+        )),
+        _ASSEMBLE_PANEL_UI10,
+        _CONFIGURE_PANEL_UI10,
+        _CONSTRUCT_PANEL_UI10,
+        _INSPECT_PANEL_UI10,
+        _INSERT_PANEL_UI10,
+        _SELECT_PANEL_UI10,
+        ("Export", (
+            ("Export Mesh",
+             _existing("MeshGui", "Mesh_Export"), None),
+        )),
+    )),
+    ("Sheet Metal", (
+        ("Create", (
+            ("Create Sketch", "Modern_CreateSketch", None),
+            ("Flange", None, _SHEET_METAL_NOT_YET),
+            ("Bend", None, _SHEET_METAL_NOT_YET),
+        )),
+        ("Modify", (
+            ("Rip", None, _SHEET_METAL_NOT_YET),
+            ("Fold", None, _SHEET_METAL_NOT_YET),
+            ("Unfold", None, _SHEET_METAL_NOT_YET),
+            ("Refold", None, _SHEET_METAL_NOT_YET),
+            ("Create Flat Pattern", None,
+             _SHEET_METAL_NOT_YET),
+            ("Sheet Metal Rules", None,
+             _SHEET_METAL_NOT_YET),
+        )),
+        _ASSEMBLE_PANEL_UI10,
+        _CONFIGURE_PANEL_UI10,
+        _CONSTRUCT_PANEL_UI10,
+        _INSPECT_PANEL_UI10,
+        _INSERT_PANEL_UI10,
+        _SELECT_PANEL_UI10,
+    )),
+    ("Plastic", (
+        ("Setup", (
+            ("Plastic Rules", None,
+             "Plastic rules are not available yet in "
+             "the modern tools, so wall thickness and "
+             "draft are set tool by tool for now."),
+        )),
+        ("Create", (
+            ("Create Sketch", "Modern_CreateSketch", None),
+            ("Extrude", "Modern_Extrude", None),
+            ("Revolve", "Modern_Revolve", None),
+            ("Sweep", "Modern_Sweep", None),
+            ("Loft", "Modern_Loft", None),
+            ("Rib", None,
+             "A rib that follows a sketch to the "
+             "nearest wall is not available yet in "
+             "the modern tools. Extrude makes the "
+             "same wall by hand."),
+            ("Web", None,
+             "A web between two walls is not available "
+             "yet in the modern tools. Extrude makes "
+             "the same wall by hand."),
+            ("Boss", None,
+             "A screw boss with its hole and ribs is "
+             "not available yet in the modern tools."),
+            ("Snap Fit", None,
+             "A snap-fit hook and its catch are not "
+             "available yet in the modern tools."),
+            ("Rest", None,
+             "A rest pad for a mating part is not "
+             "available yet in the modern tools."),
+            ("Lip", None,
+             "A lip-and-groove edge around a shell is "
+             "not available yet in the modern tools."),
+        )),
+        ("Modify", (
+            ("Shell", "Modern_Shell", None),
+            ("Draft",
+             _existing("", "PartDesign_Draft"), None),
+            ("Fillet", "Modern_Fillet", None),
+            ("Chamfer", "Modern_Chamfer", None),
+        )),
+        _ASSEMBLE_PANEL_UI10,
+        _CONSTRUCT_PANEL_UI10,
+        _INSPECT_PANEL_UI10,
+        _INSERT_PANEL_UI10,
+        _SELECT_PANEL_UI10,
+    )),
+    # Manage / Utilities / Automation: contents were not
+    # captured in the inventory sources.  Best inventory
+    # read, flagged for Neal's screenshots; every tool
+    # here is a real command or says why not.
+    ("Manage", (
+        ("Settings", (
+            ("Modern Display settings",
+             "ModernDisplay_Settings", None),
+            ("Key map", "ModernDisplay_KeyMap", None),
+            ("Command palette",
+             "ModernDisplay_CommandPalette", None),
+            ("Preferences",
+             _existing("", "Std_DlgPreferences"), None),
+            ("Customize",
+             _existing("", "Std_DlgCustomize"), None),
+        )),
+        ("Parameters", (
+            ("Change Parameters", None,
+             "A table of named values for the whole "
+             "design is not available yet in the "
+             "modern tools. Values can still be set "
+             "in each tool panel."),
+            ("Spreadsheet",
+             _existing("SpreadsheetGui",
+                       "Spreadsheet_CreateSheet"), None),
+        )),
+        ("History", (
+            ("Versions", "Modern_Versions", None),
+            ("Macros", "Modern_Macros", None),
+        )),
+        ("Inspect", (
+            ("Assembly diagnostics",
+             "Modern_AssemblyDiagnostics", None),
+            ("Bill of materials",
+             "Modern_AssemblyBom", None),
+            ("Check Geometry",
+             _existing("", "Part_CheckGeometry"), None),
+        )),
+    )),
+    ("Utilities", (
+        ("Make", (
+            ("3D Print", None,
+             "Sending a part to a printer is not "
+             "available yet in the modern tools. "
+             "Export Mesh on the Mesh tab writes a "
+             "printable file."),
+            ("Export", _existing("", "Std_Export"),
+             None),
+            ("Export Mesh",
+             _existing("MeshGui", "Mesh_Export"), None),
+        )),
+        ("Check", (
+            ("Measure", _existing("", "Std_Measure"),
+             None),
+            ("Interference",
+             "Modern_AssemblyInterference", None),
+            ("Check Geometry",
+             _existing("", "Part_CheckGeometry"), None),
+        )),
+        ("Add-Ins", (
+            ("Scripts and Add-Ins",
+             _existing("", "Std_AddonMgr"), None),
+            ("Macros", "Modern_Macros", None),
+        )),
+    )),
+    ("Automation", (
+        ("Automation", (
+            ("Macros", "Modern_Macros", None),
+            ("Record Macro",
+             _existing("", "Std_DlgMacroRecord"), None),
+            ("Run Macro",
+             _existing("", "Std_DlgMacroExecute"), None),
+            ("Command palette",
+             "ModernDisplay_CommandPalette", None),
+        )),
+    )),
+)
+
+
+def remaining_tab_panels(tab_name):
+    """UI-10 panels for a remaining tab, or ()."""
+    for name, panels in REMAINING_TABS_UI10:
+        if name == tab_name:
+            return panels
+    return ()
+
+
 # Sketch is a contextual tab in the reference layout (UI-6):
 # it appends after Automation while a sketch is in edit and
 # hides again when the edit finishes.  Panel order is the
@@ -536,6 +951,10 @@ def ribbon_tab_names():
 def ribbon_panels(tab_name):
     if tab_name == SKETCH_TAB_NAME:
         return SKETCH_TAB_PANELS
+    if remaining_tabs_enabled():
+        panels = remaining_tab_panels(tab_name)
+        if panels:
+            return panels
     for name, panels in RIBBON_TABS:
         if name == tab_name:
             return panels
@@ -749,6 +1168,38 @@ def set_icons_enabled(enabled):
         group = App.ParamGet(_Registry.PARAM_GROUP)
         group.SetBool(
             _Registry.toggle("modern_chrome_icons")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    if _RIBBON is not None:
+        _RIBBON.refresh_icons()
+
+
+def remaining_tabs_enabled():
+    """The UI-10 D8 switch, default ON: the remaining
+    tabs (Surface, Mesh, Sheet Metal, Plastic, Manage,
+    Utilities, Automation) carry their full tool lists,
+    mapped to real commands where they exist and disabled
+    with a plain-words reason where they do not.  OFF
+    restores the UI-9 tabs exactly."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle(
+                "modern_chrome_remaining_tabs")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_remaining_tabs_enabled(enabled):
+    """Persist the remaining-tabs switch and rebuild the
+    current tab now, so the tools follow at once."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle(
+                "modern_chrome_remaining_tabs")["param"],
             bool(enabled))
     except Exception:
         pass
@@ -1136,9 +1587,34 @@ def _tool_icon(command, label=None):
         except Exception:
             pass
         return None
+    if command.startswith(_EXISTING_COMMAND_PREFIX):
+        # Icons switch off: the mapped command's own
+        # earlier picture, where it has one.
+        try:
+            import FreeCADGui as Gui
+
+            _module, real = _existing_parts(command)
+            if _module:
+                __import__(_module)
+            info = Gui.Command.get(real).getInfo()
+            pixmap = info.get("pixmap") or ""
+            if pixmap:
+                icon = Gui.getIcon(pixmap)
+                if icon is not None and not icon.isNull():
+                    return icon
+        except Exception:
+            pass
+        return None
     import ModernDisplayCmd
 
     return ModernDisplayCmd.modern_command_icon(command)
+
+
+def _existing_parts(command):
+    """(module, real command) for a UI-10 mapped tool."""
+    rest = command[len(_EXISTING_COMMAND_PREFIX):]
+    module, _sep, real = rest.partition(":")
+    return module, real
 
 
 def _run_ribbon_command(command):
@@ -1164,6 +1640,29 @@ def _run_ribbon_command(command):
         return
     import FreeCADGui as Gui
 
+    if command.startswith(_EXISTING_COMMAND_PREFIX):
+        # UI-10 mapped tool: load the module that
+        # registers the real command, run it, then come
+        # back to the modern workbench -- those commands
+        # switch the active workbench themselves
+        # (measured) and the chrome is home.  The
+        # command's dialog stays open across the return
+        # (measured).  Not recorded for Repeat: Repeat
+        # runs modern tools, and this wrapper is what
+        # makes the mapped tool safe to run here.
+        module, real = _existing_parts(command)
+        if module:
+            __import__(module)
+        Gui.runCommand(real)
+        try:
+            active = Gui.activeWorkbench()
+            if active is None or active.name() != \
+                    "ModernDisplayWorkbench":
+                Gui.activateWorkbench(
+                    "ModernDisplayWorkbench")
+        except Exception:
+            pass
+        return
     note_command_run(command)
     Gui.runCommand(command)
 
@@ -2111,9 +2610,26 @@ class _Ribbon(object):
                     self.LARGE_ICON, self.LARGE_ICON))
                 button.setToolButtonStyle(
                     QtCore.Qt.ToolButtonTextUnderIcon)
-                button.setText(self._wrap_label(label, 12))
+                wrapped = self._wrap_label(label, 12)
+                button.setText(wrapped)
                 font = button.font()
-                font.setPointSize(9)
+                # UI-10: a long large-tool name (Create
+                # Mesh Section Sketch, Export Mesh, Modern
+                # Display settings) elided at 9 pt in the
+                # fixed large button -- measured in the
+                # UI-10 screenshots.  Long names set
+                # smaller so every word shows; short names
+                # are unchanged.
+                lines = wrapped.split("\n")
+                if len(lines) > 2:
+                    button.setIconSize(QtCore.QSize(
+                        24, 24))
+                    font.setPointSize(8)
+                elif max(len(line)
+                         for line in lines) > 10:
+                    font.setPointSizeF(7.5)
+                else:
+                    font.setPointSize(9)
                 button.setFont(font)
             else:
                 button.setFixedSize(self.COMPACT_WIDTH,

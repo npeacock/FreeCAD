@@ -79,6 +79,7 @@ SET(ModernDisplay_Test_SRCS
     ModernDisplayTests/verify_ui7_gui.py
     ModernDisplayTests/verify_ui8_gui.py
     ModernDisplayTests/verify_ui9_gui.py
+    ModernDisplayTests/verify_ui10_gui.py
     ModernDisplayTests/run_gui_gates.py
     ModernDisplayTests/update_manifest.py
     ModernDisplayTests/README.md

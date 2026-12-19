@@ -168,7 +168,8 @@ def run():
     # UI-7: + marking menu toggle in Settings.
     # UI-8: + panel placement toggle in Settings.
     # UI-9: + tool icons toggle in Settings.
-    check("s14b_strip_button_count", len(strip_btns) == 72,
+    # UI-10: + remaining tabs' tools toggle in Settings.
+    check("s14b_strip_button_count", len(strip_btns) == 73,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -199,6 +200,7 @@ def run():
         "ModernStrip_MarkingMenu",
         "ModernStrip_PanelPlacement",
         "ModernStrip_ToolIcons",
+        "ModernStrip_RemainingTabs",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -261,6 +263,7 @@ def run():
     # UI-7: + Marking menu.
     # UI-8: + Panel placement.
     # UI-9: + Tool icons.
+    # UI-10: + Remaining tabs' tools.
     check("s14b_strip_task_labels",
           task_texts == ["Application bar", "Assembly",
                          "Assembly status banner",
@@ -271,7 +274,9 @@ def run():
                          "Double-click edit", "First-run welcome",
                          "Form tools", "Guided joint panel",
                          "Instant3D", "Marking menu", "Modern chrome layout",
-                         "Panel placement", "Part", "Ribbon tool sizing",
+                         "Panel placement", "Part",
+                         "Remaining tabs' tools",
+                         "Ribbon tool sizing",
                          "S-key quick bar",
                          "Selection readout",
                          "Selection-driven ribbon switching",
@@ -279,7 +284,8 @@ def run():
                          "Show Assembly tools",
                          "Show Macros",
                          "Show Versions", "Sketch", "Sketch health",
-                         "Sketch tab", "Solid", "Surface", "Tool icons",
+                         "Sketch tab", "Solid", "Surface",
+                         "Tool icons",
                          "View cube and navigation bar"],
           "%s" % (task_texts,))
     clarify = find_button(strip, "ModernClarifyButton")
