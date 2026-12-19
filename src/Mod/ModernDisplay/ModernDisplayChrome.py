@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Modern chrome layout (UI-1 to UI-5): toggleable chrome shell.
+"""Modern chrome layout (UI-1 to UI-6): toggleable chrome shell.
 
 When the ``modern_chrome`` switch is ON (default OFF), the main
 window takes the modern layout experienced designers expect: a
@@ -61,6 +61,28 @@ hidden while ours is up and restored exactly when the
 switch or the chrome goes off.  OFF is the UI-4 window
 exactly, honest placeholder label back in the ribbon.
 
+UI-6 adds the contextual Sketch tab (switch
+``modern_chrome_sketch_tab``, default ON): entering sketch
+edit appends a Sketch tab after Automation and makes it
+current, with Create / Modify / Constraints / Dimensions /
+Configure / Inspect / Insert / Select / Finish Sketch
+panels in reference order, mapped to the existing sketch
+tools (constraint buttons arm the same constraint modes the
+sketch palette arms; unbuilt tools are disabled with a
+plain-words reason).  Finish Sketch is the prominent green
+end panel and really closes the edit.  Finishing restores
+the tab that was current before the sketch.  The sketch
+palette stays as the right-hand dock while sketching (and
+is the fallback when the chrome or this switch is off);
+the stock sketch task dock, which floats over the canvas,
+is hidden while the Sketch tab is up (a guided panel still
+gets it) and returns when the switch goes off.
+While sketching, the view cube flattens to the facing
+plane label (TOP / FRONT / RIGHT, or SKETCH on an angled
+plane); clicking it looks straight at the sketch plane.
+OFF is the UI-5 window exactly: no Sketch tab, the ribbon
+keeps its tab in sketch edit, and the cube stays a cube.
+
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
 time, the task strip (for its Settings popup) and timeline.
@@ -77,8 +99,8 @@ BROWSER_DOCK_TITLE = "Browser"
 
 # Docks that stay visible in chrome mode (ours).  The task strip
 # is replaced by the ribbon; the sketch palette is hidden at
-# takeover but may still appear when a sketch enters edit (the
-# contextual sketch tab is a later piece).
+# takeover but appears when a sketch enters edit (UI-6: it
+# stays beside the Sketch tab, as in the reference layout).
 _KEEP_VISIBLE_DOCKS = (
     RIBBON_DOCK_OBJECT_NAME,
     BROWSER_DOCK_OBJECT_NAME,
@@ -356,44 +378,148 @@ RIBBON_TABS = (
     )),
 )
 
-# Sketch is a contextual tab in the reference layout: it
-# replaces the ribbon while a sketch is in edit.  UI-1 keeps
-# the sketch palette for that (later piece); the tab data is
-# recorded here so the plan and the gate share one list.
+# Sketch is a contextual tab in the reference layout (UI-6):
+# it appends after Automation while a sketch is in edit and
+# hides again when the edit finishes.  Panel order is the
+# reference order (clone plan UI-6 + inventory section 4):
+# Create / Modify / Constraints / Dimensions / Configure /
+# Inspect / Insert / Select / Finish Sketch.  Tools map to
+# the existing sketch commands; constraint tools carry a
+# "ModernChromeConstraint:<key>" pseudo-command that arms
+# the same constraint mode the sketch palette arms, and
+# Finish Sketch carries its own pseudo-command, because
+# neither is a registered command.  Unbuilt tools are
+# disabled with a plain-words reason, never faked.
+SKETCH_TAB_NAME = "Sketch"
+_FINISH_SKETCH_COMMAND = "ModernChromeFinishSketch"
+_CONSTRAINT_COMMAND_PREFIX = "ModernChromeConstraint:"
+
+
+def _constraint_command(key):
+    return _CONSTRAINT_COMMAND_PREFIX + key
+
+
 SKETCH_TAB_PANELS = (
     ("Create", (
-        "Line", "Rectangle", "Circle", "Arc", "Polygon",
-        "Ellipse", "Slot", "Spline", "Conic Curve", "Point",
-        "Text", "Mirror", "Circular Pattern",
-        "Rectangular Pattern", "Project / Include",
+        ("Line", "Modern_Line", None),
+        ("Rectangle", "Modern_Rectangle", None),
+        ("Circle", "Modern_Circle", None),
+        ("Arc", "Modern_Arc", None),
+        ("Polygon", "Modern_Polygon", None),
+        ("Ellipse", "Modern_Ellipse", None),
+        ("Slot", "Modern_Slot", None),
+        ("Spline", "Modern_Spline", None),
+        ("Conic Curve", None,
+         "Conic curves are not available yet in the "
+         "modern sketch tools."),
+        ("Point", "Modern_Point", None),
+        ("Text", "Modern_Text", None),
+        ("Centreline", "Modern_SketchCentreline", None),
+        ("Mirror", "Modern_SketchMirror", None),
+        ("Circular Pattern", "Modern_SketchCircPattern",
+         None),
+        ("Rectangular Pattern", "Modern_SketchRectPattern",
+         None),
+        ("Project / Include", "Modern_SketchProject", None),
     )),
     ("Modify", (
-        "Fillet", "Trim", "Extend", "Break", "Sketch Scale",
-        "Offset", "Move/Copy",
+        ("Fillet", "Modern_SketchFillet", None),
+        ("Chamfer", "Modern_SketchChamfer", None),
+        ("Trim", "Modern_Trim", None),
+        ("Extend", "Modern_Extend", None),
+        ("Break", "Modern_Break", None),
+        ("Offset", "Modern_Offset", None),
+        ("Sketch Scale", "Modern_SketchScale", None),
+        ("Move", "Modern_SketchMove", None),
+        ("Copy", "Modern_SketchCopy", None),
     )),
     ("Constraints", (
-        "Coincident", "Collinear", "Concentric", "Midpoint",
-        "Fix/UnFix", "Parallel", "Perpendicular",
-        "Horizontal/Vertical", "Tangent", "Equal",
-        "Symmetry", "Curvature",
+        ("Coincident", _constraint_command("coincident"),
+         None),
+        ("Parallel", _constraint_command("parallel"), None),
+        ("Perpendicular",
+         _constraint_command("perpendicular"), None),
+        ("Horizontal/Vertical",
+         _constraint_command("horver"), None),
+        ("Equal", _constraint_command("equal"), None),
+        ("Midpoint", _constraint_command("midpoint"), None),
+        ("Symmetry", _constraint_command("symmetric"), None),
+        ("Tangent", _constraint_command("tangent"), None),
+        ("Concentric", _constraint_command("concentric"),
+         None),
+        ("Fix/UnFix", _constraint_command("fixed"), None),
+        ("Collinear", _constraint_command("colinear"), None),
+        ("Curvature", None,
+         "Curvature is not available yet \u2014 sketches "
+         "cannot hold a curvature constraint in this "
+         "version."),
     )),
-    ("Configure", ("Configure",)),
-    ("Inspect", ("Measure", "Sketch Dimension")),
-    ("Insert", ("Insert DXF", "Insert SVG", "Insert Image")),
-    ("Select", ("Selection Filters", "Selection Sets")),
-    ("Finish Sketch", ("Finish Sketch",)),
+    ("Dimensions", (
+        ("Dimension", "Modern_Dimension", None),
+        ("Toggle Driving",
+         "Modern_ToggleDimensionDriving", None),
+        ("Clean Up Sketch", "Modern_SketchCleanup", None),
+    )),
+    _CONFIGURE_PANEL,
+    ("Inspect", (
+        ("Measure", None, _NOT_YET),
+        ("Sketch Dimension", "Modern_Dimension", None),
+    )),
+    ("Insert", (
+        ("Insert DXF", None,
+         "Inserting a DXF file into a sketch is not "
+         "available yet. Project / Include in the Create "
+         "panel brings in existing geometry."),
+        ("Insert SVG", None,
+         "Inserting an SVG file into a sketch is not "
+         "available yet."),
+        ("Insert Image", None,
+         "Inserting an image into a sketch is not "
+         "available yet."),
+    )),
+    _SELECT_PANEL,
+    ("Finish Sketch", (
+        ("Finish Sketch", _FINISH_SKETCH_COMMAND, None),
+    )),
 )
 
 
 def ribbon_tab_names():
-    return tuple(name for name, _panels in RIBBON_TABS)
+    # The Sketch tab is contextual: its button exists in the
+    # row but stays hidden until a sketch enters edit (UI-6).
+    return tuple(name for name, _panels in RIBBON_TABS) \
+        + (SKETCH_TAB_NAME,)
 
 
 def ribbon_panels(tab_name):
+    if tab_name == SKETCH_TAB_NAME:
+        return SKETCH_TAB_PANELS
     for name, panels in RIBBON_TABS:
         if name == tab_name:
             return panels
     return ()
+
+
+def _sketch_in_edit():
+    """The sketch currently in edit, or None.  Read directly
+    from the Gui document, the same read the sketch palette
+    poll makes, so the chrome needs no sketch-module import
+    on its poll tick."""
+    try:
+        import FreeCADGui as Gui
+
+        gui_doc = Gui.ActiveDocument
+        in_edit = (gui_doc.getInEdit()
+                   if gui_doc is not None else None)
+        if in_edit is None:
+            return None
+        obj = getattr(in_edit, "Object", None)
+        if obj is None or not obj.isDerivedFrom(
+                "Sketcher::SketchObject"):
+            return None
+        return obj
+    except Exception:
+        return None
 
 
 def chrome_enabled():
@@ -531,6 +657,35 @@ def set_viewcube_enabled(enabled):
     refresh_viewcube_nav()
 
 
+def sketch_tab_enabled():
+    """The UI-6 D8 switch, default ON: the contextual Sketch
+    tab in sketch edit, with the view cube flattened to the
+    facing plane label.  OFF restores the UI-5 window
+    exactly (no Sketch tab, cube stays a cube, the sketch
+    palette is the sketch home)."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle("modern_chrome_sketch_tab")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_sketch_tab_enabled(enabled):
+    """Persist the Sketch-tab switch and apply it now."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle("modern_chrome_sketch_tab")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    if _RIBBON is not None:
+        _RIBBON.refresh_sketch_tab(force_enter=bool(enabled))
+    refresh_viewcube_nav()
+
+
 # ---------------------------------------------------------------------------
 # Takeover / restore
 # ---------------------------------------------------------------------------
@@ -542,8 +697,8 @@ _NAV = None        # live view-cube/navigation overlay
 _GUARD_TIMER = None
 
 # Docks the guard never hides: ours, plus the sketch palette
-# (it appears when a sketch enters edit; the contextual
-# sketch tab replaces it in a later piece).
+# (it appears when a sketch enters edit and stays beside
+# the UI-6 Sketch tab).
 _GUARD_KEEP_DOCKS = _KEEP_VISIBLE_DOCKS + (
     "ModernSketchPaletteDock",
 )
@@ -578,6 +733,18 @@ def _guard_tick():
         panel_open = bool(Gui.Control.activeDialog())
     except Exception:
         panel_open = False
+    if panel_open and sketch_tab_enabled() \
+            and _sketch_in_edit() is not None:
+        # UI-6: the sketch task dialog counts as an open
+        # dialog, but its dock floats over the canvas and
+        # the palette + Sketch tab replace it.  Only a real
+        # guided panel keeps the Tasks dock in sketch edit.
+        try:
+            import ModernDisplayGuided as Guided
+
+            panel_open = bool(Guided.guided_panel_open())
+        except Exception:
+            panel_open = False
     for dock in mw.findChildren(QtWidgets.QDockWidget):
         name = dock.objectName()
         if name in _GUARD_KEEP_DOCKS:
@@ -629,6 +796,38 @@ def _visibility_snapshot(mw):
     return snap
 
 
+def _show_sketch_palette_if_editing(mw):
+    """The palette shows on sketch-session start only, so a
+    chrome takeover/restore mid-edit (which hides it with
+    the stock docks / restores its hidden snapshot) must
+    put it back: it is the sketch home beside the Sketch
+    tab, and the fallback when the chrome is off.  The
+    stock sketch task dock follows the Sketch tab: hidden
+    while it is up, back when the switch or chrome is off
+    (the earlier sketch window exactly)."""
+    if _sketch_in_edit() is None:
+        return
+    from PySide import QtWidgets
+
+    dock = mw.findChild(QtWidgets.QDockWidget,
+                        "ModernSketchPaletteDock")
+    if dock is not None:
+        dock.show()
+    tasks = mw.findChild(QtWidgets.QDockWidget, "Tasks")
+    if tasks is not None:
+        panel_open = False
+        try:
+            import ModernDisplayGuided as Guided
+
+            panel_open = bool(Guided.guided_panel_open())
+        except Exception:
+            panel_open = False
+        tasks.setVisible(
+            panel_open
+            or not (chrome_is_applied()
+                    and sketch_tab_enabled()))
+
+
 def apply_chrome():
     """Show ribbon + browser + timeline; hide stock menus,
     toolbars and docks (snapshot first, for exact restore).
@@ -673,11 +872,14 @@ def apply_chrome():
     for dock in mw.findChildren(QtWidgets.QDockWidget):
         if dock.objectName() not in _KEEP_VISIBLE_DOCKS:
             dock.hide()
+    _show_sketch_palette_if_editing(mw)
     if ribbon_dock is not None:
         ribbon_dock.raise_()
     if browser_dock is not None:
         browser_dock.raise_()
     _start_guard(mw)
+    if _RIBBON is not None:
+        _RIBBON.refresh_sketch_tab()
     refresh_viewcube_nav()
     if keep_size is not None and mw.size() != keep_size:
         mw.resize(keep_size)
@@ -718,6 +920,11 @@ def remove_chrome():
             dock.hide()
     snap = _SNAPSHOT
     _SNAPSHOT = None
+    if _RIBBON is not None:
+        # Chrome off in sketch edit: the Sketch tab goes away
+        # and the earlier tab is restored for the next
+        # takeover; the palette stays as the fallback.
+        _RIBBON.refresh_sketch_tab()
     if snap is None:
         return True
     menu_bar = mw.menuBar()
@@ -729,6 +936,7 @@ def remove_chrome():
     for dock in mw.findChildren(QtWidgets.QDockWidget):
         if dock.objectName() in snap["docks"]:
             dock.setVisible(bool(snap["docks"][dock.objectName()]))
+    _show_sketch_palette_if_editing(mw)
     return True
 
 
@@ -748,7 +956,95 @@ def ensure_chrome():
 # Ribbon widget
 # ---------------------------------------------------------------------------
 
+# Stock pixmap per constraint key for the Sketch tab buttons
+# (the same set the sketch palette uses; Curvature has none
+# and its button is disabled with the reason).
+_CONSTRAINT_ICONS = {
+    "horver": "Constraint_Horizontal",
+    "coincident": "Constraint_PointOnPoint",
+    "tangent": "Constraint_Tangent",
+    "equal": "Constraint_EqualLength",
+    "perpendicular": "Constraint_Perpendicular",
+    "parallel": "Constraint_Parallel",
+    "fixed": "Constraint_Block",
+    "midpoint": "Constraint_Symmetric",
+    "concentric": "Constraint_PointOnPoint",
+    "colinear": "Constraint_Parallel",
+    "symmetric": "Constraint_Symmetric",
+}
+
+
+def _tool_icon(command):
+    """Icon for a ribbon tool: the registered command's icon,
+    or the stock constraint / finish icon for the UI-6
+    pseudo-commands."""
+    if command is None:
+        return None
+    if command == _FINISH_SKETCH_COMMAND:
+        # Drawn by us: green circle, white check (the stock
+        # close-sketch pixmap resolves to a question mark in
+        # this build -- measured in the UI-6 screenshot).
+        try:
+            from PySide import QtCore, QtGui
+
+            image = QtGui.QPixmap(32, 32)
+            image.fill(QtCore.Qt.transparent)
+            painter = QtGui.QPainter(image)
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            painter.setBrush(QtGui.QColor(46, 125, 50))
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.drawEllipse(2, 2, 28, 28)
+            painter.setPen(QtGui.QPen(
+                QtGui.QColor(255, 255, 255), 4,
+                QtCore.Qt.SolidLine, QtCore.Qt.RoundCap,
+                QtCore.Qt.RoundJoin))
+            painter.drawPolyline(QtGui.QPolygonF([
+                QtCore.QPointF(9, 17), QtCore.QPointF(14, 22),
+                QtCore.QPointF(23, 10)]))
+            painter.end()
+            return QtGui.QIcon(image)
+        except Exception:
+            return None
+    pixmap = None
+    if command.startswith(_CONSTRAINT_COMMAND_PREFIX):
+        pixmap = _CONSTRAINT_ICONS.get(
+            command[len(_CONSTRAINT_COMMAND_PREFIX):])
+    if pixmap:
+        try:
+            import FreeCADGui as Gui
+
+            icon = Gui.getIcon(pixmap)
+            if icon is not None and not icon.isNull():
+                return icon
+        except Exception:
+            pass
+        return None
+    import ModernDisplayCmd
+
+    return ModernDisplayCmd.modern_command_icon(command)
+
+
 def _run_ribbon_command(command):
+    if command == _FINISH_SKETCH_COMMAND:
+        import ModernDisplaySketch as Sketch
+
+        Sketch.finish_sketch()
+        return
+    if command.startswith(_CONSTRAINT_COMMAND_PREFIX):
+        # Arm the same constraint mode the sketch palette
+        # arms; clicking the armed constraint again disarms.
+        key = command[len(_CONSTRAINT_COMMAND_PREFIX):]
+        import ModernDisplaySketch as Sketch
+
+        manager = Sketch.dimension_manager()
+        if manager is None:
+            return
+        if (manager.constraint_tool_active()
+                and manager.constraint_tool_key() == key):
+            manager.cancel_constraint_tool()
+        else:
+            manager.start_constraint_tool(key)
+        return
     import FreeCADGui as Gui
 
     Gui.runCommand(command)
@@ -813,6 +1109,13 @@ class _Ribbon(object):
             button.clicked.connect(
                 lambda _checked=False, tab=name:
                     self.show_tab(tab))
+            if name == SKETCH_TAB_NAME:
+                # Contextual (UI-6): hidden until a sketch
+                # enters edit; refresh_sketch_tab owns it.
+                button.setToolTip(
+                    "Sketch tools for the sketch being "
+                    "edited.")
+                button.hide()
             tab_row.addWidget(button)
             self._tab_buttons[name] = button
         tab_row.addStretch(1)
@@ -865,6 +1168,8 @@ class _Ribbon(object):
         self._rule_widgets = []
         self._tool_buttons = {}
         self.current_tab = None
+        self._pre_sketch_tab = None
+        self._sketch_editing = False
         self.visible_compact = None
         self.panels_collapsed = False
         self._built_key = None
@@ -872,6 +1177,16 @@ class _Ribbon(object):
         self._install_resize_watcher()
         self.show_tab("Solid")
         self.refresh_appbar()
+        # UI-6: no stable signal for sketch-edit entry/exit,
+        # so poll, the same pattern the sketch palette and
+        # the application bar use.  Cheap in steady state:
+        # one getInEdit read per tick.
+        self._sketch_timer = QtCore.QTimer(self.widget)
+        self._sketch_timer.setInterval(250)
+        self._sketch_timer.timeout.connect(
+            self.refresh_sketch_tab)
+        self._sketch_timer.start()
+        self.refresh_sketch_tab()
 
     # -- sizing choice ------------------------------------------------
 
@@ -983,6 +1298,78 @@ class _Ribbon(object):
         flips, so the change is visible at once."""
         if self.current_tab is not None:
             self.show_tab(self.current_tab, force=True)
+
+    def refresh_sketch_tab(self, force_enter=False):
+        """UI-6 contextual Sketch tab state machine.
+
+        Entering sketch edit (chrome on, switch on) appends
+        the Sketch tab and makes it current, remembering the
+        tab that was current.  The other tabs stay clickable
+        while sketching and the poll never yanks the user
+        back.  Leaving the edit (or switching the Sketch tab
+        or the chrome off) hides the tab and, when Sketch is
+        current, restores the remembered tab."""
+        editing = bool(
+            sketch_tab_enabled()
+            and chrome_is_applied()
+            and _sketch_in_edit() is not None)
+        button = self._tab_buttons.get(SKETCH_TAB_NAME)
+        if button is not None:
+            button.setVisible(editing)
+        if editing and not self._sketch_editing:
+            if self.current_tab != SKETCH_TAB_NAME:
+                self._pre_sketch_tab = self.current_tab
+                self.show_tab(SKETCH_TAB_NAME)
+        elif editing and force_enter:
+            if self.current_tab != SKETCH_TAB_NAME:
+                self._pre_sketch_tab = self.current_tab
+                self.show_tab(SKETCH_TAB_NAME)
+        elif not editing and self._sketch_editing:
+            if self.current_tab == SKETCH_TAB_NAME:
+                self.show_tab(self._pre_sketch_tab or "Solid")
+            self._pre_sketch_tab = None
+        self._sketch_editing = editing
+        mw = _main_window()
+        if mw is not None:
+            _show_sketch_palette_if_editing(mw)
+        if editing and self.current_tab == SKETCH_TAB_NAME:
+            self._sync_constraint_buttons()
+
+    def _sync_constraint_buttons(self):
+        """Check the armed constraint's ribbon button, the
+        same state the sketch palette shows.  Never creates
+        the manager just to read it."""
+        try:
+            import ModernDisplaySketch as Sketch
+
+            manager = getattr(Sketch, "_DIMENSION_MANAGER",
+                              None)
+            armed = (manager.constraint_tool_key()
+                     if manager is not None
+                     and manager.constraint_tool_active()
+                     else None)
+        except Exception:
+            armed = None
+        for info in self._panel_info:
+            if info["name"] != "Constraints":
+                continue
+            for (label, command, _reason), action in zip(
+                    info["all_tools"],
+                    info["dropdown_actions"]):
+                if command and command.startswith(
+                        _CONSTRAINT_COMMAND_PREFIX):
+                    key = command[
+                        len(_CONSTRAINT_COMMAND_PREFIX):]
+                    action.setCheckable(True)
+                    action.setChecked(key == armed)
+            for (label, command, _reason), button in zip(
+                    info["visible_tools"], info["buttons"]):
+                if command and command.startswith(
+                        _CONSTRAINT_COMMAND_PREFIX):
+                    key = command[
+                        len(_CONSTRAINT_COMMAND_PREFIX):]
+                    button.setCheckable(True)
+                    button.setChecked(key == armed)
 
 
     # -- application bar (UI-3) ---------------------------------------
@@ -1456,8 +1843,6 @@ class _Ribbon(object):
 
     def _tool_action(self, menu, panel_name, label, command,
                      reason):
-        import ModernDisplayCmd
-
         action = menu.addAction(label)
         action.setObjectName(
             "ModernChromeDropdownTool_%s_%s"
@@ -1467,7 +1852,7 @@ class _Ribbon(object):
             action.setToolTip(
                 "%s. %s" % (label, reason or _NOT_YET))
         else:
-            icon = ModernDisplayCmd.modern_command_icon(command)
+            icon = _tool_icon(command)
             if icon is not None:
                 action.setIcon(icon)
             action.setToolTip(label)
@@ -1507,8 +1892,6 @@ class _Ribbon(object):
         name + chevron opening the full tool list."""
         from PySide import QtCore, QtWidgets
 
-        import ModernDisplayCmd
-
         panel = QtWidgets.QWidget(self._panel_host)
         panel.setObjectName("ModernChromePanel_" + panel_name)
         panel.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
@@ -1529,8 +1912,7 @@ class _Ribbon(object):
             button.setAccessibleName(label)
             icon = None
             if command is not None:
-                icon = ModernDisplayCmd.modern_command_icon(
-                    command)
+                icon = _tool_icon(command)
             if large:
                 button.setFixedSize(self.LARGE_WIDTH,
                                     self.LARGE_HEIGHT)
@@ -1572,6 +1954,19 @@ class _Ribbon(object):
                 button.clicked.connect(
                     lambda _checked=False, cmd=command:
                         _run_ribbon_command(cmd))
+            if command == _FINISH_SKETCH_COMMAND:
+                # The prominent end panel: big green Finish
+                # Sketch, as in the reference layout.
+                button.setStyleSheet(
+                    "QToolButton { background: #2e7d32; "
+                    "color: white; font-weight: bold; "
+                    "border-radius: 6px; }")
+                button.setToolTip(
+                    "Finish Sketch: close the sketch and "
+                    "return to the feature flow.")
+            if command and command.startswith(
+                    _CONSTRAINT_COMMAND_PREFIX):
+                button.setCheckable(True)
             tools_row.addWidget(button)
             buttons.append(button)
             if label not in self._tool_buttons:
@@ -1617,14 +2012,14 @@ class _Ribbon(object):
             "dropdown_labels": [t[0] for t in tools],
             "dropdown_actions": actions,
             "all_labels": [t[0] for t in tools],
+            "all_tools": list(tools),
+            "visible_tools": list(visible_tools),
         }
 
     def _build_ui1_panel(self, panel_name, tools):
         """UI-1 panel, unchanged: first four text buttons, a
         chevron button for the remainder, plain caption."""
         from PySide import QtCore, QtWidgets
-
-        import ModernDisplayCmd
 
         panel = QtWidgets.QWidget(self._panel_host)
         panel.setObjectName("ModernChromePanel_" + panel_name)
@@ -1644,14 +2039,24 @@ class _Ribbon(object):
                 button.setToolTip(
                     "%s. %s" % (label, reason or _NOT_YET))
             else:
-                icon = ModernDisplayCmd.modern_command_icon(
-                    command)
+                icon = _tool_icon(command)
                 if icon is not None:
                     button.setIcon(icon)
                 button.setToolTip(label)
                 button.clicked.connect(
                     lambda _checked=False, cmd=command:
                         _run_ribbon_command(cmd))
+            if command == _FINISH_SKETCH_COMMAND:
+                button.setStyleSheet(
+                    "QPushButton { background: #2e7d32; "
+                    "color: white; font-weight: bold; "
+                    "border-radius: 6px; }")
+                button.setToolTip(
+                    "Finish Sketch: close the sketch and "
+                    "return to the feature flow.")
+            if command and command.startswith(
+                    _CONSTRAINT_COMMAND_PREFIX):
+                button.setCheckable(True)
             tools_row.addWidget(button)
             buttons.append(button)
             self._tool_buttons[label] = button
@@ -1675,8 +2080,7 @@ class _Ribbon(object):
                     action.setToolTip(
                         "%s. %s" % (label, reason or _NOT_YET))
                 else:
-                    icon = ModernDisplayCmd \
-                        .modern_command_icon(command)
+                    icon = _tool_icon(command)
                     if icon is not None:
                         action.setIcon(icon)
                     action.triggered.connect(
@@ -1703,6 +2107,8 @@ class _Ribbon(object):
             "dropdown_labels": [t[0] for t in overflow_tools],
             "dropdown_actions": actions,
             "all_labels": [t[0] for t in tools],
+            "all_tools": list(tools),
+            "visible_tools": list(shown_tools),
         }
 
 
@@ -3093,6 +3499,38 @@ def _saved_views_for(doc):
     return {}
 
 
+def sketch_plane_label(normal):
+    """Facing-plane label for a sketch normal (UI-6 cube
+    flattening): the standard face the normal points at
+    (TOP / FRONT / RIGHT / ...), or "SKETCH" when the plane
+    is angled and no standard face is honest.  Pure."""
+    length = sum(float(v) * float(v) for v in normal) ** 0.5
+    if length <= 0:
+        return "SKETCH"
+    unit = tuple(float(v) / length for v in normal)
+    best_label = "SKETCH"
+    best_dot = 0.9
+    for label, face_normal in _CUBE_FACES:
+        dot = sum(unit[i] * face_normal[i] for i in range(3))
+        if dot > best_dot:
+            best_dot = dot
+            best_label = label
+    return best_label
+
+
+def _sketch_plane(sketch):
+    """(label, normal tuple) for the sketch plane, from its
+    placement rotation applied to the local Z axis."""
+    try:
+        normal = sketch.Placement.Rotation.multVec(
+            App.Vector(0, 0, 1))
+        normal.normalize()
+        target = (normal.x, normal.y, normal.z)
+    except Exception:
+        target = (0, 0, 1)
+    return sketch_plane_label(target), target
+
+
 def _make_cube_widget(owner):
     """The cube itself: a small drawn widget.  Faces are
     projected from the live camera basis, so the cube turns
@@ -3114,6 +3552,8 @@ def _make_cube_widget(owner):
                 "snap to that view. Drag to orbit.")
             self._press = None
             self._dragged = False
+            self.flat_label = None
+            self.flat_normal = None
             home = QtWidgets.QToolButton(self)
             home.setObjectName("ModernChromeCubeHome")
             home.setText("Home")
@@ -3172,11 +3612,49 @@ def _make_cube_widget(owner):
             faces.sort(key=lambda item: item[0])
             return faces, corners, edges
 
+        def set_flat(self, label, normal):
+            """UI-6: flatten to the facing plane label while
+            sketching (label None restores the cube)."""
+            if label == self.flat_label:
+                return
+            self.flat_label = label
+            self.flat_normal = normal
+            if label is not None:
+                self.setToolTip(
+                    "Sketch view (%s): click to look "
+                    "straight at the sketch plane." % label)
+            else:
+                self.setToolTip(
+                    "View cube: click a face, edge or "
+                    "corner to snap to that view. Drag to "
+                    "orbit.")
+            self.update()
+
         def visible_face_labels(self):
+            if self.flat_label is not None:
+                return [self.flat_label]
             return [label for _f, label, _n, _p, _c
                     in self._geometry()[0]]
 
         def paintEvent(self, _event):
+            if self.flat_label is not None:
+                painter = QtGui.QPainter(self)
+                painter.setRenderHint(
+                    QtGui.QPainter.Antialiasing)
+                rect = QtCore.QRectF(28, 18, 80, 80)
+                painter.setBrush(QtGui.QColor(232, 232, 224))
+                painter.setPen(QtGui.QPen(
+                    QtGui.QColor(90, 90, 90), 1.4))
+                painter.drawRoundedRect(rect, 8, 8)
+                font = painter.font()
+                font.setBold(True)
+                font.setPointSize(13)
+                painter.setFont(font)
+                painter.setPen(QtGui.QColor(40, 40, 40))
+                painter.drawText(rect, QtCore.Qt.AlignCenter,
+                                 self.flat_label)
+                painter.end()
+                return
             faces, _corners, _edges = self._geometry()
             painter = QtGui.QPainter(self)
             painter.setRenderHint(QtGui.QPainter.Antialiasing)
@@ -3234,6 +3712,12 @@ def _make_cube_widget(owner):
             """What a click at ``pos`` means: ("corner",
             target), ("edge", target), ("face", target)
             or None.  Corners and edges win over faces."""
+            if self.flat_label is not None:
+                point = QtCore.QPointF(pos)
+                rect = QtCore.QRectF(28, 18, 80, 80)
+                if rect.contains(point):
+                    return "face", self.flat_normal
+                return None
             faces, corners, edges = self._geometry()
             point = QtCore.QPointF(pos)
             for _facing, _label, normal, _points, centre \
@@ -3285,6 +3769,18 @@ def _make_cube_widget(owner):
 
         def mouseMoveEvent(self, event):
             if self._press is None:
+                return
+            if self.flat_label is not None:
+                # Flat in sketch edit: click looks face-on;
+                # orbiting stays on the navigation bar.  A
+                # drag still counts as a drag, so releasing
+                # it does not snap.
+                pos = event.position().toPoint() \
+                    if hasattr(event, "position") \
+                    else event.pos()
+                if abs(pos.x() - self._press.x()) \
+                        + abs(pos.y() - self._press.y()) >= 4:
+                    self._dragged = True
                 return
             pos = event.position().toPoint() \
                 if hasattr(event, "position") else event.pos()
@@ -3648,6 +4144,13 @@ class _ViewCubeNav(object):
             return
         view = _active_view()
         self._hide_canvas_cube(view)
+        sketch = (_sketch_in_edit()
+                  if sketch_tab_enabled() else None)
+        if sketch is not None:
+            label, normal = _sketch_plane(sketch)
+            self.cube.set_flat(label, normal)
+        else:
+            self.cube.set_flat(None, None)
         self.cube.move(rect.right() - self.cube.width() - 10,
                        rect.top() + 8)
         self.cube.show()
@@ -3663,7 +4166,8 @@ class _ViewCubeNav(object):
             direction = view.getViewDirection()
             key = (round(direction.x, 4), round(direction.y, 4),
                    round(direction.z, 4),
-                   rect.width(), rect.height())
+                   rect.width(), rect.height(),
+                   self.cube.flat_label)
         except Exception:
             key = None
         if key != self._last_direction:

@@ -746,6 +746,22 @@ TOGGLES = (
        ("ModernDisplayChrome", "viewcube_enabled"),
        ("ModernDisplayChrome", "set_viewcube_enabled"),
        strip_setting=True, default=True, group="Tools"),
+    # UI-6: contextual Sketch tab.  Default ON; off restores
+    # the UI-5 window exactly (no Sketch tab in sketch edit,
+    # view cube stays a cube, sketch palette is the home).
+    _t("modern_chrome_sketch_tab", "Sketch tab",
+       "ModernStrip_SketchTab",
+       "Sketch tab: while a sketch is being edited, the "
+       "ribbon swaps to sketch tools (create, modify, "
+       "constraints, dimensions and a prominent Finish "
+       "Sketch) and the view cube flattens to the plane "
+       "you are sketching on. Off restores the earlier "
+       "window exactly, with the sketch palette as the "
+       "sketch home.",
+       "ModernChromeSketchTab",
+       ("ModernDisplayChrome", "sketch_tab_enabled"),
+       ("ModernDisplayChrome", "set_sketch_tab_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "
