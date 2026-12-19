@@ -762,6 +762,19 @@ TOGGLES = (
        ("ModernDisplayChrome", "sketch_tab_enabled"),
        ("ModernDisplayChrome", "set_sketch_tab_enabled"),
        strip_setting=True, default=True, group="Tools"),
+    # UI-7: marking menu.  Default ON; off restores the
+    # UI-6 canvas right-click behaviour exactly.
+    _t("modern_chrome_marking_menu", "Marking menu",
+       "ModernStrip_MarkingMenu",
+       "Marking menu: right-click on the model opens a "
+       "round menu at the cursor (repeat, press pull, hole, "
+       "sketch, move or copy, undo, redo, delete) with more "
+       "choices below it, matched to what you right-clicked. "
+       "Off restores the earlier right-click menu exactly.",
+       "ModernChromeMarkingMenu",
+       ("ModernDisplayChrome", "marking_menu_enabled"),
+       ("ModernDisplayChrome", "set_marking_menu_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

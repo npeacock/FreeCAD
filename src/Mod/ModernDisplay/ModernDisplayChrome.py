@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Modern chrome layout (UI-1 to UI-6): toggleable chrome shell.
+"""Modern chrome layout (UI-1 to UI-7): toggleable chrome shell.
 
 When the ``modern_chrome`` switch is ON (default OFF), the main
 window takes the modern layout experienced designers expect: a
@@ -82,6 +82,19 @@ plane label (TOP / FRONT / RIGHT, or SKETCH on an angled
 plane); clicking it looks straight at the sketch plane.
 OFF is the UI-5 window exactly: no Sketch tab, the ribbon
 keeps its tab in sketch edit, and the cube stays a cube.
+
+UI-7 adds the marking menu (switch
+``modern_chrome_marking_menu``, default ON): right-click on
+the canvas opens a radial menu at the cursor (Repeat, Press
+Pull, Redo, Hole, Sketch, Move/Copy, Undo, Delete clockwise
+from the top) with a linear menu below it, contextual to
+what is under the cursor or selected (face, edge, sketch,
+body, nothing, sketch edit, open panel).  Click a slot, or
+press and drag through it, to run a real command; Esc or a
+click away dismisses.  Only canvas right-clicks are claimed,
+and only while the chrome and this switch are on, so the
+browser tree, timeline and S quick bar keep their own
+behaviour and OFF is the UI-6 window exactly.
 
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
@@ -881,6 +894,7 @@ def apply_chrome():
     if _RIBBON is not None:
         _RIBBON.refresh_sketch_tab()
     refresh_viewcube_nav()
+    refresh_marking_menu()
     if keep_size is not None and mw.size() != keep_size:
         mw.resize(keep_size)
     if keep_size is not None:
@@ -909,6 +923,7 @@ def remove_chrome():
     from PySide import QtWidgets
 
     _stop_guard()
+    hide_marking_menu()
     if _NAV is not None:
         _NAV.cube.hide()
         _NAV.pill.hide()
@@ -926,6 +941,7 @@ def remove_chrome():
         # takeover; the palette stays as the fallback.
         _RIBBON.refresh_sketch_tab()
     if snap is None:
+        refresh_marking_menu()
         return True
     menu_bar = mw.menuBar()
     if menu_bar is not None and snap["menubar"] is not None:
@@ -937,6 +953,7 @@ def remove_chrome():
         if dock.objectName() in snap["docks"]:
             dock.setVisible(bool(snap["docks"][dock.objectName()]))
     _show_sketch_palette_if_editing(mw)
+    refresh_marking_menu()
     return True
 
 
@@ -1047,6 +1064,7 @@ def _run_ribbon_command(command):
         return
     import FreeCADGui as Gui
 
+    note_command_run(command)
     Gui.runCommand(command)
 
 
@@ -1600,6 +1618,7 @@ class _Ribbon(object):
     def _run_stock(self, command):
         import FreeCADGui as Gui
 
+        note_command_run(command)
         Gui.runCommand(command)
         self._refresh_appbar_state()
 
@@ -3433,6 +3452,10 @@ def orbit_view(yaw_degrees, pitch_degrees):
         pass
     try:
         centre, _diagonal = _model_centre_and_size()
+        if _ORBIT_CENTRE is not None:
+            # UI-7: a centre set from the marking menu wins
+            # over the model middle for our orbit paths.
+            centre = App.Vector(*_ORBIT_CENTRE)
         placement = view.viewPosition()
         if centre is not None:
             offset = placement.Base.sub(centre)
@@ -4201,3 +4224,1172 @@ def refresh_viewcube_nav():
         _NAV.pill.hide()
         _NAV.restore_canvas_cubes()
     return True
+
+
+# ---------------------------------------------------------------------------
+# UI-7 marking menu (switch ``modern_chrome_marking_menu``,
+# default ON): right-click on the canvas opens a radial menu at
+# the cursor (eight slots clockwise from the top: Repeat, Press
+# Pull, Redo, Hole, Sketch, Move/Copy, Undo, Delete) with a
+# linear menu below it, contextual to what is under the cursor
+# or selected.  Click a slot to run it; press, drag through a
+# slot and release to run it by direction; Esc or a click away
+# dismisses without running anything.  The menu only ever
+# intercepts right-clicks on the 3D view itself while the
+# chrome is applied and this switch is on: the browser tree,
+# the timeline, the ribbon and every other widget keep their
+# own right-click behaviour, and with the switch or the chrome
+# off no filter is installed at all, so the earlier right-click
+# behaviour is restored exactly.  Every entry runs a real
+# existing command or action, or is greyed with a plain-words
+# reason.  The S quick bar keeps its own switch and key and
+# works while this menu is open.
+# ---------------------------------------------------------------------------
+
+_MARKING = None          # live marking-menu widget wrapper
+_MARKING_FILTER = None   # installed application event filter
+_LAST_COMMAND = None     # (command, plain label) for Repeat
+_ORBIT_CENTRE = None     # (x, y, z) set from the linear menu
+
+# Radial slot keys clockwise from the top, with the direction
+# (in screen units, y down) each slot sits in.
+MARKING_SLOT_ORDER = (
+    "repeat", "press_pull", "redo", "hole",
+    "sketch", "move_copy", "undo", "delete",
+)
+_MARKING_SLOT_DIRECTIONS = {
+    "repeat": (0.0, -1.0),
+    "press_pull": (0.7071, -0.7071),
+    "redo": (1.0, 0.0),
+    "hole": (0.7071, 0.7071),
+    "sketch": (0.0, 1.0),
+    "move_copy": (-0.7071, 0.7071),
+    "undo": (-1.0, 0.0),
+    "delete": (-0.7071, -0.7071),
+}
+
+# Commands Repeat never records: undo/redo/delete and the
+# view/file housekeeping commands are not tools to repeat.
+_REPEAT_EXCLUDED = frozenset((
+    "Std_Undo", "Std_Redo", "Std_Delete", "Std_Save",
+    "Std_SaveAs", "Std_New", "Std_Open", "Std_Export",
+))
+
+
+def marking_menu_enabled():
+    """The UI-7 D8 switch, default ON: right-click marking
+    menu on the canvas.  OFF restores the UI-6 right-click
+    behaviour exactly (no filter is installed)."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle("modern_chrome_marking_menu")
+            ["param"], True))
+    except Exception:
+        return True
+
+
+def set_marking_menu_enabled(enabled):
+    """Persist the marking-menu switch and apply it now."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle("modern_chrome_marking_menu")
+            ["param"], bool(enabled))
+    except Exception:
+        pass
+    refresh_marking_menu()
+
+
+def note_command_run(command):
+    """Remember a tool command for the Repeat slot.  There is
+    no application-wide last-command record to read (measured),
+    so the chrome records the tools it runs itself: ribbon,
+    application bar, task strip, S quick bar (through the
+    strip runner) and this menu.  Only modelling tools are
+    recorded, never undo/redo/delete or view housekeeping."""
+    global _LAST_COMMAND
+    if not command or command in _REPEAT_EXCLUDED:
+        return
+    if command.startswith("Std_View") \
+            or command.startswith("ModernChrome"):
+        return
+    if not (command.startswith("Modern_")
+            or command.startswith("ModernDisplay_")
+            or command in ("Std_Transform", "Std_Placement")):
+        return
+    label = None
+    entry = _Registry.command(command)
+    if entry is not None:
+        label = entry["label"]
+    if not label:
+        try:
+            import FreeCADGui as Gui
+
+            info = Gui.Command.get(command).getInfo()
+            label = (info.get("menuText") or command)
+            label = label.replace("&", "").rstrip(".… ")
+            if label.startswith("Modern "):
+                label = label[len("Modern "):]
+        except Exception:
+            label = command
+    _LAST_COMMAND = (command, label)
+
+
+def last_command():
+    """(command, plain label) Repeat would run, or None."""
+    return _LAST_COMMAND
+
+
+def _marking_item(key, label, action, enabled=True, reason="",
+                  tooltip=""):
+    return {
+        "key": key, "label": label, "action": action,
+        "enabled": bool(enabled),
+        "reason": reason if not enabled else "",
+        "tooltip": tooltip or reason,
+    }
+
+
+def marking_context(kind, target_label="", panel_open=False,
+                    undo_count=0, redo_count=0, last=None,
+                    isolated=False, orbit_centre_set=False,
+                    panel_ok_ready=True,
+                    has_pick_point=False, target_visible=True,
+                    sketch_selection=False):
+    """The marking menu contents for one context, as data.
+
+    ``kind`` is what is under the cursor or selected: "face",
+    "edge", "vertex", "sketch", "body", "feature",
+    "sketch_edit" or "nothing".  Returns {"kind", "slots",
+    "linear"} with the eight radial slots clockwise from the
+    top and the linear items below (separators carry the key
+    "separator").  Pure: the gate reads the mapping table
+    straight from here, and the widget renders exactly this.
+    """
+    panel_reason = ("Finish or cancel the open tool panel "
+                    "first, then right-click again.")
+    face_reason = ("Right-click a flat face of the model "
+                   "first, then choose this.")
+    finish_reason = ("Finish the sketch first, then "
+                     "right-click the model to choose this.")
+    nothing_reason = ("Nothing is selected or under the "
+                      "cursor. Right-click a face, edge, "
+                      "sketch or body first.")
+
+    def tool(key, label, action, enabled, reason, tooltip=""):
+        if panel_open and action not in (
+                "undo", "redo"):
+            return _marking_item(key, label, action, False,
+                                 panel_reason)
+        return _marking_item(key, label, action, enabled,
+                             reason, tooltip)
+
+    # -- radial slots -------------------------------------------
+    if last:
+        repeat = tool(
+            "repeat", "Repeat %s" % last[1],
+            ("command", last[0]), True, "",
+            "Run %s again." % last[1])
+    else:
+        repeat = _marking_item(
+            "repeat", "Repeat", None, False,
+            "No tool to repeat yet. Run a tool first, then "
+            "right-click to repeat it.")
+    if kind in ("face", "sketch"):
+        press_pull = tool(
+            "press_pull", "Press Pull",
+            ("command", "Modern_Extrude"), True, "",
+            "Push or pull this into a solid. The panel "
+            "offers join and cut, with a live preview.")
+    elif kind == "sketch_edit":
+        press_pull = tool("press_pull", "Press Pull", None,
+                          False, finish_reason)
+    elif kind in ("edge", "vertex"):
+        press_pull = tool(
+            "press_pull", "Press Pull", None, False,
+            "Press Pull needs a face or a sketch. "
+            + face_reason)
+    else:
+        press_pull = tool("press_pull", "Press Pull", None,
+                          False, face_reason)
+    redo = _marking_item(
+        "redo", "Redo", ("command", "Std_Redo"),
+        redo_count > 0,
+        "Nothing to redo. Redo works after an undo.",
+        "Redo the change you just undid.")
+    if kind == "edge":
+        # Edge context: the lower-right slot becomes Chamfer
+        # (Fillet stays in the linear menu below).
+        hole = tool(
+            "hole", "Chamfer", ("command", "Modern_Chamfer"),
+            True, "",
+            "Chamfer this edge. The panel previews the size "
+            "live.")
+    elif kind in ("face", "sketch"):
+        hole = tool(
+            "hole", "Hole", ("command", "Modern_Hole"), True,
+            "",
+            "Put a hole in this face. Diameter and depth "
+            "preview live in the panel.")
+    elif kind == "sketch_edit":
+        hole = tool("hole", "Hole", None, False,
+                    finish_reason)
+    elif kind == "vertex":
+        hole = tool(
+            "hole", "Hole", None, False,
+            "Hole needs a flat face. " + face_reason)
+    else:
+        hole = tool("hole", "Hole", None, False, face_reason)
+    if kind == "sketch_edit":
+        sketch = _marking_item(
+            "sketch", "Finish Sketch", ("finish_sketch",),
+            True, "",
+            "Finish this sketch and go back to the model.")
+    elif kind == "sketch":
+        sketch = tool(
+            "sketch", "Edit Sketch", ("edit_sketch",), True,
+            "", "Open this sketch for editing.")
+    elif kind in ("edge", "vertex"):
+        sketch = tool(
+            "sketch", "Sketch", None, False,
+            "A sketch needs a flat face or a plane. "
+            + face_reason)
+    else:
+        sketch = tool(
+            "sketch", "Sketch",
+            ("command", "Modern_CreateSketch"), True, "",
+            "Start a sketch on a face or plane you click.")
+    if kind == "sketch_edit":
+        move_copy = _marking_item(
+            "move_copy", "Move/Copy",
+            ("command", "Modern_SketchMove"), True, "",
+            "Move sketch geometry by dragging it.")
+    elif kind == "nothing":
+        move_copy = tool("move_copy", "Move/Copy", None,
+                         False, nothing_reason)
+    else:
+        move_copy = tool(
+            "move_copy", "Move/Copy", ("move_copy_menu",),
+            True, "",
+            "Move, copy or place %s."
+            % (target_label or "this"))
+    undo = _marking_item(
+        "undo", "Undo", ("command", "Std_Undo"),
+        undo_count > 0,
+        "Nothing to undo yet.",
+        "Undo the last change.")
+    if kind == "sketch_edit":
+        delete = _marking_item(
+            "delete", "Delete", ("command", "Std_Delete"),
+            sketch_selection,
+            "Select sketch geometry first, then Delete "
+            "removes it.",
+            "Delete the selected sketch geometry.")
+    elif kind == "nothing":
+        delete = tool("delete", "Delete", None, False,
+                      nothing_reason)
+    else:
+        delete = tool(
+            "delete", "Delete", ("delete_target",), True, "",
+            "Delete %s. The delete check still runs."
+            % (target_label or "this"))
+    slots = [repeat, press_pull, redo, hole, sketch,
+             move_copy, undo, delete]
+
+    # -- linear menu --------------------------------------------
+    if panel_open:
+        ok = _marking_item(
+            "ok", "OK", ("panel_ok",), panel_ok_ready,
+            "The open panel is not ready yet. Pick what "
+            "it asks for in the canvas, then OK will work.",
+            "Confirm the open tool panel, like its OK "
+            "button.")
+        cancel = _marking_item(
+            "cancel", "Cancel", ("panel_cancel",), True, "",
+            "Cancel the open tool panel, like its Cancel "
+            "button.")
+    elif kind == "sketch_edit":
+        ok = _marking_item(
+            "ok", "OK", ("finish_sketch",), True, "",
+            "Finish this sketch and go back to the model.")
+        cancel = _marking_item(
+            "cancel", "Cancel", ("leave_sketch",), True, "",
+            "Leave the sketch without finishing it. The "
+            "geometry you drew stays in the sketch.")
+    else:
+        ok = _marking_item(
+            "ok", "OK", None, False,
+            "Nothing to confirm right now. OK works while "
+            "a tool panel or a sketch is open.")
+        cancel = _marking_item(
+            "cancel", "Cancel", None, False,
+            "Nothing to cancel right now. Cancel works "
+            "while a tool panel or a sketch is open.")
+    linear = [ok, cancel,
+              _marking_item("separator", "", None, False)]
+    linear.append(_marking_item(
+        "pan", "Pan", ("pan_menu",), True, "",
+        "Slide the view left, right, up or down."))
+    linear.append(_marking_item(
+        "zoom", "Zoom", ("zoom_menu",), True, "",
+        "Zoom in or out, or fit everything in the view."))
+    linear.append(_marking_item(
+        "orbit", "Constrained Orbit", ("orbit_menu",), True,
+        "", "Turn the view left, right, up or down."))
+    linear.append(_marking_item(
+        "set_orbit_centre", "Set Orbit Center",
+        ("set_orbit_centre",), has_pick_point,
+        "Right-click on the model first, so there is a "
+        "point to orbit around.",
+        "Orbit around the point you right-clicked, with "
+        "this menu and the navigation bar."))
+    linear.append(_marking_item(
+        "reset_orbit_centre", "Reset Orbit Center",
+        ("reset_orbit_centre",), orbit_centre_set,
+        "The orbit centre is already the middle of the "
+        "model.",
+        "Orbit around the middle of the model again."))
+    linear.append(_marking_item("separator", "", None, False))
+    if kind == "sketch_edit":
+        remove = _marking_item(
+            "remove", "Remove", ("command", "Std_Delete"),
+            sketch_selection,
+            "Select sketch geometry first, then Remove "
+            "deletes it.",
+            "Remove the selected sketch geometry.")
+    elif kind == "nothing":
+        remove = tool("remove", "Remove", None, False,
+                      nothing_reason)
+    else:
+        remove = tool(
+            "remove", "Remove", ("delete_target",), True, "",
+            "Remove %s from the model. The delete check "
+            "still runs." % (target_label or "this"))
+    linear.append(remove)
+    linear.append(_marking_item(
+        "show_all", "Show All", ("show_all",), True, "",
+        "Show everything that was hidden or isolated."))
+    if kind not in ("nothing", "sketch_edit"):
+        # Contextual extra: show/hide and isolate the thing
+        # under the cursor, beside Show All / Unisolate.
+        linear.append(tool(
+            "show_hide",
+            "Hide" if target_visible else "Show",
+            ("show_hide_target",), True, "",
+            "%s %s."
+            % ("Hide" if target_visible else "Show",
+               target_label or "this")))
+        linear.append(tool(
+            "isolate", "Isolate", ("isolate_target",), True,
+            "",
+            "Show only %s. Unisolate brings the rest back."
+            % (target_label or "this")))
+    linear.append(_marking_item(
+        "unisolate", "Unisolate", ("show_all",), isolated,
+        "Nothing is isolated right now. Isolate something "
+        "first, then Unisolate brings the rest back.",
+        "Bring back everything Isolate hid."))
+    linear.append(_marking_item(
+        "workspace", "Workspace \u25b8", ("workspace_menu",),
+        True, "",
+        "The Design workspace, where the modelling tabs "
+        "live."))
+    linear.append(_marking_item("separator", "", None, False))
+    if kind in ("face", "sketch"):
+        extrude = tool(
+            "extrude", "Extrude",
+            ("command", "Modern_Extrude"), True, "",
+            "Extrude this into a solid, join or cut.")
+    elif kind == "sketch_edit":
+        extrude = tool("extrude", "Extrude", None, False,
+                       finish_reason)
+    else:
+        extrude = tool("extrude", "Extrude", None, False,
+                       face_reason)
+    linear.append(extrude)
+    if kind in ("face", "edge"):
+        fillet = tool(
+            "fillet", "Fillet",
+            ("command", "Modern_Fillet"), True, "",
+            "Round this edge, or every edge of this face. "
+            "The radius previews live.")
+    elif kind == "sketch_edit":
+        fillet = tool("fillet", "Fillet", None, False,
+                      finish_reason)
+    else:
+        fillet = tool(
+            "fillet", "Fillet", None, False,
+            "Fillet needs an edge or a face. Right-click "
+            "an edge of the model first.")
+    linear.append(fillet)
+    linear.append(_marking_item(
+        "scripts", "Scripts and Add-Ins\u2026",
+        ("scripts_menu",), True, "",
+        "Your macros, and the add-on manager."))
+    return {"kind": kind, "slots": slots, "linear": linear}
+
+
+def marking_slot_for_direction(dx, dy):
+    """Slot key a flick in direction (dx, dy) picks, or None
+    when the drag is too short to count as a flick.  Pure."""
+    if dx * dx + dy * dy < 56 * 56:
+        return None
+    best = None
+    best_dot = 0.0
+    length = (dx * dx + dy * dy) ** 0.5
+    for key in MARKING_SLOT_ORDER:
+        sx, sy = _MARKING_SLOT_DIRECTIONS[key]
+        dot = (dx * sx + dy * sy) / length
+        if dot > best_dot:
+            best_dot = dot
+            best = key
+    return best
+
+
+def _marking_pick(view, pos):
+    """What is under the cursor: (kind, object, component,
+    point) from the view pick, or ("nothing", None, "",
+    None).  ``pos`` is in view-widget coordinates."""
+    try:
+        info = view.getObjectInfo((int(pos.x()), int(pos.y())))
+    except Exception:
+        info = None
+    if not info:
+        return ("nothing", None, "", None)
+    doc = App.ActiveDocument
+    obj = None
+    if doc is not None and info.get("Object"):
+        obj = doc.getObject(info["Object"])
+    component = info.get("Component") or ""
+    point = None
+    try:
+        point = (float(info["x"]), float(info["y"]),
+                 float(info["z"]))
+    except Exception:
+        point = None
+    if obj is None:
+        return ("nothing", None, "", point)
+    if component.startswith("Face"):
+        kind = "face"
+    elif component.startswith("Edge"):
+        kind = "edge"
+    elif component.startswith("Vertex"):
+        kind = "vertex"
+    elif obj.isDerivedFrom("Sketcher::SketchObject"):
+        kind = "sketch"
+    elif obj.TypeId == "PartDesign::Body":
+        kind = "body"
+    else:
+        kind = "feature"
+    return (kind, obj, component, point)
+
+
+def _marking_selection_context():
+    """(kind, object, component) from the current selection,
+    for a right-click that picked nothing itself."""
+    try:
+        import FreeCADGui as Gui
+
+        selection = Gui.Selection.getSelectionEx()
+    except Exception:
+        return ("nothing", None, "")
+    if not selection:
+        return ("nothing", None, "")
+    first = selection[0]
+    obj = first.Object
+    subs = tuple(first.SubElementNames or ())
+    if subs:
+        sub = subs[0]
+        if sub.startswith("Face"):
+            return ("face", obj, sub)
+        if sub.startswith("Edge"):
+            return ("edge", obj, sub)
+        if sub.startswith("Vertex"):
+            return ("vertex", obj, sub)
+    if obj.isDerivedFrom("Sketcher::SketchObject"):
+        return ("sketch", obj, "")
+    if obj.TypeId == "PartDesign::Body":
+        return ("body", obj, "")
+    return ("feature", obj, "")
+
+
+class _MarkingMenu(object):
+    """The radial + linear menu widget, shown at the cursor."""
+
+    WIDTH = 380
+    CENTRE = (190, 175)
+    RADIUS = 122
+    SLOT_W = 112
+    SLOT_H = 40
+    LINEAR_TOP = 322
+    LINEAR_W = 252
+    ITEM_H = 25
+
+    def __init__(self, mw):
+        from PySide import QtCore, QtWidgets
+
+        self.mw = mw
+        self.widget = QtWidgets.QWidget(
+            None, QtCore.Qt.Tool
+            | QtCore.Qt.FramelessWindowHint
+            | QtCore.Qt.WindowStaysOnTopHint)
+        self.widget.setObjectName("ModernChromeMarkingMenu")
+        self.widget.setAttribute(
+            QtCore.Qt.WA_TranslucentBackground, False)
+        self.widget.setStyleSheet(
+            "QWidget#ModernChromeMarkingMenu {"
+            " background: rgba(248,248,248,245);"
+            " border: 1px solid #999; border-radius: 14px; }"
+            "QPushButton { background: white;"
+            " border: 1px solid #bbb; border-radius: 10px;"
+            " padding: 2px 6px; color: #222; }"
+            "QPushButton:hover:enabled {"
+            " background: #dceeff; border-color: #4a90d9; }"
+            "QPushButton:disabled { color: #999;"
+            " background: #f0f0f0; }"
+            "QPushButton#ModernMarkingRepeat {"
+            " border-radius: 20px; font-weight: bold; }"
+            "QPushButton[linear=\"true\"] {"
+            " text-align: left; border-radius: 4px;"
+            " border: none; background: transparent; }"
+            "QPushButton[linear=\"true\"]:hover:enabled {"
+            " background: #dceeff; }"
+            "QPushButton[linear=\"true\"]:disabled {"
+            " background: transparent; }")
+        self.slot_buttons = {}
+        self.linear_buttons = {}
+        self._separators = []
+        self.context = None
+        self.target = None        # object under cursor/selected
+        self.component = ""
+        self.pick_point = None
+        self.press_global = None
+        self._submenu = None
+        self.centre_label = QtWidgets.QLabel(
+            "\u2022", self.widget)
+        self.centre_label.setObjectName("ModernMarkingCentre")
+        self.centre_label.setAlignment(QtCore.Qt.AlignCenter)
+        self.centre_label.setGeometry(
+            self.CENTRE[0] - 10, self.CENTRE[1] - 10, 20, 20)
+        self.context_label = QtWidgets.QLabel("", self.widget)
+        self.context_label.setObjectName(
+            "ModernMarkingContext")
+        self.context_label.setAlignment(QtCore.Qt.AlignCenter)
+        self.context_label.setStyleSheet(
+            "color: #666; font-size: 11px;")
+        self.context_label.setGeometry(
+            40, self.CENTRE[1] + 14, self.WIDTH - 80, 18)
+        self.widget.hide()
+
+    # -- build / show -------------------------------------------
+
+    def _clear_buttons(self):
+        for button in list(self.slot_buttons.values()) \
+                + list(self.linear_buttons.values()) \
+                + list(self._separators):
+            button.setParent(None)
+            button.deleteLater()
+        self.slot_buttons = {}
+        self.linear_buttons = {}
+        self._separators = []
+
+    def show_at(self, global_pos, context, target, component,
+                pick_point):
+        from PySide import QtCore, QtGui, QtWidgets
+
+        self._clear_buttons()
+        self.context = context
+        self.target = target
+        self.component = component or ""
+        self.pick_point = pick_point
+        self.press_global = global_pos
+        for item in context["slots"]:
+            key = item["key"]
+            button = QtWidgets.QPushButton(
+                item["label"], self.widget)
+            button.setObjectName(
+                "ModernMarkingSlot_" + key)
+            if key == "repeat":
+                button.setObjectName("ModernMarkingRepeat")
+            button.setToolTip(
+                item["tooltip"] if item["enabled"]
+                else item["reason"])
+            button.setEnabled(item["enabled"])
+            width = 190 if key == "repeat" else self.SLOT_W
+            dx, dy = _MARKING_SLOT_DIRECTIONS[key]
+            cx = self.CENTRE[0] + dx * self.RADIUS
+            cy = self.CENTRE[1] + dy * self.RADIUS
+            button.setGeometry(
+                int(cx - width / 2), int(cy - self.SLOT_H / 2),
+                width, self.SLOT_H)
+            button.clicked.connect(
+                lambda _c=False, it=item: self.invoke(it))
+            button.show()
+            self.slot_buttons[key] = button
+        y = self.LINEAR_TOP
+        x = (self.WIDTH - self.LINEAR_W) // 2
+        for item in context["linear"]:
+            if item["key"] == "separator":
+                line = QtWidgets.QFrame(self.widget)
+                line.setObjectName("ModernMarkingSeparator")
+                line.setFrameShape(QtWidgets.QFrame.HLine)
+                line.setGeometry(x + 8, y + 4,
+                                 self.LINEAR_W - 16, 2)
+                line.show()
+                self._separators.append(line)
+                y += 10
+                continue
+            button = QtWidgets.QPushButton(
+                item["label"], self.widget)
+            button.setObjectName(
+                "ModernMarkingLinear_" + item["key"])
+            button.setProperty("linear", "true")
+            button.setToolTip(
+                item["tooltip"] if item["enabled"]
+                else item["reason"])
+            button.setEnabled(item["enabled"])
+            button.setGeometry(x, y, self.LINEAR_W,
+                               self.ITEM_H)
+            button.clicked.connect(
+                lambda _c=False, it=item: self.invoke(it))
+            button.show()
+            self.linear_buttons[item["key"]] = button
+            y += self.ITEM_H
+        height = y + 10
+        self.widget.setFixedSize(self.WIDTH, height)
+        kind = context["kind"]
+        target_label = (target.Label if target is not None
+                        else "")
+        self.context_label.setText(
+            {"face": "Face of %s" % target_label,
+             "edge": "Edge of %s" % target_label,
+             "vertex": "Corner of %s" % target_label,
+             "sketch": "Sketch %s" % target_label,
+             "body": "Body %s" % target_label,
+             "feature": target_label,
+             "sketch_edit": "Sketch being edited",
+             "nothing": "Nothing selected"}.get(kind, ""))
+        # Centre the radial part on the cursor, clamped to
+        # the screen the cursor is on so nothing is clipped.
+        left = global_pos.x() - self.CENTRE[0]
+        top = global_pos.y() - self.CENTRE[1]
+        screen = QtGui.QGuiApplication.screenAt(global_pos) \
+            or QtGui.QGuiApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            left = max(area.left(),
+                       min(left, area.right() - self.WIDTH))
+            top = max(area.top(),
+                      min(top, area.bottom() - height))
+        self.widget.move(left, top)
+        self.widget.show()
+        self.widget.raise_()
+        self.widget.activateWindow()
+        self.widget.setFocus()
+
+    def hide(self):
+        if self._submenu is not None:
+            self._submenu.hide()
+            self._submenu = None
+        self.widget.hide()
+        self.context = None
+        self.press_global = None
+
+    def is_visible(self):
+        return self.widget.isVisible()
+
+    def slot_item(self, key):
+        if self.context is None:
+            return None
+        for item in self.context["slots"]:
+            if item["key"] == key:
+                return item
+        return None
+
+    # -- invoke ---------------------------------------------------
+
+    def _run_command(self, command):
+        import FreeCADGui as Gui
+
+        note_command_run(command)
+        Gui.runCommand(command)
+
+    def _select_target(self, whole=False):
+        import FreeCADGui as Gui
+
+        doc = App.ActiveDocument
+        if doc is None or self.target is None:
+            return
+        Gui.Selection.clearSelection()
+        if whole or not self.component:
+            Gui.Selection.addSelection(
+                doc.Name, self.target.Name)
+        else:
+            Gui.Selection.addSelection(
+                doc.Name, self.target.Name, self.component)
+
+    def _submenu_at(self, button, entries):
+        """Small menu beside a slot/linear button.  Entries:
+        (label, handler-or-None, reason-or-None)."""
+        from PySide import QtWidgets
+
+        menu = QtWidgets.QMenu(self.widget)
+        menu.setObjectName("ModernMarkingSubmenu")
+        menu.setToolTipsVisible(True)
+        for label, handler, reason in entries:
+            action = menu.addAction(label)
+            action.setObjectName(
+                "ModernMarkingSub_"
+                + label.replace(" ", "").replace(".", "")
+                .replace("/", ""))
+            if reason is not None:
+                action.setEnabled(False)
+                action.setToolTip(reason)
+            elif handler is not None:
+                def _run(_c=False, h=handler):
+                    self.hide()
+                    h()
+                action.triggered.connect(_run)
+        self._submenu = menu
+        menu.popup(button.mapToGlobal(
+            button.rect().bottomLeft()))
+        return menu
+
+    def invoke(self, item):
+        """Run one slot/linear item.  Submenu items keep the
+        marking menu up until a submenu entry is chosen."""
+        global _ORBIT_CENTRE
+        if item is None or not item["enabled"]:
+            return False
+        action = item["action"]
+        if action is None:
+            return False
+        kind = action[0]
+        button = self.slot_buttons.get(item["key"]) \
+            or self.linear_buttons.get(item["key"])
+        if kind == "move_copy_menu":
+            target = self.target
+
+            def move():
+                self._select_target(whole=True)
+                self._run_command("Std_Transform")
+
+            def copy():
+                self._select_target(whole=True)
+                self._run_command("Std_DuplicateSelection")
+
+            def place():
+                self._select_target(whole=True)
+                self._run_command("Std_Placement")
+
+            self._submenu_at(button, [
+                ("Move", move, None),
+                ("Copy", copy, None),
+                ("Placement\u2026", place, None),
+            ])
+            return True
+        if kind == "pan_menu":
+            self._submenu_at(button, [
+                ("Pan left", lambda: pan_view(-1, 0), None),
+                ("Pan right", lambda: pan_view(1, 0), None),
+                ("Pan up", lambda: pan_view(0, 1), None),
+                ("Pan down", lambda: pan_view(0, -1), None),
+            ])
+            return True
+        if kind == "zoom_menu":
+            view = _active_view()
+            self._submenu_at(button, [
+                ("Zoom in",
+                 lambda: view.zoomIn() if view else None,
+                 None),
+                ("Zoom out",
+                 lambda: view.zoomOut() if view else None,
+                 None),
+                ("Fit everything",
+                 lambda: view.fitAll() if view else None,
+                 None),
+            ])
+            return True
+        if kind == "orbit_menu":
+            self._submenu_at(button, [
+                ("Orbit left", lambda: orbit_view(20, 0),
+                 None),
+                ("Orbit right", lambda: orbit_view(-20, 0),
+                 None),
+                ("Orbit up", lambda: orbit_view(0, 20), None),
+                ("Orbit down", lambda: orbit_view(0, -20),
+                 None),
+            ])
+            return True
+        if kind == "workspace_menu":
+            entries = [("Design", lambda: None, None)]
+            for name in _Ribbon.WORKSPACES[1:]:
+                entries.append((
+                    name, None,
+                    "Only the Design workspace is "
+                    "available yet."))
+            self._submenu_at(button, entries)
+            return True
+        if kind == "scripts_menu":
+            self._submenu_at(button, [
+                ("Macros\u2026",
+                 lambda: self._run_command("Modern_Macros"),
+                 None),
+                ("Add-on manager\u2026",
+                 lambda: self._run_command("Std_AddonMgr"),
+                 None),
+            ])
+            return True
+        # Everything else closes the menu first, so a panel
+        # the command opens is never under it.
+        target = self.target
+        component = self.component
+        pick_point = self.pick_point
+        self.hide()
+        if kind == "command":
+            self._run_command(action[1])
+        elif kind == "finish_sketch":
+            import ModernDisplaySketch as Sketch
+
+            Sketch.finish_sketch()
+        elif kind == "leave_sketch":
+            import FreeCADGui as Gui
+
+            if Gui.ActiveDocument is not None:
+                Gui.ActiveDocument.resetEdit()
+        elif kind == "edit_sketch":
+            import FreeCADGui as Gui
+
+            if target is not None \
+                    and Gui.ActiveDocument is not None:
+                Gui.ActiveDocument.setEdit(target.Name, 0)
+        elif kind == "delete_target":
+            doc = App.ActiveDocument
+            if doc is not None and target is not None:
+                if _BROWSER is not None:
+                    _BROWSER.delete_object(doc, target)
+                else:
+                    import FreeCADGui as Gui
+
+                    Gui.Selection.clearSelection()
+                    Gui.Selection.addSelection(
+                        doc.Name, target.Name)
+                    Gui.runCommand("Std_Delete")
+        elif kind == "show_all":
+            doc = App.ActiveDocument
+            if doc is not None and _BROWSER is not None:
+                _BROWSER.show_all(doc)
+        elif kind == "show_hide_target":
+            if target is not None:
+                _set_object_visible(
+                    target, not _object_visible(target))
+                if _BROWSER is not None:
+                    _BROWSER.refresh(force=True)
+        elif kind == "isolate_target":
+            doc = App.ActiveDocument
+            if doc is not None and target is not None \
+                    and _BROWSER is not None:
+                _BROWSER.isolate_object(doc, target)
+        elif kind == "set_orbit_centre":
+            _ORBIT_CENTRE = pick_point
+        elif kind == "reset_orbit_centre":
+            _ORBIT_CENTRE = None
+        elif kind == "panel_ok":
+            self._panel_button_click("ok")
+        elif kind == "panel_cancel":
+            self._panel_button_click("cancel")
+        return True
+
+    def _panel_button_click(self, which):
+        """Click the open panel's visible OK/Cancel button --
+        the same path a mouse click on it takes."""
+        from PySide import QtWidgets
+
+        mw = self.mw
+        wanted = (QtWidgets.QDialogButtonBox.Ok
+                  if which == "ok"
+                  else QtWidgets.QDialogButtonBox.Cancel)
+        for box in mw.findChildren(
+                QtWidgets.QDialogButtonBox):
+            button = box.button(wanted)
+            if button is not None and button.isVisible() \
+                    and button.isEnabled():
+                button.click()
+                return True
+        if which == "cancel":
+            try:
+                import FreeCADGui as Gui
+
+                Gui.Control.closeDialog()
+                return True
+            except Exception:
+                return False
+        return False
+
+
+def marking_menu():
+    """The live marking-menu wrapper, or None."""
+    return _MARKING
+
+
+def marking_menu_visible():
+    return _MARKING is not None and _MARKING.is_visible()
+
+
+def hide_marking_menu():
+    if _MARKING is not None:
+        _MARKING.hide()
+
+
+def _open_marking_menu(view_widget, local_pos, global_pos):
+    """Build the context for a canvas right-click and show
+    the menu at the cursor.  Returns True when shown."""
+    global _MARKING
+    mw = _main_window()
+    view = _active_view()
+    if mw is None or view is None:
+        return False
+    if _MARKING is None:
+        _MARKING = _MarkingMenu(mw)
+    sketch = _sketch_in_edit()
+    panel_open = False
+    try:
+        import ModernDisplayGuided as Guided
+
+        panel_open = bool(Guided.guided_panel_open())
+    except Exception:
+        panel_open = False
+    # The pick position is in view-widget coordinates; the
+    # event target may be a child of the viewer widget.
+    view_pos = local_pos
+    try:
+        viewer = view.getViewer()
+        graphics = view.graphicsView()
+    except Exception:
+        viewer = None
+        graphics = None
+    if graphics is not None and view_widget is not graphics:
+        try:
+            view_pos = view_widget.mapTo(graphics, local_pos)
+        except Exception:
+            view_pos = local_pos
+    kind, target, component, point = _marking_pick(
+        view, view_pos)
+    if sketch is not None:
+        kind = "sketch_edit"
+        target = sketch
+        component = ""
+    elif kind == "nothing":
+        kind, target, component = \
+            _marking_selection_context()
+    elif not panel_open:
+        # Acting on what is under the cursor: make it the
+        # selection, so the tool the user picks next works
+        # on it.  A guided panel keeps its own pick state,
+        # and sketch edit keeps its geometry selection.
+        try:
+            import FreeCADGui as Gui
+
+            doc = App.ActiveDocument
+            if doc is not None and target is not None:
+                Gui.Selection.clearSelection()
+                if component:
+                    Gui.Selection.addSelection(
+                        doc.Name, target.Name, component)
+                else:
+                    Gui.Selection.addSelection(
+                        doc.Name, target.Name)
+        except Exception:
+            pass
+    doc = App.ActiveDocument
+    undo_count = redo_count = 0
+    if doc is not None:
+        try:
+            undo_count = int(doc.UndoCount)
+            redo_count = int(doc.RedoCount)
+        except Exception:
+            undo_count = redo_count = 0
+    isolated = bool(
+        _BROWSER is not None and doc is not None
+        and doc.Name in getattr(_BROWSER, "_isolated", {}))
+    sketch_selection = False
+    if kind == "sketch_edit":
+        try:
+            import FreeCADGui as Gui
+
+            sketch_selection = bool(
+                Gui.Selection.getSelectionEx())
+        except Exception:
+            sketch_selection = False
+    panel_ok_ready = True
+    if panel_open:
+        # OK mirrors the panel's own OK button: greyed while
+        # the panel still waits for a pick, with the reason.
+        from PySide import QtWidgets
+
+        panel_ok_ready = False
+        for box in mw.findChildren(
+                QtWidgets.QDialogButtonBox):
+            button = box.button(
+                QtWidgets.QDialogButtonBox.Ok)
+            if button is not None and button.isVisible() \
+                    and button.isEnabled():
+                panel_ok_ready = True
+                break
+    context = marking_context(
+        kind,
+        target_label=(target.Label if target is not None
+                      else ""),
+        panel_open=panel_open,
+        undo_count=undo_count, redo_count=redo_count,
+        last=_LAST_COMMAND, isolated=isolated,
+        orbit_centre_set=_ORBIT_CENTRE is not None,
+        has_pick_point=point is not None,
+        target_visible=(_object_visible(target)
+                        if target is not None else True),
+        sketch_selection=sketch_selection,
+        panel_ok_ready=panel_ok_ready)
+    _MARKING.show_at(global_pos, context, target, component,
+                     point)
+    return True
+
+
+def _is_canvas_widget(widget):
+    """True when ``widget`` is the 3D view or inside it --
+    never the browser tree, timeline, ribbon or a dock."""
+    from PySide import QtWidgets
+
+    current = widget
+    while current is not None:
+        if current.metaObject().className() \
+                == "Gui::View3DInventorViewer":
+            return True
+        current = current.parentWidget() \
+            if isinstance(current, QtWidgets.QWidget) \
+            else None
+    return False
+
+
+def _make_marking_filter():
+    from PySide import QtCore
+
+    class MarkingFilter(QtCore.QObject):
+        """Application filter, installed only while the
+        chrome is applied and the marking-menu switch is on.
+        It claims right-clicks on the 3D view, Esc and
+        click-away while the menu is open, and nothing else:
+        every other event reaches its widget untouched, so
+        the browser tree, timeline, S quick bar and sketch
+        tools keep their own behaviour."""
+
+        def eventFilter(self, watched, event):
+            try:
+                return self._filter(watched, event)
+            except Exception:
+                return False
+
+        def _filter(self, watched, event):
+            from PySide import QtCore, QtWidgets
+
+            if not (chrome_is_applied()
+                    and marking_menu_enabled()):
+                return False
+            menu = _MARKING
+            menu_open = menu is not None and menu.is_visible()
+            event_type = event.type()
+            if event_type == QtCore.QEvent.KeyPress \
+                    and menu_open \
+                    and event.key() == QtCore.Qt.Key_Escape:
+                menu.hide()
+                return True
+            if event_type not in (
+                    QtCore.QEvent.MouseButtonPress,
+                    QtCore.QEvent.MouseButtonRelease,
+                    QtCore.QEvent.MouseMove):
+                return False
+            global_pos = event.globalPosition().toPoint() \
+                if hasattr(event, "globalPosition") \
+                else event.globalPos()
+            if menu_open and menu._submenu is not None \
+                    and menu._submenu.isVisible():
+                # The submenu owns the mouse until it closes.
+                return False
+            inside_menu = menu_open and menu.widget.geometry() \
+                .contains(global_pos)
+            if event_type == QtCore.QEvent.MouseButtonPress:
+                if menu_open and not inside_menu:
+                    # Click away (either button) dismisses
+                    # without running anything; the click is
+                    # spent on the dismissal.
+                    menu.hide()
+                    if event.button() \
+                            == QtCore.Qt.RightButton \
+                            and _is_canvas_widget(watched):
+                        # A fresh right-click elsewhere on
+                        # the canvas reopens there instead.
+                        return self._press(watched, event,
+                                           global_pos)
+                    return True
+                if event.button() == QtCore.Qt.RightButton \
+                        and _is_canvas_widget(watched):
+                    return self._press(watched, event,
+                                       global_pos)
+                return False
+            if event_type == QtCore.QEvent.MouseMove:
+                # Swallow the flick drag so the view does not
+                # pan or orbit under the menu.
+                return bool(menu_open
+                            and menu.press_global is not None
+                            and event.buttons()
+                            & QtCore.Qt.RightButton)
+            # MouseButtonRelease: a flick through a slot runs
+            # it; a plain click leaves the menu open.
+            if menu_open and menu.press_global is not None \
+                    and event.button() \
+                    == QtCore.Qt.RightButton:
+                dx = global_pos.x() - menu.press_global.x()
+                dy = global_pos.y() - menu.press_global.y()
+                menu.press_global = None
+                key = marking_slot_for_direction(dx, dy)
+                if key is not None:
+                    item = menu.slot_item(key)
+                    if item is not None and item["enabled"]:
+                        menu.invoke(item)
+                return True
+            return False
+
+        def _press(self, watched, event, global_pos):
+            local = event.position().toPoint() \
+                if hasattr(event, "position") else event.pos()
+            if _open_marking_menu(watched, local, global_pos):
+                return True
+            return False
+
+    return MarkingFilter()
+
+
+def refresh_marking_menu():
+    """Install the canvas right-click filter while the
+    chrome is applied and the switch is on; remove it (and
+    hide the menu) otherwise, restoring the earlier
+    right-click behaviour exactly."""
+    global _MARKING_FILTER
+    from PySide import QtWidgets
+
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        return False
+    want = chrome_is_applied() and marking_menu_enabled()
+    if want and _MARKING_FILTER is None:
+        _MARKING_FILTER = _make_marking_filter()
+        app.installEventFilter(_MARKING_FILTER)
+    elif not want and _MARKING_FILTER is not None:
+        app.removeEventFilter(_MARKING_FILTER)
+        _MARKING_FILTER = None
+        hide_marking_menu()
+    return want
+
+
+def marking_filter_installed():
+    return _MARKING_FILTER is not None

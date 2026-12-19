@@ -123,6 +123,8 @@ SUITES = {
     "ui5": [("verify_ui5_gui", "verify_ui5_gui.py", "ui5_gui")],
     # UI-6 contextual Sketch tab.
     "ui6": [("verify_ui6_gui", "verify_ui6_gui.py", "ui6_gui")],
+    # UI-7 marking menu.
+    "ui7": [("verify_ui7_gui", "verify_ui7_gui.py", "ui7_gui")],
 }
 
 # Restart suites share one HOME per suite per repeat; the phase
@@ -302,7 +304,7 @@ def main(argv=None):
                     choices=["f0", "walkthrough", "sketch", "sketch-all",
                          "r2", "r4", "asm0", "hx1", "r12", "r13",
                          "r14", "r15", "r16", "r17", "r18", "r19", "ui1", "ui2",
-                         "ui3", "ui4", "ui5", "ui6", "all"])
+                         "ui3", "ui4", "ui5", "ui6", "ui7", "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -356,6 +358,8 @@ def main(argv=None):
         selected += SUITES["ui5"]
     if args.suite in ("ui6", "all"):
         selected += SUITES["ui6"]
+    if args.suite in ("ui7", "all"):
+        selected += SUITES["ui7"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
                 + SUITES["r2"] + SUITES["r4"] + SUITES["asm0"]
@@ -364,6 +368,7 @@ def main(argv=None):
                 + SUITES["r17"] + SUITES["r18"] + SUITES["r19"]
                 + SUITES["ui1"] + SUITES["ui2"] + SUITES["ui3"]
                 + SUITES["ui4"] + SUITES["ui5"] + SUITES["ui6"]
+                + SUITES["ui7"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:

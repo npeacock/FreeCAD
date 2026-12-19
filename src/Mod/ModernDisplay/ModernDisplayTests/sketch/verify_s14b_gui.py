@@ -165,7 +165,8 @@ def run():
     # UI-4: + browser tools toggle in Settings.
     # UI-5: + view cube and navigation bar toggle in Settings.
     # UI-6: + sketch tab toggle in Settings.
-    check("s14b_strip_button_count", len(strip_btns) == 69,
+    # UI-7: + marking menu toggle in Settings.
+    check("s14b_strip_button_count", len(strip_btns) == 70,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -193,6 +194,7 @@ def run():
         "ModernStrip_RibbonSizing", "ModernStrip_AppBar",
         "ModernStrip_BrowserTools",
         "ModernStrip_ViewCubeNav", "ModernStrip_SketchTab",
+        "ModernStrip_MarkingMenu",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -252,6 +254,7 @@ def run():
     # UI-4: + Browser tools.
     # UI-5: + View cube and navigation bar.
     # UI-6: + Sketch tab.
+    # UI-7: + Marking menu.
     check("s14b_strip_task_labels",
           task_texts == ["Application bar", "Assembly",
                          "Assembly status banner",
@@ -261,7 +264,7 @@ def run():
                          "D-key confirm check", "Delete guard",
                          "Double-click edit", "First-run welcome",
                          "Form tools", "Guided joint panel",
-                         "Instant3D", "Modern chrome layout",
+                         "Instant3D", "Marking menu", "Modern chrome layout",
                          "Part", "Ribbon tool sizing",
                          "S-key quick bar",
                          "Selection readout",

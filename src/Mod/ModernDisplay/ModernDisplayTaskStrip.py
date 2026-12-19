@@ -236,6 +236,14 @@ def _run_strip_command(command):
     try:
         import FreeCADGui as Gui
 
+        try:
+            # UI-7: the marking menu Repeat slot repeats the
+            # last tool run from the strip / S quick bar.
+            import ModernDisplayChrome as _Chrome
+
+            _Chrome.note_command_run(command)
+        except Exception:
+            pass
         Gui.runCommand(command)
     except Exception as exc:
         import ModernDisplayPanelBase as _PanelBase
