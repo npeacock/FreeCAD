@@ -716,6 +716,20 @@ TOGGLES = (
        ("ModernDisplayChrome", "appbar_enabled"),
        ("ModernDisplayChrome", "set_appbar_enabled"),
        strip_setting=True, default=True, group="Tools"),
+    # UI-4: browser completeness.  Default ON; off restores
+    # the UI-3 browser exactly (one column, no eyes, no
+    # settings or named-view nodes, no context menu).
+    _t("modern_chrome_browser", "Browser tools",
+       "ModernStrip_BrowserTools",
+       "Browser tools: eye buttons to show and hide things, "
+       "document settings and named views, a right-click "
+       "menu with isolate, rename and delete, the active "
+       "body highlighted, and drag to reorder features. "
+       "Off restores the earlier browser exactly.",
+       "ModernChromeBrowser",
+       ("ModernDisplayChrome", "browser_tools_enabled"),
+       ("ModernDisplayChrome", "set_browser_tools_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

@@ -162,7 +162,8 @@ def run():
     # UI-1: + modern chrome layout toggle in Settings.
     # UI-2: + ribbon tool sizing toggle in Settings.
     # UI-3: + application bar toggle in Settings.
-    check("s14b_strip_button_count", len(strip_btns) == 66,
+    # UI-4: + browser tools toggle in Settings.
+    check("s14b_strip_button_count", len(strip_btns) == 67,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -188,6 +189,7 @@ def run():
         "ModernStrip_FirstRunTeaching", "ModernStrip_KeyMap",
         "ModernStrip_ModernChrome",
         "ModernStrip_RibbonSizing", "ModernStrip_AppBar",
+        "ModernStrip_BrowserTools",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -244,10 +246,12 @@ def run():
     # UI-1: + Modern chrome layout.
     # UI-2: + Ribbon tool sizing.
     # UI-3: + Application bar.
+    # UI-4: + Browser tools.
     check("s14b_strip_task_labels",
           task_texts == ["Application bar", "Assembly",
                          "Assembly status banner",
                          "Assumption log in guided panels",
+                         "Browser tools",
                          "Check interference on solve",
                          "D-key confirm check", "Delete guard",
                          "Double-click edit", "First-run welcome",

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Modern chrome layout (UI-1/UI-2): toggleable full-chrome shell.
+"""Modern chrome layout (UI-1 to UI-4): toggleable chrome shell.
 
 When the ``modern_chrome`` switch is ON (default OFF), the main
 window takes the modern layout experienced designers expect: a
@@ -35,6 +35,19 @@ move from the tab row into the bar, so the tab row is tabs
 only and its minimum width shrinks.  Application bar OFF
 is the UI-2 ribbon exactly: the bar hides and Settings and
 the view-cube placeholder return to the tab row.
+
+UI-4 completes the browser (switch
+``modern_chrome_browser``, default ON): a BROWSER header,
+eye visibility toggles, Document Settings and Named Views
+nodes, the origin under its body with its planes and axes,
+a right-click menu (show or hide, isolate with a way back,
+make active, rename, move up or down, delete through the
+delete guard), active-body highlighting, and drag reorder
+where the model allows it (features in a body relink their
+solid chain and must still rebuild, or the move is refused
+in plain words and undone).  Browser tools OFF is the UI-3
+browser exactly: one column, no header, no eyes, no extra
+nodes, no context menu, no drag.
 
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
@@ -450,6 +463,34 @@ def set_appbar_enabled(enabled):
         pass
     if _RIBBON is not None:
         _RIBBON.refresh_appbar()
+
+
+def browser_tools_enabled():
+    """The UI-4 D8 switch, default ON: browser eye toggles,
+    settings and named-view nodes, context menu, active
+    highlighting and drag reorder.  OFF restores the UI-3
+    browser exactly."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle("modern_chrome_browser")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_browser_tools_enabled(enabled):
+    """Persist the browser switch and rebuild the browser
+    now if it exists."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle("modern_chrome_browser")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    if _BROWSER is not None:
+        _BROWSER.refresh(force=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1641,10 +1682,117 @@ def ribbon_widget():
 
 
 # ---------------------------------------------------------------------------
-# Browser widget: document tree on the left.  Read-only in
-# UI-1 apart from click-to-select; eye toggles, context menus
-# and drag are later pieces.
+# Browser widget: document tree on the left.
+#
+# UI-1: document > bodies > features, click-to-select.
+# UI-4 (switch ``modern_chrome_browser``, default ON) completes
+# it: BROWSER header, eye visibility toggles, Document
+# Settings (units, design type) and Named Views (standard
+# views plus views the user saves into the document) nodes,
+# the origin under its body, a right-click menu (show or
+# hide, isolate with a way back, make active, rename, move,
+# delete through the delete guard), active-body highlighting,
+# and drag reorder where the model allows it.  OFF is the
+# UI-3 browser exactly.
 # ---------------------------------------------------------------------------
+
+_STANDARD_VIEWS = (
+    ("Home", "viewIsometric"),
+    ("Top", "viewTop"),
+    ("Front", "viewFront"),
+    ("Right", "viewRight"),
+    ("Back", "viewRear"),
+    ("Left", "viewLeft"),
+    ("Bottom", "viewBottom"),
+)
+
+_EYE_ICONS = {}
+
+
+def _eye_icon(visible):
+    """Drawn-by-us eye for the visibility column: open eye
+    when shown, grey eye with a slash when hidden."""
+    if visible in _EYE_ICONS:
+        return _EYE_ICONS[visible]
+    from PySide import QtCore, QtGui
+
+    pixmap = QtGui.QPixmap(20, 20)
+    pixmap.fill(QtCore.Qt.transparent)
+    painter = QtGui.QPainter(pixmap)
+    painter.setRenderHint(QtGui.QPainter.Antialiasing)
+    colour = (QtGui.QColor(70, 70, 70) if visible
+              else QtGui.QColor(170, 170, 170))
+    painter.setPen(QtGui.QPen(colour, 1.6))
+    painter.setBrush(QtCore.Qt.NoBrush)
+    painter.drawEllipse(2, 5, 16, 10)
+    painter.setBrush(colour)
+    painter.drawEllipse(8, 8, 4, 4)
+    if not visible:
+        painter.setPen(QtGui.QPen(colour, 1.8))
+        painter.drawLine(3, 17, 17, 3)
+    painter.end()
+    icon = QtGui.QIcon(pixmap)
+    _EYE_ICONS[visible] = icon
+    return icon
+
+
+def _is_solid_feature(obj):
+    return (obj is not None
+            and obj.TypeId.startswith("PartDesign::")
+            and obj.TypeId != "PartDesign::Body"
+            and "BaseFeature" in obj.PropertiesList)
+
+
+def _object_visible(obj):
+    try:
+        return bool(obj.ViewObject.Visibility)
+    except Exception:
+        return False
+
+
+def _set_object_visible(obj, visible):
+    try:
+        obj.ViewObject.Visibility = bool(visible)
+        return True
+    except Exception:
+        return False
+
+
+def _make_browser_tree(parent, owner):
+    """QTreeWidget subclass instance with drop handling that
+    routes through the owner's model move, never a bare
+    visual move: the tree is rebuilt from the model after
+    every drop, so what shows is always model truth."""
+    from PySide import QtCore, QtWidgets
+
+    class Tree(QtWidgets.QTreeWidget):
+        def dragEnterEvent(self, event):
+            if owner._drag_source() is not None:
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+
+        def dragMoveEvent(self, event):
+            if owner._drag_source() is not None:
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+
+        def dropEvent(self, event):
+            source = owner._drag_source()
+            target = self.itemAt(event.position().toPoint()) \
+                if hasattr(event, "position") else \
+                self.itemAt(event.pos())
+            position = self.dropIndicatorPosition()
+            event.ignore()
+            if source is not None and target is not None:
+                owner._on_drop(source, target, position)
+
+    tree = Tree(parent)
+    tree.setObjectName("ModernChromeBrowserTree")
+    tree.setHeaderHidden(True)
+    return tree
+
 
 class _Browser(object):
     def __init__(self, parent):
@@ -1654,38 +1802,140 @@ class _Browser(object):
         self.widget.setObjectName("ModernChromeBrowser")
         layout = QtWidgets.QVBoxLayout(self.widget)
         layout.setContentsMargins(2, 2, 2, 2)
-        self.tree = QtWidgets.QTreeWidget(self.widget)
-        self.tree.setObjectName("ModernChromeBrowserTree")
-        self.tree.setHeaderHidden(True)
+        layout.setSpacing(2)
+        self.header = QtWidgets.QLabel("BROWSER", self.widget)
+        self.header.setObjectName("ModernChromeBrowserHeader")
+        font = self.header.font()
+        font.setBold(True)
+        font.setPointSize(max(8, font.pointSize() - 1))
+        self.header.setFont(font)
+        layout.addWidget(self.header)
+        self.tree = _make_browser_tree(self.widget, self)
         self.tree.itemClicked.connect(self._on_item_clicked)
+        self.tree.itemChanged.connect(self._on_item_changed)
+        self.tree.setContextMenuPolicy(
+            QtCore.Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(
+            self._on_context_menu)
         layout.addWidget(self.tree)
         self._signature = None
+        self._building = False
+        self._isolated = {}   # doc name -> {obj name: was visible}
+        self.last_message = ""
         self.refresh()
         self._timer = QtCore.QTimer(self.widget)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
 
+    # -- model reading ----------------------------------------
+
+    def _active_body_name(self):
+        try:
+            import FreeCADGui as Gui
+
+            view = Gui.ActiveDocument.ActiveView
+            active = view.getActiveObject("Body")
+            if active is not None:
+                return (App.ActiveDocument.Name, active.Name)
+        except Exception:
+            pass
+        return (None, None)
+
+    def _saved_views(self, doc):
+        import json
+
+        try:
+            raw = (doc.Meta or {}).get("ModernNamedViews", "")
+            views = json.loads(raw) if raw else {}
+            if isinstance(views, dict):
+                return dict((str(k), str(v))
+                            for k, v in views.items())
+        except Exception:
+            pass
+        return {}
+
     def _document_signature(self):
-        parts = []
+        parts = [browser_tools_enabled(), self._active_body_name()]
         for name in sorted(App.listDocuments()):
             doc = App.getDocument(name)
-            parts.append(name)
+            parts.append((name, doc.Label,
+                          str(getattr(doc, "UnitSystem", "")),
+                          tuple(sorted(self._saved_views(doc)))))
             for obj in doc.Objects:
-                parts.append(obj.Name + ":" + obj.Label)
+                group = tuple(
+                    child.Name
+                    for child in getattr(obj, "Group", []) or [])
+                tip = getattr(obj, "Tip", None)
+                parts.append((obj.Name, obj.Label, obj.TypeId,
+                              _object_visible(obj), group,
+                              tip.Name if tip is not None else ""))
         return tuple(parts)
 
-    def refresh(self):
+    def _message(self, text):
+        self.last_message = text
+        try:
+            mw = _main_window()
+            if mw is not None and mw.statusBar() is not None:
+                mw.statusBar().showMessage(text, 8000)
+        except Exception:
+            pass
+
+    # -- building ---------------------------------------------
+
+    def refresh(self, force=False):
         try:
             signature = self._document_signature()
         except Exception:
             return
-        if signature == self._signature:
+        if not force and signature == self._signature:
             return
         self._signature = signature
-        from PySide import QtWidgets
+        from PySide import QtCore, QtWidgets
 
-        self.tree.clear()
+        expanded = set()
+        current_key = [None]
+
+        def collect(item):
+            data = item.data(0, 0x0100)
+            if isinstance(data, dict):
+                if item.isExpanded():
+                    expanded.add(data.get("key"))
+                if item is self.tree.currentItem():
+                    current_key[0] = data.get("key")
+            for index in range(item.childCount()):
+                collect(item.child(index))
+
+        for index in range(self.tree.topLevelItemCount()):
+            collect(self.tree.topLevelItem(index))
+        if not expanded:
+            expanded = None   # first build: expand the roots
+
+        self._building = True
+        try:
+            self.tree.clear()
+            if browser_tools_enabled():
+                self._build_complete(expanded)
+            else:
+                self._build_plain()
+        finally:
+            self._building = False
+        if current_key[0]:
+            item = self._item_for_key(current_key[0])
+            if item is not None:
+                self.tree.setCurrentItem(item)
+
+    def _build_plain(self):
+        """The UI-3 browser exactly: one column, no header,
+        document > bodies > features plus ungrouped objects."""
+        from PySide import QtCore, QtWidgets
+
+        self.header.hide()
+        self.widget.setMinimumWidth(0)
+        self.tree.setColumnCount(1)
+        self.tree.setDragDropMode(
+            QtWidgets.QAbstractItemView.NoDragDrop)
+        self.tree.setContextMenuPolicy(QtCore.Qt.DefaultContextMenu)
         for name in sorted(App.listDocuments()):
             doc = App.getDocument(name)
             root = QtWidgets.QTreeWidgetItem(
@@ -1713,17 +1963,798 @@ class _Browser(object):
                 item.setData(0, 0x0100, (name, obj.Name))
             root.setExpanded(True)
 
-    def _on_item_clicked(self, item, _column):
+    def _item(self, parent, label, data, eye=None, active=False,
+              editable=False, draggable=False, tooltip=""):
+        from PySide import QtCore, QtGui, QtWidgets
+
+        item = QtWidgets.QTreeWidgetItem(parent, [label, "", ""])
+        data = dict(data)
+        data["eye"] = eye
+        data["active"] = bool(active)
+        item.setData(0, 0x0100, data)
+        if eye is not None:
+            item.setIcon(1, _eye_icon(bool(eye)))
+            item.setToolTip(
+                1, "Shown. Click the eye to hide it."
+                if eye else "Hidden. Click the eye to show it.")
+        if active:
+            item.setText(2, "●")
+            item.setToolTip(2, "Active body. New features go here.")
+            font = item.font(0)
+            font.setBold(True)
+            item.setFont(0, font)
+            item.setBackground(
+                0, QtGui.QBrush(QtGui.QColor(210, 228, 248)))
+        if tooltip:
+            item.setToolTip(0, tooltip)
+        flags = item.flags()
+        if editable:
+            flags |= QtCore.Qt.ItemIsEditable
+        else:
+            flags &= ~QtCore.Qt.ItemIsEditable
+        if draggable:
+            flags |= QtCore.Qt.ItemIsDragEnabled
+        else:
+            flags &= ~QtCore.Qt.ItemIsDragEnabled
+        flags |= QtCore.Qt.ItemIsDropEnabled
+        item.setFlags(flags)
+        return item
+
+    def _build_complete(self, expanded):
+        from PySide import QtCore, QtWidgets
+
+        self.header.show()
+        # Wide enough for the Document Settings rows to
+        # read in full (measured in the UI-4 screenshot).
+        self.widget.setMinimumWidth(330)
+        self.tree.setColumnCount(3)
+        self.tree.setColumnWidth(1, 30)
+        self.tree.setColumnWidth(2, 24)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(
+            0, QtWidgets.QHeaderView.Stretch)
+        self.tree.setDragEnabled(True)
+        self.tree.setAcceptDrops(True)
+        self.tree.setDragDropMode(
+            QtWidgets.QAbstractItemView.InternalMove)
+        self.tree.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        active_doc, active_body = self._active_body_name()
+
+        for name in sorted(App.listDocuments()):
+            doc = App.getDocument(name)
+            bodies = [o for o in doc.Objects
+                      if o.TypeId == "PartDesign::Body"]
+            components = [o for o in doc.Objects
+                          if o.TypeId in ("App::Part",
+                                          "Assembly::AssemblyObject")]
+            grouped = set()
+            for holder in bodies + components:
+                grouped.add(holder.Name)
+                origin = getattr(holder, "Origin", None)
+                if origin is not None:
+                    grouped.add(origin.Name)
+                    for feature in getattr(
+                            origin, "OriginFeatures", []) or []:
+                        grouped.add(feature.Name)
+                for child in getattr(holder, "Group", []) or []:
+                    grouped.add(child.Name)
+            top_eye = any(_object_visible(o)
+                          for o in bodies + components) \
+                if bodies or components else None
+            root = self._item(
+                self.tree, doc.Label or name,
+                {"kind": "root", "doc": name, "obj": "",
+                 "key": "root:" + name},
+                eye=top_eye,
+                tooltip="Right-click for document actions.")
+            settings = self._item(
+                root, "Document Settings",
+                {"kind": "settings", "doc": name, "obj": "",
+                 "key": "settings:" + name})
+            self._item(
+                settings,
+                "Units: %s" % getattr(doc, "UnitSystem", ""),
+                {"kind": "units", "doc": name, "obj": "",
+                 "key": "units:" + name},
+                tooltip="Right-click to open preferences.")
+            self._item(
+                settings, "Design type: Hybrid design",
+                {"kind": "design_type", "doc": name, "obj": "",
+                 "key": "design:" + name},
+                tooltip="Modelling and components in one "
+                        "document, matching the ribbon tabs.")
+            views = self._item(
+                root, "Named Views",
+                {"kind": "named_views", "doc": name, "obj": "",
+                 "key": "views:" + name},
+                tooltip="Click a view to go to it. Right-click "
+                        "to save the current view.")
+            for label, _method in _STANDARD_VIEWS:
+                self._item(
+                    views, label,
+                    {"kind": "standard_view", "doc": name,
+                     "obj": "", "view": label,
+                     "key": "view:%s:%s" % (name, label)},
+                    tooltip="Go to the %s view." % label)
+            for label in sorted(self._saved_views(doc)):
+                self._item(
+                    views, label,
+                    {"kind": "saved_view", "doc": name, "obj": "",
+                     "view": label,
+                     "key": "saved:%s:%s" % (name, label)},
+                    editable=True,
+                    tooltip="Saved view. Click to go to it.")
+            if bodies:
+                folder = self._item(
+                    root, "Bodies",
+                    {"kind": "folder", "doc": name, "obj": "",
+                     "folder": "bodies",
+                     "key": "bodies:" + name},
+                    eye=any(_object_visible(b) for b in bodies))
+                for body in bodies:
+                    self._build_body(folder, doc, body,
+                                     name == active_doc
+                                     and body.Name == active_body)
+            if components:
+                folder = self._item(
+                    root, "Components",
+                    {"kind": "folder", "doc": name, "obj": "",
+                     "folder": "components",
+                     "key": "components:" + name},
+                    eye=any(_object_visible(c) for c in components))
+                for component in components:
+                    self._build_component(folder, doc, component)
+            others = [o for o in doc.Objects
+                      if o.Name not in grouped]
+            if others:
+                folder = self._item(
+                    root, "Other objects",
+                    {"kind": "folder", "doc": name, "obj": "",
+                     "folder": "other",
+                     "key": "other:" + name},
+                    eye=any(_object_visible(o) for o in others))
+                for obj in others:
+                    self._item(
+                        folder, obj.Label,
+                        {"kind": "object", "doc": name,
+                         "obj": obj.Name,
+                         "key": "obj:%s:%s" % (name, obj.Name)},
+                        eye=_object_visible(obj), editable=True)
+            self._apply_expansion(root, expanded)
+
+    def _apply_expansion(self, item, expanded):
         data = item.data(0, 0x0100)
-        if not data or not data[1]:
+        if expanded is None:
+            item.setExpanded(
+                isinstance(data, dict)
+                and data.get("kind") in (
+                    "root", "folder", "body", "component"))
+        elif isinstance(data, dict):
+            item.setExpanded(data.get("key") in expanded)
+        for index in range(item.childCount()):
+            self._apply_expansion(item.child(index), expanded)
+
+    def _build_origin(self, parent, doc, holder):
+        origin = getattr(holder, "Origin", None)
+        if origin is None:
+            return
+        item = self._item(
+            parent, "Origin",
+            {"kind": "origin", "doc": doc.Name,
+             "obj": origin.Name,
+             "key": "obj:%s:%s" % (doc.Name, origin.Name)},
+            eye=_object_visible(origin),
+            tooltip="Origin planes and axes. Hidden until "
+                    "you show them.")
+        for feature in getattr(origin, "OriginFeatures", []) or []:
+            self._item(
+                item, feature.Label,
+                {"kind": "origin_feature", "doc": doc.Name,
+                 "obj": feature.Name,
+                 "key": "obj:%s:%s" % (doc.Name, feature.Name)},
+                eye=_object_visible(feature))
+
+    def _build_body(self, parent, doc, body, active):
+        item = self._item(
+            parent, body.Label,
+            {"kind": "body", "doc": doc.Name, "obj": body.Name,
+             "key": "obj:%s:%s" % (doc.Name, body.Name)},
+            eye=_object_visible(body), active=active,
+            editable=True,
+            tooltip="Active body. New features go here."
+            if active else
+            "Right-click and choose Make active to build here.")
+        self._build_origin(item, doc, body)
+        for child in getattr(body, "Group", []) or []:
+            self._item(
+                item, child.Label,
+                {"kind": "feature", "doc": doc.Name,
+                 "obj": child.Name, "parent": body.Name,
+                 "key": "obj:%s:%s" % (doc.Name, child.Name)},
+                eye=_object_visible(child), editable=True,
+                draggable=True,
+                tooltip="Drag to reorder inside this body.")
+        return item
+
+    def _build_component(self, parent, doc, component):
+        item = self._item(
+            parent, component.Label,
+            {"kind": "component", "doc": doc.Name,
+             "obj": component.Name,
+             "key": "obj:%s:%s" % (doc.Name, component.Name)},
+            eye=_object_visible(component), editable=True)
+        self._build_origin(item, doc, component)
+        for child in getattr(component, "Group", []) or []:
+            if child.TypeId == "PartDesign::Body":
+                self._build_body(item, doc, child, False)
+            else:
+                self._item(
+                    item, child.Label,
+                    {"kind": "object", "doc": doc.Name,
+                     "obj": child.Name, "parent": component.Name,
+                     "key": "obj:%s:%s" % (doc.Name, child.Name)},
+                    eye=_object_visible(child), editable=True,
+                    draggable=True)
+        return item
+
+    # -- lookup -------------------------------------------------
+
+    def _item_for_key(self, key):
+        found = []
+
+        def walk(item):
+            data = item.data(0, 0x0100)
+            if isinstance(data, dict) and data.get("key") == key:
+                found.append(item)
+            for index in range(item.childCount()):
+                walk(item.child(index))
+
+        for index in range(self.tree.topLevelItemCount()):
+            walk(self.tree.topLevelItem(index))
+        return found[0] if found else None
+
+    def item_for(self, doc_name, obj_name):
+        return self._item_for_key("obj:%s:%s" % (doc_name, obj_name))
+
+    def _resolve(self, data):
+        if not isinstance(data, dict):
+            return None, None
+        doc = App.getDocument(data.get("doc", "")) \
+            if data.get("doc") in App.listDocuments() else None
+        obj = doc.getObject(data.get("obj", "")) \
+            if doc is not None and data.get("obj") else None
+        return doc, obj
+
+    # -- click / eye / rename -----------------------------------
+
+    def _on_item_clicked(self, item, column):
+        data = item.data(0, 0x0100)
+        if not browser_tools_enabled():
+            if not data or not data[1]:
+                return
+            try:
+                import FreeCADGui as Gui
+
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(data[0], data[1])
+            except Exception:
+                pass
+            return
+        if not isinstance(data, dict):
+            return
+        if column == 1 and data.get("eye") is not None:
+            self.toggle_visibility(item)
+            return
+        kind = data.get("kind")
+        if kind in ("standard_view", "saved_view"):
+            self.go_to_view(data.get("doc"), kind,
+                            data.get("view"))
+            return
+        doc, obj = self._resolve(data)
+        if obj is None:
             return
         try:
             import FreeCADGui as Gui
 
             Gui.Selection.clearSelection()
-            Gui.Selection.addSelection(data[0], data[1])
+            Gui.Selection.addSelection(doc.Name, obj.Name)
         except Exception:
             pass
+
+    def toggle_visibility(self, item):
+        data = item.data(0, 0x0100)
+        doc, obj = self._resolve(data)
+        kind = data.get("kind")
+        if kind == "root":
+            targets = [o for o in doc.Objects
+                       if o.TypeId in ("PartDesign::Body",
+                                       "App::Part",
+                                       "Assembly::AssemblyObject")]
+        elif kind == "folder":
+            targets = [o for o in doc.Objects
+                       if o.TypeId in ("PartDesign::Body",
+                                       "App::Part",
+                                       "Assembly::AssemblyObject")]
+            if data.get("folder") == "bodies":
+                targets = [o for o in targets
+                           if o.TypeId == "PartDesign::Body"]
+            elif data.get("folder") == "components":
+                targets = [o for o in targets
+                           if o.TypeId != "PartDesign::Body"]
+            else:
+                targets = []
+                for index in range(item.childCount()):
+                    _d, child = self._resolve(
+                        item.child(index).data(0, 0x0100))
+                    if child is not None:
+                        targets.append(child)
+        elif obj is not None:
+            targets = [obj]
+        else:
+            return False
+        if not targets:
+            return False
+        show = not any(_object_visible(o) for o in targets) \
+            if kind in ("root", "folder") \
+            else not _object_visible(targets[0])
+        for target in targets:
+            _set_object_visible(target, show)
+        self.refresh(force=True)
+        return True
+
+    def _on_item_changed(self, item, column):
+        if self._building or column != 0 or item is None:
+            return
+        if not browser_tools_enabled():
+            return
+        data = item.data(0, 0x0100)
+        if not isinstance(data, dict):
+            return
+        new_label = item.text(0).strip()
+        if data.get("kind") == "saved_view":
+            if new_label and new_label != data.get("view"):
+                self.rename_saved_view(
+                    data.get("doc"), data.get("view"), new_label)
+            else:
+                self.refresh(force=True)
+            return
+        doc, obj = self._resolve(data)
+        if obj is None:
+            return
+        if not new_label:
+            self._message("A name cannot be empty.")
+            self.refresh(force=True)
+            return
+        if new_label != obj.Label:
+            self.rename_object(doc, obj, new_label)
+
+    def rename_object(self, doc, obj, new_label):
+        doc.openTransaction("Rename in browser")
+        obj.Label = new_label
+        doc.commitTransaction()
+        self.refresh(force=True)
+        return True
+
+    # -- named views ----------------------------------------------
+
+    def go_to_view(self, doc_name, kind, view_name):
+        import FreeCADGui as Gui
+
+        if doc_name not in App.listDocuments():
+            return False
+        Gui.setActiveDocument(doc_name)
+        view = Gui.getDocument(doc_name).ActiveView
+        if kind == "standard_view":
+            method = dict(_STANDARD_VIEWS).get(view_name)
+            if method is None or view is None:
+                return False
+            getattr(view, method)()
+            if view_name == "Home":
+                view.fitAll()
+            return True
+        doc = App.getDocument(doc_name)
+        camera = self._saved_views(doc).get(view_name)
+        if not camera or view is None:
+            self._message("That saved view is no longer there.")
+            return False
+        view.setCamera(camera)
+        return True
+
+    def save_named_view(self, doc_name, view_name):
+        import json
+
+        import FreeCADGui as Gui
+
+        view_name = (view_name or "").strip()
+        if not view_name:
+            self._message("A view name cannot be empty.")
+            return False
+        if doc_name not in App.listDocuments():
+            return False
+        Gui.setActiveDocument(doc_name)
+        view = Gui.getDocument(doc_name).ActiveView
+        doc = App.getDocument(doc_name)
+        views = self._saved_views(doc)
+        views[view_name] = view.getCamera()
+        meta = dict(doc.Meta or {})
+        meta["ModernNamedViews"] = json.dumps(views)
+        doc.openTransaction("Save named view")
+        doc.Meta = meta
+        doc.commitTransaction()
+        self.refresh(force=True)
+        return True
+
+    def rename_saved_view(self, doc_name, old_name, new_name):
+        import json
+
+        if doc_name not in App.listDocuments() \
+                or not (new_name or "").strip():
+            self.refresh(force=True)
+            return False
+        doc = App.getDocument(doc_name)
+        views = self._saved_views(doc)
+        if old_name not in views:
+            self.refresh(force=True)
+            return False
+        views[new_name.strip()] = views.pop(old_name)
+        meta = dict(doc.Meta or {})
+        meta["ModernNamedViews"] = json.dumps(views)
+        doc.openTransaction("Rename saved view")
+        doc.Meta = meta
+        doc.commitTransaction()
+        self.refresh(force=True)
+        return True
+
+    def delete_saved_view(self, doc_name, view_name):
+        import json
+
+        if doc_name not in App.listDocuments():
+            return False
+        doc = App.getDocument(doc_name)
+        views = self._saved_views(doc)
+        if view_name not in views:
+            return False
+        del views[view_name]
+        meta = dict(doc.Meta or {})
+        meta["ModernNamedViews"] = json.dumps(views)
+        doc.openTransaction("Delete saved view")
+        doc.Meta = meta
+        doc.commitTransaction()
+        self.refresh(force=True)
+        return True
+
+    # -- isolate / active -----------------------------------------
+
+    def _top_level_objects(self, doc):
+        return [o for o in doc.Objects
+                if o.TypeId in ("PartDesign::Body", "App::Part",
+                                "Assembly::AssemblyObject")]
+
+    def isolate_object(self, doc, obj):
+        tops = self._top_level_objects(doc)
+        self._isolated[doc.Name] = dict(
+            (o.Name, _object_visible(o)) for o in tops)
+        keep = obj
+        if obj.TypeId not in ("PartDesign::Body", "App::Part",
+                              "Assembly::AssemblyObject"):
+            for top in tops:
+                if obj in (getattr(top, "Group", []) or []):
+                    keep = top
+                    break
+        for top in tops:
+            _set_object_visible(top, top is keep)
+        _set_object_visible(obj, True)
+        self._message(
+            "Showing only %s. Right-click it and choose "
+            "Show all again to bring the rest back." % obj.Label)
+        self.refresh(force=True)
+        return True
+
+    def show_all(self, doc):
+        prior = self._isolated.pop(doc.Name, None)
+        for top in self._top_level_objects(doc):
+            if prior is not None and top.Name in prior:
+                _set_object_visible(top, prior[top.Name])
+            else:
+                _set_object_visible(top, True)
+        self.refresh(force=True)
+        return True
+
+    def make_active(self, doc, obj):
+        import FreeCADGui as Gui
+
+        Gui.setActiveDocument(doc.Name)
+        view = Gui.ActiveDocument.ActiveView
+        key = "Body" if obj.TypeId == "PartDesign::Body" else "Part"
+        try:
+            view.setActiveObject(key, obj)
+        except Exception:
+            self._message(
+                "Only a body can be made active here.")
+            return False
+        self._message("%s is now the active body." % obj.Label
+                      if key == "Body" else
+                      "%s is now active." % obj.Label)
+        self.refresh(force=True)
+        return True
+
+    # -- delete -----------------------------------------------------
+
+    def delete_object(self, doc, obj):
+        """Delete through the standard command so the delete
+        guard sees it, after scrubbing the rollback set
+        (fail-closed: no scrub, no delete)."""
+        import FreeCADGui as Gui
+
+        try:
+            import ModernDisplayTimeline as Timeline
+
+            Timeline.remove_from_rollback_excluded(doc, obj)
+        except Exception as exc:
+            self._message(
+                "Not deleted: the timeline could not be made "
+                "safe first (%s)." % exc)
+            return False
+        Gui.setActiveDocument(doc.Name)
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(doc.Name, obj.Name)
+        Gui.runCommand("Std_Delete")
+        self.refresh(force=True)
+        return True
+
+    # -- reorder ----------------------------------------------------
+
+    def _drag_source(self):
+        if not browser_tools_enabled():
+            return None
+        item = self.tree.currentItem()
+        if item is None:
+            return None
+        data = item.data(0, 0x0100)
+        if isinstance(data, dict) \
+                and data.get("kind") in ("feature", "object") \
+                and data.get("parent"):
+            return item
+        return None
+
+    def _on_drop(self, source, target, position):
+        from PySide import QtWidgets
+
+        below = position == QtWidgets.QAbstractItemView.BelowItem
+        self.move_item(source, target, after=below)
+
+    def move_item(self, source, target, after=False):
+        sdata = source.data(0, 0x0100)
+        tdata = target.data(0, 0x0100)
+        if not isinstance(sdata, dict) \
+                or not isinstance(tdata, dict):
+            return False
+        if sdata.get("doc") != tdata.get("doc"):
+            self._message(
+                "Things cannot be moved between documents "
+                "in the browser.")
+            return False
+        doc, sobj = self._resolve(sdata)
+        _d, tobj = self._resolve(tdata)
+        if sobj is None or tobj is None or sobj is tobj:
+            return False
+        if sdata.get("kind") in ("origin", "origin_feature") \
+                or tdata.get("kind") in ("origin",
+                                         "origin_feature"):
+            self._message(
+                "Origin planes and axes stay in their "
+                "standard order.")
+            return False
+        parent_name = sdata.get("parent")
+        if not parent_name or tdata.get("parent") != parent_name:
+            self._message(
+                "Drag inside the same body or component to "
+                "reorder. Bodies stay in the order they "
+                "were created.")
+            return False
+        parent = doc.getObject(parent_name)
+        return self._reorder_in_parent(doc, parent, sobj, tobj,
+                                       after)
+
+    def move_object_by(self, doc, obj, parent, delta):
+        group = list(getattr(parent, "Group", []) or [])
+        index = group.index(obj)
+        neighbour_index = index + delta
+        if neighbour_index < 0 or neighbour_index >= len(group):
+            self._message("It is already at the %s."
+                          % ("top" if delta < 0 else "bottom"))
+            return False
+        return self._reorder_in_parent(
+            doc, parent, obj, group[neighbour_index],
+            after=delta > 0)
+
+    def _reorder_in_parent(self, doc, parent, sobj, tobj, after):
+        group = list(getattr(parent, "Group", []) or [])
+        if sobj not in group or tobj not in group:
+            return False
+        solids = [o for o in group if _is_solid_feature(o)]
+        is_body = parent.TypeId == "PartDesign::Body"
+        if is_body and solids:
+            tip = getattr(parent, "Tip", None)
+            if tip is not solids[-1]:
+                self._message(
+                    "Not moved: the timeline is rolled back. "
+                    "Roll it to the end first, then reorder.")
+                return False
+            try:
+                import ModernDisplayTimeline as Timeline
+
+                if Timeline.rollback_excluded_names(doc):
+                    self._message(
+                        "Not moved: the timeline is rolled "
+                        "back. Roll it to the end first, "
+                        "then reorder.")
+                    return False
+            except Exception:
+                pass
+        new_group = [o for o in group if o is not sobj]
+        insert_at = new_group.index(tobj) + (1 if after else 0)
+        new_group.insert(insert_at, sobj)
+        if new_group == group:
+            return False
+        doc.openTransaction("Reorder in browser")
+        parent.Group = new_group
+        if is_body and solids:
+            new_solids = [o for o in new_group
+                          if _is_solid_feature(o)]
+            previous = None
+            for feature in new_solids:
+                feature.BaseFeature = previous
+                previous = feature
+            parent.Tip = new_solids[-1]
+        doc.commitTransaction()
+        doc.recompute()
+        broken = []
+        for obj in [parent] + new_group:
+            state = str(getattr(obj, "State", ""))
+            if "Invalid" in state or "Error" in state:
+                broken.append(obj.Label)
+        shape_ok = True
+        if is_body:
+            try:
+                shape_ok = bool(parent.Shape) \
+                    and parent.Shape.isValid()
+            except Exception:
+                shape_ok = False
+        if broken or not shape_ok:
+            doc.undo()
+            doc.recompute()
+            self._message(
+                "Not moved: %s would not rebuild in that "
+                "order, so nothing changed."
+                % (", ".join(broken) or parent.Label))
+            self.refresh(force=True)
+            return False
+        self.refresh(force=True)
+        return True
+
+    # -- context menu -----------------------------------------------
+
+    def _on_context_menu(self, point):
+        if not browser_tools_enabled():
+            return
+        item = self.tree.itemAt(point)
+        if item is None:
+            return
+        self.tree.setCurrentItem(item)
+        menu = self.menu_for_item(item)
+        menu.exec_(self.tree.viewport().mapToGlobal(point))
+
+    def menu_for_item(self, item):
+        from PySide import QtWidgets
+
+        data = item.data(0, 0x0100)
+        menu = QtWidgets.QMenu(self.tree)
+        menu.setObjectName("ModernChromeBrowserMenu")
+        if not isinstance(data, dict):
+            return menu
+        doc, obj = self._resolve(data)
+        kind = data.get("kind")
+
+        def add(label, handler=None, enabled=True, reason=""):
+            action = menu.addAction(label)
+            action.setEnabled(bool(enabled))
+            if reason:
+                action.setToolTip(reason)
+            if handler is not None and enabled:
+                action.triggered.connect(
+                    lambda _checked=False, h=handler: h())
+            return action
+
+        if kind in ("settings", "units", "design_type"):
+            def open_preferences():
+                import FreeCADGui as Gui
+
+                Gui.runCommand("Std_DlgPreferences")
+
+            add("Open preferences...", open_preferences)
+            return menu
+        if kind == "named_views":
+            add("Save current view...",
+                lambda: self._ask_save_view(data.get("doc")))
+            return menu
+        if kind in ("standard_view", "saved_view"):
+            add("Go to view",
+                lambda: self.go_to_view(data.get("doc"), kind,
+                                        data.get("view")))
+            if kind == "saved_view":
+                add("Save current view...",
+                    lambda: self._ask_save_view(data.get("doc")))
+                add("Rename", lambda: self.tree.editItem(item, 0))
+                add("Delete view",
+                    lambda: self.delete_saved_view(
+                        data.get("doc"), data.get("view")))
+            else:
+                add("Rename", enabled=False,
+                    reason="Standard views keep their names. "
+                           "Save the current view to name "
+                           "your own.")
+                add("Delete view", enabled=False,
+                    reason="Standard views cannot be deleted.")
+            return menu
+        if kind in ("root", "folder"):
+            add("Show all", lambda: self.show_all(doc))
+            if kind == "root":
+                add("Save current view...",
+                    lambda: self._ask_save_view(data.get("doc")))
+            return menu
+        if obj is None:
+            return menu
+        visible = _object_visible(obj)
+        add("Hide" if visible else "Show",
+            lambda: self.toggle_visibility(item))
+        if doc.Name in self._isolated:
+            add("Show all again", lambda: self.show_all(doc))
+        else:
+            add("Isolate", lambda: self.isolate_object(doc, obj))
+        if kind in ("body", "component"):
+            add("Make active",
+                lambda: self.make_active(doc, obj))
+        else:
+            add("Make active", enabled=False,
+                reason="Only a body or component can be "
+                       "active.")
+        if kind in ("origin", "origin_feature"):
+            add("Rename", enabled=False,
+                reason="Origin planes and axes keep their "
+                       "standard names.")
+        else:
+            add("Rename", lambda: self.tree.editItem(item, 0))
+        parent = doc.getObject(data.get("parent", "")) \
+            if data.get("parent") else None
+        if parent is not None:
+            add("Move up",
+                lambda: self.move_object_by(doc, obj, parent, -1))
+            add("Move down",
+                lambda: self.move_object_by(doc, obj, parent, 1))
+        else:
+            reason = ("Bodies and components stay in the "
+                      "order they were created. Drag "
+                      "features inside a body to reorder "
+                      "them.")
+            add("Move up", enabled=False, reason=reason)
+            add("Move down", enabled=False, reason=reason)
+        menu.addSeparator()
+        if kind in ("origin", "origin_feature"):
+            add("Delete", enabled=False,
+                reason="The origin cannot be deleted.")
+        else:
+            add("Delete", lambda: self.delete_object(doc, obj))
+        return menu
+
+    def _ask_save_view(self, doc_name):
+        from PySide import QtWidgets
+
+        name, ok = QtWidgets.QInputDialog.getText(
+            self.widget, "Save current view",
+            "Name for this view:")
+        if ok:
+            self.save_named_view(doc_name, name)
 
 
 def _ensure_browser_dock(mw):
