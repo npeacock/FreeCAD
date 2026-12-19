@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Modern chrome layout (UI-1 to UI-4): toggleable chrome shell.
+"""Modern chrome layout (UI-1 to UI-5): toggleable chrome shell.
 
 When the ``modern_chrome`` switch is ON (default OFF), the main
 window takes the modern layout experienced designers expect: a
@@ -48,6 +48,18 @@ solid chain and must still rebuild, or the move is refused
 in plain words and undone).  Browser tools OFF is the UI-3
 browser exactly: one column, no header, no eyes, no extra
 nodes, no context menu, no drag.
+
+UI-5 adds the view cube and navigation bar (switch
+``modern_chrome_viewcube``, default ON): a drawn-by-us cube
+at the top right of the canvas (labelled faces, coloured
+axis triad, click a face/edge/corner to snap, drag to
+orbit, home button) and a floating navigation pill at the
+bottom centre (orbit, fit, pan, zoom, display settings,
+views, grid and windows, each real or disabled with a
+plain-words reason).  The canvas's own navigation cube is
+hidden while ours is up and restored exactly when the
+switch or the chrome goes off.  OFF is the UI-4 window
+exactly, honest placeholder label back in the ribbon.
 
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
@@ -493,6 +505,32 @@ def set_browser_tools_enabled(enabled):
         _BROWSER.refresh(force=True)
 
 
+def viewcube_enabled():
+    """The UI-5 D8 switch, default ON: view cube and
+    navigation bar over the canvas.  OFF restores the UI-4
+    window exactly (placeholder label back, no cube or
+    pill, canvas cube restored)."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle("modern_chrome_viewcube")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_viewcube_enabled(enabled):
+    """Persist the view-cube switch and apply it now."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle("modern_chrome_viewcube")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    refresh_viewcube_nav()
+
+
 # ---------------------------------------------------------------------------
 # Takeover / restore
 # ---------------------------------------------------------------------------
@@ -500,6 +538,7 @@ def set_browser_tools_enabled(enabled):
 _SNAPSHOT = None   # visibility snapshot while chrome is on
 _RIBBON = None     # live ribbon widget wrapper
 _BROWSER = None    # live browser widget wrapper
+_NAV = None        # live view-cube/navigation overlay
 _GUARD_TIMER = None
 
 # Docks the guard never hides: ours, plus the sketch palette
@@ -639,6 +678,7 @@ def apply_chrome():
     if browser_dock is not None:
         browser_dock.raise_()
     _start_guard(mw)
+    refresh_viewcube_nav()
     if keep_size is not None and mw.size() != keep_size:
         mw.resize(keep_size)
     if keep_size is not None:
@@ -667,6 +707,10 @@ def remove_chrome():
     from PySide import QtWidgets
 
     _stop_guard()
+    if _NAV is not None:
+        _NAV.cube.hide()
+        _NAV.pill.hide()
+        _NAV.restore_canvas_cubes()
     for name in (RIBBON_DOCK_OBJECT_NAME,
                  BROWSER_DOCK_OBJECT_NAME):
         dock = mw.findChild(QtWidgets.QDockWidget, name)
@@ -1154,11 +1198,17 @@ class _Ribbon(object):
                 self._tab_row.addWidget(self._cube_button)
                 self._tab_row.addWidget(self._settings_button)
                 self._appbar.hide()
-            self._cube_button.show()
+            self.refresh_viewcube_placeholder()
             self._settings_button.show()
             self._appbar_on = on
             self.widget.updateGeometry()
         self._refresh_appbar_state()
+
+    def refresh_viewcube_placeholder(self):
+        """The honest placeholder label shows only while
+        the real view cube is switched off (UI-4 exactly);
+        with the cube on, the label is gone."""
+        self._cube_button.setVisible(not viewcube_enabled())
 
     def _run_stock(self, command):
         import FreeCADGui as Gui
@@ -2781,3 +2831,869 @@ def _ensure_browser_dock(mw):
 
 def browser_widget():
     return _BROWSER
+
+# ---------------------------------------------------------------------------
+# View cube and navigation bar (UI-5, switch
+# ``modern_chrome_viewcube``, default ON): a drawn-by-us cube
+# at the top right of the canvas with labelled faces and a
+# coloured axis triad, and a floating navigation pill at the
+# bottom centre.  Clicking a cube face, edge or corner snaps
+# the camera to that view; dragging the cube orbits; the home
+# button returns to the home view.  While the cube is on, the
+# canvas's own navigation cube is hidden (its earlier state
+# is remembered per view and restored exactly when the
+# switch or the chrome goes off), so there are never two
+# cubes.  OFF is the UI-4 window exactly: no cube, no pill,
+# and the honest placeholder label back in the ribbon.
+# ---------------------------------------------------------------------------
+
+# (label, outward normal) for the six faces.  Front faces
+# the viewer standing at negative Y, as the standard front
+# view does; Right is positive X.
+_CUBE_FACES = (
+    ("TOP", (0, 0, 1)),
+    ("BOTTOM", (0, 0, -1)),
+    ("FRONT", (0, -1, 0)),
+    ("BACK", (0, 1, 0)),
+    ("RIGHT", (1, 0, 0)),
+    ("LEFT", (-1, 0, 0)),
+)
+_FACE_CORNERS = {
+    (0, 0, 1): ((1, 1, 1), (1, -1, 1), (-1, -1, 1),
+                (-1, 1, 1)),
+    (0, 0, -1): ((1, -1, -1), (1, 1, -1), (-1, 1, -1),
+                 (-1, -1, -1)),
+    (0, -1, 0): ((1, -1, 1), (1, -1, -1), (-1, -1, -1),
+                 (-1, -1, 1)),
+    (0, 1, 0): ((-1, 1, 1), (-1, 1, -1), (1, 1, -1),
+                (1, 1, 1)),
+    (1, 0, 0): ((1, 1, 1), (1, 1, -1), (1, -1, -1),
+                (1, -1, 1)),
+    (-1, 0, 0): ((-1, -1, 1), (-1, -1, -1), (-1, 1, -1),
+                 (-1, 1, 1)),
+}
+_NAV_BUTTONS = (
+    ("Orbit", "ModernChromeNavOrbit",
+     "Orbit the view: turn it left, right, up or down. "
+     "You can also drag the view cube."),
+    ("Fit", "ModernChromeNavFit",
+     "Fit everything in the view."),
+    ("Pan", "ModernChromeNavPan",
+     "Pan the view: slide it left, right, up or down."),
+    ("Zoom", "ModernChromeNavZoom",
+     "Zoom in or out, or fit everything in the view."),
+    ("Display", "ModernChromeNavDisplay",
+     "Display settings: how solid the model looks, "
+     "lighting, and perspective or flat projection."),
+    ("Views", "ModernChromeNavViews",
+     "Go to a standard view or a view you saved."),
+    ("Grid", "ModernChromeNavGrid",
+     "Grid and snaps."),
+    ("Windows", "ModernChromeNavWindows",
+     "View windows."),
+)
+
+
+def _active_view():
+    try:
+        import FreeCADGui as Gui
+
+        if Gui.ActiveDocument is None:
+            return None
+        return Gui.ActiveDocument.ActiveView
+    except Exception:
+        return None
+
+
+def _view_basis(view):
+    """(direction, up, right) of the camera, normalised."""
+    direction = view.getViewDirection()
+    up = view.getUpDirection()
+    direction.normalize()
+    up.normalize()
+    right = direction.cross(up)
+    right.normalize()
+    return direction, up, right
+
+
+def _model_centre_and_size():
+    """Centre and diagonal of the visible model, for keeping
+    it framed when the camera snaps around it."""
+    centre = None
+    diagonal = 0.0
+    doc = App.ActiveDocument
+    if doc is not None:
+        low = None
+        high = None
+        for obj in doc.Objects:
+            try:
+                if not obj.ViewObject.Visibility:
+                    continue
+                box = obj.Shape.BoundBox
+            except Exception:
+                continue
+            # Origin planes report an endless box; only
+            # finite solids frame the model.
+            if (box is None or not obj.Shape.Solids
+                    or box.DiagonalLength <= 0
+                    or box.DiagonalLength > 1e7):
+                continue
+            if low is None:
+                low = App.Vector(box.XMin, box.YMin, box.ZMin)
+                high = App.Vector(box.XMax, box.YMax, box.ZMax)
+            else:
+                low = App.Vector(min(low.x, box.XMin),
+                                 min(low.y, box.YMin),
+                                 min(low.z, box.ZMin))
+                high = App.Vector(max(high.x, box.XMax),
+                                  max(high.y, box.YMax),
+                                  max(high.z, box.ZMax))
+        if low is not None:
+            centre = low.add(high).multiply(0.5)
+            diagonal = high.sub(low).Length
+    return centre, diagonal
+
+
+def snap_to_direction(target):
+    """Point the camera at the model from the ``target``
+    side (a face, edge or corner direction): the view
+    direction becomes the exact opposite, up stays as
+    upright as that allows, and the model stays framed at
+    the same zoom.  Returns the new view direction."""
+    view = _active_view()
+    if view is None:
+        return None
+    import re
+
+    back = App.Vector(*target)
+    back.normalize()
+    direction = back.negative()
+    up_hint = (App.Vector(0, 1, 0) if abs(direction.z) > 0.9
+               else App.Vector(0, 0, 1))
+    right = up_hint.cross(back)
+    right.normalize()
+    up = back.cross(right)
+    up.normalize()
+    rotation = App.Rotation(right, up, back)
+    centre, diagonal = _model_centre_and_size()
+    camera = view.getCamera()
+    height_match = re.search(r"\bheight ([-\d.eE+]+)", camera)
+    height = (float(height_match.group(1))
+              if height_match else 0.0)
+    if centre is None:
+        focal_match = re.search(
+            r"focalDistance ([-\d.eE+]+)", camera)
+        focal = (float(focal_match.group(1))
+                 if focal_match else 10.0)
+        old_direction = view.getViewDirection()
+        old_direction.normalize()
+        centre = view.viewPosition().Base.add(
+            old_direction.multiply(max(focal, 1.0)))
+    distance = max(height, diagonal, 10.0)
+    position = centre.add(back.multiply(distance))
+    animated = True
+    try:
+        animated = bool(view.isAnimationEnabled())
+        view.stopAnimating()
+        view.setAnimationEnabled(False)
+    except Exception:
+        pass
+    try:
+        view.viewPosition(
+            App.Placement(position, rotation), 0)
+    finally:
+        try:
+            view.setAnimationEnabled(animated)
+        except Exception:
+            pass
+    return view.getViewDirection()
+
+
+def orbit_view(yaw_degrees, pitch_degrees):
+    """Turn the camera around the model: yaw about the
+    screen-up axis, pitch about the screen-right axis."""
+    view = _active_view()
+    if view is None:
+        return None
+    _direction, up, right = _view_basis(view)
+    rotation = App.Rotation(up, yaw_degrees).multiply(
+        App.Rotation(right, pitch_degrees))
+    animated = True
+    try:
+        animated = bool(view.isAnimationEnabled())
+        view.stopAnimating()
+        view.setAnimationEnabled(False)
+    except Exception:
+        pass
+    try:
+        centre, _diagonal = _model_centre_and_size()
+        placement = view.viewPosition()
+        if centre is not None:
+            offset = placement.Base.sub(centre)
+            position = centre.add(rotation.multVec(offset))
+        else:
+            position = placement.Base
+        view.viewPosition(App.Placement(
+            position,
+            rotation.multiply(view.getCameraOrientation())), 0)
+    finally:
+        try:
+            view.setAnimationEnabled(animated)
+        except Exception:
+            pass
+    return view.getViewDirection()
+
+
+def pan_view(right_steps, up_steps):
+    """Slide the camera sideways/up by a share of the view
+    height, keeping its direction."""
+    view = _active_view()
+    if view is None:
+        return None
+    import re
+
+    _direction, up, right = _view_basis(view)
+    camera = view.getCamera()
+    height_match = re.search(r"\bheight ([-\d.eE+]+)", camera)
+    step = (float(height_match.group(1)) * 0.25
+            if height_match else 10.0)
+    placement = view.viewPosition()
+    moved = placement.Base.add(
+        right.multiply(right_steps * step)).add(
+            up.multiply(up_steps * step))
+    animated = True
+    try:
+        animated = bool(view.isAnimationEnabled())
+        view.stopAnimating()
+        view.setAnimationEnabled(False)
+    except Exception:
+        pass
+    try:
+        view.viewPosition(
+            App.Placement(moved, placement.Rotation), 0)
+    finally:
+        try:
+            view.setAnimationEnabled(animated)
+        except Exception:
+            pass
+    return view.viewPosition().Base
+
+
+def _saved_views_for(doc):
+    import json
+
+    try:
+        raw = (doc.Meta or {}).get("ModernNamedViews", "")
+        views = json.loads(raw) if raw else {}
+        if isinstance(views, dict):
+            return dict((str(k), str(v))
+                        for k, v in views.items())
+    except Exception:
+        pass
+    return {}
+
+
+def _make_cube_widget(owner):
+    """The cube itself: a small drawn widget.  Faces are
+    projected from the live camera basis, so the cube turns
+    as the view turns; the nearest corner or edge wins a
+    click over the face under it."""
+    from PySide import QtCore, QtGui, QtWidgets
+
+    class Cube(QtWidgets.QWidget):
+        SIZE = 136
+        CENTRE = (68, 64)
+        SCALE = 36
+
+        def __init__(self, parent):
+            QtWidgets.QWidget.__init__(self, parent)
+            self.setObjectName("ModernChromeViewCubeCanvas")
+            self.setFixedSize(self.SIZE, self.SIZE + 22)
+            self.setToolTip(
+                "View cube: click a face, edge or corner to "
+                "snap to that view. Drag to orbit.")
+            self._press = None
+            self._dragged = False
+            home = QtWidgets.QToolButton(self)
+            home.setObjectName("ModernChromeCubeHome")
+            home.setText("Home")
+            home.setToolTip(
+                "Home view: the usual corner view of the "
+                "model.")
+            home.setGeometry(44, self.SIZE - 2, 48, 22)
+            home.clicked.connect(
+                lambda _c=False: owner.go_home())
+            self.home_button = home
+
+        def _project(self, point, right, up):
+            x = (self.CENTRE[0] + self.SCALE * (
+                point[0] * right.x + point[1] * right.y
+                + point[2] * right.z))
+            y = (self.CENTRE[1] - self.SCALE * (
+                point[0] * up.x + point[1] * up.y
+                + point[2] * up.z))
+            return QtCore.QPointF(x, y)
+
+        def _geometry(self):
+            """Visible faces with projected corners, plus
+            every projected corner and edge midpoint."""
+            view = _active_view()
+            if view is None:
+                return [], {}, {}
+            direction, up, right = _view_basis(view)
+            faces = []
+            corners = {}
+            edges = {}
+            for label, normal in _CUBE_FACES:
+                facing = -(normal[0] * direction.x
+                           + normal[1] * direction.y
+                           + normal[2] * direction.z)
+                points = [self._project(corner, right, up)
+                          for corner in _FACE_CORNERS[normal]]
+                for corner, point in zip(
+                        _FACE_CORNERS[normal], points):
+                    corners[corner] = point
+                count = len(points)
+                for index in range(count):
+                    a = _FACE_CORNERS[normal][index]
+                    b = _FACE_CORNERS[normal][
+                        (index + 1) % count]
+                    key = tuple(sorted((a, b)))
+                    mid = tuple((a[i] + b[i]) / 2.0
+                                for i in range(3))
+                    edges[key] = (mid, self._project(
+                        mid, right, up),
+                        points[index],
+                        points[(index + 1) % count])
+                if facing > 0.02:
+                    centre = self._project(normal, right, up)
+                    faces.append((facing, label, normal,
+                                  points, centre))
+            faces.sort(key=lambda item: item[0])
+            return faces, corners, edges
+
+        def visible_face_labels(self):
+            return [label for _f, label, _n, _p, _c
+                    in self._geometry()[0]]
+
+        def paintEvent(self, _event):
+            faces, _corners, _edges = self._geometry()
+            painter = QtGui.QPainter(self)
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            for facing, label, _normal, points, centre \
+                    in faces:
+                shade = int(205 + 45 * min(facing, 1.0))
+                painter.setBrush(QtGui.QColor(
+                    shade, shade, shade - 8))
+                painter.setPen(QtGui.QPen(
+                    QtGui.QColor(90, 90, 90), 1.2))
+                painter.drawPolygon(QtGui.QPolygonF(points))
+                if facing > 0.25:
+                    font = painter.font()
+                    font.setBold(True)
+                    font.setPointSize(8)
+                    painter.setFont(font)
+                    painter.setPen(QtGui.QColor(40, 40, 40))
+                    painter.drawText(
+                        QtCore.QRectF(centre.x() - 30,
+                                      centre.y() - 8, 60, 16),
+                        QtCore.Qt.AlignCenter, label)
+            # Axis triad at the lower left, same basis.
+            view = _active_view()
+            if view is not None:
+                _direction, up, right = _view_basis(view)
+                origin = QtCore.QPointF(22, self.SIZE - 20)
+                axes = (("X", (1, 0, 0),
+                         QtGui.QColor(200, 40, 40)),
+                        ("Y", (0, 1, 0),
+                         QtGui.QColor(40, 160, 40)),
+                        ("Z", (0, 0, 1),
+                         QtGui.QColor(40, 80, 200)))
+                font = painter.font()
+                font.setBold(True)
+                font.setPointSize(8)
+                painter.setFont(font)
+                for name, axis, colour in axes:
+                    tip = QtCore.QPointF(
+                        origin.x() + 19 * (
+                            axis[0] * right.x
+                            + axis[1] * right.y
+                            + axis[2] * right.z),
+                        origin.y() - 19 * (
+                            axis[0] * up.x + axis[1] * up.y
+                            + axis[2] * up.z))
+                    painter.setPen(QtGui.QPen(colour, 2))
+                    painter.drawLine(origin, tip)
+                    painter.drawText(
+                        QtCore.QRectF(tip.x() - 6, tip.y() - 7,
+                                      12, 14),
+                        QtCore.Qt.AlignCenter, name)
+            painter.end()
+
+        def pick(self, pos):
+            """What a click at ``pos`` means: ("corner",
+            target), ("edge", target), ("face", target)
+            or None.  Corners and edges win over faces."""
+            faces, corners, edges = self._geometry()
+            point = QtCore.QPointF(pos)
+            for _facing, _label, normal, _points, centre \
+                    in faces:
+                if (centre - point).manhattanLength() <= 9:
+                    return "face", normal
+            best = None
+            for corner, projected in corners.items():
+                dist = (projected - point).manhattanLength()
+                if dist <= 13 and (best is None
+                                   or dist < best[0]):
+                    best = (dist, "corner", corner)
+            if best is not None:
+                return best[1], best[2]
+
+            def segment_distance(a, b):
+                abx = b.x() - a.x()
+                aby = b.y() - a.y()
+                length2 = abx * abx + aby * aby
+                if length2 == 0:
+                    t = 0.0
+                else:
+                    t = max(0.0, min(1.0, (
+                        (point.x() - a.x()) * abx
+                        + (point.y() - a.y()) * aby)
+                        / length2))
+                dx = point.x() - (a.x() + t * abx)
+                dy = point.y() - (a.y() + t * aby)
+                return (dx * dx + dy * dy) ** 0.5
+
+            best = None
+            for _key, (mid, _mp, a, b) in edges.items():
+                dist = segment_distance(a, b)
+                if dist <= 7 and (best is None
+                                  or dist < best[0]):
+                    best = (dist, "edge", mid)
+            if best is not None:
+                return best[1], best[2]
+            for _facing, _label, normal, points, _c in faces:
+                if QtGui.QPolygonF(points).containsPoint(
+                        point, QtCore.Qt.OddEvenFill):
+                    return "face", normal
+            return None
+
+        def mousePressEvent(self, event):
+            self._press = event.position().toPoint() \
+                if hasattr(event, "position") else event.pos()
+            self._dragged = False
+
+        def mouseMoveEvent(self, event):
+            if self._press is None:
+                return
+            pos = event.position().toPoint() \
+                if hasattr(event, "position") else event.pos()
+            dx = pos.x() - self._press.x()
+            dy = pos.y() - self._press.y()
+            if abs(dx) + abs(dy) < 4 and not self._dragged:
+                return
+            self._dragged = True
+            orbit_view(-dx * 0.6, -dy * 0.6)
+            self._press = pos
+            self.update()
+
+        def mouseReleaseEvent(self, event):
+            pos = event.position().toPoint() \
+                if hasattr(event, "position") else event.pos()
+            was_drag = self._dragged
+            self._press = None
+            self._dragged = False
+            if was_drag:
+                return
+            picked = self.pick(pos)
+            if picked is not None:
+                snap_to_direction(picked[1])
+                self.update()
+
+    return Cube
+
+
+class _ViewCubeNav(object):
+    """Cube + navigation pill overlaid on the canvas area,
+    plus hiding the canvas's own cube while ours is up."""
+
+    def __init__(self, mw):
+        from PySide import QtCore, QtWidgets
+
+        self.mw = mw
+        self._stock_cube_state = {}   # id(view) -> (view, was)
+        self._last_direction = None
+        mdi = mw.centralWidget()
+        self.mdi = mdi
+        cube_class = _make_cube_widget(self)
+        self.cube = cube_class(mdi)
+        self.cube.hide()
+        self.pill = QtWidgets.QWidget(mdi)
+        self.pill.setObjectName("ModernChromeNavBar")
+        self.pill.setStyleSheet(
+            "QWidget#ModernChromeNavBar {"
+            " background: rgba(245,245,245,235);"
+            " border: 1px solid #999; border-radius: 16px; }")
+        layout = QtWidgets.QHBoxLayout(self.pill)
+        layout.setContentsMargins(8, 3, 8, 3)
+        layout.setSpacing(2)
+        self.buttons = {}
+        self.menus = {}
+        for label, name, tooltip in _NAV_BUTTONS:
+            button = QtWidgets.QToolButton(self.pill)
+            button.setObjectName(name)
+            button.setText(label + (
+                " \u25be" if label != "Fit" else ""))
+            button.setToolTip(tooltip)
+            button.setMinimumWidth(0)
+            layout.addWidget(button)
+            self.buttons[label] = button
+        self._build_menus()
+        self.pill.hide()
+        self._timer = QtCore.QTimer(mw)
+        self._timer.setInterval(250)
+        self._timer.timeout.connect(self.refresh)
+        self._timer.start()
+
+    # -- menus ---------------------------------------------------
+
+    def _menu_for(self, label):
+        from PySide import QtWidgets
+
+        menu = QtWidgets.QMenu(self.pill)
+        menu.setObjectName(
+            "ModernChromeNavMenu_" + label.replace(" ", ""))
+        menu.setToolTipsVisible(True)
+        self.menus[label] = menu
+        button = self.buttons[label]
+        button.clicked.connect(
+            lambda _c=False, m=menu, b=button:
+                m.popup(b.mapToGlobal(
+                    b.rect().bottomLeft())))
+        return menu
+
+    @staticmethod
+    def _add(menu, text, handler=None, reason=None,
+             checked=None):
+        action = menu.addAction(text)
+        action.setObjectName(
+            "ModernChromeNavAction_"
+            + text.replace(" ", "").replace(".", "")
+            .replace("/", ""))
+        if checked is not None:
+            action.setCheckable(True)
+            action.setChecked(bool(checked))
+        if reason is not None:
+            action.setEnabled(False)
+            action.setToolTip(reason)
+        elif handler is not None:
+            action.triggered.connect(
+                lambda _c=False, h=handler: h())
+        return action
+
+    def _build_menus(self):
+        orbit = self._menu_for("Orbit")
+        self._add(orbit, "Orbit left",
+                  lambda: orbit_view(20, 0))
+        self._add(orbit, "Orbit right",
+                  lambda: orbit_view(-20, 0))
+        self._add(orbit, "Orbit up",
+                  lambda: orbit_view(0, 20))
+        self._add(orbit, "Orbit down",
+                  lambda: orbit_view(0, -20))
+        self.buttons["Fit"].clicked.connect(
+            lambda _c=False: self.fit())
+        pan = self._menu_for("Pan")
+        self._add(pan, "Pan left", lambda: pan_view(-1, 0))
+        self._add(pan, "Pan right", lambda: pan_view(1, 0))
+        self._add(pan, "Pan up", lambda: pan_view(0, 1))
+        self._add(pan, "Pan down", lambda: pan_view(0, -1))
+        zoom = self._menu_for("Zoom")
+        self._add(zoom, "Zoom in", lambda: self.zoom(True))
+        self._add(zoom, "Zoom out", lambda: self.zoom(False))
+        self._add(zoom, "Fit everything", self.fit)
+        display = self._menu_for("Display")
+        display.aboutToShow.connect(
+            lambda: self._rebuild_display_menu(display))
+        views = self._menu_for("Views")
+        views.aboutToShow.connect(
+            lambda: self._rebuild_views_menu(views))
+        grid = self._menu_for("Grid")
+        self._add(
+            grid, "Grid and snaps",
+            reason="Grid and snaps live inside a sketch: "
+                   "open a sketch and use its palette. "
+                   "There is no grid over the whole model "
+                   "yet.")
+        windows = self._menu_for("Windows")
+        self._add(
+            windows, "Split view windows",
+            reason="Split view windows are not available "
+                   "yet. Each document has one view window; "
+                   "use the document tabs to switch.")
+
+    def _rebuild_display_menu(self, menu):
+        menu.clear()
+        view = _active_view()
+        doc = App.ActiveDocument
+        current_style = None
+        current_lighting = None
+        if doc is not None:
+            for obj in doc.Objects:
+                try:
+                    current_style = obj.ViewObject.DisplayMode
+                    current_lighting = obj.ViewObject.Lighting
+                    break
+                except Exception:
+                    continue
+        styles = (("Shaded with edges", "Flat Lines"),
+                  ("Shaded", "Shaded"),
+                  ("Wireframe", "Wireframe"),
+                  ("Points", "Points"))
+        for label, mode in styles:
+            self._add(
+                menu, label,
+                lambda m=mode: self.set_display_mode(m),
+                checked=(current_style == mode))
+        menu.addSeparator()
+        for label, value in (("Lighting from one side",
+                              "One side"),
+                             ("Lighting from both sides",
+                              "Two side")):
+            self._add(
+                menu, label,
+                lambda v=value: self.set_lighting(v),
+                checked=(current_lighting == value))
+        self._add(
+            menu, "Environment lighting",
+            reason="Environment lighting is not available "
+                   "yet. One-side and both-sides lighting "
+                   "above are what the model supports.")
+        menu.addSeparator()
+        camera_type = None
+        if view is not None:
+            try:
+                camera_type = view.getCameraType()
+            except Exception:
+                camera_type = None
+        self._add(menu, "Perspective",
+                  lambda: self.set_camera_type("Perspective"),
+                  checked=(camera_type == "Perspective"))
+        self._add(menu, "Flat projection",
+                  lambda: self.set_camera_type("Orthographic"),
+                  checked=(camera_type == "Orthographic"))
+
+    def _rebuild_views_menu(self, menu):
+        menu.clear()
+        for label, method in _STANDARD_VIEWS:
+            self._add(menu, label,
+                      lambda m=method: self.go_standard(m))
+        doc = App.ActiveDocument
+        saved = _saved_views_for(doc) if doc is not None \
+            else {}
+        if saved:
+            menu.addSeparator()
+            for name in sorted(saved):
+                self._add(
+                    menu, name,
+                    lambda n=name: self.go_saved(n))
+        menu.addSeparator()
+        self._add(menu, "Save current view...",
+                  self.save_current_view)
+
+    # -- actions ---------------------------------------------------
+
+    def go_home(self):
+        self.go_standard("viewIsometric")
+
+    def go_standard(self, method):
+        view = _active_view()
+        if view is not None:
+            getattr(view, method)()
+
+    def go_saved(self, name):
+        view = _active_view()
+        doc = App.ActiveDocument
+        if view is None or doc is None:
+            return
+        camera = _saved_views_for(doc).get(name)
+        if camera:
+            view.setCamera(camera)
+
+    def save_current_view(self):
+        from PySide import QtWidgets
+
+        view = _active_view()
+        doc = App.ActiveDocument
+        if view is None or doc is None:
+            return
+        name, ok = QtWidgets.QInputDialog.getText(
+            self.pill, "Save current view",
+            "Name for this view:")
+        if ok and name.strip():
+            self.store_saved_view(name.strip())
+
+    def store_saved_view(self, name):
+        import json
+
+        view = _active_view()
+        doc = App.ActiveDocument
+        if view is None or doc is None:
+            return False
+        views = _saved_views_for(doc)
+        views[name] = view.getCamera()
+        meta = dict(doc.Meta or {})
+        meta["ModernNamedViews"] = json.dumps(views)
+        doc.Meta = meta
+        return True
+
+    def fit(self):
+        view = _active_view()
+        if view is not None:
+            view.fitAll()
+
+    def zoom(self, zoom_in):
+        view = _active_view()
+        if view is not None:
+            if zoom_in:
+                view.zoomIn()
+            else:
+                view.zoomOut()
+
+    def set_display_mode(self, mode):
+        doc = App.ActiveDocument
+        if doc is None:
+            return
+        for obj in doc.Objects:
+            try:
+                if mode in obj.ViewObject \
+                        .getEnumerationsOfProperty(
+                            "DisplayMode"):
+                    obj.ViewObject.DisplayMode = mode
+            except Exception:
+                continue
+
+    def set_lighting(self, value):
+        doc = App.ActiveDocument
+        if doc is None:
+            return
+        for obj in doc.Objects:
+            try:
+                if value in obj.ViewObject \
+                        .getEnumerationsOfProperty("Lighting"):
+                    obj.ViewObject.Lighting = value
+            except Exception:
+                continue
+
+    def set_camera_type(self, camera_type):
+        view = _active_view()
+        if view is not None:
+            view.setCameraType(camera_type)
+
+    # -- canvas cube hiding / restore ----------------------------
+
+    def _hide_canvas_cube(self, view):
+        try:
+            viewer = view.getViewer()
+            if id(view) not in self._stock_cube_state:
+                self._stock_cube_state[id(view)] = (
+                    view, bool(viewer.isEnabledNaviCube()))
+            if viewer.isEnabledNaviCube():
+                viewer.setEnabledNaviCube(False)
+        except Exception:
+            pass
+
+    def restore_canvas_cubes(self):
+        for view, was_enabled in list(
+                self._stock_cube_state.values()):
+            try:
+                view.getViewer().setEnabledNaviCube(
+                    bool(was_enabled))
+            except Exception:
+                continue
+        self._stock_cube_state = {}
+
+    def canvas_cube_state(self):
+        return dict((key, was) for key, (_v, was)
+                    in self._stock_cube_state.items())
+
+    # -- placement -------------------------------------------------
+
+    def _canvas_rect(self):
+        """Active view window rectangle in canvas-area
+        coordinates, or None when no document view shows."""
+        from PySide import QtWidgets
+
+        if not isinstance(self.mdi, QtWidgets.QMdiArea):
+            return None
+        sub = self.mdi.activeSubWindow()
+        if sub is None or not sub.isVisible():
+            return None
+        return sub.geometry()
+
+    def refresh(self):
+        active = (chrome_is_applied()
+                  and viewcube_enabled()
+                  and _active_view() is not None)
+        if not active:
+            if self.cube.isVisible() or self.pill.isVisible():
+                self.cube.hide()
+                self.pill.hide()
+                self.restore_canvas_cubes()
+            return
+        rect = self._canvas_rect()
+        if rect is None:
+            self.cube.hide()
+            self.pill.hide()
+            return
+        view = _active_view()
+        self._hide_canvas_cube(view)
+        self.cube.move(rect.right() - self.cube.width() - 10,
+                       rect.top() + 8)
+        self.cube.show()
+        self.cube.raise_()
+        self.pill.adjustSize()
+        self.pill.move(
+            rect.left() + (rect.width() - self.pill.width())
+            // 2,
+            rect.bottom() - self.pill.height() - 12)
+        self.pill.show()
+        self.pill.raise_()
+        try:
+            direction = view.getViewDirection()
+            key = (round(direction.x, 4), round(direction.y, 4),
+                   round(direction.z, 4),
+                   rect.width(), rect.height())
+        except Exception:
+            key = None
+        if key != self._last_direction:
+            self._last_direction = key
+            self.cube.update()
+
+
+_NAV = None
+
+
+def viewcube_nav():
+    return _NAV
+
+
+def refresh_viewcube_nav():
+    """Apply the view-cube switch now: cube and pill up (and
+    the placeholder label gone) or exactly the UI-4 window
+    (placeholder back, canvas cube restored)."""
+    global _NAV
+    mw = _main_window()
+    if mw is None:
+        return False
+    if _RIBBON is not None:
+        _RIBBON.refresh_viewcube_placeholder()
+    if chrome_is_applied() and viewcube_enabled():
+        if _NAV is None:
+            _NAV = _ViewCubeNav(mw)
+        _NAV.refresh()
+    elif _NAV is not None:
+        _NAV.cube.hide()
+        _NAV.pill.hide()
+        _NAV.restore_canvas_cubes()
+    return True

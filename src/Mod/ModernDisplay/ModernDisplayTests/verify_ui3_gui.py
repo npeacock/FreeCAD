@@ -134,6 +134,9 @@ try:
     before = visibility()
 
     # -- chrome ON at 1920: bar above the tab row ------------
+    # UI-5 replaced the placeholder with the real cube;
+    # this gate pins the earlier window, so cube off.
+    Chrome.set_viewcube_enabled(False)
     Chrome.set_chrome_enabled(True)
     wait(1.0)
     ribbon = Chrome.ribbon_widget()

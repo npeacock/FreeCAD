@@ -730,6 +730,22 @@ TOGGLES = (
        ("ModernDisplayChrome", "browser_tools_enabled"),
        ("ModernDisplayChrome", "set_browser_tools_enabled"),
        strip_setting=True, default=True, group="Tools"),
+    # UI-5: view cube and navigation bar.  Default ON; off
+    # restores the UI-4 window exactly (placeholder label
+    # back, canvas cube restored).
+    _t("modern_chrome_viewcube",
+       "View cube and navigation bar",
+       "ModernStrip_ViewCubeNav",
+       "View cube and navigation bar: a cube at the top "
+       "right of the view (click a face, edge or corner to "
+       "snap to that view, drag to orbit) and a bar at the "
+       "bottom centre for orbit, fit, pan, zoom, display "
+       "settings and views. Off restores the earlier window "
+       "exactly.",
+       "ModernChromeViewCube",
+       ("ModernDisplayChrome", "viewcube_enabled"),
+       ("ModernDisplayChrome", "set_viewcube_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

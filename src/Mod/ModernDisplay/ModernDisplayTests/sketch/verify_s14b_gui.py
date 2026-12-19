@@ -163,7 +163,8 @@ def run():
     # UI-2: + ribbon tool sizing toggle in Settings.
     # UI-3: + application bar toggle in Settings.
     # UI-4: + browser tools toggle in Settings.
-    check("s14b_strip_button_count", len(strip_btns) == 67,
+    # UI-5: + view cube and navigation bar toggle in Settings.
+    check("s14b_strip_button_count", len(strip_btns) == 68,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -190,6 +191,7 @@ def run():
         "ModernStrip_ModernChrome",
         "ModernStrip_RibbonSizing", "ModernStrip_AppBar",
         "ModernStrip_BrowserTools",
+        "ModernStrip_ViewCubeNav",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -247,6 +249,7 @@ def run():
     # UI-2: + Ribbon tool sizing.
     # UI-3: + Application bar.
     # UI-4: + Browser tools.
+    # UI-5: + View cube and navigation bar.
     check("s14b_strip_task_labels",
           task_texts == ["Application bar", "Assembly",
                          "Assembly status banner",
@@ -265,7 +268,7 @@ def run():
                          "Show Assembly tools",
                          "Show Macros",
                          "Show Versions", "Sketch", "Sketch health",
-                         "Solid", "Surface"],
+                         "Solid", "Surface", "View cube and navigation bar"],
           "%s" % (task_texts,))
     clarify = find_button(strip, "ModernClarifyButton")
     check("s14b_strip_clarify",

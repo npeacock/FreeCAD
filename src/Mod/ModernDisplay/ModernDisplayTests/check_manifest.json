@@ -4634,5 +4634,55 @@
    ]
   },
   "total": 56
+ },
+ "ui5_gui": {
+  "gates": {
+   "gate_ui5": [
+    "ui5_viewcube_default_on",
+    "ui5_toggle_registered",
+    "ui5_chrome_default_off",
+    "ui5_no_overlay_off",
+    "ui5_ensure_noop_off",
+    "ui5_chrome_on_applied",
+    "ui5_cube_visible",
+    "ui5_pill_visible",
+    "ui5_cube_top_right",
+    "ui5_pill_bottom_centre",
+    "ui5_cube_face_labels",
+    "ui5_placeholder_gone",
+    "ui5_no_double_cube",
+    "ui5_pill_order",
+    "ui5_cube_face_click_top",
+    "ui5_cube_edge_click",
+    "ui5_cube_corner_click",
+    "ui5_cube_drag_orbits",
+    "ui5_cube_home",
+    "ui5_nav_orbit_real",
+    "ui5_nav_pan_real",
+    "ui5_nav_zoom_real",
+    "ui5_nav_fit_real",
+    "ui5_display_menu_rows",
+    "ui5_display_style_real",
+    "ui5_display_style_back",
+    "ui5_display_lighting_real",
+    "ui5_display_env_disabled_reason",
+    "ui5_display_perspective_real",
+    "ui5_display_flat_real",
+    "ui5_store_saved_view",
+    "ui5_views_menu_rows",
+    "ui5_views_standard_real",
+    "ui5_views_saved_real",
+    "ui5_grid_disabled_reason",
+    "ui5_windows_disabled_reason",
+    "ui5_off_param",
+    "ui5_off_no_cube_no_pill",
+    "ui5_off_placeholder_back",
+    "ui5_off_canvas_cube_restored",
+    "ui5_reon_cube_and_pill",
+    "ui5_chrome_off_overlay_hidden",
+    "ui5_chrome_off_restores"
+   ]
+  },
+  "total": 43
  }
 }

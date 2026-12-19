@@ -103,6 +103,9 @@ try:
     before = visibility()
 
     # -- ON ----------------------------------------------------------
+    # UI-5 replaced the placeholder with the real cube;
+    # this gate pins the earlier window, so cube off.
+    Chrome.set_viewcube_enabled(False)
     Chrome.set_chrome_enabled(True)
     wait(0.8)
     check("ui1_param_on", Chrome.chrome_enabled() is True)
