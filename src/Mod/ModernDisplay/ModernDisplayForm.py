@@ -600,6 +600,18 @@ def ensure_form_dock():
     dock.show()
     dock.raise_()
     form_panel().refresh()
+    # UI-8: in the modern chrome the Form panel docks at the
+    # right edge like the guided panels (call-time import,
+    # same Mod, Gui layer); chrome or placement switch off
+    # leaves the bottom dock exactly as before.
+    try:
+        import ModernDisplayChrome as _Chrome
+
+        if _Chrome.chrome_is_applied() \
+                and _Chrome.panel_placement_enabled():
+            _Chrome.apply_form_placement()
+    except Exception:
+        pass
     return dock
 
 

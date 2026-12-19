@@ -775,6 +775,19 @@ TOGGLES = (
        ("ModernDisplayChrome", "marking_menu_enabled"),
        ("ModernDisplayChrome", "set_marking_menu_enabled"),
        strip_setting=True, default=True, group="Tools"),
+    # UI-8: dialog placement and panel chrome.  Default ON;
+    # off restores the UI-7 panel placement exactly.
+    _t("modern_chrome_panel_placement", "Panel placement",
+       "ModernStrip_PanelPlacement",
+       "Panel placement: guided panels sit at the right edge "
+       "of the view below the ribbon, titled with the tool "
+       "name, with OK and Cancel at the bottom right and a "
+       "chevron to collapse the panel. Off restores the "
+       "earlier panel placement exactly.",
+       "ModernChromePanelPlacement",
+       ("ModernDisplayChrome", "panel_placement_enabled"),
+       ("ModernDisplayChrome", "set_panel_placement_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

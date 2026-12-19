@@ -4817,5 +4817,57 @@
    ]
   },
   "total": 63
+ },
+ "ui8_gui": {
+  "gates": {
+   "gate_ui8": [
+    "ui8_placement_default_on",
+    "ui8_toggle_registered",
+    "ui8_chrome_default_off",
+    "ui8_no_placement_chrome_off",
+    "ui8_title_plain_names",
+    "ui8_chrome_off_earlier_placement",
+    "ui8_chrome_off_cancel_reaps",
+    "ui8_extrude_placed_right",
+    "ui8_status_wraps_in_panel",
+    "ui8_collapse_chevron_present",
+    "ui8_collapse_narrows_panel",
+    "ui8_expand_restores_panel",
+    "ui8_switch_off_earlier_placement",
+    "ui8_switch_reon_placed",
+    "ui8_switch_off_snapshot_exact",
+    "ui8_switch_reon_placed_again",
+    "ui8_cancel_reaps_and_clears",
+    "ui8_hole_placed_right",
+    "ui8_marking_menu_with_placed_panel",
+    "ui8_marking_cancel_closes_placed_panel",
+    "ui8_ok_commits_from_bottom_right",
+    "ui8_fillet_placed_right",
+    "ui8_fillet_cancel_reaps",
+    "ui8_edit_reopen_placed",
+    "ui8_edit_cancel_closes",
+    "ui8_assembly_placed_right",
+    "ui8_assembly_cancel_closes",
+    "ui8_form_placed_right",
+    "ui8_form_collapse",
+    "ui8_form_expand",
+    "ui8_form_switch_off_earlier",
+    "ui8_form_switch_on_stays_closed",
+    "ui8_form_reopen_placed_right",
+    "ui8_form_close_hides",
+    "ui8_sketch_palette_right_docked",
+    "ui8_sketch_finish",
+    "ui8_palette_coexists_with_panel",
+    "ui8_panel_back_to_right_edge",
+    "ui8_resize_1366_no_clipping",
+    "ui8_resize_back_placed",
+    "ui8_chrome_off_panel_stays_open_earlier",
+    "ui8_chrome_reon_panel_placed",
+    "ui8_final_cancel_reaps",
+    "ui8_settings_switch_reachable",
+    "ui8_chrome_off_clean"
+   ]
+  },
+  "total": 45
  }
 }

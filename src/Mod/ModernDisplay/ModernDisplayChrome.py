@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Modern chrome layout (UI-1 to UI-7): toggleable chrome shell.
+"""Modern chrome layout (UI-1 to UI-8): toggleable chrome shell.
 
 When the ``modern_chrome`` switch is ON (default OFF), the main
 window takes the modern layout experienced designers expect: a
@@ -95,6 +95,22 @@ click away dismisses.  Only canvas right-clicks are claimed,
 and only while the chrome and this switch are on, so the
 browser tree, timeline and S quick bar keep their own
 behaviour and OFF is the UI-6 window exactly.
+
+UI-8 adds dialog placement and panel chrome (switch
+``modern_chrome_panel_placement``, default ON): a guided
+panel sits at the right edge of the view below the ribbon,
+titled with the tool name, with its own OK and Cancel
+buttons at the bottom right and a chevron that really
+collapses the panel to a narrow strip and expands it back.
+The Form panel docks at the same right edge.  There is no
+pin: nothing honest to pin to yet, so no pin is shown.
+Placement is presentation only -- panel logic, picking and
+preview are untouched, and the marking menu OK/Cancel still
+click the panel's own buttons.  OFF (or chrome OFF) restores
+the earlier panel placement, title and button position
+exactly; turning the chrome off with a panel open keeps the
+panel open in its earlier placement, and turning it back on
+places it at the right edge again.
 
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
@@ -764,8 +780,19 @@ def _guard_tick():
             continue
         if name == "Tasks" and panel_open:
             continue
+        if name == "ModernFormDock" \
+                and panel_placement_enabled():
+            # UI-8: the Form panel is a guided panel at the
+            # right edge in the chrome; with placement off
+            # the guard hides it exactly as before.
+            continue
         if dock.isVisible():
             dock.hide()
+    # UI-8: re-assert panel placement (a window resize makes
+    # the overlay container recompute to its earlier
+    # geometry -- measured -- so the guard is the backstop;
+    # the panel base applies it immediately on open).
+    refresh_panel_placement()
 
 
 def _start_guard(mw):
@@ -879,11 +906,22 @@ def apply_chrome():
     # tabified with a stock dock (browser with the model/tasks
     # docks on the left) can revive the tab group, so the hide
     # pass must be the final word.
-    for dock in mw.findChildren(QtWidgets.QDockWidget):
+    def _keep_dock(dock):
         if dock.objectName() in _KEEP_VISIBLE_DOCKS:
+            return True
+        # UI-8: an open Form panel stays up in the chrome
+        # while panel placement is on (it moves to the
+        # right edge below); placement off hides it with
+        # the other panels, exactly as before.
+        return (dock.objectName() == "ModernFormDock"
+                and dock.isVisible()
+                and panel_placement_enabled())
+
+    for dock in mw.findChildren(QtWidgets.QDockWidget):
+        if _keep_dock(dock):
             dock.show()
     for dock in mw.findChildren(QtWidgets.QDockWidget):
-        if dock.objectName() not in _KEEP_VISIBLE_DOCKS:
+        if not _keep_dock(dock):
             dock.hide()
     _show_sketch_palette_if_editing(mw)
     if ribbon_dock is not None:
@@ -895,6 +933,9 @@ def apply_chrome():
         _RIBBON.refresh_sketch_tab()
     refresh_viewcube_nav()
     refresh_marking_menu()
+    # UI-8: a panel (or the Form panel) already open when
+    # the chrome comes on moves to the right edge now.
+    refresh_panel_placement()
     if keep_size is not None and mw.size() != keep_size:
         mw.resize(keep_size)
     if keep_size is not None:
@@ -924,6 +965,12 @@ def remove_chrome():
 
     _stop_guard()
     hide_marking_menu()
+    # UI-8: chrome off with a panel open keeps the panel
+    # open and returns it (and the Form panel) to its
+    # earlier placement, title and button position before
+    # the visibility snapshot is restored.
+    restore_panel_placement()
+    restore_form_placement()
     if _NAV is not None:
         _NAV.cube.hide()
         _NAV.pill.hide()
@@ -5393,3 +5440,593 @@ def refresh_marking_menu():
 
 def marking_filter_installed():
     return _MARKING_FILTER is not None
+
+
+# ---------------------------------------------------------------------------
+# UI-8 dialog placement and panel chrome (switch
+# ``modern_chrome_panel_placement``, default ON): guided
+# panels at the right edge of the view below the ribbon,
+# titled with the tool name, OK/Cancel at the bottom right,
+# collapse chevron.  Measured first (fresh HOME, block
+# model): panels live in the Tasks dock, which by default is
+# an overlay container floating over the right side of the
+# canvas (491 px wide, vertically centred, title "Tasks",
+# OK/Cancel in a row at the TOP of the panel, not
+# right-aligned); the sketch palette is already a proper
+# right dock below the ribbon; the Form panel is a bottom
+# dock the chrome guard hides within one tick; assembly
+# panels share the Tasks dock with the feature panels.
+# Resizing the overlay container to the canvas right edge
+# sticks until the window resizes (the overlay manager then
+# recomputes its earlier geometry) or the panel closes (it
+# snaps back), so placement is applied by the thin panel
+# base on open and re-asserted by the guard timer, and
+# restoring is putting the snapshot geometry, title and
+# button row back.  A Tasks dock that is not an overlay
+# (overlay turned off in preferences) is docked right
+# instead and restored to its snapshot area.  Presentation
+# only: no panel logic changes, and OK/Cancel remain the
+# panel's own buttons (the marking menu clicks them).
+# There is no pin -- nothing honest to pin to yet.
+# ---------------------------------------------------------------------------
+
+PANEL_PLACEMENT_WIDTH = 340
+PANEL_COLLAPSED_WIDTH = 40
+PANEL_TITLE_BAR_HEIGHT = 24
+
+_PANEL_PLACE = None   # live guided-panel placement state
+_FORM_PLACE = None    # live Form-panel placement state
+_PANEL_TITLE_BAR = None
+_FORM_TITLE_BAR = None
+
+
+def panel_placement_enabled():
+    """The UI-8 D8 switch, default ON: guided panels at the
+    right edge of the view in the chrome.  OFF restores the
+    earlier panel placement exactly."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle("modern_chrome_panel_placement")
+            ["param"], True))
+    except Exception:
+        return True
+
+
+def set_panel_placement_enabled(enabled):
+    """Persist the placement switch and apply it now: on
+    places an open panel (and an open Form panel) at the
+    right edge; off returns them to their earlier placement
+    while they stay open."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle("modern_chrome_panel_placement")
+            ["param"], bool(enabled))
+    except Exception:
+        pass
+    if enabled:
+        refresh_panel_placement()
+    else:
+        restore_panel_placement()
+        restore_form_placement()
+
+
+def panel_display_title(command_name):
+    """The title-bar name for a guided panel: the real tool
+    name in plain words ("Extrude", "Ground component"),
+    without the product prefix the panel heading carries."""
+    title = str(command_name or "Panel").strip()
+    if title.startswith("Modern "):
+        title = title[len("Modern "):].strip()
+    return title or "Panel"
+
+
+def _tasks_dock(mw):
+    from PySide import QtWidgets
+
+    return mw.findChild(QtWidgets.QDockWidget, "Tasks")
+
+
+def _overlay_container(tasks):
+    """The overlay container holding the Tasks dock, or None
+    when the dock is a normal docked/floating dock."""
+    widget = tasks.parentWidget() if tasks is not None else None
+    while widget is not None:
+        if widget.objectName() in ("OverlayRight",
+                                   "OverlayLeft",
+                                   "OverlayTop",
+                                   "OverlayBottom"):
+            return widget
+        widget = widget.parentWidget()
+    return None
+
+
+def _panel_target_rect(mw, collapsed):
+    """Right edge of the canvas, below the ribbon: the
+    central view's right edge (so a visible sketch palette
+    or Form dock on the right keeps its space and the panel
+    sits beside it), its top and its height."""
+    from PySide import QtCore
+
+    central = mw.centralWidget()
+    if central is not None and central.width() > 0:
+        right = central.x() + central.width()
+        top = central.y()
+        height = central.height()
+    else:
+        right = mw.width()
+        top = 0
+        height = mw.height()
+    width = (PANEL_COLLAPSED_WIDTH if collapsed
+             else PANEL_PLACEMENT_WIDTH)
+    width = min(width, max(PANEL_COLLAPSED_WIDTH, right))
+    return QtCore.QRect(right - width, top, width, height)
+
+
+def _make_title_bar(parent, bar_name, title_name,
+                    collapse_name, on_collapse):
+    """Title bar: tool name on the left, collapse chevron
+    on the right.  The chevron really collapses/expands
+    the panel; there is no pin (nothing to pin to yet)."""
+    from PySide import QtCore, QtWidgets
+
+    bar = QtWidgets.QWidget(parent)
+    bar.setObjectName(bar_name)
+    bar.setAutoFillBackground(True)
+    layout = QtWidgets.QHBoxLayout(bar)
+    layout.setContentsMargins(8, 2, 4, 2)
+    layout.setSpacing(4)
+    title = QtWidgets.QLabel("", bar)
+    title.setObjectName(title_name)
+    title.setMinimumWidth(0)
+    font = title.font()
+    font.setBold(True)
+    title.setFont(font)
+    layout.addWidget(title, 1)
+    chevron = QtWidgets.QToolButton(bar)
+    chevron.setObjectName(collapse_name)
+    chevron.setText("\u203a")
+    chevron.setToolTip("Collapse panel")
+    chevron.setFixedSize(24, 20)
+    chevron.clicked.connect(lambda _c=False: on_collapse())
+    layout.addWidget(chevron)
+    bar.setMinimumWidth(0)
+    bar.setFixedHeight(PANEL_TITLE_BAR_HEIGHT)
+    bar.hide()
+    return bar
+
+
+def _show_title_bar(bar, parent, title, collapsed):
+    from PySide import QtWidgets
+
+    if bar.parentWidget() is not parent:
+        bar.setParent(parent)
+    label = bar.findChild(QtWidgets.QLabel)
+    if label is not None:
+        label.setText(title)
+    chevron = bar.findChild(QtWidgets.QToolButton)
+    if chevron is not None:
+        chevron.setText("\u2039" if collapsed else "\u203a")
+        chevron.setToolTip("Expand panel" if collapsed
+                           else "Collapse panel")
+    bar.setGeometry(0, 0, parent.width(),
+                    PANEL_TITLE_BAR_HEIGHT)
+    bar.show()
+    bar.raise_()
+
+
+def _panel_button_box(tasks):
+    """The open panel's OK/Cancel button box inside the
+    Tasks dock (visible one preferred), or None."""
+    from PySide import QtWidgets
+
+    first = None
+    for box in tasks.findChildren(QtWidgets.QDialogButtonBox):
+        if first is None:
+            first = box
+        if box.isVisible():
+            return box
+    return first
+
+
+def _place_panel_buttons(tasks, state):
+    """Move the panel's own OK/Cancel row to the bottom of
+    the panel, right-aligned.  The buttons themselves are
+    untouched -- same widgets, same clicks."""
+    from PySide import QtCore, QtWidgets
+
+    box = _panel_button_box(tasks)
+    if box is None:
+        return False
+    edit = box.parentWidget()
+    panel_widget = edit.parentWidget() if edit else None
+    layout = (panel_widget.layout()
+              if panel_widget is not None else None)
+    if edit is None or layout is None:
+        return False
+    if "button_policy" not in state:
+        policy = box.sizePolicy()
+        state["button_policy"] = (policy.horizontalPolicy(),
+                                  policy.verticalPolicy())
+    if layout.indexOf(edit) < 0:
+        layout.addWidget(edit)
+    edit.layout().setAlignment(box, QtCore.Qt.AlignRight)
+    box.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                      QtWidgets.QSizePolicy.Fixed)
+    return True
+
+
+def _restore_panel_buttons(tasks, state, width=None):
+    """Put the OK/Cancel row back at the top of the panel,
+    full width, exactly as it was before placement."""
+    from PySide import QtCore, QtWidgets
+
+    box = _panel_button_box(tasks)
+    if box is None:
+        return False
+    edit = box.parentWidget()
+    panel_widget = edit.parentWidget() if edit else None
+    layout = (panel_widget.layout()
+              if panel_widget is not None else None)
+    if edit is None or layout is None:
+        return False
+    if layout.indexOf(edit) >= 0:
+        layout.removeWidget(edit)
+    policy = state.get("button_policy")
+    if policy is not None:
+        box.setSizePolicy(policy[0], policy[1])
+    else:
+        box.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                          QtWidgets.QSizePolicy.Fixed)
+    # No alignment: the earlier row stretches full width.
+    # (AlignLeft would hold it at its placed width --
+    # measured.)
+    edit.layout().setAlignment(box, QtCore.Qt.Alignment())
+    # The dock width lags the container resize by a layout
+    # turn (measured), so restore to the snapshot width.
+    edit_width = width or tasks.width()
+    edit.setGeometry(0, 0, edit_width, 43)
+    box.setGeometry(9, 9, max(0, edit_width - 18), 25)
+    edit.layout().invalidate()
+    edit.layout().activate()
+    box.updateGeometry()
+    return True
+
+
+def apply_panel_placement(panel=None):
+    """Place the open guided panel at the right edge of
+    the view below the ribbon, titled with the tool name,
+    OK/Cancel at the bottom right.  Called by the thin
+    panel base on open/status refresh and re-asserted by
+    the guard timer.  No-op unless the chrome is applied
+    and the placement switch is on."""
+    global _PANEL_PLACE, _PANEL_TITLE_BAR
+    if not chrome_is_applied() or not panel_placement_enabled():
+        return False
+    mw = _main_window()
+    if mw is None:
+        return False
+    if panel is None:
+        try:
+            import ModernDisplayPanelBase as _PanelBase
+
+            panel = _PanelBase.get_active_panel()
+        except Exception:
+            panel = None
+    if panel is None or getattr(panel, "_closed", False):
+        return False
+    tasks = _tasks_dock(mw)
+    if tasks is None:
+        return False
+    from PySide import QtCore
+
+    overlay = _overlay_container(tasks)
+    if _PANEL_PLACE is None:
+        # Snapshot the earlier placement once, before the
+        # first move, so switch/chrome off restores it
+        # exactly.  A following panel keeps this snapshot:
+        # the container snaps back on close (measured), and
+        # a panel-to-panel handover must not snapshot the
+        # placed geometry as the "earlier" placement.
+        _PANEL_PLACE = {
+            "panel": panel,
+            "mode": "overlay" if overlay is not None else "dock",
+            "snapshot_geometry": QtCore.QRect(
+                overlay.geometry() if overlay is not None
+                else tasks.geometry()),
+            "snapshot_area": mw.dockWidgetArea(tasks),
+            "snapshot_title": tasks.windowTitle(),
+            "collapsed": False,
+        }
+    else:
+        _PANEL_PLACE["panel"] = panel
+    state = _PANEL_PLACE
+    title = panel_display_title(
+        getattr(panel, "_command_name", "Panel"))
+    state["title"] = title
+    target = _panel_target_rect(mw, state["collapsed"])
+    if overlay is not None:
+        if overlay.geometry() != target:
+            overlay.setGeometry(target)
+    else:
+        if mw.dockWidgetArea(tasks) != \
+                QtCore.Qt.RightDockWidgetArea:
+            mw.addDockWidget(
+                QtCore.Qt.RightDockWidgetArea, tasks)
+            tasks = _tasks_dock(mw)
+            if tasks is None:
+                return False
+        if abs(tasks.width() - target.width()) > 2:
+            mw.resizeDocks([tasks], [target.width()],
+                           QtCore.Qt.Horizontal)
+    tasks.setWindowTitle(title)
+    if tasks.isVisible():
+        _place_panel_buttons(tasks, state)
+        if _PANEL_TITLE_BAR is None:
+            _PANEL_TITLE_BAR = _make_title_bar(
+                overlay if overlay is not None else tasks,
+                "ModernChromePanelTitleBar",
+                "ModernChromePanelTitle",
+                "ModernChromePanelCollapse",
+                toggle_panel_collapsed)
+        _show_title_bar(
+            _PANEL_TITLE_BAR,
+            overlay if overlay is not None else tasks,
+            title, state["collapsed"])
+    # Status text must still wrap inside the narrower
+    # panel (HX-1 fitting, through the thin base).
+    try:
+        import ModernDisplayPanelBase as _PanelBase
+
+        _PanelBase.fit_panel_form(getattr(panel, "form", None))
+    except Exception:
+        pass
+    return True
+
+
+def restore_panel_placement():
+    """Return the guided panel to its earlier placement,
+    title and button position (switch or chrome off, panel
+    stays open).  Returns True when a placement was live."""
+    global _PANEL_PLACE
+    if _PANEL_PLACE is None:
+        if _PANEL_TITLE_BAR is not None:
+            _PANEL_TITLE_BAR.hide()
+        return False
+    state = _PANEL_PLACE
+    _PANEL_PLACE = None
+    if _PANEL_TITLE_BAR is not None:
+        _PANEL_TITLE_BAR.hide()
+    mw = _main_window()
+    if mw is None:
+        return True
+    tasks = _tasks_dock(mw)
+    if tasks is None:
+        return True
+    from PySide import QtCore
+
+    tasks.setWindowTitle(state.get("snapshot_title") or "Tasks")
+    overlay = _overlay_container(tasks)
+    if state.get("mode") == "overlay" and overlay is not None:
+        # Geometry first: the button row restores to the
+        # earlier panel width, not the placed width.
+        overlay.setGeometry(state["snapshot_geometry"])
+    elif state.get("mode") == "dock":
+        area = state.get("snapshot_area")
+        if area and area != QtCore.Qt.NoDockWidgetArea \
+                and mw.dockWidgetArea(tasks) != area:
+            mw.addDockWidget(area, tasks)
+            tasks = _tasks_dock(mw)
+        if tasks is not None:
+            width = state["snapshot_geometry"].width()
+            if width > 0 and abs(tasks.width() - width) > 2:
+                mw.resizeDocks([tasks], [width],
+                               QtCore.Qt.Horizontal)
+    if tasks is not None:
+        _restore_panel_buttons(
+            tasks, state,
+            width=state["snapshot_geometry"].width())
+    return True
+
+
+def panel_placement_closed(panel):
+    """The placed panel closed: drop the title bar and the
+    placement state and give the dock its earlier title
+    back.  The overlay container snaps back on its own on
+    close (measured), so its geometry is left alone."""
+    global _PANEL_PLACE
+    if _PANEL_PLACE is None \
+            or _PANEL_PLACE.get("panel") is not panel:
+        return False
+    state = _PANEL_PLACE
+    _PANEL_PLACE = None
+    if _PANEL_TITLE_BAR is not None:
+        _PANEL_TITLE_BAR.hide()
+    mw = _main_window()
+    tasks = _tasks_dock(mw) if mw is not None else None
+    if tasks is not None:
+        tasks.setWindowTitle(
+            state.get("snapshot_title") or "Tasks")
+    return True
+
+
+def toggle_panel_collapsed():
+    """Collapse the placed panel to a narrow strip at the
+    right edge, or expand it back.  Real collapse: the
+    panel content and its OK/Cancel are out of view until
+    expanded (the marking menu can still confirm/cancel)."""
+    if _PANEL_PLACE is None:
+        return False
+    _PANEL_PLACE["collapsed"] = not _PANEL_PLACE["collapsed"]
+    return apply_panel_placement(_PANEL_PLACE.get("panel"))
+
+
+def panel_placement_state():
+    """Gate-readable placement facts, or None when no
+    guided panel is placed."""
+    if _PANEL_PLACE is None:
+        return None
+    return {"mode": _PANEL_PLACE.get("mode"),
+            "collapsed": bool(_PANEL_PLACE.get("collapsed")),
+            "title": _PANEL_PLACE.get("title")}
+
+
+def panel_title_bar():
+    return _PANEL_TITLE_BAR
+
+
+def apply_form_placement():
+    """Dock the open Form panel at the right edge like the
+    guided panels, titled "Form", with the same collapse
+    chevron.  No-op unless the chrome is applied, the
+    placement switch is on and the Form panel is open."""
+    global _FORM_PLACE, _FORM_TITLE_BAR
+    if not chrome_is_applied() or not panel_placement_enabled():
+        return False
+    mw = _main_window()
+    if mw is None:
+        return False
+    from PySide import QtCore, QtWidgets
+
+    dock = mw.findChild(QtWidgets.QDockWidget, "ModernFormDock")
+    if dock is None or not dock.isVisible():
+        return False
+    if _FORM_PLACE is None:
+        _FORM_PLACE = {
+            "snapshot_geometry": QtCore.QRect(dock.geometry()),
+            "snapshot_area": mw.dockWidgetArea(dock),
+            "snapshot_title": dock.windowTitle(),
+            "snapshot_allowed": dock.allowedAreas(),
+            "collapsed": False,
+        }
+    state = _FORM_PLACE
+    dock.setAllowedAreas(QtCore.Qt.RightDockWidgetArea
+                         | QtCore.Qt.BottomDockWidgetArea)
+    if mw.dockWidgetArea(dock) != QtCore.Qt.RightDockWidgetArea:
+        mw.addDockWidget(QtCore.Qt.RightDockWidgetArea, dock)
+        dock = mw.findChild(QtWidgets.QDockWidget,
+                            "ModernFormDock")
+        if dock is None:
+            return False
+        dock.show()
+    width = (PANEL_COLLAPSED_WIDTH if state["collapsed"]
+             else PANEL_PLACEMENT_WIDTH)
+    # The Form content's minimum width otherwise holds the
+    # dock wider than the panel width (measured 444 px):
+    # fit it like a guided panel form (HX-1) so the right
+    # edge width and the collapse are both reachable.
+    try:
+        import ModernDisplayPanelBase as _PanelBase
+
+        dock.setMinimumWidth(0)
+        if dock.widget() is not None:
+            _PanelBase.fit_panel_form(dock.widget())
+            for spin in dock.widget().findChildren(
+                    QtWidgets.QAbstractSpinBox):
+                spin.setMinimumWidth(0)
+    except Exception:
+        pass
+    if abs(dock.width() - width) > 2:
+        mw.resizeDocks([dock], [width], QtCore.Qt.Horizontal)
+    dock.setWindowTitle("Form")
+    if _FORM_TITLE_BAR is None:
+        _FORM_TITLE_BAR = _make_title_bar(
+            dock, "ModernChromeFormTitleBar",
+            "ModernChromeFormTitle",
+            "ModernChromeFormCollapse",
+            toggle_form_collapsed)
+    _show_title_bar(_FORM_TITLE_BAR, dock, "Form",
+                    state["collapsed"])
+    return True
+
+
+def restore_form_placement():
+    """Return the Form panel to its earlier dock (bottom,
+    tabbed with the timeline) and title."""
+    global _FORM_PLACE
+    if _FORM_PLACE is None:
+        if _FORM_TITLE_BAR is not None:
+            _FORM_TITLE_BAR.hide()
+        return False
+    state = _FORM_PLACE
+    _FORM_PLACE = None
+    if _FORM_TITLE_BAR is not None:
+        _FORM_TITLE_BAR.hide()
+    mw = _main_window()
+    if mw is None:
+        return True
+    from PySide import QtCore, QtWidgets
+
+    dock = mw.findChild(QtWidgets.QDockWidget, "ModernFormDock")
+    if dock is None:
+        return True
+    dock.setWindowTitle(state.get("snapshot_title")
+                        or "Modern Form")
+    dock.setAllowedAreas(state.get("snapshot_allowed")
+                         or QtCore.Qt.BottomDockWidgetArea)
+    area = state.get("snapshot_area")
+    if not area or area == QtCore.Qt.NoDockWidgetArea:
+        area = QtCore.Qt.BottomDockWidgetArea
+    if mw.dockWidgetArea(dock) != area:
+        was_visible = dock.isVisible()
+        mw.addDockWidget(area, dock)
+        dock = mw.findChild(QtWidgets.QDockWidget,
+                            "ModernFormDock")
+        if dock is None:
+            return True
+        if area == QtCore.Qt.BottomDockWidgetArea:
+            timeline = mw.findChild(QtWidgets.QDockWidget,
+                                    "ModernTimeline")
+            if timeline is not None:
+                mw.tabifyDockWidget(timeline, dock)
+        dock.setVisible(was_visible)
+    return True
+
+
+def toggle_form_collapsed():
+    if _FORM_PLACE is None:
+        return False
+    _FORM_PLACE["collapsed"] = not _FORM_PLACE["collapsed"]
+    return apply_form_placement()
+
+
+def form_placement_state():
+    if _FORM_PLACE is None:
+        return None
+    return {"collapsed": bool(_FORM_PLACE.get("collapsed")),
+            "title": "Form"}
+
+
+def form_title_bar():
+    return _FORM_TITLE_BAR
+
+
+def refresh_panel_placement():
+    """Guard-timer / takeover backstop: re-assert the
+    right-edge placement for an open guided panel and an
+    open Form panel while the chrome and the placement
+    switch are on; clean up after a panel that closed
+    without the base hook running."""
+    if not chrome_is_applied() or not panel_placement_enabled():
+        return False
+    placed = False
+    try:
+        import ModernDisplayPanelBase as _PanelBase
+
+        panel = _PanelBase.get_active_panel()
+        if panel is not None \
+                and _PanelBase.guided_task_panel_open():
+            placed = apply_panel_placement(panel)
+        elif _PANEL_PLACE is not None:
+            placed_panel = _PANEL_PLACE.get("panel")
+            if placed_panel is None or getattr(
+                    placed_panel, "_closed", False) \
+                    or getattr(placed_panel, "_torn_down",
+                               False):
+                panel_placement_closed(placed_panel)
+    except Exception:
+        pass
+    if apply_form_placement():
+        placed = True
+    return placed

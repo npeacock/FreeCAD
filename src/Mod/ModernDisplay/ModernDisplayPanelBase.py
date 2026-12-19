@@ -902,7 +902,26 @@ class GuidedTaskPanelBase:
         self._append_restore_failure_note()
         self._refresh_unavailable_notes()
 
+    def _apply_chrome_panel_placement(self):
+        """UI-8: ask the chrome layer to place this panel at
+        the right edge of the view (title, OK/Cancel at the
+        bottom right) while the modern chrome and its panel
+        placement switch are on.  Call-time import, same Mod,
+        Gui layer; with either switch off this does nothing
+        and the panel keeps its earlier placement exactly."""
+        if Gui is None or QtWidgets is None:
+            return
+        try:
+            import ModernDisplayChrome as _Chrome
+
+            if _Chrome.chrome_is_applied() \
+                    and _Chrome.panel_placement_enabled():
+                _Chrome.apply_panel_placement(self)
+        except Exception:
+            pass
+
     def _update_ok_button(self):
+        self._apply_chrome_panel_placement()
         btn = find_ok_button()
         if btn is not None:
             try:
@@ -1770,6 +1789,18 @@ class GuidedTaskPanelBase:
             feature.ViewObject.showPreview(False)
         self._safe_teardown_step("hide preview", _hide_preview)
         clear_active_panel(self)
+
+        def _chrome_panel_closed():
+            # UI-8: the chrome title bar / placement state for
+            # this panel ends with the panel; the overlay
+            # container itself snaps back on close (measured).
+            if Gui is None:
+                return
+            import ModernDisplayChrome as _Chrome
+
+            _Chrome.panel_placement_closed(self)
+        self._safe_teardown_step(
+            "chrome panel closed", _chrome_panel_closed)
         self._safe_teardown_step(
             "after teardown", self._after_teardown)
 
