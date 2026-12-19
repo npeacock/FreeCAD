@@ -190,7 +190,7 @@ try:
     check("ui11_icons_covered",
           all(Icons.has_icon(label)
               for label in ASSEMBLE_LABELS)
-          and len(Icons.icon_names()) == 218,
+          and len(Icons.icon_names()) == 228,
           "icons=%d missing=%r"
           % (len(Icons.icon_names()),
              [l for l in ASSEMBLE_LABELS
@@ -471,6 +471,11 @@ try:
           "labels=%r" % (labels,))
 
     # -- switch OFF: UI-10 exactly --------------------------------
+    # UI-12: the body timeline the assembly switch falls
+    # back to is the UI-11 one only with timeline chrome
+    # off too (on, it hides the slider for the flag), so
+    # turn that switch off first to pin UI-11 behaviour.
+    Chrome.set_timeline_chrome_enabled(False)
     Chrome.set_assembly_chrome_enabled(False)
     wait(0.8)
     check("ui11_switch_off_param",
@@ -520,6 +525,7 @@ try:
           strip._assembly_mode is True
           and "components" in strip.tip_label.text(),
           "label=%r" % (strip.tip_label.text(),))
+    Chrome.set_timeline_chrome_enabled(True)
 
     # -- Settings switch reachable ----------------------------------
     strip_dock = mw.findChild(QtWidgets.QDockWidget,

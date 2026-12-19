@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Drawn-by-us tool icons for the modern chrome (UI-9 to UI-11).
+"""Drawn-by-us tool icons for the modern chrome (UI-9 to UI-12).
 
 Every icon is original artwork written here as SVG path data
 on a 32x32 canvas and rendered at the size asked for, so the
@@ -836,6 +836,37 @@ _ICONS.update({
     "Simulation": _cube(11, 16, 7)
         + _p("M18 8 A10 10 0 1 1 18 24", "none", _O, 2.5)
         + _poly([(18, 4), (24, 9), (16, 11)], _O, _O, 1),
+})
+
+
+_ICONS.update({
+    # -- UI-12 timeline chrome ------------------------------------
+    "Pocket": _cube(16, 18, 10)
+        + _r(11, 8, 10, 8, _W, _R, 2, 1)
+        + _arrow(16, 3, 16, 7, _R, 3),
+    "Groove": _l(9, 4, 9, 28, _G, 2, "4 3")
+        + _r(9, 9, 8, 14, _LG, _D, 2, 1)
+        + _p("M17 13 L25 13 L25 19 L17 19 Z", _W, _R, 2)
+        + _p("M23 7 A11 11 0 0 1 27 14", "none", _O, 2.5),
+    "Rename": _r(5, 9, 22, 14, _W, _D, 2, 2)
+        + _l(9, 16, 17, 16, _B, 2.5)
+        + _p("M20 20 L27 8 L29 10 L22 22 L19 23 Z",
+             _Y, _D, 1.8),
+    "Timeline start": _l(8, 7, 8, 25, _D, 3.5)
+        + _poly([(26, 7), (12, 16), (26, 25)], _B, _D),
+    "Timeline back": _poly([(24, 7), (10, 16), (24, 25)],
+                           _B, _D),
+    "Timeline play": _poly([(11, 7), (26, 16), (11, 25)],
+                           _GR, _D),
+    "Timeline pause": _r(9, 7, 5, 18, _O, _D, 2, 1)
+        + _r(19, 7, 5, 18, _O, _D, 2, 1),
+    "Timeline forward": _poly([(8, 7), (22, 16), (8, 25)],
+                              _B, _D),
+    "Timeline end": _poly([(6, 7), (20, 16), (6, 25)],
+                          _B, _D)
+        + _l(24, 7, 24, 25, _D, 3.5),
+    "End marker": _l(10, 4, 10, 28, _D, 3)
+        + _poly([(10, 5), (27, 10), (10, 16)], _O, _D),
 })
 
 

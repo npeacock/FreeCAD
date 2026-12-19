@@ -1328,6 +1328,44 @@ def set_assembly_chrome_enabled(enabled):
         pass
 
 
+def timeline_chrome_enabled():
+    """The UI-12 D8 switch, default ON: feature pictures,
+    sketch grouping, the draggable end-of-design flag,
+    step/play buttons and the fuller right-click menu on
+    the timeline.  OFF restores the UI-11 timeline
+    exactly."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle(
+                "modern_chrome_timeline")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_timeline_chrome_enabled(enabled):
+    """Persist the timeline-chrome switch and redraw the
+    timeline strip now, so the change is visible at
+    once."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle(
+                "modern_chrome_timeline")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    try:
+        import ModernDisplayTimeline as Timeline
+
+        strip = Timeline.timeline_strip()
+        if strip is not None:
+            strip.refresh()
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # Takeover / restore
 # ---------------------------------------------------------------------------

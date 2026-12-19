@@ -5006,5 +5006,56 @@
    ]
   },
   "total": 41
+ },
+ "ui12_gui": {
+  "gates": {
+   "gate_ui12": [
+    "ui12_timeline_default_on",
+    "ui12_toggle_registered",
+    "ui12_chrome_default_off",
+    "ui12_icons_covered",
+    "ui12_feature_kind_mapping",
+    "ui12_timeline_steps_grouping",
+    "ui12_chrome_on_applied",
+    "ui12_grouped_steps_with_icons",
+    "ui12_marker_after_current",
+    "ui12_slider_hidden_transport_shown",
+    "ui12_transport_states_at_end",
+    "ui12_sketch_click_selects",
+    "ui12_sketch_action_states",
+    "ui12_transport_back_rolls_back",
+    "ui12_transport_forward",
+    "ui12_transport_start",
+    "ui12_transport_play_to_end",
+    "ui12_marker_drag_rolls_back",
+    "ui12_marker_menu",
+    "ui12_marker_menu_roll_to_last",
+    "ui12_feature_menu_entries",
+    "ui12_menu_make_current_disabled_reason",
+    "ui12_menu_suppress_real",
+    "ui12_menu_unsuppress_real",
+    "ui12_rename_real",
+    "ui12_delete_spare_sketch_real",
+    "ui12_error_state_plain",
+    "ui12_delete_error_feature_real",
+    "ui12_back_to_last_after_delete",
+    "ui12_pattern_suppress_disabled_reason",
+    "ui12_switch_off_param",
+    "ui12_off_items_ui11",
+    "ui12_off_slider_back_transport_gone",
+    "ui12_off_menu_ui11",
+    "ui12_reon_grouped_back",
+    "ui12_assembly_steps_have_icons",
+    "ui12_assembly_transport_disabled_reason",
+    "ui12_assembly_joint_menu_suppress",
+    "ui12_assembly_suppress_joint_real",
+    "ui12_assembly_unsuppress_joint_real",
+    "ui12_settings_switch_reachable",
+    "ui12_chrome_off_clean",
+    "ui12_chrome_reon_timeline",
+    "ui12_final_chrome_off"
+   ]
+  },
+  "total": 44
  }
 }

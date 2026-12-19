@@ -122,6 +122,21 @@ assembly rollback, so the slider and the body-feature
 buttons are disabled with the reason said in plain words.
 Switch or chrome off, or no active assembly, is the body
 timeline exactly as before.
+
+UI-12 timeline chrome: while the modern chrome and its
+timeline-chrome switch are on, each body step carries a
+drawn picture for its kind, every sketch is grouped with
+the feature that uses it, an end-of-design flag after the
+current feature can be dragged to roll back or forward,
+step/play buttons walk the history, and the right-click
+menu gains rename and delete (delete scrubs the rollback
+set first, then the standard delete, so the delete guard
+sees it).  Assembly steps gain pictures too; there is
+still no assembly rollback, so the flag and the step/play
+buttons stay off there with the reason said.  Switch or
+chrome off is the UI-11 timeline exactly.  Rollback
+semantics are untouched: the flag and the buttons call
+the same ``set_tip()`` the slider and Make current call.
 """
 
 import FreeCAD as App
@@ -1970,6 +1985,137 @@ def assembly_timeline_steps(assembly):
     return steps
 
 
+def _timeline_chrome_enabled():
+    """UI-12: timeline chrome only inside the modern
+    chrome with its switch on.  Read from the registry
+    leaf so this module never imports the chrome layer."""
+    try:
+        import ModernDisplayRegistry as Registry
+
+        group = App.ParamGet(Registry.PARAM_GROUP)
+        chrome = group.GetBool(
+            Registry.toggle("modern_chrome")["param"], False)
+        timeline = group.GetBool(
+            Registry.toggle(
+                "modern_chrome_timeline")["param"], True)
+        return bool(chrome and timeline)
+    except Exception:
+        return False
+
+
+# Feature kind -> (drawn picture name, plain-words kind).
+# Keyed by the part after the module prefix; the plain
+# words are what the timeline shows, never the type name.
+_FEATURE_KINDS = {
+    "Pad": ("Extrude", "Extrude"),
+    "Pocket": ("Pocket", "Pocket"),
+    "Revolution": ("Revolve", "Revolve"),
+    "Groove": ("Groove", "Groove"),
+    "AdditiveLoft": ("Loft", "Loft"),
+    "SubtractiveLoft": ("Loft", "Loft (cut)"),
+    "AdditivePipe": ("Sweep", "Sweep"),
+    "SubtractivePipe": ("Sweep", "Sweep (cut)"),
+    "AdditiveHelix": ("Coil", "Coil"),
+    "SubtractiveHelix": ("Coil", "Coil (cut)"),
+    "Fillet": ("Fillet", "Fillet"),
+    "Chamfer": ("Chamfer", "Chamfer"),
+    "Draft": ("Draft", "Draft"),
+    "Thickness": ("Shell", "Shell"),
+    "Hole": ("Hole", "Hole"),
+    "Thread": ("Thread", "Thread"),
+    "Mirrored": ("Mirror", "Mirror"),
+    "LinearPattern": ("Rectangular Pattern",
+                      "Rectangular pattern"),
+    "PolarPattern": ("Circular Pattern",
+                    "Circular pattern"),
+    "PathPattern": ("Pattern", "Pattern along a path"),
+    "MultiTransform": ("Pattern", "Combined pattern"),
+    "Boolean": ("Combine", "Combine"),
+    "ShapeBinder": ("Derive", "Linked shape"),
+    "BaseFeature": ("Create Base Feature", "Base feature"),
+    "AdditiveBox": ("Box", "Box"),
+    "SubtractiveBox": ("Box", "Box (cut)"),
+    "AdditiveCylinder": ("Cylinder", "Cylinder"),
+    "SubtractiveCylinder": ("Cylinder", "Cylinder (cut)"),
+    "AdditiveSphere": ("Sphere", "Sphere"),
+    "SubtractiveSphere": ("Sphere", "Sphere (cut)"),
+    "AdditiveCone": ("Cylinder", "Cone"),
+    "SubtractiveCone": ("Cylinder", "Cone (cut)"),
+    "AdditiveTorus": ("Torus", "Torus"),
+    "SubtractiveTorus": ("Torus", "Torus (cut)"),
+    "AdditiveWedge": ("Box", "Wedge"),
+    "SubtractiveWedge": ("Box", "Wedge (cut)"),
+    "AdditivePrism": ("Box", "Prism"),
+    "SubtractivePrism": ("Box", "Prism (cut)"),
+}
+
+
+def feature_icon_name(feature):
+    """Drawn picture name for a feature's kind (UI-12)."""
+    kind = str(getattr(feature, "TypeId", "")).split(
+        "::")[-1]
+    return _FEATURE_KINDS.get(kind, ("Box", "Feature"))[0]
+
+
+def feature_kind_label(feature):
+    """Plain-words kind for a feature (UI-12 tooltips)."""
+    kind = str(getattr(feature, "TypeId", "")).split(
+        "::")[-1]
+    return _FEATURE_KINDS.get(kind, ("Box", "Feature"))[1]
+
+
+def _profile_sketch(feature):
+    """The sketch a feature is built from, or None.  The
+    link reads as a plain object or an (object, parts)
+    pair depending on how it was set."""
+    profile = getattr(feature, "Profile", None)
+    if isinstance(profile, (list, tuple)):
+        profile = profile[0] if profile else None
+    if profile is None:
+        return None
+    try:
+        if profile.isDerivedFrom("Sketcher::SketchObject"):
+            return profile
+    except Exception:
+        pass
+    return None
+
+
+def timeline_steps(body):
+    """Grouped body steps for the UI-12 timeline:
+    [(kind, object, group_feature_name)] in build order.
+    Each feature is preceded by the sketch it is built
+    from, grouped with it; a sketch no feature uses yet
+    stands at the end on its own.  Pure model reading,
+    no Gui."""
+    if body is None:
+        return []
+    group_names = set()
+    sketches = []
+    for obj in getattr(body, "Group", []) or []:
+        group_names.add(obj.Name)
+        try:
+            if obj.isDerivedFrom(
+                    "Sketcher::SketchObject"):
+                sketches.append(obj)
+        except Exception:
+            pass
+    steps = []
+    emitted = set()
+    for feature in body_features(body):
+        sketch = _profile_sketch(feature)
+        if sketch is not None \
+                and sketch.Name in group_names \
+                and sketch.Name not in emitted:
+            emitted.add(sketch.Name)
+            steps.append(("sketch", sketch, feature.Name))
+        steps.append(("feature", feature, feature.Name))
+    for sketch in sketches:
+        if sketch.Name not in emitted:
+            steps.append(("sketch", sketch, None))
+    return steps
+
+
 class TimelineStrip(object):
     """Qt widget: horizontal feature list + Tip scrub slider + row
     actions.  Built lazily (``build()``) so this module stays
@@ -1986,6 +2132,9 @@ class TimelineStrip(object):
         self._body = None
         self._assembly_mode = False
         self._assembly = None
+        self._ui12 = False
+        self._playing = False
+        self._marker_dragging = False
 
         self.widget = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(self.widget)
@@ -2006,7 +2155,48 @@ class TimelineStrip(object):
         self.list.itemDoubleClicked.connect(self._on_row_double_clicked)
         self.list.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._on_context_menu)
-        layout.addWidget(self.list)
+        # UI-12: the end-of-design flag is dragged along
+        # the step row; the filter reads the event position
+        # (never the cursor position, which a synthetic
+        # drag leaves frozen at the press point).
+        strip = self
+
+        class _FlagDragFilter(QtCore.QObject):
+            def eventFilter(self, watched, event):
+                return strip._marker_event(watched, event)
+
+        self._flag_filter = _FlagDragFilter(self.widget)
+        self.list.viewport().installEventFilter(
+            self._flag_filter)
+        # UI-12 transport buttons, left of the steps.
+        # Hidden unless timeline chrome is on, so the
+        # earlier strip is unchanged.
+        top = QtWidgets.QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(2)
+        self.transport = {}
+        for key, symbol, name in (
+                ("start", "\u23ee", "ModernTimelineStart"),
+                ("back", "\u25c0", "ModernTimelineBack"),
+                ("play", "\u25b6", "ModernTimelinePlay"),
+                ("forward", "\u25b6\u25b6",
+                 "ModernTimelineForward"),
+                ("end", "\u23ed", "ModernTimelineEnd")):
+            button = QtWidgets.QToolButton()
+            button.setObjectName(name)
+            button.setText(symbol)
+            button.setFixedSize(30, 34)
+            button.setIconSize(QtCore.QSize(20, 20))
+            button.clicked.connect(
+                lambda _checked=False, k=key:
+                self._on_transport(k))
+            button.hide()
+            self.transport[key] = button
+            top.addWidget(button)
+        top.addWidget(self.list, 1)
+        layout.addLayout(top)
+        self._play_timer = QtCore.QTimer(self.widget)
+        self._play_timer.timeout.connect(self._play_step)
 
         bottom = QtWidgets.QHBoxLayout()
         self.slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
@@ -2019,6 +2209,14 @@ class TimelineStrip(object):
 
         self.tip_label = QtWidgets.QLabel("No body")
         bottom.addWidget(self.tip_label)
+        # UI-12 hides the slider; this spacer then takes
+        # the slack so the banner stays left and the
+        # buttons stay their usual size at the right
+        # instead of stretching full width.
+        self._bottom_spacer = QtWidgets.QSpacerItem(
+            0, 0, QtWidgets.QSizePolicy.Fixed,
+            QtWidgets.QSizePolicy.Minimum)
+        bottom.addSpacerItem(self._bottom_spacer)
 
         self.btn_tip = QtWidgets.QPushButton("Make current")
         self.btn_tip.setToolTip("Make the selected feature the current one; later features are not applied.")
@@ -2068,11 +2266,17 @@ class TimelineStrip(object):
         features = body_features(body)
         return body, features
 
-    def _signature_of(self, body, features):
+    def _signature_of(self, body, features, ui12=False):
         if body is None:
-            return None
+            return ("ui12", ui12, None)
         return (
+            "ui12", ui12,
             body.Name,
+            # UI-12 grouped steps show sketch labels too,
+            # so a sketch rename or a regroup rebuilds.
+            tuple((kind, obj.Name, obj.Label, group)
+                  for kind, obj, group
+                  in timeline_steps(body)) if ui12 else (),
             tuple(
                 (
                     f.Name,
@@ -2087,9 +2291,49 @@ class TimelineStrip(object):
             ),
         )
 
-    def _refresh_assembly(self, assembly):
+    def _drawn_icon(self, name, grey=False):
+        """Drawn picture for a step, greyed when the step
+        is suppressed; None when unavailable."""
+        try:
+            import ModernDisplayIcons as Icons
+
+            icon = Icons.drawn_icon(name)
+            if icon is None or icon.isNull():
+                return None
+            if grey:
+                pixmap = icon.pixmap(
+                    24, 24, self._QtGui.QIcon.Disabled)
+                return self._QtGui.QIcon(pixmap)
+            return icon
+        except Exception:
+            return None
+
+    def _set_transport(self, visible, states=None):
+        """Show/hide the UI-12 step/play buttons and set
+        each one's enabled state and plain-words tooltip.
+        ``states`` maps key -> (enabled, tooltip)."""
+        icons = {"start": "Timeline start",
+                 "back": "Timeline back",
+                 "play": "Timeline pause" if self._playing
+                 else "Timeline play",
+                 "forward": "Timeline forward",
+                 "end": "Timeline end"}
+        for key, button in self.transport.items():
+            button.setVisible(bool(visible))
+            if not visible:
+                continue
+            icon = self._drawn_icon(icons[key])
+            if icon is not None:
+                button.setIcon(icon)
+                button.setText("")
+            if states and key in states:
+                enabled, tooltip = states[key]
+                button.setEnabled(bool(enabled))
+                button.setToolTip(tooltip)
+
+    def _refresh_assembly(self, assembly, ui12=False):
         steps = assembly_timeline_steps(assembly)
-        sig = ("assembly", assembly.Document.Name,
+        sig = ("assembly", ui12, assembly.Document.Name,
                assembly.Name, assembly.Label,
                tuple((group, obj.Name, label,
                       bool(getattr(obj, "Suppressed", False)))
@@ -2124,6 +2368,34 @@ class TimelineStrip(object):
                 % ("edit this joint"
                    if group_name == "Relationships"
                    else "make this component active"))
+            if ui12:
+                kind = _joint_kind(obj)
+                if kind == "ground":
+                    icon_name = "Ground"
+                elif kind == "rigid":
+                    icon_name = "Rigid Group"
+                elif kind == "joint":
+                    icon_name = "Joint"
+                elif getattr(obj, "LinkedObject",
+                             None) is not None:
+                    icon_name = "Insert Component"
+                else:
+                    icon_name = "New Component"
+                suppressed = bool(
+                    getattr(obj, "Suppressed", False))
+                icon = self._drawn_icon(
+                    icon_name, grey=suppressed)
+                if icon is not None:
+                    item.setIcon(icon)
+                if suppressed:
+                    item.setForeground(self._QtGui.QBrush(
+                        QtWidgets.QApplication.palette()
+                        .color(self._QtGui.QPalette.Disabled,
+                               self._QtGui.QPalette.Text)))
+                    item.setToolTip(
+                        "Suppressed: this step does not "
+                        "constrain anything. " +
+                        item.toolTip())
             self.list.addItem(item)
         components = sum(1 for g, _o, _l in steps
                          if g == "Components")
@@ -2157,6 +2429,22 @@ class TimelineStrip(object):
             "relationships. Select a step; double-click a "
             "joint to edit it or a component to make it "
             "active.")
+        self._stop_playing()
+        self._bottom_spacer.changeSize(
+            0, 0,
+            self._QtWidgets.QSizePolicy.Expanding
+            if ui12 else self._QtWidgets.QSizePolicy.Fixed,
+            self._QtWidgets.QSizePolicy.Minimum)
+        self.list.setIconSize(self._QtCore.QSize(
+            24, 24) if ui12 else self._QtCore.QSize(-1, -1))
+        self.list.setMaximumHeight(44 if ui12 else 34)
+        reason = ("Step and play apply to body features. "
+                  "Assembly steps are grouped here for "
+                  "selection and editing; there is no "
+                  "assembly rollback yet.")
+        self._set_transport(ui12, dict(
+            (key, (False, reason))
+            for key in self.transport))
 
     def _selected_assembly_step(self):
         item = self.list.currentItem()
@@ -2279,18 +2567,34 @@ class TimelineStrip(object):
                     list(body.Group))
             except Exception:
                 pass
+        ui12 = _timeline_chrome_enabled()
+        self._ui12 = ui12
         if _assembly_timeline_enabled():
             assembly = _active_assembly()
             if assembly is not None:
-                self._refresh_assembly(assembly)
+                self._refresh_assembly(assembly, ui12=ui12)
                 return
         self._assembly_mode = False
         self._assembly = None
-        self.slider.show()
-        sig = self._signature_of(body, features)
+        if ui12:
+            self.slider.hide()
+            self._bottom_spacer.changeSize(
+                0, 0, self._QtWidgets.QSizePolicy.Expanding,
+                self._QtWidgets.QSizePolicy.Minimum)
+        else:
+            self._bottom_spacer.changeSize(
+                0, 0, self._QtWidgets.QSizePolicy.Fixed,
+                self._QtWidgets.QSizePolicy.Minimum)
+            self.slider.show()
+            self._stop_playing()
+            self._set_transport(False)
+        self.list.setIconSize(self._QtCore.QSize(
+            24, 24) if ui12 else self._QtCore.QSize(-1, -1))
+        self.list.setMaximumHeight(44 if ui12 else 34)
+        sig = self._signature_of(body, features, ui12=ui12)
         if sig == self._signature and body is self._body:
             # Tip position may still have moved without a signature
-            # change only if the Tip object itself changed identity —
+            # change only if the Tip object itself changed identity --
             # covered by the signature (name-compared, see
             # _same_feature).  Nothing to do.
             return
@@ -2310,12 +2614,18 @@ class TimelineStrip(object):
             self.reason_label.setText(
                 "No feature to edit yet \u2014 create a feature "
                 "first.")
+            self._stop_playing()
+            reason = ("No feature to step through yet \u2014 "
+                      "create a feature first.")
+            self._set_transport(ui12, dict(
+                (key, (False, reason))
+                for key in self.transport))
             return
         self.slider.setEnabled(True)
         self.slider.setMaximum(len(features) - 1)
         idx = tip_index(body)
         tip_name = body.Tip.Name if getattr(body, "Tip", None) is not None else None
-        # Piece 6 (D8): post-Tip rows are pending — hollow-circle
+        # Piece 6 (D8): post-Tip rows are pending -- hollow-circle
         # marker plus the theme's disabled-text colour (palette, not
         # a hardcoded grey, so it dims correctly in light and dark
         # themes). Position-based (see pending_row_names), so the
@@ -2327,32 +2637,38 @@ class TimelineStrip(object):
                 self._QtGui.QPalette.Disabled, self._QtGui.QPalette.Text
             )
         )
-        for i, feat in enumerate(features):
-            text = "%d \u00b7 %s" % (i + 1, feat.Label)
-            if feat.Name == tip_name:
-                text += "  \u25cf current"
-            if getattr(feat, "Suppressed", False):
-                text += "  ⊘ suppressed"
-            if feature_error(feat):
-                text += "  ⚠ error"
-            if feat.Name in pending:
-                text += "  \u25cb later"
-            item = QtWidgets.QListWidgetItem(text)
-            if feat.Name in pending:
-                item.setForeground(dim_brush)
-            item.setData(self._QtCore.Qt.UserRole, feat.Name)
-            # NOTE: setCurrentItem/setSelected only stick AFTER the item
-            # is in the list — calling them before addItem() is silently
-            # ignored (proved live: the Tip row lost its current-item
-            # state after a suppress + recompute).
-            self.list.addItem(item)
-            if feat.Name == tip_name:
-                item.setSelected(True)
-                self.list.setCurrentItem(item)
+        if ui12:
+            self._build_ui12_steps(body, features, idx,
+                                   tip_name, pending,
+                                   dim_brush)
+        else:
+            for i, feat in enumerate(features):
+                text = "%d \u00b7 %s" % (i + 1, feat.Label)
+                if feat.Name == tip_name:
+                    text += "  \u25cf current"
+                if getattr(feat, "Suppressed", False):
+                    text += "  \u2298 suppressed"
+                if feature_error(feat):
+                    text += "  \u26a0 error"
+                if feat.Name in pending:
+                    text += "  \u25cb later"
+                item = QtWidgets.QListWidgetItem(text)
+                if feat.Name in pending:
+                    item.setForeground(dim_brush)
+                item.setData(self._QtCore.Qt.UserRole, feat.Name)
+                # NOTE: setCurrentItem/setSelected only stick AFTER
+                # the item is in the list -- calling them before
+                # addItem() is silently ignored (proved live: the
+                # Tip row lost its current-item state after a
+                # suppress + recompute).
+                self.list.addItem(item)
+                if feat.Name == tip_name:
+                    item.setSelected(True)
+                    self.list.setCurrentItem(item)
         if idx >= 0:
             self._set_slider(idx)
             # Piece 6 (D8): visible rollback indicator while rolled
-            # back — an amber banner naming the Tip and the pending
+            # back -- an amber banner naming the Tip and the pending
             # count; a plain label at the end of the chain. Fixed
             # amber/white reads on both light and dark themes; the
             # stylesheet is cleared when the Tip returns to the end.
@@ -2370,7 +2686,170 @@ class TimelineStrip(object):
         else:
             self.tip_label.setText("Current feature: none")
             self.tip_label.setStyleSheet("")
+        if ui12:
+            self._set_transport(
+                True, self._body_transport_states(
+                    idx, len(features)))
         self._update_action_states()
+
+    def _body_transport_states(self, idx, count):
+        """Enabled state + plain-words tooltip per step/play
+        button for a body timeline (UI-12)."""
+        at_first = idx <= 0
+        at_last = idx >= count - 1
+        return {
+            "start": (not at_first,
+                      "Already at the first feature."
+                      if at_first else
+                      "Roll back to the first feature."),
+            "back": (not at_first,
+                     "Already at the first feature."
+                     if at_first else
+                     "Roll back one feature."),
+            "play": (self._playing or not at_last,
+                     "Pause the walk through the history."
+                     if self._playing else
+                     "Already at the last feature \u2014 "
+                     "nothing later to play."
+                     if at_last else
+                     "Play: step forward through the "
+                     "later features one at a time."),
+            "forward": (not at_last,
+                        "Already at the last feature."
+                        if at_last else
+                        "Roll forward one feature."),
+            "end": (not at_last,
+                    "Already at the last feature."
+                    if at_last else
+                    "Roll forward to the last feature."),
+        }
+
+    def _build_ui12_steps(self, body, features, idx,
+                          tip_name, pending, dim_brush):
+        """UI-12 step row: sketch grouped with its feature,
+        drawn picture per kind, suppressed/error/later
+        states, and the draggable end-of-design flag after
+        the current feature."""
+        QtWidgets = self._QtWidgets
+        index_of = dict((f.Name, i)
+                        for i, f in enumerate(features))
+        label_of = dict((f.Name, f.Label) for f in features)
+        # Group tints derive from the theme's base colour
+        # so they read in light and dark themes alike:
+        # alternate groups sit a shade apart.
+        base_colour = QtWidgets.QApplication.palette() \
+            .color(self._QtGui.QPalette.Base)
+        group_tints = (base_colour.darker(108),
+                       base_colour)
+        red_brush = self._QtGui.QBrush(
+            self._QtGui.QColor("#b3261e"))
+        marker_added = False
+
+        def add_marker():
+            item = QtWidgets.QListWidgetItem("\u2691")
+            item.setData(self._QtCore.Qt.UserRole,
+                         ("marker", None))
+            icon = self._drawn_icon("End marker")
+            if icon is not None:
+                item.setIcon(icon)
+            item.setBackground(self._QtGui.QBrush(
+                self._QtGui.QColor("#f7d774")))
+            item.setForeground(self._QtGui.QBrush(
+                self._QtGui.QColor("#2e3d4a")))
+            font = item.font()
+            font.setBold(True)
+            item.setFont(font)
+            item.setToolTip(
+                "End of design: features after this flag "
+                "are not applied. Drag the flag left or "
+                "right to roll back or forward.")
+            self.list.addItem(item)
+
+        if idx < 0:
+            add_marker()
+            marker_added = True
+        for kind, obj, group in timeline_steps(body):
+            if kind == "sketch":
+                item = QtWidgets.QListWidgetItem(obj.Label)
+                item.setData(self._QtCore.Qt.UserRole,
+                             ("sketch", obj.Name))
+                later = group in pending
+                icon = self._drawn_icon("Sketch",
+                                        grey=later)
+                if icon is not None:
+                    item.setIcon(icon)
+                if group is not None:
+                    item.setToolTip(
+                        "Sketch for %s, grouped with it. "
+                        "Click to select; double-click "
+                        "to edit the sketch."
+                        % label_of.get(group, group))
+                    item.setBackground(self._QtGui.QBrush(
+                        group_tints[
+                            index_of.get(group, 0) % 2]))
+                else:
+                    item.setToolTip(
+                        "Sketch not used by a feature yet. "
+                        "Click to select; double-click "
+                        "to edit the sketch.")
+                if later:
+                    item.setForeground(dim_brush)
+                self.list.addItem(item)
+                continue
+            feat = obj
+            i = index_of[feat.Name]
+            text = "%d \u00b7 %s" % (i + 1, feat.Label)
+            if feat.Name == tip_name:
+                text += "  \u25cf current"
+            suppressed = bool(
+                getattr(feat, "Suppressed", False))
+            error = feature_error(feat)
+            if suppressed:
+                text += "  \u2298 suppressed"
+            if error:
+                text += "  \u26a0 error"
+            if feat.Name in pending:
+                text += "  \u25cb later"
+            item = QtWidgets.QListWidgetItem(text)
+            item.setData(self._QtCore.Qt.UserRole,
+                         ("feature", feat.Name))
+            icon = self._drawn_icon(
+                feature_icon_name(feat),
+                grey=suppressed or feat.Name in pending)
+            if icon is not None:
+                item.setIcon(icon)
+            item.setBackground(self._QtGui.QBrush(
+                group_tints[i % 2]))
+            font = item.font()
+            if feat.Name == tip_name:
+                font.setBold(True)
+            if suppressed:
+                font.setItalic(True)
+            item.setFont(font)
+            if error:
+                item.setForeground(red_brush)
+            elif feat.Name in pending or suppressed:
+                item.setForeground(dim_brush)
+            tip = "%s. Click to select; double-click " \
+                "to edit." % feature_kind_label(feat)
+            if suppressed:
+                tip = ("Suppressed: the model rebuilds "
+                       "without this feature. " + tip)
+            if error:
+                tip = ("This feature has an error and "
+                       "did not rebuild. " + tip)
+            if feat.Name in pending:
+                tip = ("Later than the end-of-design "
+                       "flag, so not applied. " + tip)
+            item.setToolTip(tip)
+            self.list.addItem(item)
+            if feat.Name == tip_name:
+                item.setSelected(True)
+                self.list.setCurrentItem(item)
+                add_marker()
+                marker_added = True
+        if not marker_added:
+            add_marker()
 
     def _set_slider(self, value):
         self._busy = True
@@ -2379,23 +2858,93 @@ class TimelineStrip(object):
         finally:
             self._busy = False
 
+    def _selected_step(self, item=None):
+        """(kind, object) for a step item: kind is
+        "feature", "sketch", "marker" or "assembly-step";
+        (None, None) when nothing usable is selected.
+        The earlier timeline stored a bare feature name;
+        that still reads as a feature."""
+        if item is None:
+            item = self.list.currentItem()
+        if item is None:
+            return None, None
+        data = item.data(self._QtCore.Qt.UserRole)
+        body, _features = self._current()
+        if isinstance(data, str):
+            if body is None:
+                return None, None
+            return "feature", body.Document.getObject(data)
+        if isinstance(data, tuple) and len(data) == 2:
+            kind, name = data
+            if kind == "marker":
+                return "marker", None
+            if kind == "assembly-step":
+                if self._assembly is None:
+                    return None, None
+                return kind, self._assembly.Document \
+                    .getObject(name)
+            if kind in ("feature", "sketch") \
+                    and body is not None:
+                return kind, body.Document.getObject(name)
+        return None, None
+
     def _selected_feature(self):
         body, features = self._current()
-        item = self.list.currentItem()
-        if item is None or body is None:
+        kind, obj = self._selected_step()
+        if kind != "feature" or obj is None:
             return body, features, None
-        name = item.data(self._QtCore.Qt.UserRole)
         for feat in features:
-            if feat.Name == name:
+            if feat.Name == obj.Name:
                 return body, features, feat
         return body, features, None
 
     def _update_action_states(self):
+        if self._assembly_mode:
+            return
+        kind, obj = self._selected_step()
+        if kind == "sketch" and obj is not None:
+            self.btn_tip.setEnabled(False)
+            self.btn_tip.setToolTip(
+                "A sketch cannot be made current on its "
+                "own; make the feature that uses it "
+                "current instead.")
+            self.btn_edit.setEnabled(True)
+            self.btn_suppress.setEnabled(False)
+            self.btn_suppress.setText("Suppress")
+            self.btn_suppress.setToolTip(
+                "Suppress applies to features, not "
+                "sketches.")
+            self.reason_label.setText(
+                "Sketch selected: Edit opens it; Make "
+                "current and Suppress apply to the "
+                "feature that uses it.")
+            return
+        if kind == "marker":
+            self.btn_tip.setEnabled(False)
+            self.btn_tip.setToolTip(
+                "Drag the flag to a feature, or select "
+                "the feature itself.")
+            self.btn_edit.setEnabled(False)
+            self.btn_suppress.setEnabled(False)
+            self.btn_suppress.setText("Suppress")
+            self.btn_suppress.setToolTip(
+                "Select a feature to suppress it.")
+            self.reason_label.setText(
+                "End-of-design flag: drag it left or "
+                "right to roll back or forward.")
+            return
         body, features, feat = self._selected_feature()
         has = feat is not None
         self.btn_tip.setEnabled(has)
+        if has:
+            self.btn_tip.setToolTip(
+                "Make the selected feature the current "
+                "one; later features are not applied.")
         self.btn_edit.setEnabled(has)
         if not has:
+            self.btn_tip.setToolTip(
+                "Make the selected feature the current "
+                "one; later features are not applied.")
             self.btn_suppress.setEnabled(False)
             self.btn_suppress.setToolTip("")
             self.btn_suppress.setText("Suppress")
@@ -2434,16 +2983,15 @@ class TimelineStrip(object):
             except Exception:
                 pass
             return
-        body, features, feat = self._selected_feature()
-        if feat is None:
-            return
-        try:
-            import FreeCADGui as Gui
+        kind, obj = self._selected_step(item)
+        if obj is not None:
+            try:
+                import FreeCADGui as Gui
 
-            Gui.Selection.clearSelection()
-            Gui.Selection.addSelection(feat)
-        except Exception:
-            pass
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(obj)
+            except Exception:
+                pass
         self._update_action_states()
 
     def _on_row_double_clicked(self, item):
@@ -2469,14 +3017,23 @@ class TimelineStrip(object):
                     % exc)
             self.refresh()
             return
+        kind, obj = self._selected_step(item)
+        if kind == "sketch" and obj is not None:
+            edit_feature(obj)
+            return
+        if kind == "marker":
+            body, features = self._current()
+            if body is not None and features:
+                self._roll_to(features[-1])
+            return
         # R-11: one double-click meaning everywhere.  With the
         # "Tree double-click" toggle on (default), a timeline
         # double-click edits the feature -- the guided panel
         # when the kind has one, the standard dialog (with the
         # reason said in the status bar) when it does not --
         # exactly like a tree double-click.  Set Tip keeps its
-        # own controls: the button, the slider, and the
-        # right-click menu.  Toggle off restores the prior
+        # own controls: the button, the slider, the flag and
+        # the right-click menu.  Toggle off restores the prior
         # behaviour exactly: timeline double-click sets the
         # Tip, tree double-click is the standard dialog.
         if _double_click_edit_enabled():
@@ -2484,10 +3041,15 @@ class TimelineStrip(object):
         else:
             self._on_set_tip()
 
-    def _on_set_tip(self):
-        body, features, feat = self._selected_feature()
+    def _roll_to(self, feat):
+        """Make ``feat`` current through the same set_tip
+        the slider uses; a refusal is said, never silent."""
+        body, _features = self._current()
         if body is None or feat is None:
-            return
+            return False
+        if _same_feature(feat, body.Tip):
+            self.refresh()
+            return True
         try:
             set_tip(body, feat)
         except Exception as exc:
@@ -2495,7 +3057,17 @@ class TimelineStrip(object):
             _PanelBase.visible_refusal(
                 "That feature could not be made current (%s)."
                 % exc)
+            self.refresh()
+            return False
         self.refresh()
+        return True
+
+    def _on_set_tip(self):
+        body, features, feat = self._selected_feature()
+        if body is None or feat is None:
+            return
+        self._stop_playing()
+        self._roll_to(feat)
 
     def _on_slider_moved(self, value):
         if self._busy:
@@ -2515,17 +3087,12 @@ class TimelineStrip(object):
         if _same_feature(feat, body.Tip):
             self.refresh()
             return
-        try:
-            set_tip(body, feat)
-        except Exception as exc:
-            import ModernDisplayPanelBase as _PanelBase
-            _PanelBase.visible_refusal(
-                "That feature could not be made current (%s)."
-                % exc)
-        self.refresh()
+        self._roll_to(feat)
 
-    def _on_suppress(self):
-        body, features, feat = self._selected_feature()
+    def _on_suppress(self, feat=None):
+        if feat is None:
+            _body, _features, feat = \
+                self._selected_feature()
         if feat is None:
             return
         try:
@@ -2537,31 +3104,233 @@ class TimelineStrip(object):
         self.refresh()
 
     def _on_edit(self):
-        body, features, feat = self._selected_feature()
-        if feat is None:
+        kind, obj = self._selected_step()
+        if obj is None or kind == "marker":
             return
-        edit_feature(feat)
+        edit_feature(obj)
 
     def _on_show_model(self):
         body, _features = self._current()
         show_model(body)
         self.refresh()
 
-    def _on_context_menu(self, pos):
+    # -- UI-12 transport / flag -------------------------------------------
+
+    def _stop_playing(self):
+        if getattr(self, "_play_timer", None) is not None:
+            self._play_timer.stop()
+        self._playing = False
+
+    def _on_transport(self, key):
+        body, features = self._current()
+        if body is None or not features \
+                or self._assembly_mode:
+            return
+        idx = tip_index(body)
+        if key == "play":
+            if self._playing:
+                self._stop_playing()
+                self._set_transport(
+                    True, self._body_transport_states(
+                        idx, len(features)))
+                return
+            if idx >= len(features) - 1:
+                return
+            self._playing = True
+            self._set_transport(
+                True, self._body_transport_states(
+                    idx, len(features)))
+            self._play_timer.start(700)
+            return
+        self._stop_playing()
+        target = {"start": 0,
+                  "back": max(0, idx - 1),
+                  "forward": min(len(features) - 1,
+                                 idx + 1),
+                  "end": len(features) - 1}.get(key)
+        if target is not None:
+            self._roll_to(features[target])
+
+    def _play_step(self):
+        body, features = self._current()
+        if body is None or not features \
+                or self._assembly_mode:
+            self._stop_playing()
+            return
+        idx = tip_index(body)
+        if idx >= len(features) - 1:
+            self._stop_playing()
+            self._set_transport(
+                True, self._body_transport_states(
+                    idx, len(features)))
+            return
+        if not self._roll_to(features[idx + 1]):
+            self._stop_playing()
+            return
+        body, features = self._current()
+        if tip_index(body) >= len(features) - 1:
+            self._stop_playing()
+            self._set_transport(
+                True, self._body_transport_states(
+                    tip_index(body), len(features)))
+
+    def _nearest_feature_at(self, x):
+        """Feature whose step centre is nearest ``x`` in
+        list viewport coordinates (flag drag target)."""
+        body, features = self._current()
+        if body is None or not features:
+            return None
+        by_name = dict((f.Name, f) for f in features)
+        best = None
+        best_distance = None
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            data = item.data(self._QtCore.Qt.UserRole)
+            if not (isinstance(data, tuple)
+                    and data[0] == "feature"):
+                continue
+            rect = self.list.visualItemRect(item)
+            distance = abs(rect.center().x() - x)
+            if best_distance is None \
+                    or distance < best_distance:
+                best_distance = distance
+                best = by_name.get(data[1])
+        return best
+
+    def _marker_event(self, watched, event):
+        # UI-12 flag drag.  Everything else passes through
+        # untouched, so selection, double-click and the
+        # right-click menu keep their earlier behaviour.
+        try:
+            if not self._ui12 or self._assembly_mode \
+                    or watched is not self.list.viewport():
+                return False
+            QtCore = self._QtCore
+            kind = event.type()
+            if kind == QtCore.QEvent.MouseButtonPress \
+                    and event.button() \
+                    == QtCore.Qt.LeftButton:
+                item = self.list.itemAt(event.pos())
+                step_kind, _obj = self._selected_step(item) \
+                    if item is not None else (None, None)
+                if step_kind == "marker":
+                    self._marker_dragging = True
+                    self._stop_playing()
+                    return True
+                return False
+            if kind == QtCore.QEvent.MouseMove \
+                    and self._marker_dragging:
+                feat = self._nearest_feature_at(
+                    event.pos().x())
+                if feat is not None:
+                    self.tip_label.setText(
+                        "Release to make %s current"
+                        % feat.Label)
+                return True
+            if kind == QtCore.QEvent.MouseButtonRelease \
+                    and self._marker_dragging:
+                self._marker_dragging = False
+                feat = self._nearest_feature_at(
+                    event.pos().x())
+                if feat is not None:
+                    self._roll_to(feat)
+                else:
+                    self.refresh()
+                return True
+        except Exception:
+            self._marker_dragging = False
+            return False
+        return False
+
+    # -- rename / delete (UI-12 menu) -------------------------------------
+
+    def rename_object(self, obj, new_label=None):
+        """Rename a step.  With no label given, ask."""
+        if obj is None:
+            return False
+        if new_label is None:
+            QtWidgets = self._QtWidgets
+            new_label, ok = QtWidgets.QInputDialog.getText(
+                self.widget, "Rename",
+                "Name for %s:" % obj.Label,
+                text=obj.Label)
+            if not ok:
+                return False
+        new_label = str(new_label).strip()
+        if not new_label or new_label == obj.Label:
+            return False
+        doc = obj.Document
+        doc.openTransaction("Rename in timeline")
+        try:
+            obj.Label = new_label
+        finally:
+            doc.commitTransaction()
+        self.refresh()
+        return True
+
+    def delete_object(self, obj):
+        """Delete a step through the standard command so
+        the delete guard sees it, after scrubbing the
+        rollback set (fail-closed: no scrub, no delete).
+        The same path the browser delete takes."""
+        if obj is None:
+            return False
+        doc = obj.Document
+        try:
+            remove_from_rollback_excluded(doc, obj)
+        except Exception as exc:
+            self.reason_label.setText(
+                "Not deleted: the timeline could not be "
+                "made safe first (%s)." % exc)
+            return False
+        import FreeCADGui as Gui
+
+        Gui.setActiveDocument(doc.Name)
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(doc.Name, obj.Name)
+        Gui.runCommand("Std_Delete")
+        self.refresh()
+        return True
+
+    # -- right-click menu ---------------------------------------------------
+
+    def menu_for_item(self, item=None):
+        """The right-click menu for a step, built without
+        showing it (the browser menu pattern, so gates
+        can read it).  Timeline chrome off is the earlier
+        three-entry menu exactly."""
         QtWidgets = self._QtWidgets
+        menu = QtWidgets.QMenu(self.list)
+        menu.setObjectName("ModernTimelineMenu")
+
+        def add(label, handler=None, enabled=True,
+                reason="", icon_name=None):
+            action = menu.addAction(label)
+            action.setEnabled(bool(enabled))
+            if reason:
+                action.setToolTip(reason)
+            if icon_name and self._ui12:
+                icon = self._drawn_icon(icon_name)
+                if icon is not None:
+                    action.setIcon(icon)
+            if handler is not None and enabled:
+                action.triggered.connect(
+                    lambda _checked=False, h=handler: h())
+            return action
+
         if self._assembly_mode:
+            if item is not None:
+                self.list.setCurrentItem(item)
             obj = self._selected_assembly_step()
             if obj is None:
-                return
-            menu = QtWidgets.QMenu(self.list)
+                return menu
             kind = _joint_kind(obj)
             if kind is not None:
-                act_edit = menu.addAction("Edit joint\u2026")
-                act_edit.triggered.connect(
+                add("Edit joint\u2026",
                     lambda: self._on_row_double_clicked(
-                        self.list.currentItem()))
+                        self.list.currentItem()),
+                    icon_name="Joint")
                 joint_type = getattr(obj, "JointType", "")
-                act_drive = menu.addAction("Drive joint\u2026")
                 if kind == "joint" and joint_type in (
                         "Revolute", "Slider", "Cylindrical"):
                     def drive(obj=obj):
@@ -2571,36 +3340,140 @@ class TimelineStrip(object):
                         Gui.Selection.addSelection(obj)
                         Gui.runCommand(
                             "Modern_AssemblyDrive")
-                    act_drive.triggered.connect(drive)
+
+                    add("Drive joint\u2026", drive,
+                        icon_name="Drive Joints")
                 else:
-                    act_drive.setEnabled(False)
-                    act_drive.setToolTip(
-                        "Only Revolute, Slider and "
+                    add("Drive joint\u2026", None,
+                        enabled=False,
+                        reason="Only Revolute, Slider and "
                         "Cylindrical joints can be driven "
-                        "by number.")
+                        "by number.",
+                        icon_name="Drive Joints")
+                if self._ui12 and hasattr(obj, "Suppressed"):
+                    suppressed = bool(obj.Suppressed)
+
+                    def toggle_joint(obj=obj):
+                        doc = obj.Document
+                        doc.openTransaction(
+                            "Unsuppress joint"
+                            if obj.Suppressed else
+                            "Suppress joint")
+                        try:
+                            obj.Suppressed = \
+                                not bool(obj.Suppressed)
+                        finally:
+                            doc.commitTransaction()
+                        doc.recompute()
+                        self.refresh()
+
+                    add("Unsuppress joint" if suppressed
+                        else "Suppress joint",
+                        toggle_joint,
+                        icon_name="Suppress Joints")
             else:
-                act_active = menu.addAction("Make active")
-                act_active.triggered.connect(
+                add("Make active",
                     lambda: self._on_row_double_clicked(
-                        self.list.currentItem()))
-            menu.exec_(self.list.mapToGlobal(pos))
-            self.refresh()
+                        self.list.currentItem()),
+                    icon_name="New Component")
+            return menu
+
+        kind, obj = self._selected_step(item)
+        if kind is None:
+            return menu
+        if kind == "marker":
+            body, features = self._current()
+            add("Roll to the first feature",
+                lambda: self._roll_to(features[0])
+                if features else None,
+                enabled=bool(features),
+                reason="" if features else
+                "No feature to roll to yet.",
+                icon_name="Timeline start")
+            add("Roll to the last feature",
+                lambda: self._roll_to(features[-1])
+                if features else None,
+                enabled=bool(features),
+                reason="" if features else
+                "No feature to roll to yet.",
+                icon_name="Timeline end")
+            return menu
+        if obj is None:
+            return menu
+        if not self._ui12:
+            # The earlier menu exactly.
+            act_tip = menu.addAction("Make current")
+            act_tip.triggered.connect(self._on_set_tip)
+            reason = suppress_blocked_reason(obj)
+            label = "Unsuppress" if getattr(
+                obj, "Suppressed", False) else "Suppress"
+            act_sup = menu.addAction(label)
+            if reason is not None:
+                act_sup.setEnabled(False)
+                act_sup.setToolTip(reason)
+            act_sup.triggered.connect(self._on_suppress)
+            act_edit = menu.addAction("Edit\u2026")
+            act_edit.triggered.connect(self._on_edit)
+            return menu
+        if kind == "sketch":
+            add("Edit sketch\u2026",
+                lambda obj=obj: edit_feature(obj),
+                icon_name="Edit Sketch")
+            add("Make current", None, enabled=False,
+                reason="A sketch cannot be made current "
+                "on its own; make the feature that uses "
+                "it current instead.",
+                icon_name="End marker")
+            menu.addSeparator()
+            add("Rename\u2026",
+                lambda obj=obj: self.rename_object(obj),
+                icon_name="Rename")
+            add("Delete",
+                lambda obj=obj: self.delete_object(obj),
+                icon_name="Delete")
+            return menu
+        # Feature step, timeline chrome on.
+        body, _features = self._current()
+        is_current = body is not None and _same_feature(
+            obj, body.Tip)
+        add("Edit\u2026",
+            lambda obj=obj: edit_feature(obj),
+            icon_name=feature_icon_name(obj))
+        add("Make current",
+            lambda obj=obj: self._roll_to(obj),
+            enabled=not is_current,
+            reason="This feature is already current."
+            if is_current else "",
+            icon_name="End marker")
+        reason = suppress_blocked_reason(obj)
+        suppressed = bool(getattr(obj, "Suppressed", False))
+        add("Unsuppress" if suppressed else "Suppress",
+            lambda obj=obj: self._on_suppress(obj),
+            enabled=reason is None,
+            reason=reason or "",
+            icon_name="Show" if suppressed else "Hide")
+        menu.addSeparator()
+        add("Rename\u2026",
+            lambda obj=obj: self.rename_object(obj),
+            icon_name="Rename")
+        add("Delete",
+            lambda obj=obj: self.delete_object(obj),
+            icon_name="Delete")
+        return menu
+
+    def _on_context_menu(self, pos):
+        item = self.list.itemAt(pos)
+        if item is not None:
+            self.list.setCurrentItem(item)
+        kind, obj = self._selected_step(item)
+        if kind is None:
             return
-        body, features, feat = self._selected_feature()
-        if feat is None:
+        if not self._assembly_mode and not self._ui12 \
+                and kind != "feature":
             return
-        menu = QtWidgets.QMenu(self.list)
-        act_tip = menu.addAction("Make current")
-        act_tip.triggered.connect(self._on_set_tip)
-        reason = suppress_blocked_reason(feat)
-        label = "Unsuppress" if getattr(feat, "Suppressed", False) else "Suppress"
-        act_sup = menu.addAction(label)
-        if reason is not None:
-            act_sup.setEnabled(False)
-            act_sup.setToolTip(reason)
-        act_sup.triggered.connect(self._on_suppress)
-        act_edit = menu.addAction("Edit…")
-        act_edit.triggered.connect(self._on_edit)
+        menu = self.menu_for_item(item)
+        if not menu.actions():
+            return
         menu.exec_(self.list.mapToGlobal(pos))
         self.refresh()
 

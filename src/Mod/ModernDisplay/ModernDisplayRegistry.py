@@ -834,6 +834,22 @@ TOGGLES = (
        ("ModernDisplayChrome",
         "set_assembly_chrome_enabled"),
        strip_setting=True, default=True, group="Tools"),
+    # UI-12: timeline chrome parity.  Default ON; off
+    # restores the UI-11 timeline exactly (text steps,
+    # scrub slider, earlier right-click menu).
+    _t("modern_chrome_timeline", "Timeline chrome",
+       "ModernStrip_TimelineChrome",
+       "Timeline chrome: a drawn picture for every "
+       "feature, each sketch grouped with the feature "
+       "that uses it, a draggable end-of-design flag, "
+       "step and play buttons, and a fuller right-click "
+       "menu on each step. Off restores the earlier "
+       "timeline exactly.",
+       "ModernChromeTimeline",
+       ("ModernDisplayChrome", "timeline_chrome_enabled"),
+       ("ModernDisplayChrome",
+        "set_timeline_chrome_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

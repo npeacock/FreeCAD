@@ -222,7 +222,7 @@ try:
               for label, _c, _r in tools}
     check("ui10_icons_covered",
           all(Icons.has_icon(label) for label in labels)
-          and len(Icons.icon_names()) == 218,
+          and len(Icons.icon_names()) == 228,
           "labels=%d icons=%d missing=%r"
           % (len(labels), len(Icons.icon_names()),
              sorted(label for label in labels

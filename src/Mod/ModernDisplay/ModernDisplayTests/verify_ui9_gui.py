@@ -149,7 +149,7 @@ try:
     # the UI-9 coverage pin moves with the set size.
     check("ui9_appbar_marking_covered",
           all(Icons.has_icon(name) for name in extra_names)
-          and len(Icons.icon_names()) == 218,
+          and len(Icons.icon_names()) == 228,
           "icons=%d" % len(Icons.icon_names()))
     svgs = [Icons.icon_svg(name) for name in Icons.icon_names()]
     # Two deliberate aliases share artwork: the Settings

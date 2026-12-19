@@ -170,7 +170,7 @@ def run():
     # UI-9: + tool icons toggle in Settings.
     # UI-10: + remaining tabs' tools toggle in Settings.
     # UI-11: + assembly chrome toggle in Settings.
-    check("s14b_strip_button_count", len(strip_btns) == 74,
+    check("s14b_strip_button_count", len(strip_btns) == 75,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -203,6 +203,7 @@ def run():
         "ModernStrip_ToolIcons",
         "ModernStrip_RemainingTabs",
         "ModernStrip_AssemblyChrome",
+        "ModernStrip_TimelineChrome",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -267,6 +268,7 @@ def run():
     # UI-9: + Tool icons.
     # UI-10: + Remaining tabs' tools.
     # UI-11: + Assembly chrome.
+    # UI-12: + Timeline chrome.
     check("s14b_strip_task_labels",
           task_texts == ["Application bar", "Assembly",
                          "Assembly chrome",
@@ -289,7 +291,7 @@ def run():
                          "Show Macros",
                          "Show Versions", "Sketch", "Sketch health",
                          "Sketch tab", "Solid", "Surface",
-                         "Tool icons",
+                         "Timeline chrome", "Tool icons",
                          "View cube and navigation bar"],
           "%s" % (task_texts,))
     clarify = find_button(strip, "ModernClarifyButton")
