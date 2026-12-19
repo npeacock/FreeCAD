@@ -788,6 +788,18 @@ TOGGLES = (
        ("ModernDisplayChrome", "panel_placement_enabled"),
        ("ModernDisplayChrome", "set_panel_placement_enabled"),
        strip_setting=True, default=True, group="Tools"),
+    # UI-9: drawn-by-us tool icons.  Default ON; off
+    # restores the UI-8 icons exactly.
+    _t("modern_chrome_icons", "Tool icons",
+       "ModernStrip_ToolIcons",
+       "Tool icons: drawn pictures for every ribbon tool, "
+       "the application bar and the right-click menu, "
+       "including tools that are not available yet. Off "
+       "restores the earlier icons exactly.",
+       "ModernChromeIcons",
+       ("ModernDisplayChrome", "icons_enabled"),
+       ("ModernDisplayChrome", "set_icons_enabled"),
+       strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",
        "First-run welcome: a one-time banner in the strip "

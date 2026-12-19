@@ -167,7 +167,8 @@ def run():
     # UI-6: + sketch tab toggle in Settings.
     # UI-7: + marking menu toggle in Settings.
     # UI-8: + panel placement toggle in Settings.
-    check("s14b_strip_button_count", len(strip_btns) == 71,
+    # UI-9: + tool icons toggle in Settings.
+    check("s14b_strip_button_count", len(strip_btns) == 72,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -197,6 +198,7 @@ def run():
         "ModernStrip_ViewCubeNav", "ModernStrip_SketchTab",
         "ModernStrip_MarkingMenu",
         "ModernStrip_PanelPlacement",
+        "ModernStrip_ToolIcons",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -258,6 +260,7 @@ def run():
     # UI-6: + Sketch tab.
     # UI-7: + Marking menu.
     # UI-8: + Panel placement.
+    # UI-9: + Tool icons.
     check("s14b_strip_task_labels",
           task_texts == ["Application bar", "Assembly",
                          "Assembly status banner",
@@ -276,7 +279,7 @@ def run():
                          "Show Assembly tools",
                          "Show Macros",
                          "Show Versions", "Sketch", "Sketch health",
-                         "Sketch tab", "Solid", "Surface",
+                         "Sketch tab", "Solid", "Surface", "Tool icons",
                          "View cube and navigation bar"],
           "%s" % (task_texts,))
     clarify = find_button(strip, "ModernClarifyButton")

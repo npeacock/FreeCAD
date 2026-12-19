@@ -4869,5 +4869,54 @@
    ]
   },
   "total": 45
+ },
+ "ui9_gui": {
+  "gates": {
+   "gate_ui9": [
+    "ui9_icons_default_on",
+    "ui9_toggle_registered",
+    "ui9_chrome_default_off",
+    "ui9_ribbon_labels_covered",
+    "ui9_appbar_marking_covered",
+    "ui9_icons_distinct",
+    "ui9_icons_readable_16",
+    "ui9_icons_rendered_sizes",
+    "ui9_chrome_on_applied",
+    "ui9_solid_visible_all_icons",
+    "ui9_compact_picture_only",
+    "ui9_large_icon_and_label",
+    "ui9_unbuilt_tools_have_icons",
+    "ui9_dropdown_all_icons",
+    "ui9_dropdown_unbuilt_icon_reason",
+    "ui9_other_tabs_all_icons",
+    "ui9_back_to_solid",
+    "ui9_appbar_icons",
+    "ui9_appbar_file_menu_icons",
+    "ui9_doc_tab_icon",
+    "ui9_marking_open",
+    "ui9_marking_slot_icons",
+    "ui9_marking_linear_icons",
+    "ui9_marking_dismissed",
+    "ui9_sketch_tab_current",
+    "ui9_sketch_visible_all_icons",
+    "ui9_constraint_icons_distinct",
+    "ui9_finish_sketch_icon",
+    "ui9_sketch_finish_restores",
+    "ui9_ribbon_runs_command",
+    "ui9_panel_closed",
+    "ui9_switch_off_param",
+    "ui9_off_unbuilt_no_icon",
+    "ui9_off_built_legacy_icon",
+    "ui9_off_dropdown_ui8",
+    "ui9_off_appbar_text_only",
+    "ui9_off_marking_text_only",
+    "ui9_switch_reon_icons_back",
+    "ui9_settings_switch_reachable",
+    "ui9_chrome_off_clean",
+    "ui9_chrome_reon_icons",
+    "ui9_final_chrome_off"
+   ]
+  },
+  "total": 42
  }
 }

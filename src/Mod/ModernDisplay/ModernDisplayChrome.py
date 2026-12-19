@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Modern chrome layout (UI-1 to UI-8): toggleable chrome shell.
+"""Modern chrome layout (UI-1 to UI-9): toggleable chrome shell.
 
 When the ``modern_chrome`` switch is ON (default OFF), the main
 window takes the modern layout experienced designers expect: a
@@ -14,8 +14,7 @@ buttons run the same registered ``Modern_*`` commands the task
 strip runs, in the reference panel order recorded in the clone
 plan.  Tools with no guided equivalent yet are shown disabled
 with a plain-words reason (R-12), never as silent placeholders
-that pretend to work.  Icon artwork is the existing Modern
-Display icon set for now; lookalike icons are a later piece.
+that pretend to work.
 
 UI-2 adds ribbon sizing behind its own switch
 (``modern_chrome_sizing``, default ON): large first tool per
@@ -111,6 +110,20 @@ the earlier panel placement, title and button position
 exactly; turning the chrome off with a panel open keeps the
 panel open in its earlier placement, and turning it back on
 places it at the right edge again.
+
+UI-9 adds drawn-by-us tool icons (switch
+``modern_chrome_icons``, default ON): every ribbon tool --
+large, compact and in its panel dropdown, including tools
+that are not available yet and so had no picture at all --
+the application bar and the marking menu get original flat
+icons in the reference colour language (blue solids, grey
+construction geometry, orange accents), drawn as SVG paths
+in ``ModernDisplayIcons`` and rendered at the size shown.
+Compact tools are picture-only, so no tool name is ever
+wrapped mid-word.  OFF restores the UI-8 icons exactly:
+the earlier command pictures, name-only compact tools
+where a tool had no picture, and text-only application
+bar and marking menu.
 
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
@@ -715,6 +728,34 @@ def set_sketch_tab_enabled(enabled):
     refresh_viewcube_nav()
 
 
+def icons_enabled():
+    """The UI-9 D8 switch, default ON: drawn-by-us tool
+    icons on the ribbon, application bar and marking menu.
+    OFF restores the UI-8 icons exactly."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle("modern_chrome_icons")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_icons_enabled(enabled):
+    """Persist the icons switch and redraw the ribbon and
+    application bar now; the marking menu rebuilds itself
+    each time it opens, so it follows on its own."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle("modern_chrome_icons")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    if _RIBBON is not None:
+        _RIBBON.refresh_icons()
+
+
 # ---------------------------------------------------------------------------
 # Takeover / restore
 # ---------------------------------------------------------------------------
@@ -1038,10 +1079,22 @@ _CONSTRAINT_ICONS = {
 }
 
 
-def _tool_icon(command):
-    """Icon for a ribbon tool: the registered command's icon,
-    or the stock constraint / finish icon for the UI-6
-    pseudo-commands."""
+def _tool_icon(command, label=None):
+    """Icon for a ribbon tool.  UI-9 (switch on): the
+    drawn-by-us icon for the tool's plain name, including
+    tools with no command yet.  Switch off: the UI-8 icon
+    exactly -- the registered command's icon, or the
+    earlier constraint / finish icon for the UI-6
+    pseudo-commands, and no icon for an unbuilt tool."""
+    if label is not None and icons_enabled():
+        try:
+            import ModernDisplayIcons as Icons
+
+            icon = Icons.drawn_icon(label)
+            if icon is not None:
+                return icon
+        except Exception:
+            pass
     if command is None:
         return None
     if command == _FINISH_SKETCH_COMMAND:
@@ -1492,7 +1545,7 @@ class _Ribbon(object):
             layout.addWidget(widget)
             return widget
 
-        button(
+        self._data_panel_button = button(
             "Data panel", "ModernChromeDataPanel",
             "The data panel is not available yet. Use File, "
             "then Open, to open a file.", enabled=False)
@@ -1533,7 +1586,7 @@ class _Ribbon(object):
             "Redo the change you just undid.")
         self._redo_button.clicked.connect(
             lambda _checked=False: self._run_stock("Std_Redo"))
-        button(
+        self._home_button = button(
             "Home", "ModernChromeHome",
             "Home is not available yet. Your open documents "
             "are in the tabs here.", enabled=False)
@@ -1620,11 +1673,71 @@ class _Ribbon(object):
         # Keep document tabs and undo/redo honest as the
         # model changes under us (same pattern as the
         # browser tree refresh).
+        self._file_button = file_button
+        self._workspace_button = workspace_button
         self._appbar_timer = QtCore.QTimer(self.widget)
         self._appbar_timer.setInterval(500)
         self._appbar_timer.timeout.connect(
             self._refresh_appbar_state)
         self._appbar_timer.start()
+        self._apply_appbar_icons()
+
+    # Application-bar icon names by button (UI-9).  The
+    # Settings button lives in the tab row while the bar is
+    # off, so it carries its icon either way; every other
+    # button is in the bar.  Switch off clears every icon
+    # and restores the text-only UI-8 bar exactly.
+    def _appbar_icon_buttons(self):
+        return (
+            ("Data panel", self._data_panel_button),
+            ("File", self._file_button),
+            ("Save", self._save_button),
+            ("Undo", self._undo_button),
+            ("Redo", self._redo_button),
+            ("Home", self._home_button),
+            ("Workspace", self._workspace_button),
+            ("Help", self._help_button),
+            ("Settings", self._settings_button),
+        )
+
+    def _apply_appbar_icons(self):
+        from PySide import QtCore, QtGui, QtWidgets
+
+        on = icons_enabled()
+        for name, widget in self._appbar_icon_buttons():
+            icon = _tool_icon(None, name) if on else None
+            if icon is not None:
+                widget.setIcon(icon)
+                widget.setIconSize(QtCore.QSize(16, 16))
+                if isinstance(widget, QtWidgets.QToolButton):
+                    widget.setToolButtonStyle(
+                        QtCore.Qt.ToolButtonTextBesideIcon)
+            else:
+                widget.setIcon(QtGui.QIcon())
+                if isinstance(widget, QtWidgets.QToolButton):
+                    widget.setToolButtonStyle(
+                        QtCore.Qt.ToolButtonTextOnly)
+        for label, action in self._file_actions.items():
+            icon = (_tool_icon(None, label.replace("...", ""))
+                    if on else None)
+            action.setIcon(icon if icon is not None
+                           else QtGui.QIcon())
+        design = self._workspace_actions.get("Design")
+        if design is not None:
+            icon = _tool_icon(None, "Workspace") if on else None
+            design.setIcon(icon if icon is not None
+                           else QtGui.QIcon())
+        # Document tabs carry the cube while icons are on;
+        # rebuild them so the change shows at once.
+        self._doc_signature = None
+        self._refresh_appbar_state()
+
+    def refresh_icons(self):
+        """UI-9 switch flip: rebuild the ribbon panels and
+        the application bar so every icon follows at once."""
+        if self.current_tab is not None:
+            self.show_tab(self.current_tab, force=True)
+        self._apply_appbar_icons()
 
     def refresh_appbar(self):
         """Apply the application-bar switch: bar on moves
@@ -1717,7 +1830,7 @@ class _Ribbon(object):
         self._redo_button.setEnabled(redo > 0)
 
     def _rebuild_doc_tabs(self, signature):
-        from PySide import QtWidgets
+        from PySide import QtCore, QtWidgets
 
         docs, active = signature
         while self._doc_row.count():
@@ -1738,6 +1851,13 @@ class _Ribbon(object):
             tab.setToolTip(
                 label + (" \u2014 unsaved changes"
                          if modified else ""))
+            if icons_enabled():
+                icon = _tool_icon(None, "Document")
+                if icon is not None:
+                    tab.setIcon(icon)
+                    tab.setIconSize(QtCore.QSize(16, 16))
+                    tab.setToolButtonStyle(
+                        QtCore.Qt.ToolButtonTextBesideIcon)
             tab.clicked.connect(
                 lambda _checked=False, doc=name:
                     self._activate_document(doc))
@@ -1758,6 +1878,13 @@ class _Ribbon(object):
         new_button.setMinimumWidth(0)
         new_button.setObjectName("ModernChromeNewDocument")
         new_button.setToolTip("New document")
+        if icons_enabled():
+            icon = _tool_icon(None, "New document")
+            if icon is not None:
+                new_button.setIcon(icon)
+                new_button.setIconSize(QtCore.QSize(16, 16))
+                new_button.setToolButtonStyle(
+                    QtCore.Qt.ToolButtonTextBesideIcon)
         new_button.clicked.connect(
             lambda _checked=False: self._run_stock("Std_New"))
         self._doc_row.addWidget(new_button)
@@ -1913,14 +2040,14 @@ class _Ribbon(object):
         action.setObjectName(
             "ModernChromeDropdownTool_%s_%s"
             % (panel_name, label))
+        icon = _tool_icon(command, label)
+        if icon is not None:
+            action.setIcon(icon)
         if command is None:
             action.setEnabled(False)
             action.setToolTip(
                 "%s. %s" % (label, reason or _NOT_YET))
         else:
-            icon = _tool_icon(command)
-            if icon is not None:
-                action.setIcon(icon)
             action.setToolTip(label)
             action.triggered.connect(
                 lambda _checked=False, cmd=command:
@@ -1976,9 +2103,7 @@ class _Ribbon(object):
             button = QtWidgets.QToolButton(panel)
             button.setObjectName("ModernChromeTool_" + label)
             button.setAccessibleName(label)
-            icon = None
-            if command is not None:
-                icon = _tool_icon(command)
+            icon = _tool_icon(command, label)
             if large:
                 button.setFixedSize(self.LARGE_WIDTH,
                                     self.LARGE_HEIGHT)
@@ -1993,8 +2118,10 @@ class _Ribbon(object):
             else:
                 button.setFixedSize(self.COMPACT_WIDTH,
                                     self.COMPACT_HEIGHT)
+                compact_icon = (28 if icons_enabled()
+                                else self.COMPACT_ICON)
                 button.setIconSize(QtCore.QSize(
-                    self.COMPACT_ICON, self.COMPACT_ICON))
+                    compact_icon, compact_icon))
                 if icon is not None:
                     button.setToolButtonStyle(
                         QtCore.Qt.ToolButtonIconOnly)
@@ -2100,14 +2227,14 @@ class _Ribbon(object):
         for label, command, reason in shown_tools:
             button = QtWidgets.QPushButton(label, panel)
             button.setObjectName("ModernChromeTool_" + label)
+            icon = _tool_icon(command, label)
+            if icon is not None:
+                button.setIcon(icon)
             if command is None:
                 button.setEnabled(False)
                 button.setToolTip(
                     "%s. %s" % (label, reason or _NOT_YET))
             else:
-                icon = _tool_icon(command)
-                if icon is not None:
-                    button.setIcon(icon)
                 button.setToolTip(label)
                 button.clicked.connect(
                     lambda _checked=False, cmd=command:
@@ -2141,14 +2268,14 @@ class _Ribbon(object):
                 action = menu.addAction(label)
                 action.setObjectName(
                     "ModernChromeTool_" + label)
+                icon = _tool_icon(command, label)
+                if icon is not None:
+                    action.setIcon(icon)
                 if command is None:
                     action.setEnabled(False)
                     action.setToolTip(
                         "%s. %s" % (label, reason or _NOT_YET))
                 else:
-                    icon = _tool_icon(command)
-                    if icon is not None:
-                        action.setIcon(icon)
                     action.triggered.connect(
                         lambda _checked=False, cmd=command:
                             _run_ribbon_command(cmd))
@@ -4761,6 +4888,25 @@ def _marking_selection_context():
     return ("feature", obj, "")
 
 
+def _marking_icon_name(item):
+    """Drawn-icon name for a marking-menu item (UI-9): the
+    item's own plain label where one exists, else the slot
+    it sits in.  Repeat shows the repeat arrows, not the
+    repeated tool, so the slot reads the same every time."""
+    key = item.get("key") or ""
+    if key == "repeat":
+        return "Repeat"
+    label = (item.get("label") or "").replace("\u2026", "")
+    label = label.replace(" \u25b8", "").strip()
+    aliases = {
+        "Workspace": "Workspace",
+        "Scripts and Add-Ins": "Scripts and Add-Ins",
+        "Set Orbit Center": "Constrained Orbit",
+        "Reset Orbit Center": "Constrained Orbit",
+    }
+    return aliases.get(label, label)
+
+
 class _MarkingMenu(object):
     """The radial + linear menu widget, shown at the cursor."""
 
@@ -4863,6 +5009,11 @@ class _MarkingMenu(object):
                 item["tooltip"] if item["enabled"]
                 else item["reason"])
             button.setEnabled(item["enabled"])
+            if icons_enabled():
+                icon = _tool_icon(None, _marking_icon_name(item))
+                if icon is not None:
+                    button.setIcon(icon)
+                    button.setIconSize(QtCore.QSize(20, 20))
             width = 190 if key == "repeat" else self.SLOT_W
             dx, dy = _MARKING_SLOT_DIRECTIONS[key]
             cx = self.CENTRE[0] + dx * self.RADIUS
@@ -4896,6 +5047,11 @@ class _MarkingMenu(object):
                 item["tooltip"] if item["enabled"]
                 else item["reason"])
             button.setEnabled(item["enabled"])
+            if icons_enabled():
+                icon = _tool_icon(None, _marking_icon_name(item))
+                if icon is not None:
+                    button.setIcon(icon)
+                    button.setIconSize(QtCore.QSize(16, 16))
             button.setGeometry(x, y, self.LINEAR_W,
                                self.ITEM_H)
             button.clicked.connect(
