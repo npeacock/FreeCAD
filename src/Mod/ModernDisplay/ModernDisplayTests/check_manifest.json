@@ -5079,5 +5079,22 @@
    ]
   },
   "total": 15
+ },
+ "qasm1_gui": {
+  "gates": {
+   "gate_qasm1": [
+    "qasm1_pref_key_unchanged",
+    "qasm1_fresh_default_separate_file",
+    "qasm1_assembly_fixture",
+    "qasm1_panel_checked_by_default",
+    "qasm1_wording_plain",
+    "qasm1_separate_file_creation",
+    "qasm1_toggle_back_same_file",
+    "qasm1_explicit_off_respected",
+    "qasm1_explicit_off_panel_unchecked",
+    "qasm1_explicit_on_respected"
+   ]
+  },
+  "total": 10
  }
 }

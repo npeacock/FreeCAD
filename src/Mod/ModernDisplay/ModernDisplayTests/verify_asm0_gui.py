@@ -258,14 +258,16 @@ def g_entry():
     # ASM-1 acceptance, analytic: create an assembly from modern
     # mode, insert 2 instances of a part + 1 external link
     # (quantity honoured, placements analytic), new component in
-    # this document by default and in a new file behind the
-    # persisted preference, D8 off restores the pre-ASM-1 mode.
+    # a separate file by default (Q-ASM1) and in this document
+    # when toggled back, D8 off restores the pre-ASM-1 mode.
+    # Check names predate the Q-ASM1 default flip and stay, so
+    # the manifest is unchanged.
     import ModernDisplayAssembly as Assembly
     import ModernDisplayCmd as Cmd
     import ModernDisplayPalette as Palette
     check("g_asm_entry_d8_default_on",
           Assembly.assembly_tools_enabled()
-          and not Assembly.new_component_in_new_file())
+          and Assembly.new_component_in_new_file())
     Gui.activateWorkbench("ModernDisplayWorkbench")
     pump()
     Gui.runCommand("Std_New")
@@ -355,52 +357,55 @@ def g_entry():
           "friction=%r saved=%r ok=%r links=%r"
           % (friction, saved, external_ok,
              [o.Name for o in elinks]))
-    # New component: in this document by default (Q-ASM1).
+    # New component: separate file by default (Q-ASM1).  The
+    # assembly document was saved above, so the new file can
+    # link in; quantity and placements stay analytic.
     Gui.runCommand("Modern_AssemblyNewComponent")
     pump()
     panel = active_panel()
-    default_in_doc = not panel.new_file_check.isChecked()
+    default_separate = panel.new_file_check.isChecked()
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="asm1-gate-new-")
+    widget_path = tmp + "/Widget.FCStd"
     panel.component_name.setText("Widget")
+    panel.new_file_path.setText(widget_path)
     panel.new_quantity.setValue(2)
     pump()
     inserted = click_ok()
-    widget = doc.getObject("Widget")
     wlinks = [o for o in doc.Objects
               if o.TypeId == "App::Link"
-              and o.LinkedObject is widget]
+              and o.LinkedObject is not None
+              and o.LinkedObject.Name == "Widget"
+              and o.LinkedObject.Document is not doc]
     places = sorted(tuple(o.Placement.Base) for o in wlinks)
     check("g_asm_entry_new_component_in_document_default",
-          default_in_doc and inserted and widget is not None
-          and widget.TypeId == "App::Part"
+          default_separate and inserted
+          and _os.path.exists(widget_path)
           and len(wlinks) == 2
           and places == [(0.0, 0.0, 0.0), (0.0, 10.0, 0.0)],
-          "widget=%r places=%r" % (widget, places))
-    # Persisted preference flips the default; external creation
-    # then works end to end.
-    Assembly.set_new_component_in_new_file(True)
+          "path=%r places=%r" % (widget_path, places))
+    # Toggling back to this document in the panel creates the
+    # component here and persists the explicit OFF choice.
     Gui.runCommand("Modern_AssemblyNewComponent")
     pump()
     panel = active_panel()
     pref_checked = panel.new_file_check.isChecked()
-    import tempfile
-    tmp = tempfile.mkdtemp(prefix="asm1-gate-new-")
-    path = tmp + "/Gadget.FCStd"
+    panel.new_file_check.setChecked(False)
+    pump()
     panel.component_name.setText("Gadget")
-    panel.new_file_path.setText(path)
     pump()
     inserted = click_ok()
+    gadget = doc.getObject("Gadget")
     glinks = [o for o in doc.Objects
               if o.TypeId == "App::Link"
-              and o.LinkedObject is not None
-              and o.LinkedObject.Name == "Gadget"
-              and o.LinkedObject.Document is not doc]
-    Assembly.set_new_component_in_new_file(False)
+              and o.LinkedObject is gadget]
     check("g_asm_entry_new_component_new_file_preference",
-          pref_checked and inserted and _os.path.exists(path)
+          pref_checked and inserted and gadget is not None
+          and gadget.TypeId == "App::Part"
           and len(glinks) == 1
           and not Assembly.new_component_in_new_file(),
-          "pref=%r path=%r links=%r"
-          % (pref_checked, path, [o.Name for o in glinks]))
+          "pref=%r gadget=%r links=%r"
+          % (pref_checked, gadget, [o.Name for o in glinks]))
     # D8 off: strip section/task/palette/classify all restore
     # the pre-ASM-1 zero-assembly-surface modern mode.
     Cmd.set_assembly_tools(False)

@@ -150,9 +150,10 @@ in plain words, the active assembly and component
 highlighted, and right-click Make active / Edit joint /
 Drive joint entry points.  While an assembly is active
 the timeline groups its components and relationships
-(see the timeline module).  The component file model is
-unchanged: new components still default to this document
-until Neal decides otherwise.  OFF restores the UI-10
+(see the timeline module).  New components default to
+a separate file (Q-ASM1); the panel choice to create one in
+this document remains, and an explicit earlier choice is
+respected.  OFF restores the UI-10
 window exactly: the earlier Assemble panel, the earlier
 browser component list, and the body timeline.
 

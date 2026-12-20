@@ -9,13 +9,16 @@ made inside the panel, OK stays greyed until the action is valid,
 and save friction is stated in the status line with explicit Save
 buttons -- never a modal prompt in the middle of a pick.
 
-File model (Q-ASM1, still Neal's call): the guided default is
-multi-component in one file -- a new component is created in the
-assembly document unless "Create in a new file" is checked.  That
-checkbox is a persisted preference
-(``AssemblyNewComponentInNewFile``, default OFF), so flipping the
-default later flips a preference, not this design.  External
-insertion is equally available from the same source list.
+File model (Q-ASM1, Neal's call 2026-12-19): a new component
+defaults to a separate file -- it is created in its own file
+and links into the assembly, so it stays usable outside the
+original assembly.  "Create in a new file" in the panel is a
+persisted preference (``AssemblyNewComponentInNewFile``,
+default ON for a fresh profile); an explicit earlier choice
+either way is stored and respected, and unticking the box
+still creates the component in the assembly document.
+External insertion is equally available from the same source
+list.
 
 D8 off-switches: the strip "Show Assembly tools" toggle
 (persisted ``AssemblyTools``, default ON) hides the whole
@@ -180,12 +183,15 @@ def set_assembly_tools(enabled):
 
 
 def new_component_in_new_file():
-    """Q-ASM1 guided default: False = new components are created
-    in the assembly document (multi-component in one file)."""
+    """Q-ASM1 guided default: True = a new component is created
+    in its own file and links in.  The preference is absent
+    until the panel choice is first toggled, so a fresh
+    profile takes this default while an explicit earlier OFF
+    (stored as a false value) still reads back OFF."""
     try:
-        return _param_group().GetBool(NEW_FILE_KEY, False)
+        return _param_group().GetBool(NEW_FILE_KEY, True)
     except Exception:
-        return False
+        return True
 
 
 def set_new_component_in_new_file(enabled):
@@ -795,9 +801,10 @@ class GuidedAssemblyPanel(_PanelBase.GuidedTaskPanelBase):
         self.new_file_check.toggled.connect(self._on_new_file_toggled)
         layout.addWidget(self.new_file_check)
         note = QtWidgets.QLabel(
-            "Off (the guided default): the component lives in "
-            "this document. On: it lives in its own file and "
-            "links in. The choice is remembered.")
+            "On (the guided default): the component lives in "
+            "its own file and links in, so it can be used "
+            "outside this assembly too. Off: it lives in "
+            "this document. The choice is remembered.")
         note.setWordWrap(True)
         layout.addWidget(note)
         row = QtWidgets.QHBoxLayout()
@@ -1439,8 +1446,8 @@ class AssemblyNewComponentCommand(_AssemblyCommand):
     """Modern_AssemblyNewComponent -- guided new-component panel."""
     _action = "new"
     _menu_text = "New component"
-    _tooltip = ("Create a new component in this document "
-                "(guided default) or in a new file")
+    _tooltip = ("Create a new component in a new file "
+                "(guided default) or in this document")
     _pixmap = "Geofeaturegroup"
 
 # ---------------------------------------------------------------------------
