@@ -294,6 +294,26 @@ COMMANDS = (
        menu=(0, 34), panel="assembly_simulation",
        panel_cls="GuidedSimulationPanel", panel_module=_A,
        toggle="assembly_tools", quick=(("assembly", 8),)),
+    # Contact sets (owner's pick 2026-12-19): guided set
+    # panel + the stored Enable toggle.  Behind the
+    # Assembly tools toggle and the D8 Contact sets switch
+    # (default ON); enforcement itself is opt-in per
+    # assembly (stored flag, default OFF).
+    _c("Modern_AssemblyContactSets", _A,
+       "AssemblyContactSetsCommand",
+       "Define contact sets",
+       "Assembly_CreateJointRigidGroup", "Assembly", 19,
+       menu=(0, 35), panel="assembly_contact",
+       panel_cls="GuidedContactSetsPanel", panel_module=_A,
+       toggle=("assembly_tools",
+               "modern_chrome_contact_sets")),
+    _c("Modern_AssemblyEnableContactSets", _A,
+       "AssemblyEnableContactSetsCommand",
+       "Enable contact sets",
+       "Assembly_CreateJointRigidGroup", "Assembly", 20,
+       menu=(0, 36),
+       toggle=("assembly_tools",
+               "modern_chrome_contact_sets")),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same
@@ -849,6 +869,27 @@ TOGGLES = (
        ("ModernDisplayChrome", "timeline_chrome_enabled"),
        ("ModernDisplayChrome",
         "set_timeline_chrome_enabled"),
+       strip_setting=True, default=True, group="Tools"),
+    # Contact sets: default ON within chrome (chrome
+    # itself stays default OFF); off restores the earlier
+    # Assemble panel exactly (Contact Sets and Enable
+    # Contact Sets disabled with their plain-words reason)
+    # and stops all enforcement.  The per-assembly Enable
+    # flag stored in the document is separate and defaults
+    # OFF, so enforcement is opt-in per assembly.
+    _t("modern_chrome_contact_sets", "Contact sets",
+       "ModernStrip_ContactSets",
+       "Contact sets: group components into sets that "
+       "stop against each other when driven or dragged "
+       "in the joint panel, instead of passing through. "
+       "Enforcement is switched on per assembly with "
+       "Enable Contact Sets and is off until then. Off "
+       "restores the earlier Assemble panel exactly and "
+       "stops all enforcement.",
+       "ModernChromeContactSets",
+       ("ModernDisplayChrome", "contact_sets_enabled"),
+       ("ModernDisplayChrome",
+        "set_contact_sets_enabled"),
        strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",

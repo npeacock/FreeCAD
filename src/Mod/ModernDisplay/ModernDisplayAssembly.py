@@ -51,6 +51,15 @@ interference are not applied while simulating) stated in
 the panel, naming this assembly's limits/coupling joints
 when it has them.  Accept saves the simulation and
 restores the initial placements exactly, verified.
+Contact sets (owner's pick 2026-12-19) add groups of
+components that stop against each other: a guided panel
+defines the sets, an Enable Contact Sets toggle stored in
+the document (default OFF) turns enforcement on, and the
+two guided motion paths -- drive by number and drag
+component in the joint panel -- stop at contact instead
+of interpenetrating.  Behind the Assembly tools toggle
+and the D8 "Contact sets" switch (default ON); off
+restores the earlier window exactly, with no enforcement.
 
 Nothing mutates the document before OK.  Accept runs the action
 inside the panel transaction, verifies the result, then commits;
@@ -65,6 +74,7 @@ Assembly helpers are imported lazily, so the corpus can import
 this module under FreeCADCmd.
 """
 
+import json
 import math
 import os
 import re
@@ -174,7 +184,8 @@ def set_assembly_tools(enabled):
                               GuidedSnapshotPanel,
                               GuidedBomPanel,
                               GuidedIsolatePanel,
-                              GuidedSimulationPanel)):
+                              GuidedSimulationPanel,
+                              GuidedContactSetsPanel)):
             _close_guided_panel(panel)
     App.Console.PrintMessage(
         "ModernDisplay: assembly tools %s.\n"
@@ -2222,6 +2233,11 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         # in-canvas overlay, expression bindings.
         self._drive_focus = bool(drive_focus)
         self._drive_captured = False
+        # Contact sets: last accepted drive values (the
+        # clamp path starts there) and the plain-words
+        # stop/refusal note for the drive group.
+        self._contact_values = None
+        self._contact_note = None
         self._drag_mode = False
         self._drag_state = None
         self._dragged_pose = False
@@ -2852,6 +2868,7 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                         float(getattr(joint, prop).Value))
                 except Exception:
                     pass
+        self._contact_values = self._drive_values()
 
     def _apply_move_flags(self):
         # Stock joint-panel view behaviour: only the preselected
@@ -3019,7 +3036,129 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
             self._set_spin_quiet(self.drive_length_spin,
                                  length)
         self._drive_captured = True
+        self._contact_values = self._drive_values()
         return True
+
+    def _drive_values(self):
+        """Current drive field values as a clamp dict."""
+        values = {}
+        if self._joint_type() in JOINT_DRIVE_ANGLE_TYPES:
+            values["angle"] = float(
+                self.drive_angle_spin.value())
+        if self._joint_type() in JOINT_DRIVE_LENGTH_TYPES:
+            values["length"] = float(
+                self.drive_length_spin.value())
+        return values
+
+    def _set_drive_values_quiet(self, values):
+        if "angle" in values:
+            self._set_spin_quiet(self.drive_angle_spin,
+                                 values["angle"])
+        if "length" in values:
+            self._set_spin_quiet(self.drive_length_spin,
+                                 values["length"])
+
+    def _contact_bound_drive(self):
+        """True when a drive field is bound to a parameter:
+        the parameter owns the position, so contact sets
+        do not clamp it (same rule as dragging)."""
+        for key, types in (
+                ("drive_angle", JOINT_DRIVE_ANGLE_TYPES),
+                ("drive_length", JOINT_DRIVE_LENGTH_TYPES)):
+            if self._joint_type() in types and \
+                    self._field_binding(key):
+                return True
+        return False
+
+    def _pose_drive_values(self, values):
+        """Apply drive values and solve; returns the solve
+        result code.  Bound fields are never written."""
+        joint = self._joint
+        if "angle" in values and not self._field_binding(
+                "drive_angle"):
+            joint.PositionAngle = _finite(values["angle"],
+                                          "PositionAngle")
+        if "length" in values and not self._field_binding(
+                "drive_length"):
+            joint.PositionLength = _finite(
+                values["length"], "PositionLength")
+        if not joint.EnablePosition:
+            joint.EnablePosition = True
+        self.doc.recompute()
+        self._contact_solve_rc = self._assembly.solve()
+        return self._contact_solve_rc
+
+    def _contact_values_text(self, values):
+        bits = []
+        if "angle" in values:
+            bits.append("angle %g deg" % values["angle"])
+        if "length" in values:
+            bits.append("length %g mm" % values["length"])
+        return ", ".join(bits)
+
+    def _contact_clamp_drive(self):
+        """Drive-by-number contact enforcement, run after
+        the preview solve stands at the typed pose.  A
+        stopped drive rewrites the field to the contact
+        value and says so; an already-overlapping start
+        refuses and blocks OK until the parts are apart.
+        No-op exactly when enforcement is off."""
+        self._contact_note = None
+        if self._assembly is None or self._joint is None \
+                or not self._drive_enabled() \
+                or not self._drive_captured \
+                or self._refs["ref1"] is None \
+                or self._refs["ref2"] is None:
+            return
+        if not contact_sets_enabled(self._assembly):
+            self._contact_values = self._drive_values()
+            return
+        if self._contact_bound_drive():
+            self._contact_note = (
+                "Contact sets are on, but this position "
+                "is bound to a parameter, so it is not "
+                "clamped -- the parameter owns the "
+                "position.")
+            self._contact_values = self._drive_values()
+            return
+        target = self._drive_values()
+        start = self._contact_values
+        if not start or set(start) != set(target):
+            start = target
+        result = contact_clamp(
+            self._assembly, self._pose_drive_values,
+            start, target,
+            max_samples=CONTACT_MAX_SAMPLES_DRIVE)
+        accepted = result["values"]
+        self._set_drive_values_quiet(accepted)
+        self._contact_values = dict(accepted)
+        if result["refusal"]:
+            self._contact_note = result["refusal"]
+            self._solve_blocking = True
+            self._solve_text = result["refusal"]
+        elif result["stopped"]:
+            set_name, label_a, label_b = result["pair"]
+            self._contact_note = (
+                "Stopped at contact: %s met %s in %s -- "
+                "%s instead of %s."
+                % (label_a, label_b, set_name,
+                   self._contact_values_text(accepted),
+                   self._contact_values_text(target)))
+            # Re-read the solve outcome at the clamped
+            # pose, so the readout names the stopped
+            # position, not the typed one.
+            rc = getattr(self, "_contact_solve_rc", None)
+            if rc is not None:
+                self._solve_rc = rc
+                self._solve_blocking, self._solve_text = \
+                    self._classify_solve(rc)
+            self._solve_text = (
+                (self._solve_text + " " if self._solve_text
+                 else "") + self._contact_note)
+        else:
+            self._contact_note = (
+                "Contact sets on: no contact on this "
+                "move.")
 
     def _field_error(self):
         if self._joint_type() in JOINT_COUPLING_TYPES:
@@ -3318,6 +3457,9 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                     "first, so nothing jumps. Drag component "
                     "moves it by hand with the number "
                     "following live.")
+        if getattr(self, "_contact_note", None) and \
+                (drive_on or self._drag_mode):
+            note = note + " " + self._contact_note
         self.drive_note.setText(note)
 
     # F7 binding (the one parameter engine, R-16)
@@ -3894,10 +4036,44 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
         angle, length = measured_drive_values(self._joint)
         if angle is None:
             return False
+        if contact_sets_enabled(self._assembly):
+            # Already overlapping: refuse the drag before
+            # it starts, pose untouched (never a silent
+            # teleport out of overlap).
+            joint_names = set()
+            for ref in (self._refs["ref1"],
+                        self._refs["ref2"]):
+                comp, _sub = component_from_pick(
+                    self._assembly, ref[0],
+                    ref[1][0] if len(ref) > 1 and ref[1]
+                    else "")
+                if comp is not None:
+                    joint_names.add(comp.Name)
+            for set_name, comp_a, comp_b, _vol in \
+                    contact_overlaps(self._assembly):
+                if joint_names and not (
+                        comp_a.Name in joint_names
+                        or comp_b.Name in joint_names):
+                    continue
+                self._refusal = (
+                    "Drag refused: %s already overlaps %s "
+                    "in %s. Move the parts apart with "
+                    "Enable Contact Sets off (or undo), "
+                    "then turn it back on."
+                    % (comp_a.Label, comp_b.Label,
+                       set_name))
+                self._refresh_all()
+                return True
+        contact_start = {}
+        if self._joint_type() in JOINT_DRIVE_ANGLE_TYPES:
+            contact_start["angle"] = angle
+        if self._joint_type() in JOINT_DRIVE_LENGTH_TYPES:
+            contact_start["length"] = length
         state = {"pivot": pivot, "axis": axis,
                  "angle0": angle, "length0": length,
                  "plane0": None, "param0": None,
-                 "basis": None}
+                 "basis": None,
+                 "contact": contact_start}
         if self._joint_type() in JOINT_DRIVE_ANGLE_TYPES:
             point = self._drag_plane_point(
                 event.pos(), pivot, axis)
@@ -3972,37 +4148,63 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 angle = value
             else:
                 length = value
+        target = {}
         if self._joint_type() in JOINT_DRIVE_ANGLE_TYPES:
-            self._set_spin_quiet(self.drive_angle_spin,
-                                 angle)
+            target["angle"] = angle
         if self._joint_type() in JOINT_DRIVE_LENGTH_TYPES:
-            self._set_spin_quiet(self.drive_length_spin,
-                                 length)
+            target["length"] = length
         self._drive_captured = True
         self._dragged_pose = True
         # Pose live through the driven mechanism itself, so
         # coupled/downstream parts follow the same way a
-        # typed number moves them.
+        # typed number moves them.  With contact sets on,
+        # the shared clamp stops the drag at contact.
+        contact_note = None
         try:
-            joint = self._joint
-            if not joint.EnablePosition:
-                joint.EnablePosition = True
-            if self._joint_type() in \
-                    JOINT_DRIVE_ANGLE_TYPES \
-                    and not self._field_binding(
-                        "drive_angle"):
-                joint.PositionAngle = angle
-            if self._joint_type() in \
-                    JOINT_DRIVE_LENGTH_TYPES \
-                    and not self._field_binding(
-                        "drive_length"):
-                joint.PositionLength = length
-            self.doc.recompute()
-            if self._assembly is not None:
-                self._assembly.solve()
+            if contact_sets_enabled(self._assembly):
+                result = contact_clamp(
+                    self._assembly,
+                    self._pose_drive_values,
+                    state["contact"], target,
+                    max_samples=CONTACT_MAX_SAMPLES_DRAG)
+                accepted = result["values"]
+                state["contact"] = dict(accepted)
+                self._contact_values = dict(accepted)
+                if result["refusal"]:
+                    contact_note = result["refusal"]
+                    self._contact_note = contact_note
+                elif result["stopped"]:
+                    set_name, label_a, label_b = \
+                        result["pair"]
+                    contact_note = (
+                        "Dragging: stopped at contact -- "
+                        "%s met %s in %s at %s. Release "
+                        "to keep this pose, or drag back."
+                        % (label_a, label_b, set_name,
+                           self._contact_values_text(
+                               accepted)))
+                    self._contact_note = contact_note
+                else:
+                    self._contact_note = None
+                angle = accepted.get("angle", angle)
+                length = accepted.get("length", length)
+            else:
+                self._pose_drive_values(target)
+                state["contact"] = dict(target)
+                self._contact_values = dict(target)
         except Exception as exc:
             self._refusal = ("Drag could not pose the "
                              "joint (%s)." % exc)
+        self._set_drive_values_quiet(
+            {"angle": angle, "length": length}
+            if self._joint_type()
+            in JOINT_DRIVE_ANGLE_TYPES
+            and self._joint_type()
+            in JOINT_DRIVE_LENGTH_TYPES else
+            {"angle": angle}
+            if self._joint_type()
+            in JOINT_DRIVE_ANGLE_TYPES else
+            {"length": length})
         measured_angle, measured_length = \
             measured_drive_values(self._joint)
         bits = []
@@ -4013,9 +4215,10 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 and measured_length is not None:
             bits.append("length %g mm" % measured_length)
         self.drive_note.setText(
-            note or ("Dragging: %s -- the number follows "
-                     "live; release to keep this pose."
-                     % ", ".join(bits)))
+            contact_note or note or (
+                "Dragging: %s -- the number follows "
+                "live; release to keep this pose."
+                % ", ".join(bits)))
         return True
 
 
@@ -4779,6 +4982,8 @@ class GuidedJointPanel(_PanelBase.GuidedTaskPanelBase):
                 # restore the pose after the solve readout.
                 self._finish_sync_solve(
                     restore_pose=self._suppressed())
+                if not self._suppressed():
+                    self._contact_clamp_drive()
             else:
                 self.doc.recompute()
         except Exception as exc:
@@ -9809,6 +10014,478 @@ class GuidedSimulationPanel(_ComponentPickPanel):
 # Diagnostics + interference (ASM-6)
 # ---------------------------------------------------------------------------
 
+class GuidedContactSetsPanel(_ComponentPickPanel):
+    """Guided contact-sets panel.
+
+    Defines the sets stored on the assembly (name, members,
+    suppressed) and the Enable flag, previewed live inside
+    the panel transaction: Cancel / X restores the stored
+    sets exactly.  Members are picked in the canvas or
+    added from the component list.  The status states the
+    honesty limits: enforcement covers drive-by-number and
+    drag-component in the joint panel; a bound parameter,
+    simulation playback and hand-edited placements are not
+    clamped."""
+
+    _title = "Contact sets"
+    _intro = ("Group components into a set: with Enable "
+              "contact sets on, driving or dragging one "
+              "member stops at contact with the others "
+              "instead of passing through them. Pick "
+              "members in the canvas. Nothing is committed "
+              "until OK.")
+    _form_name = "ModernContactPanel"
+    _status_name = "ModernContactStatus"
+    _assembly_name = "ModernContactAssembly"
+
+    def __init__(self, doc, assembly=None,
+                 command_name="Contact sets",
+                 panel_kind="assembly_contact"):
+        self._sets = []
+        self._enabled = False
+        self._current = -1
+        self._original = None
+        super().__init__(doc, assembly=assembly,
+                         command_name=command_name,
+                         panel_kind=panel_kind)
+        self._refresh_all()
+        self._arm_form_destroyed_hook()
+
+    # -- form ---------------------------------------------------------
+    def _build_body(self, layout):
+        self._register_pick_rows([
+            {"name": "member", "button": "member_btn",
+             "label": lambda _p: "Select"},
+        ])
+        self.enable_check = QtWidgets.QCheckBox(
+            "Enable contact sets for this assembly")
+        self.enable_check.setObjectName(
+            "ModernContactEnable")
+        self.enable_check.setToolTip(
+            "On: driving or dragging a component stops at "
+            "contact with the other components in its "
+            "set. Off: components pass through each other "
+            "as before. Stored with the document.")
+        self.enable_check.toggled.connect(
+            self._on_enable_toggled)
+        layout.addWidget(self.enable_check)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Sets"), 1)
+        self.new_set_btn = QtWidgets.QPushButton("New set")
+        self.new_set_btn.setObjectName(
+            "ModernContactNewSet")
+        self.new_set_btn.clicked.connect(
+            lambda _c=False: self._new_set())
+        row.addWidget(self.new_set_btn)
+        self.delete_set_btn = QtWidgets.QPushButton(
+            "Delete set")
+        self.delete_set_btn.setObjectName(
+            "ModernContactDeleteSet")
+        self.delete_set_btn.clicked.connect(
+            lambda _c=False: self._delete_set())
+        row.addWidget(self.delete_set_btn)
+        layout.addLayout(row)
+        self.set_list = QtWidgets.QListWidget()
+        self.set_list.setObjectName("ModernContactSetList")
+        self.set_list.currentRowChanged.connect(
+            self._on_set_selected)
+        layout.addWidget(self.set_list)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Name"))
+        self.name_edit = QtWidgets.QLineEdit()
+        self.name_edit.setObjectName("ModernContactName")
+        self.name_edit.textChanged.connect(
+            self._on_name_changed)
+        row.addWidget(self.name_edit, 1)
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Members"), 1)
+        self.member_btn = QtWidgets.QPushButton("Select")
+        self.member_btn.setObjectName(
+            "ModernContactMemberSelect")
+        self.member_btn.setCheckable(True)
+        row.addWidget(self.member_btn)
+        layout.addLayout(row)
+        self.member_list = QtWidgets.QListWidget()
+        self.member_list.setObjectName(
+            "ModernContactMemberList")
+        layout.addWidget(self.member_list)
+        row = QtWidgets.QHBoxLayout()
+        self.component_combo = QtWidgets.QComboBox()
+        self.component_combo.setObjectName(
+            "ModernContactComponent")
+        row.addWidget(self.component_combo, 1)
+        self.add_btn = QtWidgets.QPushButton("Add")
+        self.add_btn.setObjectName("ModernContactAdd")
+        self.add_btn.clicked.connect(
+            lambda _c=False: self._add_from_combo())
+        row.addWidget(self.add_btn)
+        layout.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        self.remove_btn = QtWidgets.QPushButton(
+            "Remove member")
+        self.remove_btn.setObjectName(
+            "ModernContactRemoveMember")
+        self.remove_btn.clicked.connect(
+            lambda _c=False: self._remove_member())
+        row.addWidget(self.remove_btn)
+        self.clear_btn = QtWidgets.QPushButton("Clear")
+        self.clear_btn.setObjectName(
+            "ModernContactClearMembers")
+        self.clear_btn.clicked.connect(
+            lambda _c=False: self._clear_members())
+        row.addWidget(self.clear_btn)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self.suppressed_check = QtWidgets.QCheckBox(
+            "Suppressed (kept, not enforced)")
+        self.suppressed_check.setObjectName(
+            "ModernContactSuppressed")
+        self.suppressed_check.setToolTip(
+            "Suppressed: the set stays stored but its "
+            "members pass through each other until it is "
+            "unsuppressed.")
+        self.suppressed_check.toggled.connect(
+            self._on_suppressed_toggled)
+        layout.addWidget(self.suppressed_check)
+        self._connect_pick_row_button("member",
+                                      self.member_btn)
+
+    # -- state ----------------------------------------------------------
+    def _set_assembly(self, assembly):
+        super()._set_assembly(assembly)
+        self._sets = contact_sets(assembly)
+        self._enabled = bool(
+            getattr(assembly, CONTACT_ENABLED_PROP, False)) \
+            if assembly is not None else False
+        self._current = 0 if self._sets else -1
+        # The stored state at panel open, restored by
+        # _undo_preview on Cancel / assembly switch.
+        self._original = (assembly.Name if assembly
+                          else None,
+                          contact_sets(assembly),
+                          self._enabled)
+
+    def _current_set(self):
+        if 0 <= self._current < len(self._sets):
+            return self._sets[self._current]
+        return None
+
+    def _reset_picks(self):
+        # Assembly switch: _set_assembly reloads the new
+        # assembly's stored sets right after this.
+        self._sets = []
+        self._enabled = False
+        self._current = -1
+
+    def _undo_preview(self):
+        # Restore the stored sets captured at panel open
+        # (the preview writes live inside the transaction;
+        # this also covers storage properties created by
+        # the preview, which an abort alone may keep).
+        if not self._original:
+            return
+        name, sets, enabled = self._original
+        assembly = (self.doc.getObject(name)
+                    if name else None)
+        if assembly is not None and (
+                contact_sets(assembly) != sets
+                or bool(getattr(
+                    assembly, CONTACT_ENABLED_PROP,
+                    False)) != enabled):
+            set_contact_sets(assembly, sets,
+                             enabled=enabled)
+
+    def _sync_preview(self):
+        if self._assembly is None:
+            return
+        set_contact_sets(self._assembly, self._sets,
+                         enabled=self._enabled)
+
+    # -- edits ------------------------------------------------------------
+    def _new_set(self):
+        if self._assembly is None:
+            return
+        names = [entry["name"] for entry in self._sets]
+        number = len(self._sets) + 1
+        while "Contact set %d" % number in names:
+            number += 1
+        self._sets.append({
+            "name": "Contact set %d" % number,
+            "members": [], "suppressed": False})
+        self._current = len(self._sets) - 1
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _delete_set(self):
+        current = self._current_set()
+        if current is None:
+            return
+        del self._sets[self._current]
+        self._current = min(self._current,
+                            len(self._sets) - 1)
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection(self._member_objects())
+        self._refresh_all()
+
+    def _on_set_selected(self, row):
+        if getattr(self, "_refreshing", False):
+            return
+        if 0 <= row < len(self._sets):
+            self._current = row
+            self._refusal = None
+            self._sync_selection(self._member_objects())
+            self._refresh_all()
+
+    def _on_name_changed(self, text):
+        current = self._current_set()
+        if current is None or getattr(
+                self, "_refreshing", False):
+            return
+        current["name"] = text
+        self._sync_preview()
+        self._refresh_set_list()
+        self._refresh_status()
+        self._update_ok_button()
+
+    def _on_enable_toggled(self, checked):
+        if getattr(self, "_closed", True) or getattr(
+                self, "_refreshing", False):
+            return
+        self._enabled = bool(checked)
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _on_suppressed_toggled(self, checked):
+        current = self._current_set()
+        if current is None or getattr(
+                self, "_refreshing", False):
+            return
+        current["suppressed"] = bool(checked)
+        self._refusal = None
+        self._sync_preview()
+        self._refresh_all()
+
+    def _member_objects(self):
+        current = self._current_set()
+        if current is None or self._assembly is None:
+            return []
+        objects, _missing, _suppressed = \
+            contact_member_objects(self._assembly, current)
+        return objects
+
+    def _add_member(self, comp):
+        current = self._current_set()
+        if current is None:
+            self._new_set()
+            current = self._current_set()
+        if comp.Name in current["members"]:
+            return ("%s is already in %s -- pick another "
+                    "component, or remove it from the list "
+                    "first." % (comp.Label, current["name"]))
+        current["members"].append(comp.Name)
+        return None
+
+    def _accept_pick(self, comp, doc_name, obj_name, sub):
+        problem = self._add_member(comp)
+        if problem:
+            return self._refuse_pick(problem, doc_name,
+                                     obj_name, sub)
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection(self._member_objects())
+        self._refresh_all()
+        return True
+
+    def _on_selection_unpick(self, doc_name, obj_name, sub):
+        if self._closed or self._applying:
+            return
+        current = self._current_set()
+        if current is None:
+            return
+        comp, _refusal = self._picked_component(
+            doc_name, obj_name, sub)
+        if comp is not None and \
+                comp.Name in current["members"]:
+            current["members"].remove(comp.Name)
+            self._sync_preview()
+            self._refresh_all()
+
+    def _add_from_combo(self):
+        name = self.component_combo.currentData()
+        comp = self.doc.getObject(name) if name else None
+        if comp is None:
+            return
+        problem = self._add_member(comp)
+        self._refusal = problem
+        if problem is None:
+            self._sync_preview()
+            self._sync_selection(self._member_objects())
+        self._refresh_all()
+
+    def _remove_member(self):
+        current = self._current_set()
+        row = self.member_list.currentRow()
+        if current is None or not (
+                0 <= row < len(current["members"])):
+            return
+        del current["members"][row]
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection(self._member_objects())
+        self._refresh_all()
+
+    def _clear_members(self):
+        current = self._current_set()
+        if current is None:
+            return
+        current["members"] = []
+        self._refusal = None
+        self._sync_preview()
+        self._sync_selection([])
+        self._refresh_all()
+
+    # -- validation / refresh ----------------------------------------------
+    def _validation(self):
+        if self._assembly is None:
+            return (["No assembly in this document -- "
+                      "create or activate one with Assembly "
+                      "tools first."], "")
+        messages = []
+        names = [entry["name"].strip()
+                 for entry in self._sets]
+        for entry in self._sets:
+            if not entry["name"].strip():
+                messages.append(
+                    "Every set needs a name -- type one "
+                    "for the unnamed set.")
+            elif names.count(entry["name"].strip()) > 1:
+                messages.append(
+                    "Two sets are both called %s -- rename "
+                    "one so the stop message can say which "
+                    "set met." % entry["name"].strip())
+            if len(entry["members"]) < 2:
+                messages.append(
+                    "%s needs at least two components "
+                    "(%d picked) -- pick members in the "
+                    "canvas, or delete the set."
+                    % (entry["name"] or "The set",
+                       len(entry["members"])))
+        if messages:
+            return messages, ""
+        if not self._sets:
+            summary = (
+                "OK saves no contact sets for %s%s. "
+                "New set defines one."
+                % (self._assembly.Label,
+                   ", with Enable on" if self._enabled
+                   else ""))
+            return [], summary
+        described = []
+        for entry in self._sets:
+            objects, missing, suppressed = \
+                contact_member_objects(self._assembly,
+                                       entry)
+            labels = [obj.Label for obj in objects]
+            labels += ["%s (suppressed, skipped)"
+                       % obj.Label for obj in suppressed]
+            labels += ["%s (gone, skipped)" % name
+                       for name in missing]
+            described.append(
+                "%s: %s%s" % (
+                    entry["name"], ", ".join(labels),
+                    " (suppressed)" if entry["suppressed"]
+                    else ""))
+        summary = (
+            "OK saves %s for %s, Enable %s. Driving or "
+            "dragging a member in the joint panel stops "
+            "at contact; a bound parameter, simulation "
+            "playback and hand-edited placements are not "
+            "clamped."
+            % ("; ".join(described), self._assembly.Label,
+               "ON" if self._enabled else "OFF"))
+        return [], summary
+
+    def _refresh_set_list(self):
+        self.set_list.blockSignals(True)
+        self.set_list.clear()
+        for entry in self._sets:
+            self.set_list.addItem(
+                "%s (%d components)%s"
+                % (entry["name"] or "(unnamed)",
+                   len(entry["members"]),
+                   ", suppressed" if entry["suppressed"]
+                   else ""))
+        if 0 <= self._current < self.set_list.count():
+            self.set_list.setCurrentRow(self._current)
+        self.set_list.blockSignals(False)
+
+    def _refresh_body(self):
+        has_assembly = self._assembly is not None
+        current = self._current_set()
+        self._refreshing = True
+        try:
+            self.enable_check.setChecked(self._enabled)
+            self.enable_check.setEnabled(has_assembly)
+            self._refresh_set_list()
+            self.name_edit.setText(
+                current["name"] if current else "")
+            self.name_edit.setEnabled(
+                has_assembly and current is not None)
+            self.member_list.clear()
+            if current is not None and has_assembly:
+                by_name = dict(
+                    (comp.Name, comp) for comp in
+                    assembly_components(self._assembly))
+                for name in current["members"]:
+                    comp = by_name.get(name)
+                    if comp is None:
+                        text = "%s (gone, skipped)" % name
+                    elif bool(getattr(comp, "Suppressed",
+                                      False)):
+                        text = ("%s (%s, suppressed, "
+                                "skipped)"
+                                % (comp.Label, comp.Name))
+                    else:
+                        text = "%s (%s)" % (comp.Label,
+                                            comp.Name)
+                    self.member_list.addItem(text)
+            self.component_combo.blockSignals(True)
+            self.component_combo.clear()
+            if has_assembly:
+                for comp in assembly_components(
+                        self._assembly):
+                    self.component_combo.addItem(
+                        "%s (%s)" % (comp.Label, comp.Name),
+                        comp.Name)
+            self.component_combo.blockSignals(False)
+            self.suppressed_check.setChecked(
+                bool(current and current["suppressed"]))
+            self.suppressed_check.setEnabled(
+                has_assembly and current is not None)
+        finally:
+            self._refreshing = False
+        self.new_set_btn.setEnabled(has_assembly)
+        self.delete_set_btn.setEnabled(
+            has_assembly and current is not None)
+        self.member_btn.setEnabled(has_assembly)
+        self.member_btn.setChecked(has_assembly)
+        self.add_btn.setEnabled(has_assembly)
+        self.component_combo.setEnabled(has_assembly)
+        self.remove_btn.setEnabled(
+            has_assembly and current is not None
+            and bool(current["members"]))
+        self.clear_btn.setEnabled(
+            has_assembly and current is not None
+            and bool(current["members"]))
+
+    def _result_object(self):
+        return self._assembly
+
+
 def assembly_status_banner_enabled():
     """ASM-6: is the diagnostics status banner on? (D8,
     default ON).  The banner is the plain-words solve status
@@ -9939,6 +10616,475 @@ def assembly_components(assembly):
             continue
         out.append(obj)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Contact sets: groups of components that stop against each
+# other on the guided motion paths (drive by number and drag
+# component in the joint panel).
+#
+# Storage: two document properties on the assembly itself --
+# the set list as JSON (name, member internal names,
+# suppressed flag) and the enabled flag -- so sets save and
+# reload with the file and need no proxy object.  Members
+# are named by internal name, which is stable across
+# save/reload; a member that no longer exists, or is
+# suppressed, is skipped and named in the panel, never
+# silently enforced.
+#
+# Collision: exact solid intersection volume behind a
+# bounding-box broadphase.  Pairs whose boxes are disjoint
+# or only touching never run a boolean; touching faces
+# measure a common volume of exactly 0 (probe-verified),
+# and overlap counts only above CONTACT_OVERLAP_TOLERANCE.
+# Pairs are only ever within one non-suppressed set, so
+# there is no all-pairs mesh checking: cost per pose is
+# bbox checks per set pair plus booleans only where boxes
+# actually overlap.
+# ---------------------------------------------------------------------------
+
+CONTACT_SETS_PROP = "ModernContactSets"
+CONTACT_ENABLED_PROP = "ModernContactSetsEnabled"
+# mm^3 of common volume above which two members count as
+# interpenetrating rather than touching.
+CONTACT_OVERLAP_TOLERANCE = 1e-4
+# Bounded work per drive / per drag move: the path is
+# sampled so a fast move cannot tunnel through a thin
+# member, then bisected to the contact point.
+CONTACT_MAX_SAMPLES_DRIVE = 64
+CONTACT_MAX_SAMPLES_DRAG = 16
+CONTACT_BISECT_STEPS = 24
+
+
+def contact_sets_feature_enabled():
+    """The D8 "Contact sets" switch, default ON.  Off hides
+    the feature surface (the Assemble panel returns to its
+    earlier disabled entries) and stops all enforcement;
+    the sets stored in documents are left untouched."""
+    try:
+        return bool(_param_group().GetBool(
+            _Registry.toggle(
+                "modern_chrome_contact_sets")["param"], True))
+    except Exception:
+        return True
+
+
+def _ensure_contact_props(assembly):
+    """Create the two storage properties on ``assembly`` if
+    they are not there yet.  Returns True when both exist."""
+    if assembly is None:
+        return False
+    props = getattr(assembly, "PropertiesList", ()) or ()
+    try:
+        if CONTACT_SETS_PROP not in props:
+            assembly.addProperty(
+                "App::PropertyString", CONTACT_SETS_PROP,
+                "Contact sets",
+                "Contact sets in this assembly: groups of "
+                "components that stop against each other "
+                "when driven or dragged.")
+        if CONTACT_ENABLED_PROP not in props:
+            assembly.addProperty(
+                "App::PropertyBool", CONTACT_ENABLED_PROP,
+                "Contact sets",
+                "Enable contact sets: driving or dragging "
+                "a component stops at contact with the "
+                "other components in its set.")
+    except Exception as exc:  # noqa: BLE001 - reported, D6
+        App.Console.PrintWarning(
+            "Modern Contact sets: could not store contact "
+            "sets on %s (%s)\n" % (assembly.Label, exc))
+        return False
+    return True
+
+
+def contact_sets(assembly):
+    """The stored sets of ``assembly`` as a list of
+    {"name", "members" (internal names), "suppressed"}
+    dicts.  [] when none are stored; never raises."""
+    if assembly is None:
+        return []
+    raw = getattr(assembly, CONTACT_SETS_PROP, "") or ""
+    try:
+        data = json.loads(raw) if raw else []
+    except Exception:
+        return []
+    out = []
+    for entry in data if isinstance(data, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        members = [str(name) for name
+                   in entry.get("members") or []
+                   if isinstance(name, str) and name]
+        out.append({
+            "name": str(entry.get("name") or "Contact set"),
+            "members": members,
+            "suppressed": bool(entry.get("suppressed")),
+        })
+    return out
+
+
+def contact_sets_enabled(assembly):
+    """Is enforcement on for ``assembly``?  The D8 feature
+    switch AND the assembly's own stored Enable flag
+    (default OFF: enforcement is opt-in per assembly)."""
+    if assembly is None or not contact_sets_feature_enabled():
+        return False
+    return bool(getattr(assembly, CONTACT_ENABLED_PROP,
+                        False))
+
+
+def set_contact_sets(assembly, sets, enabled=None):
+    """Store ``sets`` (and the Enable flag when given) on
+    ``assembly``.  The caller owns the transaction.  Member
+    names are de-duplicated in order; returns the stored
+    list, or None when storage failed."""
+    if not _ensure_contact_props(assembly):
+        return None
+    clean = []
+    for entry in sets or []:
+        members = []
+        for name in entry.get("members") or []:
+            if name and name not in members:
+                members.append(str(name))
+        clean.append({
+            "name": str(entry.get("name") or "Contact set"),
+            "members": members,
+            "suppressed": bool(entry.get("suppressed")),
+        })
+    try:
+        setattr(assembly, CONTACT_SETS_PROP,
+                json.dumps(clean))
+        if enabled is not None:
+            setattr(assembly, CONTACT_ENABLED_PROP,
+                    bool(enabled))
+    except Exception as exc:  # noqa: BLE001 - reported, D6
+        App.Console.PrintWarning(
+            "Modern Contact sets: could not write contact "
+            "sets on %s (%s)\n" % (assembly.Label, exc))
+        return None
+    return clean
+
+
+def contact_member_objects(assembly, contact_set):
+    """(objects, missing_names, suppressed_objects) for one
+    set: members resolved to top-level components of the
+    assembly.  Suppressed components (pattern elements) are
+    returned separately -- they neither block nor are
+    blocked while suppressed."""
+    by_name = dict((comp.Name, comp) for comp
+                   in assembly_components(assembly))
+    objects, missing, suppressed = [], [], []
+    for name in contact_set.get("members") or []:
+        comp = by_name.get(name)
+        if comp is None:
+            missing.append(name)
+        elif bool(getattr(comp, "Suppressed", False)):
+            suppressed.append(comp)
+        else:
+            objects.append(comp)
+    return objects, missing, suppressed
+
+
+def contact_pairs(assembly):
+    """[(set_name, comp_a, comp_b)] for every pair inside a
+    non-suppressed set, de-duplicated across sets (the
+    first set naming a pair owns it).  Grounded members
+    are included: they block like any other member."""
+    pairs = []
+    seen = set()
+    for contact_set in contact_sets(assembly):
+        if contact_set["suppressed"]:
+            continue
+        objects, _missing, _suppressed = \
+            contact_member_objects(assembly, contact_set)
+        for index, comp_a in enumerate(objects):
+            for comp_b in objects[index + 1:]:
+                key = tuple(sorted((comp_a.Name,
+                                    comp_b.Name)))
+                if key in seen:
+                    continue
+                seen.add(key)
+                pairs.append((contact_set["name"],
+                              comp_a, comp_b))
+    return pairs
+
+
+def _contact_shape(comp):
+    shape = getattr(comp, "Shape", None)
+    if shape is None:
+        return None
+    try:
+        if shape.isNull() or not shape.Solids:
+            return None
+    except Exception:
+        return None
+    return shape
+
+
+def _boxes_overlap(box_a, box_b):
+    """True when the boxes share volume (touching faces or
+    edges do not count), so a boolean is worth running."""
+    return bool(
+        min(box_a.XMax, box_b.XMax)
+        > max(box_a.XMin, box_b.XMin)
+        and min(box_a.YMax, box_b.YMax)
+        > max(box_a.YMin, box_b.YMin)
+        and min(box_a.ZMax, box_b.ZMax)
+        > max(box_a.ZMin, box_b.ZMin))
+
+
+def contact_overlaps(assembly, pairs=None, stats=None):
+    """[(set_name, comp_a, comp_b, volume)] for the pairs
+    interpenetrating at the current pose.  Bounding-box
+    broadphase first; a boolean runs only where boxes
+    overlap.  ``stats`` (a dict) accumulates "pairs" and
+    "booleans" counts so callers can prove the bound."""
+    if pairs is None:
+        pairs = contact_pairs(assembly)
+    out = []
+    for set_name, comp_a, comp_b in pairs:
+        if stats is not None:
+            stats["pairs"] = stats.get("pairs", 0) + 1
+        shape_a = _contact_shape(comp_a)
+        shape_b = _contact_shape(comp_b)
+        if shape_a is None or shape_b is None:
+            continue
+        if not _boxes_overlap(shape_a.BoundBox,
+                              shape_b.BoundBox):
+            continue
+        if stats is not None:
+            stats["booleans"] = stats.get("booleans", 0) + 1
+        try:
+            volume = float(shape_a.common(shape_b).Volume)
+        except Exception as exc:  # noqa: BLE001 - D6
+            App.Console.PrintWarning(
+                "Modern Contact sets: overlap check "
+                "between %s and %s failed (%s)\n"
+                % (comp_a.Label, comp_b.Label, exc))
+            continue
+        if volume > CONTACT_OVERLAP_TOLERANCE:
+            out.append((set_name, comp_a, comp_b, volume))
+    return out
+
+
+def _placement_moved(before, after):
+    if before is None or after is None:
+        return True
+    try:
+        if before.Base.distanceToPoint(after.Base) > 1e-7:
+            return True
+        angle = before.Rotation.inverted().multiply(
+            after.Rotation).Angle
+        return abs(angle) > 1e-9
+    except Exception:
+        return True
+
+
+def contact_clamp(assembly, pose, start, target,
+                  max_samples=CONTACT_MAX_SAMPLES_DRIVE):
+    """Move from ``start`` values to ``target`` values via
+    ``pose(values)``, stopping at contact.
+
+    ``start``/``target`` are dicts of drive values (angle
+    and/or length); ``pose`` applies a values dict and
+    solves.  Returns a dict: "values" (the accepted pose,
+    already applied), "stopped" (True when contact cut the
+    move short), "pair" ((set, label_a, label_b) met, or
+    None), "refusal" (plain-words text when the start pose
+    already overlaps, else None), and work counters
+    "samples"/"booleans"/"pairs".
+
+    Only pairs where a member actually moves between start
+    and target are enforced, so an unrelated overlap
+    elsewhere in the assembly does not block this move.
+    The path is sampled (step from the smallest member
+    size, capped) so a long drive cannot tunnel through a
+    thin member, then bisected; the accepted pose is the
+    clear side of contact.  An already-overlapping start
+    refuses the whole move and leaves the start pose
+    standing -- never a silent teleport out of overlap.
+    With enforcement off (or no set pairs) the target pose
+    is applied exactly as before, with no checks at all.
+    """
+    stats = {"pairs": 0, "booleans": 0}
+    result = {"values": dict(target), "stopped": False,
+              "pair": None, "refusal": None, "samples": 0,
+              "booleans": 0, "pairs": 0}
+    pairs = (contact_pairs(assembly)
+             if contact_sets_enabled(assembly) else [])
+    if not pairs:
+        pose(dict(target))
+        return result
+
+    def finish(values):
+        result["values"] = dict(values)
+        result["booleans"] = stats["booleans"]
+        result["pairs"] = stats["pairs"]
+        return result
+
+    def interp(fraction):
+        return dict(
+            (key, start[key] + (target[key] - start[key])
+             * fraction) for key in target)
+
+    # Which pairs does this move actually involve?  Pose
+    # the target once and compare member placements.
+    pose(dict(start))
+    members = {}
+    for _set_name, comp_a, comp_b in pairs:
+        for comp in (comp_a, comp_b):
+            if comp.Name not in members:
+                members[comp.Name] = (
+                    comp, App.Placement(comp.Placement))
+    pose(dict(target))
+    moved = set(
+        name for name, (comp, before) in members.items()
+        if _placement_moved(before, comp.Placement))
+    relevant = [pair for pair in pairs
+                if pair[1].Name in moved
+                or pair[2].Name in moved]
+    if not relevant:
+        return finish(target)
+
+    # Already overlapping at the start: refuse, pose left
+    # exactly at the start.
+    pose(dict(start))
+    overlaps = contact_overlaps(assembly, relevant, stats)
+    if overlaps:
+        set_name, comp_a, comp_b, _volume = overlaps[0]
+        result["refusal"] = (
+            "%s already overlaps %s in %s, so this move "
+            "was refused and nothing moved. Move the parts "
+            "apart with Enable Contact Sets off (or undo), "
+            "then turn it back on."
+            % (comp_a.Label, comp_b.Label, set_name))
+        result["pair"] = (set_name, comp_a.Label,
+                          comp_b.Label)
+        return finish(start)
+
+    delta = max([abs(target[key] - start[key])
+                 for key in target] or [0.0])
+    if delta <= 0.0:
+        return finish(target)
+
+    # Sample step: half the smallest member dimension, so
+    # a member cannot be jumped over unseen; bounded.
+    smallest = None
+    for _set_name, comp_a, comp_b in relevant:
+        for comp in (comp_a, comp_b):
+            shape = _contact_shape(comp)
+            if shape is None:
+                continue
+            box = shape.BoundBox
+            extent = min(box.XLength, box.YLength,
+                         box.ZLength)
+            if extent > 0 and (smallest is None
+                               or extent < smallest):
+                smallest = extent
+    step = (smallest / 2.0) if smallest else delta
+    step = max(0.5, min(10.0, step))
+    samples = int(math.ceil(delta / step))
+    samples = max(1, min(int(max_samples), samples))
+    result["samples"] = samples
+
+    clear_fraction = 0.0
+    hit = None
+    for index in range(1, samples + 1):
+        fraction = index / float(samples)
+        pose(interp(fraction))
+        overlaps = contact_overlaps(assembly, relevant,
+                                    stats)
+        if overlaps:
+            hit = (fraction, overlaps[0])
+            break
+        clear_fraction = fraction
+    if hit is None:
+        return finish(target)
+
+    # Bisect between the last clear sample and the first
+    # overlapping one; accept the clear side.
+    low, high = clear_fraction, hit[0]
+    for _step in range(CONTACT_BISECT_STEPS):
+        if (high - low) * delta < 1e-3:
+            break
+        mid = (low + high) / 2.0
+        pose(interp(mid))
+        if contact_overlaps(assembly, relevant, stats):
+            high = mid
+        else:
+            low = mid
+    values = interp(low)
+    pose(values)
+    set_name, comp_a, comp_b, _volume = hit[1]
+    result["stopped"] = True
+    result["pair"] = (set_name, comp_a.Label, comp_b.Label)
+    return finish(values)
+
+
+def toggle_contact_sets(assembly=None, doc=None):
+    """Flip Enable Contact Sets for one assembly (the
+    active assembly, else the first in the document) in
+    its own transaction, saying the new state in plain
+    words.  Returns (assembly, enabled) or (None, False)
+    with a plain-words reason shown."""
+    doc = doc or App.ActiveDocument
+    if doc is None:
+        _PanelBase.show_visible_message(
+            "No document is open -- open an assembly "
+            "first, then enable contact sets.")
+        return None, False
+    if assembly is None:
+        assembly = active_assembly(doc)
+    if assembly is None:
+        roots = assemblies(doc)
+        assembly = roots[0] if roots else None
+    if assembly is None:
+        _PanelBase.show_visible_message(
+            "No assembly in this document -- create one "
+            "with Assembly tools first, then enable "
+            "contact sets.")
+        return None, False
+    enabled = not bool(getattr(assembly,
+                               CONTACT_ENABLED_PROP, False))
+    try:
+        doc.openTransaction("Enable contact sets")
+        stored = set_contact_sets(
+            assembly, contact_sets(assembly),
+            enabled=enabled)
+        if stored is None:
+            raise AssemblyToolsError(
+                "contact sets could not be stored")
+        doc.commitTransaction()
+    except Exception as exc:  # noqa: BLE001 - D6
+        try:
+            doc.abortTransaction()
+        except Exception as abort_exc:  # noqa: BLE001
+            App.Console.PrintWarning(
+                "Modern Contact sets: abort after the "
+                "failed Enable change also failed (%s)\n"
+                % abort_exc)
+        _PanelBase.visible_refusal(
+            "Enable Contact Sets could not be changed "
+            "(%s). Nothing was written." % exc)
+        return assembly, not enabled
+    sets = contact_sets(assembly)
+    if enabled and not sets:
+        text = ("Contact sets are ON for %s, but no sets "
+                "are defined yet -- Contact Sets in the "
+                "Assemble panel defines them."
+                % assembly.Label)
+    elif enabled:
+        text = ("Contact sets are ON for %s: driving or "
+                "dragging a component stops at contact "
+                "with the other components in its set."
+                % assembly.Label)
+    else:
+        text = ("Contact sets are OFF for %s: components "
+                "pass through each other when driven or "
+                "dragged." % assembly.Label)
+    _PanelBase.show_visible_message(text)
+    return assembly, enabled
 
 
 def _ref_object_and_subs(ref):
@@ -11643,3 +12789,68 @@ class AssemblySimulationCommand(object):
 
     def Activated(self):
         launch_simulation_panel()
+
+
+def launch_contact_sets_panel(doc=None, show_dialog=None,
+                              assembly=None):
+    if not contact_sets_feature_enabled():
+        _PanelBase.visible_refusal(
+            "Contact sets are turned off in Settings -- "
+            "turn Contact sets on there to define sets.")
+        return None
+    return _launch_component_panel(
+        GuidedContactSetsPanel, "Contact sets", doc=doc,
+        show_dialog=show_dialog, assembly=assembly)
+
+
+class AssemblyContactSetsCommand(object):
+    """Modern_AssemblyContactSets -- guided contact-sets
+    panel.  Inactive while the D8 Contact sets switch is
+    off (the earlier window exactly)."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Define contact sets",
+            "ToolTip": ("Group components into sets that "
+                        "stop against each other when "
+                        "driven or dragged, instead of "
+                        "passing through"),
+            "Pixmap": "Assembly_CreateJointRigidGroup",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and contact_sets_feature_enabled()
+                    and App.ActiveDocument is not None
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        launch_contact_sets_panel()
+
+
+class AssemblyEnableContactSetsCommand(object):
+    """Modern_AssemblyEnableContactSets -- flip the stored
+    Enable flag for the active assembly, saying the new
+    state in plain words."""
+
+    def GetResources(self):
+        return {
+            "MenuText": "Enable contact sets",
+            "ToolTip": ("Turn contact-set enforcement on "
+                        "or off for the active assembly; "
+                        "stored with the document, off "
+                        "until first turned on"),
+            "Pixmap": "Assembly_CreateJointRigidGroup",
+        }
+
+    def IsActive(self):
+        return bool(assembly_tools_enabled()
+                    and contact_sets_feature_enabled()
+                    and App.ActiveDocument is not None
+                    and assemblies(App.ActiveDocument)
+                    and Gui is not None
+                    and not Gui.Control.activeDialog())
+
+    def Activated(self):
+        toggle_contact_sets()

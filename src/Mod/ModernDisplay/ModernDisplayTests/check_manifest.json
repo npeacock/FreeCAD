@@ -1165,7 +1165,9 @@
     "g_r3_d_open_Modern_AssemblySnapshot",
     "g_r3_d_bom_inactive_without_assembly",
     "g_r3_d_open_Modern_AssemblyIsolate",
-    "g_r3_d_simulation_inactive_without_motion_joint"
+    "g_r3_d_simulation_inactive_without_motion_joint",
+    "g_r3_d_open_Modern_AssemblyContactSets",
+    "g_r3_d_enable_contact_inactive_without_assembly"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1326,7 +1328,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 1051
+  "total": 1053
  },
  "hx1_gui": {
   "gates": {
@@ -5096,5 +5098,46 @@
    ]
   },
   "total": 10
+ },
+ "contact_gui": {
+  "gates": {
+   "gate_contact": [
+    "contact_feature_default_on",
+    "contact_toggle_registered",
+    "contact_commands_registered",
+    "contact_assemble_panel_real",
+    "contact_enable_default_off",
+    "contact_panel_opens",
+    "contact_panel_members_picked",
+    "contact_panel_status_limits",
+    "contact_panel_accept_stores",
+    "contact_drive_capture",
+    "contact_drive_clamp_stops",
+    "contact_drive_stop_note",
+    "contact_drive_no_tunnel",
+    "contact_drive_accept_commits",
+    "contact_save_reload",
+    "contact_drag_clamp",
+    "contact_drag_release_keeps",
+    "contact_enable_command_off",
+    "contact_overlap_start_refused",
+    "contact_overlap_drag_refused",
+    "contact_disabled_pass_through",
+    "contact_different_sets_pass",
+    "contact_suppressed_set_pass",
+    "contact_grounded_member_blocks",
+    "contact_broadphase_no_boolean_disjoint",
+    "contact_clamp_work_bounded",
+    "contact_panel_cancel_restores",
+    "contact_d8_off_panel_ui11",
+    "contact_d8_off_no_enforcement",
+    "contact_d8_reon_panel",
+    "contact_settings_switch_reachable",
+    "contact_chrome_dropdown_real",
+    "contact_chrome_enable_toggles",
+    "contact_final_chrome_off"
+   ]
+  },
+  "total": 34
  }
 }

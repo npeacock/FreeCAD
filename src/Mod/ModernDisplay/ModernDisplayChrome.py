@@ -140,8 +140,9 @@ UI-11 adds the assembly environment chrome (switch
 panel is complete in reference order, mapped to the
 guided assembly commands (As-built Joint opens the joint
 panel with As-built ticked; Show Joint Origins shows or
-hides every joint origin; contact sets stay disabled
-with a plain-words reason).  The browser shows an
+hides every joint origin).  Contact Sets and Enable
+Contact Sets are real tools behind their own switch
+(see below).  The browser shows an
 assembly as a component tree -- linked instances with
 their instance number and the definition they link to,
 a Relationships folder holding the joints (eye = joint
@@ -621,6 +622,20 @@ _ASSEMBLE_PANEL_UI11 = ("Assemble", (
      "Contact sets are not available yet in the modern "
      "tools, so there is nothing to switch on yet."),
 ))
+# Contact sets (switch ``modern_chrome_contact_sets``,
+# default ON within chrome): the last two Assemble tools
+# become real -- Contact Sets opens the guided set panel,
+# Enable Contact Sets flips the stored per-assembly flag.
+# Switch OFF restores the UI-11 panel above exactly.
+_ASSEMBLE_PANEL_CONTACT = ("Assemble", tuple(
+    (label,
+     "Modern_AssemblyContactSets"
+     if label == "Contact Sets" else
+     "Modern_AssemblyEnableContactSets"
+     if label == "Enable Contact Sets" else command,
+     None if label in ("Contact Sets",
+                       "Enable Contact Sets") else reason)
+    for label, command, reason in _ASSEMBLE_PANEL_UI11[1]))
 _CONFIGURE_PANEL_UI10 = ("Configure", (
     ("Configure Component", None, _CONFIGURE_NOT_YET),
     ("Configuration Table", None, _CONFIGURE_NOT_YET),
@@ -1261,9 +1276,14 @@ def ribbon_panels(tab_name):
     if panels and assembly_chrome_enabled():
         # UI-11: the complete Assemble panel replaces the
         # earlier one on every tab that carries it; every
-        # other panel is untouched.
+        # other panel is untouched.  Contact sets on
+        # (its own switch, default ON) makes the last two
+        # tools real; off is the UI-11 panel exactly.
+        assemble_panel = (_ASSEMBLE_PANEL_CONTACT
+                          if contact_sets_enabled()
+                          else _ASSEMBLE_PANEL_UI11)
         panels = tuple(
-            _ASSEMBLE_PANEL_UI11 if name == "Assemble"
+            assemble_panel if name == "Assemble"
             else (name, tools)
             for name, tools in panels)
     return panels
@@ -1559,6 +1579,39 @@ def set_assembly_chrome_enabled(enabled):
             strip.refresh()
     except Exception:
         pass
+
+
+def contact_sets_enabled():
+    """The contact-sets D8 switch, default ON within
+    chrome: Contact Sets opens the guided set panel and
+    Enable Contact Sets flips the stored per-assembly
+    flag.  OFF restores the UI-11 Assemble panel exactly
+    and stops all enforcement (the assembly module reads
+    the same parameter)."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle(
+                "modern_chrome_contact_sets")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_contact_sets_enabled(enabled):
+    """Persist the contact-sets switch and rebuild the
+    ribbon tab now, so the Assemble tools follow at
+    once."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle(
+                "modern_chrome_contact_sets")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    if _RIBBON is not None:
+        _RIBBON.refresh_icons()
 
 
 def timeline_chrome_enabled():

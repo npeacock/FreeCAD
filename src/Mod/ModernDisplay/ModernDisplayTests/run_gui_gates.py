@@ -144,6 +144,10 @@ SUITES = {
     # Q-ASM1 separate-file default for new components.
     "qasm1": [("verify_qasm1_gui", "verify_qasm1_gui.py",
                "qasm1_gui")],
+    # Contact sets: stop-at-contact drive/drag, persistence,
+    # D8 off = UI-11 exactly.
+    "contact": [("verify_contact_gui",
+                 "verify_contact_gui.py", "contact_gui")],
 }
 
 # Restart suites share one HOME per suite per repeat; the phase
@@ -324,7 +328,8 @@ def main(argv=None):
                          "r2", "r4", "asm0", "hx1", "r12", "r13",
                          "r14", "r15", "r16", "r17", "r18", "r19", "ui1", "ui2",
                          "ui3", "ui4", "ui5", "ui6", "ui7", "ui8", "ui9",
-                         "ui10", "ui11", "ui12", "presspull", "qasm1", "all"])
+                         "ui10", "ui11", "ui12", "presspull", "qasm1",
+                         "contact", "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -394,6 +399,8 @@ def main(argv=None):
         selected += SUITES["presspull"]
     if args.suite in ("qasm1", "all"):
         selected += SUITES["qasm1"]
+    if args.suite in ("contact", "all"):
+        selected += SUITES["contact"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
                 + SUITES["r2"] + SUITES["r4"] + SUITES["asm0"]
@@ -405,6 +412,7 @@ def main(argv=None):
                 + SUITES["ui7"] + SUITES["ui8"] + SUITES["ui9"]
                 + SUITES["ui10"] + SUITES["ui11"] + SUITES["ui12"]
                 + SUITES["presspull"] + SUITES["qasm1"]
+                + SUITES["contact"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:

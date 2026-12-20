@@ -7106,7 +7106,10 @@ def gate_r2():
                "Modern_AssemblySnapshot",
                "Modern_AssemblyBom",
                "Modern_AssemblyIsolate",
-               "Modern_AssemblySimulation", "Modern_Form",
+               "Modern_AssemblySimulation",
+               "Modern_AssemblyContactSets",
+               "Modern_AssemblyEnableContactSets",
+               "Modern_Form",
                "Modern_Versions", "Modern_Macros"]),
           "overflow=%s" % (overflow,))
     check("g_r2_b_shown_tools_not_in_overflow",
@@ -7385,6 +7388,18 @@ def gate_r3():
             # it on a hinge assembly).
             check_name = \
                 "g_r3_d_simulation_inactive_without_motion_joint"
+            opened = (panel is None
+                      and not Gui.Command.get(
+                          command).isActive())
+        elif command == \
+                "Modern_AssemblyEnableContactSets":
+            # Contact sets: this fixture has no assembly,
+            # so Enable is inactive and opens nothing --
+            # the desired gating, asserted as such (the
+            # contact gate toggles it on an assembly).
+            check_name = \
+                "g_r3_d_enable_contact_inactive" \
+                "_without_assembly"
             opened = (panel is None
                       and not Gui.Command.get(
                           command).isActive())

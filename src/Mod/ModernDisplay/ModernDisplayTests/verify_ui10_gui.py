@@ -133,11 +133,13 @@ try:
     # (tools, mapped to a real command, disabled w/ reason)
     # UI-11: the Assemble panel on these tabs is complete
     # (+12 tools, +13 mapped, -1 disabled per tab).
+    # Contact sets: its two Assemble tools are real
+    # (+2 mapped, -2 disabled per tab).
     expected_counts = {
-        "Surface": (78, 46, 32),
-        "Mesh": (75, 42, 33),
-        "Sheet Metal": (71, 32, 39),
-        "Plastic": (76, 40, 36),
+        "Surface": (78, 48, 30),
+        "Mesh": (75, 44, 31),
+        "Sheet Metal": (71, 34, 37),
+        "Plastic": (76, 42, 34),
         "Manage": (15, 13, 2),
         "Utilities": (23, 15, 8),
         "Automation": (7, 6, 1),
@@ -183,7 +185,7 @@ try:
           == [(n, t) for n, t in ui9["Solid"]
               if n != "Assemble"]
           and dict(solid_now)["Assemble"]
-          == Chrome._ASSEMBLE_PANEL_UI11[1]
+          == Chrome._ASSEMBLE_PANEL_CONTACT[1]
           and Chrome.ribbon_panels("Sketch")
           == Chrome.SKETCH_TAB_PANELS)
 

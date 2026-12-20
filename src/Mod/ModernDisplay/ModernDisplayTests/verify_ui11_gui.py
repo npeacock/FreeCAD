@@ -4,7 +4,10 @@
 # reference order mapped to the guided assembly commands
 # (As-built Joint opens the joint panel with As-built
 # ticked, Show Joint Origins shows/hides joint origins,
-# contact sets disabled with a plain-words reason).  The
+# contact sets disabled with a plain-words reason --
+# since made real behind their own switch, so the counts
+# below read 22 mapped / 1 disabled; the contact gate
+# pins the UI-11 panel exactly with that switch off).  The
 # browser shows the assembly as a component tree: linked
 # instances with instance numbers, a Relationships folder
 # whose eyes are joint-origin visibility, grounded and
@@ -152,7 +155,7 @@ try:
     counts = (len(assemble),
               sum(1 for _l, c, _r in assemble if c),
               sum(1 for _l, c, _r in assemble if not c))
-    check("ui11_assemble_counts", counts == (23, 20, 3),
+    check("ui11_assemble_counts", counts == (23, 22, 1),
           "counts=%r" % (counts,))
     tabs_with = ("Solid", "Surface", "Mesh", "Sheet Metal",
                  "Plastic")

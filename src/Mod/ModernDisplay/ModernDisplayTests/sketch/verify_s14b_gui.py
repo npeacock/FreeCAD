@@ -170,7 +170,7 @@ def run():
     # UI-9: + tool icons toggle in Settings.
     # UI-10: + remaining tabs' tools toggle in Settings.
     # UI-11: + assembly chrome toggle in Settings.
-    check("s14b_strip_button_count", len(strip_btns) == 75,
+    check("s14b_strip_button_count", len(strip_btns) == 78,
           "found=%d" % len(strip_btns))
     bad = [(b.objectName(), b.text())
            for b in strip_btns
@@ -203,7 +203,7 @@ def run():
         "ModernStrip_ToolIcons",
         "ModernStrip_RemainingTabs",
         "ModernStrip_AssemblyChrome",
-        "ModernStrip_TimelineChrome",
+        "ModernStrip_TimelineChrome", "ModernStrip_ContactSets",
         "ModernStrip_More", "ModernStrip_Settings"}
     check("s14b_strip_text_and_icon",
           {name for name, _text in bad} == _iconless
@@ -276,6 +276,7 @@ def run():
                          "Assumption log in guided panels",
                          "Browser tools",
                          "Check interference on solve",
+                         "Contact sets",
                          "D-key confirm check", "Delete guard",
                          "Double-click edit", "First-run welcome",
                          "Form tools", "Guided joint panel",
