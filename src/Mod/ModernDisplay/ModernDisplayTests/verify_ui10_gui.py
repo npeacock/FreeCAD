@@ -135,10 +135,13 @@ try:
     # (+12 tools, +13 mapped, -1 disabled per tab).
     # Contact sets: its two Assemble tools are real
     # (+2 mapped, -2 disabled per tab).
+    # Configurations: its two Configure tools are real
+    # on Surface/Mesh/Sheet Metal (+2 mapped, -2
+    # disabled; Plastic carries no Configure panel).
     expected_counts = {
-        "Surface": (78, 48, 30),
-        "Mesh": (75, 44, 31),
-        "Sheet Metal": (71, 34, 37),
+        "Surface": (78, 50, 28),
+        "Mesh": (75, 46, 29),
+        "Sheet Metal": (71, 36, 35),
         "Plastic": (76, 42, 34),
         "Manage": (15, 13, 2),
         "Utilities": (23, 15, 8),
@@ -178,16 +181,26 @@ try:
     check("ui10_no_silent_drops", not dropped,
           "dropped=%r" % (dropped,))
     # Solid and Sketch are not UI-10 scope: unchanged,
-    # except the Assemble panel UI-11 completes.
+    # except the Assemble panel UI-11 completes and the
+    # Configure panel configurations complete.
     solid_now = Chrome.ribbon_panels("Solid")
     check("ui10_solid_unchanged",
-          [(n, t) for n, t in solid_now if n != "Assemble"]
+          [(n, t) for n, t in solid_now
+           if n not in ("Assemble", "Configure")]
           == [(n, t) for n, t in ui9["Solid"]
-              if n != "Assemble"]
+              if n not in ("Assemble", "Configure")]
           and dict(solid_now)["Assemble"]
           == Chrome._ASSEMBLE_PANEL_CONTACT[1]
-          and Chrome.ribbon_panels("Sketch")
-          == Chrome.SKETCH_TAB_PANELS)
+          and dict(solid_now)["Configure"]
+          == Chrome._CONFIGURE_PANEL_REAL[1]
+          and [(n, t) for n, t in
+               Chrome.ribbon_panels("Sketch")
+               if n != "Configure"]
+          == [(n, t) for n, t in Chrome.SKETCH_TAB_PANELS
+              if n != "Configure"]
+          and dict(Chrome.ribbon_panels(
+              "Sketch"))["Configure"]
+          == Chrome._CONFIGURE_PANEL_REAL[1])
 
     # -- every disabled tool: plain-words reason ---------------
     banned = ("stock", "::", "Modern_", "ModernChrome",
@@ -434,7 +447,10 @@ try:
     # UI-10 for Manage / Utilities / Automation.
     # With UI-11 assembly chrome also off: its Assemble
     # panel is a separate switch layered over these tabs.
+    # Configurations likewise: its Configure panel is a
+    # separate switch layered over these tabs.
     Chrome.set_assembly_chrome_enabled(False)
+    Chrome.set_configurations_enabled(False)
     Chrome.set_remaining_tabs_enabled(False)
     wait(0.8)
     check("ui10_switch_off_param",
@@ -485,6 +501,7 @@ try:
           and Chrome.ribbon_panels("Automation")
           == Chrome.corrected_tab_panels("Automation"))
     Chrome.set_assembly_chrome_enabled(True)
+    Chrome.set_configurations_enabled(True)
     wait(0.5)
 
     # -- Settings switch reachable --------------------------------

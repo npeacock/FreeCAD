@@ -640,6 +640,18 @@ _CONFIGURE_PANEL_UI10 = ("Configure", (
     ("Configure Component", None, _CONFIGURE_NOT_YET),
     ("Configuration Table", None, _CONFIGURE_NOT_YET),
 ))
+# Configurations (switch ``modern_chrome_configurations``,
+# default ON within chrome): both Configure tools become
+# real -- Configure Component and Configuration Table open
+# the guided configuration table panel.  Switch OFF
+# restores the disabled panels above (and the UI-1 /
+# Sketch-tab panel) exactly, reason for reason.
+_CONFIGURE_PANEL_REAL = ("Configure", (
+    ("Configure Component", "Modern_ConfigureComponent",
+     None),
+    ("Configuration Table", "Modern_ConfigurationTable",
+     None),
+))
 _CONSTRUCT_PANEL_UI10 = ("Construct", (
     ("Offset Plane", "Modern_OffsetPlane", None),
     ("Plane at Angle", "Modern_OffsetPlane", None),
@@ -1256,7 +1268,13 @@ def ribbon_tab_names():
 
 def ribbon_panels(tab_name):
     if tab_name == SKETCH_TAB_NAME:
-        return SKETCH_TAB_PANELS
+        panels = SKETCH_TAB_PANELS
+        if configurations_enabled():
+            panels = tuple(
+                _CONFIGURE_PANEL_REAL if name == "Configure"
+                else (name, tools)
+                for name, tools in panels)
+        return panels
     panels = ()
     corrected = corrected_tab_panels(tab_name)
     if corrected:
@@ -1284,6 +1302,15 @@ def ribbon_panels(tab_name):
                           else _ASSEMBLE_PANEL_UI11)
         panels = tuple(
             assemble_panel if name == "Assemble"
+            else (name, tools)
+            for name, tools in panels)
+    if panels and configurations_enabled():
+        # Configurations on (its own switch, default ON)
+        # makes both Configure tools real on every tab
+        # that carries the panel; off is the earlier
+        # disabled panel exactly.
+        panels = tuple(
+            _CONFIGURE_PANEL_REAL if name == "Configure"
             else (name, tools)
             for name, tools in panels)
     return panels
@@ -1612,6 +1639,42 @@ def set_contact_sets_enabled(enabled):
         pass
     if _RIBBON is not None:
         _RIBBON.refresh_icons()
+
+
+def configurations_enabled():
+    """The configurations D8 switch, default ON within
+    chrome: Configure Component and Configuration Table
+    open the guided configuration table, and the browser
+    marks the active configuration.  OFF restores the
+    earlier disabled Configure tools exactly and stops
+    switching (the configurations module reads the same
+    parameter); stored tables are left untouched."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        return bool(group.GetBool(
+            _Registry.toggle(
+                "modern_chrome_configurations")["param"],
+            True))
+    except Exception:
+        return True
+
+
+def set_configurations_enabled(enabled):
+    """Persist the configurations switch and rebuild the
+    ribbon tab and browser now, so the Configure tools
+    and the active-configuration marker follow at once."""
+    try:
+        group = App.ParamGet(_Registry.PARAM_GROUP)
+        group.SetBool(
+            _Registry.toggle(
+                "modern_chrome_configurations")["param"],
+            bool(enabled))
+    except Exception:
+        pass
+    if _RIBBON is not None:
+        _RIBBON.refresh_icons()
+    if _BROWSER is not None:
+        _BROWSER.refresh(force=True)
 
 
 def timeline_chrome_enabled():
@@ -3772,16 +3835,32 @@ class _Browser(object):
             pass
         return {}
 
+    def _active_configuration(self, doc):
+        """The document's active configuration name for the
+        Document Settings marker, "" when the switch is
+        off or the document has none.  Call-time import,
+        same Mod, Gui layer."""
+        if not configurations_enabled():
+            return ""
+        try:
+            import ModernDisplayConfigurations as _Config
+
+            return _Config.active_configuration_name(doc)
+        except Exception:
+            return ""
+
     def _document_signature(self):
         parts = [browser_tools_enabled(),
                  assembly_chrome_enabled(),
+                 configurations_enabled(),
                  self._active_body_name(),
                  self._active_names(), self._active_instance]
         for name in sorted(App.listDocuments()):
             doc = App.getDocument(name)
             parts.append((name, doc.Label,
                           str(getattr(doc, "UnitSystem", "")),
-                          tuple(sorted(self._saved_views(doc)))))
+                          tuple(sorted(self._saved_views(doc))),
+                          self._active_configuration(doc)))
             for obj in doc.Objects:
                 group = tuple(
                     child.Name
@@ -3995,6 +4074,20 @@ class _Browser(object):
                  "key": "design:" + name},
                 tooltip="Part design in this document, "
                         "matching the ribbon tabs.")
+            active_configuration = \
+                self._active_configuration(doc)
+            if active_configuration:
+                self._item(
+                    settings,
+                    "Configuration: %s"
+                    % active_configuration,
+                    {"kind": "configuration",
+                     "doc": name, "obj": "",
+                     "key": "configuration:" + name},
+                    tooltip="The active configuration: "
+                            "the variant the model "
+                            "shows. Switch it in the "
+                            "Configuration Table.")
             views = self._item(
                 root, "Named Views",
                 {"kind": "named_views", "doc": name, "obj": "",

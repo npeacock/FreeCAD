@@ -7087,7 +7087,9 @@ def gate_r2():
     check("g_r2_b_overflow_holds_hidden_tools",
           sorted(overflow) == sorted(
               ["Modern_Pattern", "Modern_Mirror", "Modern_Loft",
-               "Modern_Sweep", "Modern_OffsetPlane",
+               "Modern_Sweep", "Modern_ConfigureComponent",
+               "Modern_ConfigurationTable",
+               "Modern_OffsetPlane",
                "Modern_SplitBody", "Modern_Assembly",
                "Modern_AssemblyInsert",
                "Modern_AssemblyNewComponent",

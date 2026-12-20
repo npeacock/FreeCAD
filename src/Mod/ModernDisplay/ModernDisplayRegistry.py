@@ -314,6 +314,29 @@ COMMANDS = (
        menu=(0, 36),
        toggle=("assembly_tools",
                "modern_chrome_contact_sets")),
+    # Configurations (owner's pick 2026-12-19): named
+    # variants of a design -- a table whose columns are
+    # configurations and whose rows are the document's
+    # parameters plus solid-feature suppression.  Behind
+    # the D8 Configurations switch (default ON within
+    # chrome); off restores the honest-disabled Configure
+    # tools exactly.  Strip labels stay distinct from the
+    # "Configurations" toggle label.
+    _c("Modern_ConfigureComponent", "ModernDisplayConfigurations",
+       "ConfigureComponentCommand", "Configure component",
+       "PartDesign_Body", "Solid", 11, menu=(0, 37),
+       panel="configure_component",
+       panel_cls="GuidedConfigurationsPanel",
+       panel_module="ModernDisplayConfigurations",
+       toggle="modern_chrome_configurations"),
+    _c("Modern_ConfigurationTable",
+       "ModernDisplayConfigurations",
+       "ConfigurationTableCommand", "Configuration table",
+       "PartDesign_Body", "Solid", 12, menu=(0, 38),
+       panel="configuration_table",
+       panel_cls="GuidedConfigurationsPanel",
+       panel_module="ModernDisplayConfigurations",
+       toggle="modern_chrome_configurations"),
 
     # -- sketch ---------------------------------------------------------------
     # R-3: the strip Sketch button runs this guided flow (the same
@@ -890,6 +913,26 @@ TOGGLES = (
        ("ModernDisplayChrome", "contact_sets_enabled"),
        ("ModernDisplayChrome",
         "set_contact_sets_enabled"),
+       strip_setting=True, default=True, group="Tools"),
+    # Configurations: default ON within chrome (chrome
+    # itself stays default OFF); off restores the earlier
+    # Configure panel exactly (Configure Component and
+    # Configuration Table disabled with their plain-words
+    # reason), the commands go inactive, the browser
+    # marker disappears, and stored tables are untouched.
+    _t("modern_chrome_configurations", "Configurations",
+       "ModernStrip_Configurations",
+       "Configurations: named variants of a design in "
+       "one table -- columns are configurations, rows "
+       "are parameters and included or suppressed "
+       "features; switching applies that variant and "
+       "reports what changed. Off restores the earlier "
+       "Configure panel exactly and leaves stored "
+       "tables untouched.",
+       "ModernChromeConfigurations",
+       ("ModernDisplayChrome", "configurations_enabled"),
+       ("ModernDisplayChrome",
+        "set_configurations_enabled"),
        strip_setting=True, default=True, group="Tools"),
     _t("first_run_teaching", "First-run welcome",
        "ModernStrip_FirstRunTeaching",

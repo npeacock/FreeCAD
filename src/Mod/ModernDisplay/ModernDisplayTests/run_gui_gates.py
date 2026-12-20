@@ -148,6 +148,10 @@ SUITES = {
     # D8 off = UI-11 exactly.
     "contact": [("verify_contact_gui",
                  "verify_contact_gui.py", "contact_gui")],
+    # Configurations: named variants table, switching,
+    # persistence, D8 off = disabled Configure exactly.
+    "config": [("verify_config_gui",
+                "verify_config_gui.py", "config_gui")],
 }
 
 # Restart suites share one HOME per suite per repeat; the phase
@@ -329,7 +333,7 @@ def main(argv=None):
                          "r14", "r15", "r16", "r17", "r18", "r19", "ui1", "ui2",
                          "ui3", "ui4", "ui5", "ui6", "ui7", "ui8", "ui9",
                          "ui10", "ui11", "ui12", "presspull", "qasm1",
-                         "contact", "all"])
+                         "contact", "config", "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -401,6 +405,8 @@ def main(argv=None):
         selected += SUITES["qasm1"]
     if args.suite in ("contact", "all"):
         selected += SUITES["contact"]
+    if args.suite in ("config", "all"):
+        selected += SUITES["config"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
                 + SUITES["r2"] + SUITES["r4"] + SUITES["asm0"]
@@ -412,7 +418,7 @@ def main(argv=None):
                 + SUITES["ui7"] + SUITES["ui8"] + SUITES["ui9"]
                 + SUITES["ui10"] + SUITES["ui11"] + SUITES["ui12"]
                 + SUITES["presspull"] + SUITES["qasm1"]
-                + SUITES["contact"]
+                + SUITES["contact"] + SUITES["config"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:

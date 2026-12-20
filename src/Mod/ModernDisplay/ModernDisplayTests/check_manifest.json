@@ -1167,7 +1167,9 @@
     "g_r3_d_open_Modern_AssemblyIsolate",
     "g_r3_d_simulation_inactive_without_motion_joint",
     "g_r3_d_open_Modern_AssemblyContactSets",
-    "g_r3_d_enable_contact_inactive_without_assembly"
+    "g_r3_d_enable_contact_inactive_without_assembly",
+    "g_r3_d_open_Modern_ConfigureComponent",
+    "g_r3_d_open_Modern_ConfigurationTable"
    ],
    "gate_r4": [
     "g_r4_a_add_button_present",
@@ -1328,7 +1330,7 @@
     "g_sof_nonplanar_refused"
    ]
   },
-  "total": 1053
+  "total": 1055
  },
  "hx1_gui": {
   "gates": {
@@ -5139,5 +5141,45 @@
    ]
   },
   "total": 34
+ },
+ "config_gui": {
+  "gates": {
+   "gate_config": [
+    "config_feature_default_on",
+    "config_toggle_registered",
+    "config_commands_registered",
+    "config_configure_panel_real",
+    "config_no_configs_unchanged",
+    "config_panel_opens_empty",
+    "config_create_first",
+    "config_panel_limits_labelled",
+    "config_panel_accept_commits",
+    "config_duplicate_rename",
+    "config_edit_cells_stored",
+    "config_switch_wide_volume",
+    "config_switch_nohole_volume",
+    "config_switch_back_exact",
+    "config_bad_expression_refused",
+    "config_save_reload",
+    "config_reloaded_switch",
+    "config_panel_cancel_restores",
+    "config_new_row_joins",
+    "config_gone_row_kept_reported",
+    "config_gone_row_removed",
+    "config_delete_active_refused",
+    "config_delete_configuration",
+    "config_patterned_original_refused",
+    "config_settings_switch_reachable",
+    "config_browser_marker",
+    "config_chrome_dropdown_real",
+    "config_chrome_tool_opens_panel",
+    "config_d8_off_panels_exact",
+    "config_d8_off_no_switch",
+    "config_d8_off_marker_gone",
+    "config_d8_reon_panel",
+    "config_final_chrome_off"
+   ]
+  },
+  "total": 33
  }
 }
