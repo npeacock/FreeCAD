@@ -1,14 +1,23 @@
-# verify_ui10_gui.py -- UI-10 remaining tabs' tools.
+# verify_ui10_gui.py -- UI-10 remaining tabs' tools, with
+# the Manage / Utilities / Automation panels corrected
+# from the owner's own screenshots (2026-12-19).
 # Remaining-tabs switch default ON (chrome switch still
-# default OFF).  Surface / Mesh / Sheet Metal / Plastic /
-# Manage / Utilities / Automation carry their reference
-# panels and tools in order, mapped to a real command
-# wherever one exists in this build and disabled with a
+# default OFF).  Surface / Mesh / Sheet Metal / Plastic
+# carry their reference panels and tools in order;
+# Manage is Assign / Release / BOM / Process Management
+# / Task Management, Utilities is Make / Nest / Add-Ins
+# / Utility / (unlabelled icon row) / Inspect / Create
+# PMI / Select / Save to FBX File, Automation is Add-Ins
+# / System Modeler.  Tools map to a real command wherever
+# one exists in this build and are disabled with a
 # plain-words reason wherever none does -- no fakes, no
-# silent drops (every UI-9 tool is still present).
-# Mapped tools really run and return to the modern
-# workbench.  Switch OFF restores the UI-9 tabs exactly,
-# tool for tool; switch back ON restores UI-10.
+# silent drops (every UI-10 tool on the three corrected
+# tabs is still present).  Mapped tools really run and
+# return to the modern workbench.  Switch OFF restores
+# the UI-9 Surface / Mesh / Sheet Metal / Plastic tabs
+# and the UI-10 Manage / Utilities / Automation panels
+# exactly, tool for tool; switch back ON restores the
+# corrected panels.
 import os as _os
 import sys as _sys
 import time
@@ -112,10 +121,14 @@ try:
         "Plastic": ["Setup", "Create", "Modify",
                     "Assemble", "Construct", "Inspect",
                     "Insert", "Select"],
-        "Manage": ["Settings", "Parameters", "History",
-                   "Inspect"],
-        "Utilities": ["Make", "Check", "Add-Ins"],
-        "Automation": ["Automation"],
+        "Manage": ["Assign", "Release", "BOM",
+                   "Process Management",
+                   "Task Management"],
+        "Utilities": ["Make", "Nest", "Add-Ins",
+                      "Utility", "", "Inspect",
+                      "Create PMI", "Select",
+                      "Save to FBX File"],
+        "Automation": ["Add-Ins", "System Modeler"],
     }
     # (tools, mapped to a real command, disabled w/ reason)
     # UI-11: the Assemble panel on these tabs is complete
@@ -125,9 +138,9 @@ try:
         "Mesh": (75, 42, 33),
         "Sheet Metal": (71, 32, 39),
         "Plastic": (76, 40, 36),
-        "Manage": (12, 11, 1),
-        "Utilities": (8, 7, 1),
-        "Automation": (4, 4, 0),
+        "Manage": (15, 13, 2),
+        "Utilities": (23, 15, 8),
+        "Automation": (7, 6, 1),
     }
     ui9 = dict(Chrome.RIBBON_TABS)
     for tab in TABS:
@@ -144,9 +157,16 @@ try:
               and counts == expected_counts[tab],
               "panels=%r counts=%r"
               % ([name for name, _t in panels], counts))
+    # No silent drops: every UI-10 tool on the three
+    # corrected tabs (and every UI-9 tool on the other
+    # remaining tabs) is still present.
+    ui10 = dict(Chrome.REMAINING_TABS_UI10)
     dropped = []
     for tab in TABS:
-        before = {label for _n, tools in ui9[tab]
+        source = ui10[tab] if tab in (
+            "Manage", "Utilities", "Automation") \
+            else ui9[tab]
+        before = {label for _n, tools in source
                   for label, _c, _r in tools}
         after = {label
                  for _n, tools in Chrome.ribbon_panels(tab)
@@ -222,7 +242,7 @@ try:
               for label, _c, _r in tools}
     check("ui10_icons_covered",
           all(Icons.has_icon(label) for label in labels)
-          and len(Icons.icon_names()) == 228,
+          and len(Icons.icon_names()) == 237,
           "labels=%d icons=%d missing=%r"
           % (len(labels), len(Icons.icon_names()),
              sorted(label for label in labels
@@ -393,7 +413,7 @@ try:
 
     ribbon().show_tab("Manage", force=True)
     wait(0.3)
-    sheet = dropdown_action("Parameters", "Spreadsheet")
+    sheet = dropdown_action("BOM", "Spreadsheet")
     before = {obj.Name for obj in doc.Objects}
     sheet.trigger()
     wait(1.0)
@@ -407,7 +427,9 @@ try:
           and Chrome.chrome_is_applied(),
           "made=%r" % ([obj.Name for obj in made],))
 
-    # -- switch OFF: UI-9 tabs exactly ---------------------------
+    # -- switch OFF: earlier tabs exactly ----------------------
+    # UI-9 for Surface / Mesh / Sheet Metal / Plastic,
+    # UI-10 for Manage / Utilities / Automation.
     # With UI-11 assembly chrome also off: its Assemble
     # panel is a separate switch layered over these tabs.
     Chrome.set_assembly_chrome_enabled(False)
@@ -415,8 +437,12 @@ try:
     wait(0.8)
     check("ui10_switch_off_param",
           Chrome.remaining_tabs_enabled() is False)
-    exact = all(Chrome.ribbon_panels(tab) == ui9[tab]
-                for tab in TABS)
+    exact = all(
+        Chrome.ribbon_panels(tab) == (
+            ui10[tab] if tab in (
+                "Manage", "Utilities", "Automation")
+            else ui9[tab])
+        for tab in TABS)
     check("ui10_off_ui9_exact", exact)
     ribbon().show_tab("Manage", force=True)
     wait(0.3)
@@ -424,11 +450,12 @@ try:
                      for info in ribbon()._panel_info
                      for label in info["dropdown_labels"]]
     check("ui10_off_manage_ui9_tools",
-          "Spreadsheet" not in manage_labels
+          "Spreadsheet" in manage_labels
           and "Versions" in manage_labels
           and [info["name"]
                for info in ribbon()._panel_info]
-          == ["Settings", "History", "Inspect"],
+          == ["Settings", "Parameters", "History",
+              "Inspect"],
           "labels=%r" % (manage_labels,))
     ribbon().show_tab("Surface", force=True)
     wait(0.3)
@@ -450,7 +477,11 @@ try:
           and measure_on is not None
           and measure_on.isEnabled()
           and Chrome.ribbon_panels("Manage")
-          != ui9["Manage"])
+          == Chrome.corrected_tab_panels("Manage")
+          and Chrome.ribbon_panels("Utilities")
+          == Chrome.corrected_tab_panels("Utilities")
+          and Chrome.ribbon_panels("Automation")
+          == Chrome.corrected_tab_panels("Automation"))
     Chrome.set_assembly_chrome_enabled(True)
     wait(0.5)
 
@@ -479,11 +510,11 @@ try:
     wait(1.0)
     ribbon().show_tab("Automation", force=True)
     wait(0.3)
-    macros = dropdown_action("Automation", "Macros")
+    macros = dropdown_action("Add-Ins", "Macros")
     check("ui10_chrome_reon_tools",
           Chrome.chrome_is_applied()
           and macros is not None and macros.isEnabled()
-          and dropdown_action("Automation",
+          and dropdown_action("Add-Ins",
                               "Record Macro") is not None)
     Chrome.set_chrome_enabled(False)
     wait(0.8)

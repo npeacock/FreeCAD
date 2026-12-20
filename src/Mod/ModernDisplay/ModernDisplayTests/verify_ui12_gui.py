@@ -87,7 +87,7 @@ try:
           and R.toggle("modern_chrome")["default"] is False)
     check("ui12_icons_covered",
           all(Icons.has_icon(name) for name in NEW_ICONS)
-          and len(Icons.icon_names()) == 228
+          and len(Icons.icon_names()) == 237
           and all(Icons.rendered_pixel_count(name) >= 25
                   for name in NEW_ICONS),
           "icons=%d" % len(Icons.icon_names()))

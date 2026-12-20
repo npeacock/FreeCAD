@@ -2,7 +2,8 @@
 # Browser-tools switch default ON (chrome switch still
 # default OFF, window untouched while chrome is off); chrome
 # on: BROWSER header, three columns (name, eye, active
-# marker), Document Settings (units, design type) and Named
+# marker), Document Settings (the document's own units
+# and Part Design) and Named
 # Views nodes, Bodies folder with the origin and its planes
 # under each body, eye toggles that really show and hide,
 # active-body highlighting and Make active, right-click menu
@@ -168,12 +169,22 @@ try:
                            "Bodies"],
           "%r" % (labels(root),))
     settings = root.child(0)
+    # Units row follows the document's own unit system:
+    # the default document reads mm/kg, and the same row
+    # builder on an inches/pounds document reads in/lb --
+    # derived, never assumed.  Second row is Part Design.
+    units_doc = App.newDocument("UI4Units")
+    units_doc.UnitSystem = \
+        units_doc.getEnumerationsOfProperty(
+            "UnitSystem")[3]  # Imperial decimal (in, lb)
+    imperial_units = Chrome._document_units_label(units_doc)
+    App.closeDocument(units_doc.Name)
     check("ui4_document_settings_nodes",
-          labels(settings)[0].startswith("Units: ")
-          and "mm" in labels(settings)[0]
-          and labels(settings)[1]
-          == "Design type: Hybrid design",
-          "%r" % (labels(settings),))
+          labels(settings) == ["Units: mm, kg",
+                               "Part Design"]
+          and imperial_units == "Units: in, lb",
+          "%r imperial=%r"
+          % (labels(settings), imperial_units))
     views_item = root.child(1)
     check("ui4_named_views_standard",
           labels(views_item) == ["Home", "Top", "Front",

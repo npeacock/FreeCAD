@@ -190,7 +190,7 @@ try:
     check("ui11_icons_covered",
           all(Icons.has_icon(label)
               for label in ASSEMBLE_LABELS)
-          and len(Icons.icon_names()) == 228,
+          and len(Icons.icon_names()) == 237,
           "icons=%d missing=%r"
           % (len(Icons.icon_names()),
              [l for l in ASSEMBLE_LABELS

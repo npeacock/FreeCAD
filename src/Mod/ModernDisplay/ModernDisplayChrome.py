@@ -157,6 +157,25 @@ respected.  OFF restores the UI-10
 window exactly: the earlier Assemble panel, the earlier
 browser component list, and the body timeline.
 
+The Manage, Utilities and Automation panels follow the
+owner's own screenshots of his setup (2026-12-19), under
+the same remaining-tabs switch: Manage is Assign /
+Release / BOM / Process Management / Task Management,
+Utilities is Make / Nest / Add-Ins / Utility, an
+unlabelled row of checking icons, then Inspect / Create
+PMI / Select / Save to FBX File, and Automation is
+Add-Ins / System Modeler with the rest of the ribbon
+empty.  The screenshots show panels, not dropdowns, so
+each panel's tool list is ours: every earlier tool on
+those tabs is kept under its best-fit panel, and a panel
+with no real command behind it is disabled with a
+plain-words reason.  Switch OFF restores the earlier
+Manage / Utilities / Automation panels exactly (the
+other remaining tabs keep their earlier off state);
+switch back ON restores the corrected panels.  The
+browser's Document Settings rows read the document's
+own units ("Units: mm, kg" style) and "Part Design".
+
 Press Pull (Solid, Modify panel) runs for real: the ribbon
 tool and the marking-menu slot share one path into the guided
 Extrude panel (join pulls a face or sketch region out, cut
@@ -928,6 +947,185 @@ def remaining_tab_panels(tab_name):
     return ()
 
 
+# ---------------------------------------------------------------------------
+# Manage / Utilities / Automation corrected from the owner's
+# own screenshots (2026-12-19): panel names and order are
+# his; the screenshots do not show dropdown contents, so
+# each panel's tool list below is ours.  Every tool those
+# tabs carried before is kept under its best-fit panel
+# (settings and workspace tools under Task Management,
+# Versions under Release, the bill of materials and its
+# spreadsheet under BOM, checking tools under Inspect,
+# scripts and macros under Add-Ins); a panel purpose with
+# no real command in this build (nesting, manufacturing
+# notes on the model, writing an FBX file, system
+# modelling) is disabled with a plain-words reason, never
+# faked and never quietly swapped for a different tool.
+# The unlabelled Utilities row is the row of checking
+# icons in the screenshot (ruler, overlapping squares,
+# rainbow sphere, green/red, grid, shapes, carbon badge):
+# icon-only tools with tooltips, no panel name.  These
+# panels are the remaining-tabs switch ON state for the
+# three tabs; OFF restores their UI-10 panels above
+# exactly.  The other remaining tabs are unchanged.
+# ---------------------------------------------------------------------------
+
+CORRECTED_TABS = (
+    ("Manage", (
+        ("Assign", (
+            ("Assign Material",
+             _existing("", "Std_SetMaterial"), None),
+            ("Assign Appearance",
+             _existing("", "Std_SetAppearance"), None),
+        )),
+        ("Release", (
+            ("Versions", "Modern_Versions", None),
+            ("Mark Released", None,
+             "Marking a design as released for making is "
+             "not available yet in the modern tools. "
+             "Versions in this panel keeps earlier copies "
+             "of the design."),
+        )),
+        ("BOM", (
+            ("Bill of materials", "Modern_AssemblyBom",
+             None),
+            ("Spreadsheet",
+             _existing("SpreadsheetGui",
+                       "Spreadsheet_CreateSheet"), None),
+        )),
+        ("Process Management", (
+            ("Change Parameters", None,
+             "A table of named values for the whole "
+             "design is not available yet in the "
+             "modern tools. Values can still be set "
+             "in each tool panel."),
+            ("Assembly diagnostics",
+             "Modern_AssemblyDiagnostics", None),
+            ("Check Geometry",
+             _existing("", "Part_CheckGeometry"), None),
+            ("Macros", "Modern_Macros", None),
+        )),
+        ("Task Management", (
+            ("Modern Display settings",
+             "ModernDisplay_Settings", None),
+            ("Key map", "ModernDisplay_KeyMap", None),
+            ("Command palette",
+             "ModernDisplay_CommandPalette", None),
+            ("Preferences",
+             _existing("", "Std_DlgPreferences"), None),
+            ("Customize",
+             _existing("", "Std_DlgCustomize"), None),
+        )),
+    )),
+    ("Utilities", (
+        ("Make", (
+            ("3D Print", None,
+             "Sending a part to a printer is not "
+             "available yet in the modern tools. "
+             "Export Mesh on the Mesh tab writes a "
+             "printable file."),
+            ("Export", _existing("", "Std_Export"), None),
+            ("Export Mesh",
+             _existing("MeshGui", "Mesh_Export"), None),
+        )),
+        ("Nest", (
+            ("Nest Parts", None,
+             "Arranging flat parts on a sheet to save "
+             "material is not available yet in the "
+             "modern tools."),
+        )),
+        ("Add-Ins", (
+            ("Scripts and Add-Ins",
+             _existing("", "Std_AddonMgr"), None),
+            ("Macros", "Modern_Macros", None),
+        )),
+        ("Utility", (
+            ("Command palette",
+             "ModernDisplay_CommandPalette", None),
+            ("Preferences",
+             _existing("", "Std_DlgPreferences"), None),
+        )),
+        ("", (
+            ("Measure", _existing("", "Std_Measure"),
+             None),
+            ("Interference",
+             "Modern_AssemblyInterference", None),
+            ("Curvature Map Analysis", None,
+             _ANALYSIS_NOT_YET),
+            ("Draft Analysis", None, _ANALYSIS_NOT_YET),
+            ("Section Analysis",
+             _existing("", "Std_ToggleClipPlane"), None),
+            ("Center of Mass",
+             _existing("", "Std_MassProperties"), None),
+            ("Carbon Footprint", None,
+             "Estimating the carbon footprint of a part "
+             "is not available yet in the modern tools."),
+        )),
+        ("Inspect", (
+            ("Measure", _existing("", "Std_Measure"),
+             None),
+            ("Interference",
+             "Modern_AssemblyInterference", None),
+            ("Check Geometry",
+             _existing("", "Part_CheckGeometry"), None),
+        )),
+        ("Create PMI", (
+            ("Create PMI", None,
+             "Putting manufacturing notes and dimensions "
+             "on the model itself is not available yet "
+             "in the modern tools."),
+            ("Annotation Label",
+             _existing("", "Std_AnnotationLabel"), None),
+        )),
+        ("Select", (
+            ("Selection Filters",
+             _existing("", "Part_SelectFilter"), None),
+            ("Selection Sets", None,
+             "Saving a named set of selected things is "
+             "not available yet in the modern tools."),
+        )),
+        ("Save to FBX File", (
+            ("Save to FBX File", None,
+             "Writing an FBX file is not available yet: "
+             "this build has no FBX writer. Export in "
+             "the Make panel writes other file types."),
+        )),
+    )),
+    ("Automation", (
+        ("Add-Ins", (
+            ("Scripts and Add-Ins",
+             _existing("", "Std_AddonMgr"), None),
+            ("Macros", "Modern_Macros", None),
+            ("Record Macro",
+             _existing("", "Std_DlgMacroRecord"), None),
+            ("Run Macro",
+             _existing("", "Std_DlgMacroExecute"), None),
+            ("Command palette",
+             "ModernDisplay_CommandPalette", None),
+        )),
+        ("System Modeler", (
+            ("Simulation", "Modern_AssemblySimulation",
+             None),
+            ("System Modeler", None,
+             "Modelling a whole system of connected "
+             "parts and how they behave together is not "
+             "available yet in the modern tools. "
+             "Simulation in this panel runs the assembly "
+             "simulation."),
+        )),
+    )),
+)
+
+
+def corrected_tab_panels(tab_name):
+    """Corrected panels for Manage / Utilities /
+    Automation, or () for every other tab."""
+    for name, panels in CORRECTED_TABS:
+        if name == tab_name:
+            return panels
+    return ()
+
+
 # Sketch is a contextual tab in the reference layout (UI-6):
 # it appends after Automation while a sketch is in edit and
 # hides again when the edit finishes.  Panel order is the
@@ -1045,7 +1243,15 @@ def ribbon_panels(tab_name):
     if tab_name == SKETCH_TAB_NAME:
         return SKETCH_TAB_PANELS
     panels = ()
-    if remaining_tabs_enabled():
+    corrected = corrected_tab_panels(tab_name)
+    if corrected:
+        # Manage / Utilities / Automation follow the
+        # owner's screenshots while the remaining-tabs
+        # switch is on; off restores their UI-10 panels
+        # exactly, tool for tool.
+        panels = (corrected if remaining_tabs_enabled()
+                  else remaining_tab_panels(tab_name))
+    elif remaining_tabs_enabled():
         panels = remaining_tab_panels(tab_name)
     if not panels:
         for name, tab_panels in RIBBON_TABS:
@@ -1283,7 +1489,10 @@ def remaining_tabs_enabled():
     Utilities, Automation) carry their full tool lists,
     mapped to real commands where they exist and disabled
     with a plain-words reason where they do not.  OFF
-    restores the UI-9 tabs exactly."""
+    restores the UI-9 Surface / Mesh / Sheet Metal /
+    Plastic tabs and the UI-10 Manage / Utilities /
+    Automation panels exactly; ON gives those three tabs
+    the panels from the owner's screenshots."""
     try:
         group = App.ParamGet(_Registry.PARAM_GROUP)
         return bool(group.GetBool(
@@ -2227,6 +2436,14 @@ class _Ribbon(object):
         if compact < 0:
             return max(caption + self.PANEL_MARGINS,
                        self.PANEL_MIN_WIDTH)
+        if not panel_name:
+            # The unlabelled Utilities row: every tool is
+            # a compact icon, no large first tool and no
+            # panel name, as in the owner's screenshot.
+            return (len(tools) * self.COMPACT_WIDTH
+                    + max(0, len(tools) - 1)
+                    * self.TOOL_SPACING
+                    + self.PANEL_MARGINS)
         visible = min(len(tools), 1 + compact)
         tools_width = self.LARGE_WIDTH
         if visible > 1:
@@ -3016,12 +3233,18 @@ class _Ribbon(object):
         layout.setSpacing(1)
         tools_row = QtWidgets.QHBoxLayout()
         tools_row.setSpacing(self.TOOL_SPACING)
-        visible_tools = (tools[:1 + compact]
-                         if compact >= 0 else ())
+        if not panel_name and compact >= 0:
+            # Unlabelled icon row: all tools show as
+            # compact icons; the chevron caption below
+            # still opens the full list with names.
+            visible_tools = tools
+        else:
+            visible_tools = (tools[:1 + compact]
+                             if compact >= 0 else ())
         buttons = []
         for position, (label, command, reason) in enumerate(
                 visible_tools):
-            large = position == 0
+            large = position == 0 and bool(panel_name)
             button = QtWidgets.QToolButton(panel)
             button.setObjectName("ModernChromeTool_" + label)
             button.setAccessibleName(label)
@@ -3111,10 +3334,13 @@ class _Ribbon(object):
         # in the caption text, centred with the name, with no
         # extra menu arrow at the edge.
         caption = QtWidgets.QPushButton(
-            panel_name + " ▾", panel)
+            panel_name + " ▾" if panel_name else "▾",
+            panel)
         caption.setObjectName(
             "ModernChromePanelLabel_" + panel_name)
-        caption.setToolTip("All %s tools" % panel_name)
+        caption.setToolTip(
+            "All %s tools" % panel_name if panel_name
+            else "More tools in this group")
         caption.setFlat(True)
         caption.setSizePolicy(
             QtWidgets.QSizePolicy.Expanding,
@@ -3344,6 +3570,28 @@ def _set_object_visible(obj, visible):
         return True
     except Exception:
         return False
+
+
+def _document_units_label(doc):
+    """Document Settings units row, "Units: mm, kg" style:
+    the length and mass units of the document's own unit
+    system, read from the document -- never assumed.  A
+    document set to inches and pounds reads "Units: in,
+    lb"; the plain system name is the fallback."""
+    system = getattr(doc, "UnitSystem", "") or ""
+    try:
+        choices = doc.getEnumerationsOfProperty(
+            "UnitSystem")
+        index = choices.index(system)
+        length = App.Units.schemaTranslate(
+            App.Units.Quantity("1 m"), index)[2]
+        mass = App.Units.schemaTranslate(
+            App.Units.Quantity("1 kg"), index)[2]
+        if length and mass:
+            return "Units: %s, %s" % (length, mass)
+    except Exception:
+        pass
+    return "Units: %s" % system
 
 
 def _make_browser_tree(parent, owner):
@@ -3684,17 +3932,16 @@ class _Browser(object):
                 {"kind": "settings", "doc": name, "obj": "",
                  "key": "settings:" + name})
             self._item(
-                settings,
-                "Units: %s" % getattr(doc, "UnitSystem", ""),
+                settings, _document_units_label(doc),
                 {"kind": "units", "doc": name, "obj": "",
                  "key": "units:" + name},
                 tooltip="Right-click to open preferences.")
             self._item(
-                settings, "Design type: Hybrid design",
+                settings, "Part Design",
                 {"kind": "design_type", "doc": name, "obj": "",
                  "key": "design:" + name},
-                tooltip="Modelling and components in one "
-                        "document, matching the ribbon tabs.")
+                tooltip="Part design in this document, "
+                        "matching the ribbon tabs.")
             views = self._item(
                 root, "Named Views",
                 {"kind": "named_views", "doc": name, "obj": "",

@@ -145,11 +145,12 @@ try:
         "Sketch", "Edit Sketch", "OK", "Cancel", "Pan", "Zoom",
         "Constrained Orbit", "Show All", "Show", "Hide",
         "Isolate", "Remove", "Unisolate")
-    # UI-10 drew 7 more icons for its new tool names;
-    # the UI-9 coverage pin moves with the set size.
+    # UI-10 drew 7 more icons for its new tool names and
+    # the tab correction 9 more; the UI-9 coverage pin
+    # moves with the set size.
     check("ui9_appbar_marking_covered",
           all(Icons.has_icon(name) for name in extra_names)
-          and len(Icons.icon_names()) == 228,
+          and len(Icons.icon_names()) == 237,
           "icons=%d" % len(Icons.icon_names()))
     svgs = [Icons.icon_svg(name) for name in Icons.icon_names()]
     # Two deliberate aliases share artwork: the Settings

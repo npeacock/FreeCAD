@@ -870,6 +870,54 @@ _ICONS.update({
 })
 
 
+_ICONS.update({
+    # -- Manage / Utilities / Automation tab correction -----
+    # Panels from the owner's screenshots; original drawings
+    # in the same flat blue/grey/orange language.
+    "Assign Material": _cube(13, 14, 9)
+        + _poly([(19, 19), (28, 19), (28, 28), (19, 28)],
+                _O, _D)
+        + _dot(22, 22, _W, 1.8),
+    "Assign Appearance": _c(14, 15, 10, _W, _D, 2)
+        + _c(10, 11, 3, _R, _R, 1)
+        + _c(18, 10, 3, _Y, _Y, 1)
+        + _c(19, 18, 3, _T, _T, 1)
+        + _badge("check", _B),
+    "Mark Released": _page(7, 4, 15, 24)
+        + _l(11, 11, 19, 11, _G, 2)
+        + _l(11, 16, 19, 16, _G, 2)
+        + _badge("check", _GR),
+    "Nest Parts": _r(4, 5, 24, 22, _LG, _D, 2, 1)
+        + _r(7, 8, 9, 8, _M, _B, 1.8, 1)
+        + _r(18, 8, 7, 12, _O, _D, 1.8, 1)
+        + _r(7, 19, 14, 5, _L, _B, 1.8, 1),
+    "Carbon Footprint": _c(15, 16, 11, _L, _B, 2)
+        + _e(15, 16, 5, 11, "none", _B, 1.6)
+        + _l(4, 16, 26, 16, _B, 1.6)
+        + _p("M21 24 C25 20 28 21 28 21 C28 25 25 28 "
+             "21 27 Z", _GR, _D, 1.6),
+    "Create PMI": _cube(12, 18, 8)
+        + _l(18, 8, 27, 8, _O, 2.5)
+        + _l(18, 5, 18, 11, _O, 2)
+        + _l(27, 5, 27, 11, _O, 2)
+        + _r(17, 13, 11, 7, _W, _D, 1.8, 1),
+    "Annotation Label": _poly(
+        [(6, 8), (20, 8), (27, 15), (20, 24), (6, 24)],
+        _Y, _D)
+        + _dot(11, 13, _W, 2.2)
+        + _l(11, 18, 20, 18, _D, 2),
+    "Save to FBX File": _page(6, 4, 16, 24)
+        + _cube(14, 17, 6)
+        + _arrow(20, 22, 26, 27, _O, 2.5),
+    "System Modeler": _r(4, 6, 10, 8, _M, _B, 2, 2)
+        + _r(19, 6, 10, 8, _LG, _G, 2, 2)
+        + _r(11, 20, 11, 8, _O, _D, 2, 2)
+        + _l(14, 10, 19, 10, _D, 2)
+        + _l(9, 14, 13, 20, _D, 2)
+        + _l(24, 14, 20, 20, _D, 2),
+})
+
+
 def icon_names():
     """Every plain tool name with a drawn icon, sorted."""
     return tuple(sorted(_ICONS))
