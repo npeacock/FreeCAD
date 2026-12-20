@@ -5181,5 +5181,32 @@
    ]
   },
   "total": 33
+ },
+ "handson_gui": {
+  "gates": {
+   "gate_handson": [
+    "handson_banner_shows_opaque_clear_1920",
+    "handson_banner_text_fits_1920",
+    "handson_banner_got_it_hit_test",
+    "handson_banner_got_it_real_click_dismisses",
+    "handson_banner_esc_dismisses",
+    "handson_appbar_reachable_1920",
+    "handson_cube_inside_1920",
+    "handson_timeline_visible_1920",
+    "handson_body_eye_hides_solid_only",
+    "handson_body_eye_shows_solid_sketch_unchanged",
+    "handson_sketch_eye_independent",
+    "handson_feature_eye_independent",
+    "handson_origin_eye_independent",
+    "handson_folder_eye_solid_only",
+    "handson_cube_inside_panel_open",
+    "handson_banner_clear_1366",
+    "handson_appbar_reachable_1366",
+    "handson_cube_inside_1366",
+    "handson_timeline_visible_1366",
+    "handson_single_modern_workbench",
+    "handson_chrome_off_restores"
+   ]
+  }
  }
 }

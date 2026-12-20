@@ -388,10 +388,14 @@ try:
           "tab y=%d cube y=%d settings y=%d"
           % (y_of(solid_tab, ribbon), y_of(cube, ribbon),
              y_of(settings_btn, ribbon)))
+    # Hands-on fix: Settings and the cube placeholder size
+    # to their text in both placements, so the tab row
+    # minimum no longer forces the layout past a laptop
+    # window; off is the UI-2 ribbon with that fix applied.
     check("ui3_off_min_width_back",
           metrics_off["tab_row_min_width"]
           > metrics_on["tab_row_min_width"]
-          and metrics_off["ribbon_min_width"] >= 1174,
+          and metrics_off["ribbon_min_width"] < 1174,
           "off tab_row_min=%d ribbon_min=%d on ribbon_min=%d"
           % (metrics_off["tab_row_min_width"],
              metrics_off["ribbon_min_width"],

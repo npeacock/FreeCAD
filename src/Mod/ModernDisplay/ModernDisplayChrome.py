@@ -1733,6 +1733,65 @@ _GUARD_KEEP_DOCKS = _KEEP_VISIBLE_DOCKS + (
 )
 
 
+def _fit_chrome_to_window(mw):
+    """Keep the chrome docks inside the window.
+
+    The owner's hands-on window had the application bar's
+    right cluster, the view cube and the timeline off the
+    edges: the dock layout was wider and taller than the
+    window, so right- and bottom-anchored pieces fell
+    outside it.  Capping each chrome dock at the window
+    size and re-docking a timeline that ended up floating
+    or below the window keeps every piece reachable at
+    1920 and at 1366 alike.  Caps come off again in
+    remove_chrome, so chrome off restores the earlier
+    window exactly."""
+    if _SNAPSHOT is None or mw is None:
+        return
+    from PySide import QtCore, QtWidgets
+
+    def dock(name):
+        return mw.findChild(QtWidgets.QDockWidget, name)
+
+    ribbon = dock(RIBBON_DOCK_OBJECT_NAME)
+    if ribbon is not None:
+        ribbon.setMaximumWidth(max(320, mw.width()))
+        if ribbon.isVisible() and ribbon.width() > mw.width():
+            mw.resizeDocks([ribbon], [mw.width()],
+                           QtCore.Qt.Horizontal)
+    browser = dock(BROWSER_DOCK_OBJECT_NAME)
+    if browser is not None:
+        browser.setMaximumWidth(
+            max(240, mw.width() - 240))
+        if browser.isVisible() \
+                and browser.geometry().right() > mw.width():
+            mw.resizeDocks(
+                [browser],
+                [max(240, mw.width() - 240)],
+                QtCore.Qt.Horizontal)
+    timeline = dock("ModernTimeline")
+    if timeline is not None:
+        timeline.setMaximumHeight(
+            max(80, mw.height() - 200))
+        if timeline.isFloating():
+            timeline.setFloating(False)
+            mw.addDockWidget(
+                QtCore.Qt.BottomDockWidgetArea, timeline)
+        if not timeline.isVisible():
+            timeline.show()
+            timeline.raise_()
+        geo = timeline.geometry()
+        if geo.top() >= mw.height() \
+                or geo.bottom() > mw.height() \
+                or geo.height() < 40:
+            mw.resizeDocks(
+                [timeline],
+                [min(117, max(60, mw.height() // 4))],
+                QtCore.Qt.Vertical)
+            timeline.show()
+            timeline.raise_()
+
+
 def _guard_tick():
     """Re-hide stock chrome while applied.  The main window
     re-shows the Tasks dock on its own when the model dock
@@ -1793,6 +1852,7 @@ def _guard_tick():
     # geometry -- measured -- so the guard is the backstop;
     # the panel base applies it immediately on open).
     refresh_panel_placement()
+    _fit_chrome_to_window(mw)
 
 
 def _start_guard(mw):
@@ -1933,6 +1993,7 @@ def apply_chrome():
         _RIBBON.refresh_sketch_tab()
     refresh_viewcube_nav()
     refresh_marking_menu()
+    _fit_chrome_to_window(mw)
     # UI-8: a panel (or the Form panel) already open when
     # the chrome comes on moves to the right edge now.
     refresh_panel_placement()
@@ -1976,10 +2037,16 @@ def remove_chrome():
         _NAV.pill.hide()
         _NAV.restore_canvas_cubes()
     for name in (RIBBON_DOCK_OBJECT_NAME,
-                 BROWSER_DOCK_OBJECT_NAME):
+                 BROWSER_DOCK_OBJECT_NAME,
+                 "ModernTimeline"):
         dock = mw.findChild(QtWidgets.QDockWidget, name)
         if dock is not None:
-            dock.hide()
+            # Dock size caps are chrome-only; off restores
+            # the earlier window exactly.
+            dock.setMaximumWidth(16777215)
+            dock.setMaximumHeight(16777215)
+            if name != "ModernTimeline":
+                dock.hide()
     snap = _SNAPSHOT
     _SNAPSHOT = None
     if _RIBBON is not None:
@@ -2466,6 +2533,12 @@ class _Ribbon(object):
         cube = QtWidgets.QPushButton(
             "View cube — not available yet", self.widget)
         cube.setObjectName("ModernChromeViewCube")
+        # The stock stylesheet gives push buttons a wide
+        # minimum; in the application bar that pushed Help
+        # and Settings off the right edge in the owner's
+        # hands-on test.  These two size to their text.
+        cube.setMinimumWidth(0)
+        cube.setStyleSheet("min-width: 0px;")
         cube.setEnabled(False)
         cube.setToolTip(
             "The view cube and navigation bar are not "
@@ -2473,6 +2546,8 @@ class _Ribbon(object):
         self._cube_button = cube
         settings = QtWidgets.QPushButton("Settings", self.widget)
         settings.setObjectName("ModernChromeSettings")
+        settings.setMinimumWidth(0)
+        settings.setStyleSheet("min-width: 0px;")
         settings.setToolTip(
             "Modern Display settings, including the switch "
             "that turns this layout off.")
@@ -2495,6 +2570,17 @@ class _Ribbon(object):
         scroll.setVerticalScrollBarPolicy(
             QtCore.Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        # The panel row is wider than a laptop window by
+        # design and scrolls; it must never set the ribbon's
+        # minimum width, or the whole window layout grows
+        # past the screen and the right-hand controls and
+        # the timeline fall off the edges.
+        scroll.setMinimumSize(0, 0)
+        scroll.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored,
+            QtWidgets.QSizePolicy.Preferred)
+        self._panel_host.setMinimumWidth(0)
+        self.widget.setMinimumWidth(0)
         outer.addWidget(scroll)
         self._scroll = scroll
         # UI-1 defaults, restored exactly when sizing is off.
@@ -2751,6 +2837,7 @@ class _Ribbon(object):
 
         bar = QtWidgets.QWidget(self.widget)
         bar.setObjectName("ModernChromeAppBar")
+        bar.setMinimumWidth(0)
         layout = QtWidgets.QHBoxLayout(bar)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
@@ -3688,6 +3775,99 @@ def _set_object_visible(obj, visible):
         return False
 
 
+def _body_solid_features(body):
+    """The body's solid features, in build order.  Sketches,
+    the origin and other helpers are not solid features."""
+    return [child for child in getattr(body, "Group", []) or []
+            if _is_solid_feature(child)]
+
+
+def _body_solid_visible(body):
+    """True when the body's solid is showing: any solid
+    feature visible.  A body with no solid feature yet has
+    no solid to show, so its eye reads its own state."""
+    solids = _body_solid_features(body)
+    if not solids:
+        return _object_visible(body)
+    return any(_object_visible(feature) for feature in solids)
+
+
+def _eye_visible(obj):
+    """What a browser eye reads for ``obj``.  A body's eye is
+    its solid only, never the body container: hiding the
+    container hid every sketch in the body with it, which
+    is not how the reference layout behaves.  Every other
+    row reads its own visibility."""
+    if obj is not None and obj.TypeId == "PartDesign::Body":
+        return _body_solid_visible(obj)
+    return _object_visible(obj)
+
+
+def _set_eye_visible(obj, visible):
+    """Set what a browser eye controls for ``obj``.
+
+    Body: the solid only.  Hiding turns every solid feature
+    off; showing turns the current feature (the tip) on
+    and the earlier solid features off, so exactly one
+    solid shows.  The body container itself is left
+    visible either way, so sketches and the origin keep
+    their own independent visibility.  A body with no
+    solid feature has nothing for the eye to hide, so the
+    eye leaves it (and its sketches) alone.
+
+    Everything else (sketch, solid feature, origin, origin
+    plane or axis, component, assembly, instance, joint):
+    that object's own visibility, exactly as before.  A
+    component or assembly eye therefore still shows or
+    hides the whole component, children included."""
+    if obj is None:
+        return False
+    if obj.TypeId != "PartDesign::Body":
+        return _set_object_visible(obj, visible)
+    solids = _body_solid_features(obj)
+    if not solids:
+        return False
+    # The container stays visible so independent rows
+    # (sketches, origin) can show while the solid is hid.
+    _set_object_visible(obj, True)
+    if not visible:
+        for feature in solids:
+            _set_object_visible(feature, False)
+        return True
+    tip = getattr(obj, "Tip", None)
+    shown = tip if tip in solids else solids[-1]
+    for feature in solids:
+        _set_object_visible(feature, feature is shown)
+    return True
+
+
+def _show_eye_containers(doc, obj):
+    """Showing a row inside a body must really show it: if
+    an older session hid the body container (which hid
+    every sketch with it), showing a sketch, feature or
+    origin row turns the container back on without
+    touching any solid feature's own eye."""
+    if doc is None or obj is None:
+        return
+    for holder in doc.Objects:
+        if holder.TypeId not in ("PartDesign::Body",
+                                 "App::Part",
+                                 "Assembly::AssemblyObject"):
+            continue
+        origin = getattr(holder, "Origin", None)
+        if obj is origin:
+            _set_object_visible(holder, True)
+            return
+        if origin is not None and obj in (
+                getattr(origin, "OriginFeatures", []) or []):
+            _set_object_visible(holder, True)
+            _set_object_visible(origin, True)
+            return
+        if obj in (getattr(holder, "Group", []) or []):
+            _set_object_visible(holder, True)
+            return
+
+
 def _document_units_label(doc):
     """Document Settings units row, "Units: mm, kg" style:
     the length and mass units of the document's own unit
@@ -4050,7 +4230,7 @@ class _Browser(object):
                         grouped.add(feature.Name)
                 for child in getattr(holder, "Group", []) or []:
                     grouped.add(child.Name)
-            top_eye = any(_object_visible(o)
+            top_eye = any(_eye_visible(o)
                           for o in bodies + components) \
                 if bodies or components else None
             root = self._item(
@@ -4120,7 +4300,7 @@ class _Browser(object):
                         {"kind": "folder", "doc": name,
                          "obj": "", "folder": "bodies",
                          "key": "bodies:" + name},
-                        eye=any(_object_visible(b)
+                        eye=any(_eye_visible(b)
                                 for b in bodies))
                     for body in bodies:
                         self._build_body(
@@ -4201,15 +4381,17 @@ class _Browser(object):
              "shared": shared,
              "key": "%sobj:%s:%s"
                     % (key_prefix, doc.Name, body.Name)},
-            eye=_object_visible(body), active=active,
+            eye=_body_solid_visible(body), active=active,
             editable=not shared,
-            tooltip=("Shared definition: every instance of "
-                     "this component uses this body."
-                     if shared else
-                     "Active body. New features go here."
-                     if active else
-                     "Right-click and choose Make active to "
-                     "build here."))
+            tooltip=(("Shared definition: every instance of "
+                      "this component uses this body. "
+                      if shared else
+                      "Active body. New features go here. "
+                      if active else
+                      "Right-click and choose Make active to "
+                      "build here. ")
+                     + "The eye shows or hides the solid "
+                       "only; sketches keep their own eyes."))
         self._build_origin(item, doc, body,
                            key_prefix=key_prefix, shared=shared)
         for child in getattr(body, "Group", []) or []:
@@ -4325,7 +4507,7 @@ class _Browser(object):
                 root, "Bodies",
                 {"kind": "folder", "doc": name, "obj": "",
                  "folder": "bodies", "key": "bodies:" + name},
-                eye=any(_object_visible(b)
+                eye=any(_eye_visible(b)
                         for b in top_bodies))
             for body in top_bodies:
                 self._build_body(
@@ -4752,11 +4934,22 @@ class _Browser(object):
             return False
         if not targets:
             return False
-        show = not any(_object_visible(o) for o in targets) \
+        # Eyes follow _set_eye_visible: a body target means
+        # its solid only, so a folder or document eye hides
+        # solids without hiding their sketches.
+        show = not any(_eye_visible(o) for o in targets) \
             if kind in ("root", "folder") \
-            else not _object_visible(targets[0])
+            else not _eye_visible(targets[0])
+        changed = False
         for target in targets:
-            _set_object_visible(target, show)
+            if show:
+                _show_eye_containers(doc, target)
+            changed = _set_eye_visible(target, show) or changed
+        if not changed:
+            self._message(
+                "Nothing to show or hide here yet \u2014 "
+                "make a solid feature first.")
+            return False
         self.refresh(force=True)
         return True
 
@@ -5217,7 +5410,7 @@ class _Browser(object):
             return menu
         if obj is None:
             return menu
-        visible = _object_visible(obj)
+        visible = _eye_visible(obj)
         add("Hide" if visible else "Show",
             lambda: self.toggle_visibility(item))
         if doc.Name in self._isolated:
@@ -6254,6 +6447,45 @@ class _ViewCubeNav(object):
             self.cube.hide()
             self.pill.hide()
             return
+        # Clamp to what is actually on screen.  The canvas
+        # rectangle can run past the window edge when the
+        # dock layout is wider than the window (the owner's
+        # cube hung off the right edge with Home clipped),
+        # and an open guided panel covers the canvas right
+        # edge.  The cube and pill live inside the visible
+        # remainder, panel included.
+        from PySide import QtCore
+
+        visible = QtCore.QRect(
+            0, 0, self.mdi.width(), self.mdi.height())
+        mw_top_left = self.mdi.mapFrom(
+            self.mw, QtCore.QPoint(0, 0))
+        visible = visible.intersected(QtCore.QRect(
+            mw_top_left, self.mw.size()))
+        rect = rect.intersected(visible)
+        try:
+            state = panel_placement_state()
+            form = form_placement_state()
+            collapsed = None
+            if state is not None:
+                collapsed = state.get("collapsed")
+            elif form is not None:
+                collapsed = form.get("collapsed")
+            if collapsed is not None:
+                panel_rect = _panel_target_rect(
+                    self.mw, bool(collapsed))
+                panel_left = self.mdi.mapFrom(
+                    self.mw,
+                    QtCore.QPoint(panel_rect.left(), 0)).x()
+                if panel_left > rect.left():
+                    rect.setRight(
+                        min(rect.right(), panel_left - 1))
+        except Exception:
+            pass
+        if rect.width() < 40 or rect.height() < 40:
+            self.cube.hide()
+            self.pill.hide()
+            return
         view = _active_view()
         self._hide_canvas_cube(view)
         sketch = (_sketch_in_edit()
@@ -6263,15 +6495,25 @@ class _ViewCubeNav(object):
             self.cube.set_flat(label, normal)
         else:
             self.cube.set_flat(None, None)
-        self.cube.move(rect.right() - self.cube.width() - 10,
-                       rect.top() + 8)
+        cube_x = max(rect.left() + 4,
+                     rect.right() - self.cube.width() - 10)
+        cube_y = max(rect.top() + 4,
+                     min(rect.top() + 8,
+                         rect.bottom()
+                         - self.cube.height() - 4))
+        self.cube.move(cube_x, cube_y)
         self.cube.show()
         self.cube.raise_()
         self.pill.adjustSize()
-        self.pill.move(
-            rect.left() + (rect.width() - self.pill.width())
-            // 2,
-            rect.bottom() - self.pill.height() - 12)
+        pill_x = rect.left() + max(
+            4, (rect.width() - self.pill.width()) // 2)
+        pill_x = min(
+            pill_x,
+            max(rect.left() + 4,
+                rect.right() - self.pill.width() - 4))
+        pill_y = max(rect.top() + 4,
+                     rect.bottom() - self.pill.height() - 12)
+        self.pill.move(pill_x, pill_y)
         self.pill.show()
         self.pill.raise_()
         try:

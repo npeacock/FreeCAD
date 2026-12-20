@@ -87,6 +87,7 @@ SET(ModernDisplay_Test_SRCS
     ModernDisplayTests/verify_qasm1_gui.py
     ModernDisplayTests/verify_contact_gui.py
     ModernDisplayTests/verify_config_gui.py
+    ModernDisplayTests/verify_handson_gui.py
     ModernDisplayTests/run_gui_gates.py
     ModernDisplayTests/update_manifest.py
     ModernDisplayTests/README.md

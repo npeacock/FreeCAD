@@ -549,10 +549,15 @@ class TaskStrip:
         the strip (and with it the canvas) for exactly the
         first session, shifting every canvas pick under the
         user -- measured breaking the s5/s7/s9 sketch gates
-        deterministically.  Floating, it changes no layout;
-        the frame and text are mouse-transparent so canvas
-        clicks pass through, only its two buttons take
-        clicks, and it never steals focus."""
+        deterministically.  Floating, it changes no layout
+        and never steals focus.  The frame must NOT be
+        mouse-transparent: that attribute on a parent makes
+        the whole subtree transparent in Qt, so clearing it
+        on the buttons alone left "Got it" unclickable in
+        the owner's hands-on test while programmatic gate
+        clicks still passed.  The background is stated
+        explicitly, because the stock stylesheet left the
+        styled panel transparent over the ribbon."""
         from PySide import QtCore, QtWidgets
 
         import ModernDisplayFirstRun as FirstRun
@@ -567,8 +572,15 @@ class TaskStrip:
         banner.setObjectName("ModernFirstRunBanner")
         banner.setFrameShape(QtWidgets.QFrame.StyledPanel)
         banner.setAutoFillBackground(True)
-        banner.setAttribute(
-            QtCore.Qt.WA_TransparentForMouseEvents, True)
+        # Opaque in every theme: the welcome text must read
+        # over whatever canvas or tool row sits behind it.
+        banner.setStyleSheet(
+            "QFrame#ModernFirstRunBanner {"
+            " background: #fff7dd;"
+            " border: 1px solid #8a7a3a;"
+            " border-radius: 6px; }"
+            "QFrame#ModernFirstRunBanner QLabel {"
+            " background: transparent; color: #222222; }")
         banner.setAttribute(
             QtCore.Qt.WA_ShowWithoutActivating, True)
         banner.setFocusPolicy(QtCore.Qt.NoFocus)
@@ -584,8 +596,6 @@ class TaskStrip:
             "The full key map and a summary of what turning on "
             "Modern Display set up.")
         key_map.clicked.connect(self._on_banner_key_map)
-        key_map.setAttribute(
-            QtCore.Qt.WA_TransparentForMouseEvents, False)
         row.addWidget(key_map)
         dismiss = QtWidgets.QPushButton("Got it", banner)
         dismiss.setObjectName("ModernFirstRunDismiss")
@@ -593,36 +603,170 @@ class TaskStrip:
             "Dismiss the welcome banner. It will not show "
             "again; the key map stays in Settings and the menu.")
         dismiss.clicked.connect(self._on_banner_dismiss)
-        dismiss.setAttribute(
-            QtCore.Qt.WA_TransparentForMouseEvents, False)
         row.addWidget(dismiss)
         self._first_run_banner = banner
+        # Esc dismisses too, but only as the last word: a
+        # window shortcut stole Esc from the quick bar
+        # (measured, F18 gate), so this is an event filter
+        # on the main window instead.  Key events reach it
+        # only after the focus widget and the application
+        # filters have had them, and it still stands aside
+        # for the quick bar, an open panel, a modal dialog
+        # and text fields, so Esc keeps its usual jobs and
+        # dismisses the banner only when nothing else
+        # wants it.
+        self._banner_esc = None
+        strip = self
+
+        class _BannerEscFilter(QtCore.QObject):
+            def eventFilter(self, _obj, event):
+                if event.type() != QtCore.QEvent.KeyPress \
+                        or event.key() != QtCore.Qt.Key_Escape:
+                    return False
+                banner = getattr(
+                    strip, "_first_run_banner", None)
+                if banner is None or not banner.isVisible():
+                    return False
+                try:
+                    app = QtWidgets.QApplication.instance()
+                    if app is not None and (
+                            app.activeModalWidget() is not None
+                            or app.activePopupWidget()
+                            is not None):
+                        return False
+                    focus = app.focusWidget() if app else None
+                    if isinstance(focus, (
+                            QtWidgets.QLineEdit,
+                            QtWidgets.QTextEdit,
+                            QtWidgets.QPlainTextEdit,
+                            QtWidgets.QComboBox)):
+                        return False
+                    import ModernDisplayQuickBar as _QuickBar
+
+                    if _QuickBar.quick_bar_visible():
+                        return False
+                    import ModernDisplayPanelBase as _PanelBase
+
+                    if _PanelBase.get_active_panel() is not None:
+                        return False
+                except Exception:
+                    pass
+                strip._on_banner_dismiss()
+                return True
+
+        try:
+            self._banner_esc = _BannerEscFilter(parent)
+            parent.installEventFilter(self._banner_esc)
+        except Exception:
+            self._banner_esc = None
         banner.setVisible(FirstRun.should_show_banner())
         self._position_first_run_banner()
 
+    def _sync_banner_escape(self):
+        # The Esc filter checks banner visibility itself on
+        # every key press; nothing to sync.
+        return None
+
     def _position_first_run_banner(self):
-        """Float the banner centred under the strip, over the
-        canvas top edge.  Called on build and on every poll
-        tick while visible, so window resizes and dock moves
-        keep it placed; it is in no layout, so placing it
-        moves nothing else."""
+        """Float the banner centred over the canvas top edge,
+        clear of the tool row.  Called on build and on every
+        poll tick while visible, so window resizes and dock
+        moves keep it placed; it is in no layout, so placing
+        it moves nothing else.
+
+        The anchor is the bottom of whichever top dock is
+        actually showing (the modern ribbon in chrome mode,
+        the task strip otherwise) and the top of the central
+        canvas, whichever is lower.  Anchoring to the strip
+        widget alone put the banner over the ribbon in
+        chrome mode, because the hidden strip keeps its old
+        height while the ribbon is taller."""
         banner = getattr(self, "_first_run_banner", None)
         if banner is None or not banner.isVisible():
             return
         try:
-            from PySide import QtCore
+            from PySide import QtCore, QtGui, QtWidgets
 
             parent = banner.parentWidget()
             if parent is None:
                 return
-            width = min(920, max(320, parent.width() - 32))
+            # Centre over the canvas, not the whole window:
+            # centred on the window at 1366 the banner ran
+            # over the browser tree on the left.
+            canvas_rect = None
+            central = getattr(parent, "centralWidget", None)
+            if callable(central):
+                canvas = central()
+                if canvas is not None and canvas.isVisible() \
+                        and canvas.width() > 200:
+                    top_left = canvas.mapTo(
+                        parent, QtCore.QPoint(0, 0))
+                    canvas_rect = QtCore.QRect(
+                        top_left, canvas.size())
+            avail = (canvas_rect.width()
+                     if canvas_rect is not None
+                     else parent.width())
+            # Reserve the canvas top-right corner for the
+            # view cube: at 1366 a full-width centred banner
+            # covered it.
+            reserve = 150 if avail > 700 else 0
+            width = min(920, max(320, avail - reserve - 16))
             banner.setFixedWidth(width)
-            banner.adjustSize()
-            # Just below the strip widget, in parent coords.
-            origin = self.widget.mapTo(
-                parent, QtCore.QPoint(0, self.widget.height()))
-            x = max(8, (parent.width() - width) // 2)
-            banner.move(x, origin.y() + 6)
+            # Height from the wrapped text itself: adjustSize
+            # over-estimated it (110 px for three lines),
+            # leaving a tall empty box under the words.
+            label = banner.findChild(
+                QtWidgets.QLabel, "ModernFirstRunBannerText")
+            if label is not None:
+                buttons = 0
+                for name in ("ModernFirstRunKeyMap",
+                             "ModernFirstRunDismiss"):
+                    button = banner.findChild(
+                        QtWidgets.QPushButton, name)
+                    if button is not None:
+                        buttons += button.sizeHint().width() + 6
+                text_width = max(160, width - buttons - 18)
+                metrics = QtGui.QFontMetrics(label.font())
+                text_height = metrics.boundingRect(
+                    0, 0, text_width, 10000,
+                    QtCore.Qt.TextWordWrap,
+                    label.text()).height()
+                banner.setFixedHeight(
+                    max(44, text_height + 12))
+            else:
+                banner.adjustSize()
+            top = 0
+            for name in ("ModernChromeRibbonDock",
+                         STRIP_DOCK_OBJECT_NAME):
+                dock = parent.findChild(
+                    QtWidgets.QDockWidget, name)
+                if dock is not None and dock.isVisible():
+                    bottom = dock.mapTo(
+                        parent,
+                        QtCore.QPoint(0, dock.height())).y()
+                    top = max(top, bottom)
+            central = getattr(parent, "centralWidget", None)
+            if callable(central):
+                canvas = central()
+                if canvas is not None and canvas.isVisible():
+                    top = max(top, canvas.mapTo(
+                        parent, QtCore.QPoint(0, 0)).y())
+            if top <= 0:
+                origin = self.widget.mapTo(
+                    parent,
+                    QtCore.QPoint(0, self.widget.height()))
+                top = origin.y()
+            if canvas_rect is not None:
+                x = canvas_rect.left() + max(
+                    8, (canvas_rect.width() - reserve
+                        - width) // 2)
+            else:
+                x = max(8, (parent.width() - width) // 2)
+            x = max(8, min(x, parent.width() - width - 8))
+            y = max(8, min(top + 6,
+                           parent.height()
+                           - banner.height() - 8))
+            banner.move(x, y)
             banner.raise_()
         except Exception:
             pass
@@ -632,6 +776,7 @@ class TaskStrip:
 
         FirstRun.mark_first_run_shown()
         self._first_run_banner.hide()
+        self._sync_banner_escape()
 
     def _on_banner_key_map(self):
         import ModernDisplayFirstRun as FirstRun
@@ -640,6 +785,7 @@ class TaskStrip:
         # banner has done its one-time job.
         FirstRun.mark_first_run_shown()
         self._first_run_banner.hide()
+        self._sync_banner_escape()
         FirstRun.open_key_map()
 
     def _build_command_row(self, outer):
@@ -1039,6 +1185,7 @@ class TaskStrip:
             banner = getattr(self, "_first_run_banner", None)
             if banner is not None:
                 banner.setVisible(_FirstRun.should_show_banner())
+                self._sync_banner_escape()
                 self._position_first_run_banner()
         except Exception:
             pass

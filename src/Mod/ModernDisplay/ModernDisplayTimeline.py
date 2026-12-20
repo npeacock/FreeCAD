@@ -2137,6 +2137,7 @@ class TimelineStrip(object):
         self._marker_dragging = False
 
         self.widget = QtWidgets.QWidget()
+        self.widget.setMinimumWidth(0)
         layout = QtWidgets.QVBoxLayout(self.widget)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(2)
@@ -2218,16 +2219,24 @@ class TimelineStrip(object):
             QtWidgets.QSizePolicy.Minimum)
         bottom.addSpacerItem(self._bottom_spacer)
 
+        self.list.setMinimumWidth(0)
+        self.tip_label.setMinimumWidth(0)
         self.btn_tip = QtWidgets.QPushButton("Make current")
+        self.btn_tip.setMinimumWidth(0)
+        self.btn_tip.setStyleSheet("min-width: 0px;")
         self.btn_tip.setToolTip("Make the selected feature the current one; later features are not applied.")
         self.btn_tip.clicked.connect(self._on_set_tip)
         bottom.addWidget(self.btn_tip)
 
         self.btn_suppress = QtWidgets.QPushButton("Suppress")
+        self.btn_suppress.setMinimumWidth(0)
+        self.btn_suppress.setStyleSheet("min-width: 0px;")
         self.btn_suppress.clicked.connect(self._on_suppress)
         bottom.addWidget(self.btn_suppress)
 
         self.btn_edit = QtWidgets.QPushButton("Edit")
+        self.btn_edit.setMinimumWidth(0)
+        self.btn_edit.setStyleSheet("min-width: 0px;")
         self.btn_edit.setToolTip("Open the selected feature for editing")
         self.btn_edit.clicked.connect(self._on_edit)
         bottom.addWidget(self.btn_edit)
@@ -2236,6 +2245,8 @@ class TimelineStrip(object):
         # model.  Always present; enabled only while the Body or
         # its Tip is hidden (the empty-canvas end state).
         self.btn_show = QtWidgets.QPushButton("Show model")
+        self.btn_show.setMinimumWidth(0)
+        self.btn_show.setStyleSheet("min-width: 0px;")
         self.btn_show.setObjectName("ModernTimelineShowModel")
         self.btn_show.setToolTip(
             "Show the body and its current feature again")
@@ -3516,7 +3527,37 @@ def ensure_timeline_dock():
         # module reload): the live TimelineStrip object is still kept
         # alive by its QTimer connection to the docked widget, so the
         # strip keeps refreshing; no rebuild is needed.
-    dock.show()
+    # A restored session can leave this dock floating or
+    # below the window bottom, where it looks exactly like
+    # "no timeline" in the owner's hands-on test.  Put it
+    # back at the bottom, inside the window, whenever it
+    # is found outside; a dock the user placed at the top
+    # inside the window is left alone.
+    try:
+        if dock.isFloating():
+            dock.setFloating(False)
+            mw.addDockWidget(
+                QtCore.Qt.BottomDockWidgetArea, dock)
+        dock.show()
+        geo = dock.geometry()
+        if mw.width() > 0 and mw.height() > 0 and (
+                geo.top() >= mw.height()
+                or geo.bottom() > mw.height()
+                or geo.left() >= mw.width()
+                or geo.right() > mw.width()
+                or geo.height() < 40):
+            if mw.dockWidgetArea(dock) not in (
+                    QtCore.Qt.BottomDockWidgetArea,
+                    QtCore.Qt.TopDockWidgetArea):
+                mw.addDockWidget(
+                    QtCore.Qt.BottomDockWidgetArea, dock)
+            mw.resizeDocks(
+                [dock],
+                [min(117, max(60, mw.height() // 4))],
+                QtCore.Qt.Vertical)
+            dock.show()
+    except Exception:
+        dock.show()
     dock.raise_()
     return dock
 

@@ -234,19 +234,32 @@ try:
     wait(0.5)
     check("ui4_eye_click_shows_again",
           bool(cyl.ViewObject.Visibility) is was_visible)
-    # folder eye hides and shows every body
+    # Folder eye hides and shows every body's solid only:
+    # the body containers stay visible and sketches keep
+    # their own visibility (hands-on fix, Dec 19 2026 --
+    # hiding the container hid every sketch with it).
+    sketch_was = bool(sketch.ViewObject.Visibility)
     browser.tree.itemClicked.emit(
         browser.tree.topLevelItem(0).child(2), 1)
     wait(0.5)
     check("ui4_folder_eye_hides_bodies",
-          not body.ViewObject.Visibility
-          and not body2.ViewObject.Visibility)
+          bool(body.ViewObject.Visibility)
+          and bool(body2.ViewObject.Visibility)
+          and not box.ViewObject.Visibility
+          and not cyl.ViewObject.Visibility
+          and not box2.ViewObject.Visibility
+          and bool(sketch.ViewObject.Visibility)
+          is sketch_was)
     browser.tree.itemClicked.emit(
         browser.tree.topLevelItem(0).child(2), 1)
     wait(0.5)
     check("ui4_folder_eye_shows_bodies",
           bool(body.ViewObject.Visibility)
-          and bool(body2.ViewObject.Visibility))
+          and bool(body2.ViewObject.Visibility)
+          and bool(cyl.ViewObject.Visibility)
+          and bool(box2.ViewObject.Visibility)
+          and bool(sketch.ViewObject.Visibility)
+          is sketch_was)
     # click on the name still selects
     browser.tree.itemClicked.emit(
         browser.item_for(doc_name, "Box"), 0)

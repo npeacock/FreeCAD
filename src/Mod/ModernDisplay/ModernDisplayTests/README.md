@@ -133,6 +133,11 @@ they differ, this package wins and the mirror is re-synced
   on every guided pick panel (All = off), Pocket Direction row,
   Along-path pattern, several originals, Mirror suppression
   (`--suite r19`).
+- `verify_handson_gui.py` — hands-on chrome fixes: welcome
+  banner real-click/Esc dismiss and placement, cube and
+  timeline inside the window at 1920 and 1366 (guided panel
+  open included), application bar right cluster reachable,
+  body eye hides the solid only (`--suite handson`).
 - `run_gui_gates.py` — external runner: one fresh-HOME xvfb
   process per script, marker + manifest verification, `--repeat`
   for flake proof.
