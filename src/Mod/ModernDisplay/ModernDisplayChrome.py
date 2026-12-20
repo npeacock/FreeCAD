@@ -156,6 +156,20 @@ until Neal decides otherwise.  OFF restores the UI-10
 window exactly: the earlier Assemble panel, the earlier
 browser component list, and the body timeline.
 
+Press Pull (Solid, Modify panel) runs for real: the ribbon
+tool and the marking-menu slot share one path into the guided
+Extrude panel (join pulls a face or sketch region out, cut
+pushes it in), a face or region selected beforehand is the
+panel profile at once, and the panel is titled Press Pull at
+the UI-8 right-edge placement.  The ribbon tool greys only
+when there is genuinely nothing to push or pull (no document,
+no solid or sketch yet, a sketch in edit, or another panel
+open), with the reason in plain words; with a solid present
+and nothing selected it stays live and the panel waits for a
+face or region pick, exactly as Extrude does.  No new switch:
+the chrome switches already govern the ribbon and the marking
+menu, and nothing outside the chrome changes.
+
 Gui-layer Python only.  No App changes, no C++, no new link
 dependency: this module imports the registry leaf and, at call
 time, the task strip (for its Settings popup) and timeline.
@@ -255,8 +269,17 @@ _SELECT_PANEL = ("Select", (
     ("Selection Filters", None, _NOT_YET),
     ("Selection Sets", None, _NOT_YET),
 ))
+# Press Pull is a pseudo-command handled in
+# _run_ribbon_command (like the UI-11 assembly entries): it
+# opens the guided Extrude panel through run_press_pull, so a
+# selected face or sketch region is the profile at once.
+_PRESS_PULL_COMMAND = "ModernChromePressPull"
+_PRESS_PULL_TOOLTIP = (
+    "Press Pull: push or pull a face or sketch region. "
+    "Select a face first, or pick one in the panel. "
+    "Tick Reversed in the panel to push into the solid.")
 _MODIFY_PANEL = ("Modify", (
-    ("Press Pull", None, _NOT_YET),
+    ("Press Pull", _PRESS_PULL_COMMAND, None),
     ("Fillet", "Modern_Fillet", None),
     ("Chamfer", "Modern_Chamfer", None),
     ("Shell", "Modern_Shell", None),
@@ -1746,6 +1769,10 @@ def _tool_icon(command, label=None):
         except Exception:
             pass
         return None
+    if command == _PRESS_PULL_COMMAND:
+        # Icons switch off: the guided panel's own earlier
+        # picture, like the Extrude tool beside it.
+        command = "Modern_Extrude"
     if command.startswith(_EXISTING_COMMAND_PREFIX):
         # Icons switch off: the mapped command's own
         # earlier picture, where it has one.
@@ -1845,7 +1872,136 @@ def toggle_joint_origins(doc=None, assembly=None):
     return (show, len(joints))
 
 
+def press_pull_availability():
+    """(enabled, plain-words reason) for ribbon Press Pull.
+
+    Greyed only when genuinely unavailable: no document, no
+    solid or sketch to push or pull yet, a sketch in edit, or
+    another guided panel open.  With a solid or sketch present
+    and nothing selected the tool stays live -- the panel
+    waits for a face or region pick, as Extrude does."""
+    doc = App.ActiveDocument
+    if doc is None:
+        return (False,
+                "Open or create a document with a solid or "
+                "a sketch first, then Press Pull can push "
+                "or pull a face or region.")
+    if _sketch_in_edit() is not None:
+        return (False,
+                "Finish the sketch first, then Press Pull "
+                "can push or pull a face or region.")
+    try:
+        import ModernDisplayPanelBase as _PanelBase
+
+        if _PanelBase.guided_task_panel_open():
+            return (False,
+                    "Finish or cancel the open tool panel "
+                    "first, then Press Pull can open.")
+    except Exception:
+        pass
+    for obj in doc.Objects:
+        if obj.TypeId == "PartDesign::Body" \
+                or obj.isDerivedFrom(
+                    "Sketcher::SketchObject"):
+            return (True, "")
+        if obj.isDerivedFrom("Part::Feature"):
+            try:
+                if obj.Shape is not None \
+                        and obj.Shape.Volume > 0:
+                    return (True, "")
+            except Exception:
+                pass
+    return (False,
+            "Make a solid or a sketch first, then Press "
+            "Pull can push or pull a face or region.")
+
+
+def _press_pull_preselection():
+    """(object, subname) a Press Pull click should honour, or
+    None: the first selected solid face, sketch region, or
+    whole sketch, in selection order."""
+    try:
+        import FreeCADGui as Gui
+
+        selection = Gui.Selection.getSelectionEx()
+    except Exception:
+        return None
+    for entry in selection or ():
+        obj = entry.Object
+        subs = tuple(entry.SubElementNames or ())
+        for sub in subs:
+            if sub.startswith("Face") \
+                    or sub.startswith("InternalFace"):
+                return (obj, sub)
+        if not subs and obj.isDerivedFrom(
+                "Sketcher::SketchObject"):
+            return (obj, "")
+    return None
+
+
+def run_press_pull(preselected=None):
+    """Open Press Pull: the guided Extrude panel, titled
+    Press Pull, with a preselected face or sketch region as
+    its profile at once.  This is the one path the ribbon
+    tool, the marking-menu slot and Repeat all take, so the
+    three can never drift apart.  Join pulls the profile out
+    of the solid; Reversed (or Cut) pushes it in -- the
+    panel preview and volume readout show which, live.
+    Returns True when the panel opened."""
+    global _LAST_COMMAND
+    enabled, reason = press_pull_availability()
+    if not enabled:
+        try:
+            mw = _main_window()
+            if mw is not None and mw.statusBar() is not None:
+                mw.statusBar().showMessage(reason, 8000)
+        except Exception:
+            pass
+        return False
+    pick = preselected or _press_pull_preselection()
+    import FreeCADGui as Gui
+
+    Gui.runCommand("Modern_Extrude")
+    try:
+        import ModernDisplayPanelBase as _PanelBase
+
+        panel = _PanelBase.get_active_panel()
+    except Exception:
+        panel = None
+    if panel is None or getattr(panel, "_closed", True) \
+            or getattr(panel, "_panel_kind", "") != "extrude":
+        return False
+    _LAST_COMMAND = (_PRESS_PULL_COMMAND, "Press Pull")
+    # Title the panel for the tool the user clicked; the
+    # panel itself (picking, preview, OK/Cancel) is the
+    # guided Extrude panel unchanged.
+    panel._command_name = "Press Pull"
+    try:
+        from PySide import QtWidgets
+
+        for label in panel.form.findChildren(
+                QtWidgets.QLabel):
+            if label.text() == "<b>Modern Extrude</b>":
+                label.setText("<b>Press Pull</b>")
+                break
+    except Exception:
+        pass
+    try:
+        apply_panel_placement(panel)
+    except Exception:
+        pass
+    if pick is not None:
+        # The same canvas-pick path a click in the panel
+        # takes, so profile state, preview and OK greying
+        # all follow the panel's own rules.
+        panel._on_canvas_pick(pick[0], pick[1])
+    return True
+
+
 def _run_ribbon_command(command):
+    if command == _PRESS_PULL_COMMAND:
+        run_press_pull()
+        return
     if command == _AS_BUILT_JOINT_COMMAND:
         # The guided joint panel with As-built ticked: the
         # joint records where the parts already are.
@@ -2565,6 +2721,33 @@ class _Ribbon(object):
                 undo = redo = 0
         self._undo_button.setEnabled(undo > 0)
         self._redo_button.setEnabled(redo > 0)
+        self._sync_press_pull_state()
+
+    def _sync_press_pull_state(self):
+        """Press Pull greys only when genuinely unavailable
+        (press_pull_availability), with the plain-words
+        reason as its tooltip; otherwise it is live with
+        what it does.  Synced on tab build and on the
+        application-bar poll, so creating the first solid,
+        entering a sketch or opening a panel follows at
+        once.  Buttons and panel-dropdown actions agree."""
+        if not getattr(self, "_panel_info", None):
+            return
+        enabled, reason = press_pull_availability()
+        tooltip = (_PRESS_PULL_TOOLTIP if enabled
+                   else "Press Pull. " + reason)
+        for info in self._panel_info:
+            for (label, command, _reason), button in zip(
+                    info["visible_tools"], info["buttons"]):
+                if command == _PRESS_PULL_COMMAND:
+                    button.setEnabled(enabled)
+                    button.setToolTip(tooltip)
+            for (label, command, _reason), action in zip(
+                    info["all_tools"],
+                    info["dropdown_actions"]):
+                if command == _PRESS_PULL_COMMAND:
+                    action.setEnabled(enabled)
+                    action.setToolTip(tooltip)
 
     def _rebuild_doc_tabs(self, signature):
         from PySide import QtCore, QtWidgets
@@ -2768,6 +2951,7 @@ class _Ribbon(object):
             self._panel_row.addStretch(1)
             self.current_tab = tab_name
             self._built_key = key
+            self._sync_press_pull_state()
         finally:
             self._building = False
 
@@ -6452,6 +6636,12 @@ class _MarkingMenu(object):
     def _run_command(self, command):
         import FreeCADGui as Gui
 
+        if command == _PRESS_PULL_COMMAND:
+            # Repeat Press Pull: the shared ribbon path,
+            # honouring whatever face or region is selected
+            # now.
+            run_press_pull()
+            return
         note_command_run(command)
         Gui.runCommand(command)
 
@@ -6587,7 +6777,15 @@ class _MarkingMenu(object):
         component = self.component
         pick_point = self.pick_point
         self.hide()
-        if kind == "command":
+        if item["key"] == "press_pull":
+            # The shared Press Pull path, with the face or
+            # sketch region under the cursor as the profile
+            # at once (the ribbon tool honours the selection
+            # the same way).
+            run_press_pull(
+                (target, component)
+                if target is not None else None)
+        elif kind == "command":
             self._run_command(action[1])
         elif kind == "finish_sketch":
             import ModernDisplaySketch as Sketch

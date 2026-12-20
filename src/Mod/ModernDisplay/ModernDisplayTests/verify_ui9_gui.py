@@ -246,13 +246,16 @@ try:
               for button in large))
     press_pull = tool_button("Modify", "Press Pull")
     derive = tool_button("Create", "Derive")
+    # Press Pull is built (ribbon tool runs the guided
+    # panel); Derive is still unbuilt.  Both carry icons.
     check("ui9_unbuilt_tools_have_icons",
           press_pull is not None and derive is not None
-          and not press_pull.isEnabled()
+          and press_pull.isEnabled()
           and not derive.isEnabled()
           and not press_pull.icon().isNull()
           and not derive.icon().isNull()
-          and "Not available yet" in press_pull.toolTip())
+          and "Not available yet" not in press_pull.toolTip()
+          and "Not available yet" in derive.toolTip())
     create_actions = panel("Create")["dropdown_actions"]
     check("ui9_dropdown_all_icons",
           len(create_actions) == 25
@@ -395,9 +398,12 @@ try:
     derive = tool_button("Create", "Derive")
     extrude = tool_button("Create", "Extrude")
     legacy = Chrome._tool_icon("Modern_Extrude")
+    # Icons off: Press Pull keeps the guided panel's
+    # earlier picture (it is a real tool now); Derive,
+    # still unbuilt, has none.
     check("ui9_off_unbuilt_no_icon",
           press_pull is not None and derive is not None
-          and press_pull.icon().isNull()
+          and not press_pull.icon().isNull()
           and derive.icon().isNull()
           and derive.toolButtonStyle()
           == QtCore.Qt.ToolButtonTextOnly

@@ -5057,5 +5057,27 @@
    ]
   },
   "total": 44
+ },
+ "presspull_gui": {
+  "gates": {
+   "gate_presspull": [
+    "presspull_ribbon_entry_real",
+    "presspull_no_solid_disabled_reason",
+    "presspull_fixture_volume",
+    "presspull_enabled_with_solid_no_selection",
+    "presspull_face_preselection_opens_panel",
+    "presspull_panel_titled_placed_right",
+    "presspull_pull_volume",
+    "presspull_pull_undo_restores",
+    "presspull_push_volume",
+    "presspull_push_undo_restores",
+    "presspull_no_selection_waits_and_ribbon_greys",
+    "presspull_sketch_region_preselection",
+    "presspull_marking_menu_same_path",
+    "presspull_repeat_records_press_pull",
+    "presspull_chrome_off_on"
+   ]
+  },
+  "total": 15
  }
 }

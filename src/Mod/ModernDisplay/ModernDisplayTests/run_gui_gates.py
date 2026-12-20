@@ -137,6 +137,10 @@ SUITES = {
               "ui11_gui")],
     "ui12": [("verify_ui12_gui", "verify_ui12_gui.py",
               "ui12_gui")],
+    # Press Pull ribbon tool (shared marking-menu path).
+    "presspull": [("verify_presspull_gui",
+                   "verify_presspull_gui.py",
+                   "presspull_gui")],
 }
 
 # Restart suites share one HOME per suite per repeat; the phase
@@ -317,7 +321,7 @@ def main(argv=None):
                          "r2", "r4", "asm0", "hx1", "r12", "r13",
                          "r14", "r15", "r16", "r17", "r18", "r19", "ui1", "ui2",
                          "ui3", "ui4", "ui5", "ui6", "ui7", "ui8", "ui9",
-                         "ui10", "ui11", "ui12", "all"])
+                         "ui10", "ui11", "ui12", "presspull", "all"])
     ap.add_argument("--only", default=None,
                     help="run only the named script")
     ap.add_argument("--repeat", type=int, default=1)
@@ -383,6 +387,8 @@ def main(argv=None):
         selected += SUITES["ui11"]
     if args.suite in ("ui12", "all"):
         selected += SUITES["ui12"]
+    if args.suite in ("presspull", "all"):
+        selected += SUITES["presspull"]
     if args.only:
         pool = (SUITES["f0"] + SUITES["walkthrough"]
                 + SUITES["r2"] + SUITES["r4"] + SUITES["asm0"]
@@ -393,6 +399,7 @@ def main(argv=None):
                 + SUITES["ui4"] + SUITES["ui5"] + SUITES["ui6"]
                 + SUITES["ui7"] + SUITES["ui8"] + SUITES["ui9"]
                 + SUITES["ui10"] + SUITES["ui11"] + SUITES["ui12"]
+                + SUITES["presspull"]
                 + sketch_scripts(manifest, trusted_only=False))
         selected = [s for s in pool if s[0] == args.only]
     if not selected:
